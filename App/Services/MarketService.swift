@@ -11,7 +11,7 @@ import DMMarket
 /// good; the market pulls versions with the entry's `minimumVersion` ("inf" pulls them all). Each
 /// verified index is kept on disk and replaced by the next fetch; its minimum versions and reasons
 /// go to the plugin registry. A revoked version can't be installed; one already installed keeps
-/// running and shows the warning with the reason (user decision 2026-12-21). Opening 新增插件 fetches
+/// running and shows the warning with the reason (user decision 2026-12-21). Opening 插件管理 fetches
 /// every index again, the plugins tab when the last time is a few hours ago; installing an install file fetches its market's index first (a failed fetch
 /// does not block the install, the cached index is used).
 @MainActor
@@ -108,6 +108,8 @@ final class MarketService {
         sourcesChanged()
     }
 
+    func reorder(_ ids: [String]) { list.reorder(ids) }
+
     func setEnabled(_ source: UpdateSource, _ on: Bool) {
         list.setEnabled(source.id, on)
         errors[source.id] = nil
@@ -119,27 +121,25 @@ final class MarketService {
 
     // MARK: What there is to install
 
-    /// A plugin of one of the sources.
-    struct Offer: Identifiable {
-        let entry: MarketEntry
-        let source: MarketSource
-        var id: String { "\(source.id)/\(entry.id)" }
-    }
+    typealias Offer = PluginOffer
 
-    /// Every plugin that can be installed, whatever source it is from, by name.
-    var offers: [Offer] {
+    /// Every plugin that can be installed, in the order of the user's sources.
+    private var offers: [Offer] {
         active.flatMap { source in (indexes[source.id]?.installablePlugins ?? []).map { Offer(entry: $0, source: source) } }
-            .sorted { $0.entry.name.localizedStandardCompare($1.entry.name) == .orderedAscending }
     }
 
-    /// Newer versions of the installed plugins.
-    var updates: [(plugin: InstalledPlugin, offer: Offer)] {
-        let offers = Dictionary(uniqueKeysWithValues: offers.map { ($0.id, $0) })
-        return plugins.plugins.compactMap { plugin in
-            guard let offer = offers[plugin.id], isSupported(offer.entry),
-                  MarketEntry.compareVersions(offer.entry.version, plugin.manifest.version) == .orderedDescending else { return nil }
-            return (plugin, offer)
-        }
+    /// The plugins that are not installed, whatever source they are from. One the user has, from any
+    /// source, is not offered again, unless it was delisted.
+    var uninstalled: [Offer] {
+        Offer.merged(offers, installed: plugins.plugins.filter { !plugins.isDelisted($0.id) }.map { ($0.manifest.id, $0.manifest.name) })
+    }
+
+    /// Newer versions of the installed plugins, by plugin id; each only from the source it came from.
+    var updates: [String: Offer] {
+        Dictionary(uniqueKeysWithValues: offers.filter { offer in
+            guard let plugin = plugins.plugin(offer.id), isSupported(offer.entry) else { return false }
+            return MarketEntry.compareVersions(offer.entry.version, plugin.manifest.version) == .orderedDescending
+        }.map { ($0.id, $0) })
     }
 
     /// What went wrong with the sources that are looked at, by name.
@@ -147,7 +147,7 @@ final class MarketService {
 
     // MARK: Index
 
-    /// Fetches every index (新增插件 does this each time it opens).
+    /// Fetches every index (插件管理 does this each time it opens).
     func refresh() async {
         guard !loading else { return }
         loading = true
@@ -160,7 +160,7 @@ final class MarketService {
 
     private static let refreshedKey = "sourcesRefreshed"
 
-    /// For the plugins tab, which shows updates: not more often than every few hours.
+    /// For the plugins tab, which shows how many updates there are: not more often than every few hours.
     func refreshIfOld() async {
         let last = UserDefaults.standard.object(forKey: Self.refreshedKey) as? Date ?? .distantPast
         if abs(last.timeIntervalSinceNow) > 6 * 3600 { await refresh() }

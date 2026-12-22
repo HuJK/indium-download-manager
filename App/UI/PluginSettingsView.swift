@@ -8,6 +8,7 @@ struct PluginSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     let plugin: InstalledPlugin
     @State private var login: LoginRequest?
+    @State private var removing: InstalledPlugin?
     #if !STORE_BUILD
     /// A newer side-loaded version that asks for more, open for review (here: a sheet inside the form is lost).
     @State private var reviewing: UserscriptInstallRequest?
@@ -26,11 +27,7 @@ struct PluginSettingsView: View {
                 if !plugin.builtin {
                     Section {
                         Toggle("啟用", isOn: Binding(get: { model.plugins.isEnabled(plugin.id) },
-                                                     set: { on in
-                                                         // Turned off: its task handles go (plan section 7).
-                                                         if !on { model.coordinator.releaseHandles(of: plugin.id) }
-                                                         model.plugins.setEnabled(plugin.id, on)
-                                                     }))
+                                                     set: { model.setEnabled(plugin, $0) }))
                     } footer: {
                         Text(plugin.manifest.type == .script
                              ? "停用後不會在任何瀏覽器裡跑，「腳本」選單也不列出它。"
@@ -127,7 +124,11 @@ struct PluginSettingsView: View {
                         Link("首頁", destination: url)
                     }
                 }
+                if !plugin.builtin {
+                    Section { Button("移除插件", role: .destructive) { removing = plugin } }
+                }
             }
+            .removePluginAlert($removing) { dismiss() }
             .navigationTitle(plugin.manifest.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

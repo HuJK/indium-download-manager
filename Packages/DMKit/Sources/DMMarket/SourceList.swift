@@ -115,10 +115,45 @@ public struct SourceList: Sendable {
         save()
     }
 
+    /// The order counts: of two plugins with the same name, the one from the earlier source is offered.
+    public mutating func reorder(_ ids: [String]) {
+        guard !isFixed, ids.count == sources.count, Set(ids) == Set(sources.map(\.id)) else { return }
+        sources = ids.compactMap(source)
+        save()
+    }
+
     public mutating func setEnabled(_ id: String, _ on: Bool) {
         guard !isFixed, let index = sources.firstIndex(where: { $0.id == id }) else { return }
         sources[index].isEnabled = on
         save()
+    }
+}
+
+/// A plugin one of the sources has.
+public struct PluginOffer: Identifiable, Sendable {
+    public let entry: MarketEntry
+    public let source: MarketSource
+    /// The plugin's full id, once installed.
+    public var id: String { "\(source.id)/\(entry.id)" }
+
+    public init(entry: MarketEntry, source: MarketSource) {
+        self.entry = entry
+        self.source = source
+    }
+
+    /// All sources as one list, by name (user decision 2026-12-22). Offers come in the order of the
+    /// user's sources; one with the name or id of an earlier one, or of an installed plugin, is left out.
+    public static func merged(_ offers: [PluginOffer], installed: [(id: String, name: String)] = []) -> [PluginOffer] {
+        func key(_ name: String) -> String {
+            name.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+        }
+        var ids = Set(installed.map(\.id)), names = Set(installed.map { key($0.name) })
+        return offers.filter { offer in
+            guard !ids.contains(offer.entry.id), !names.contains(key(offer.entry.name)) else { return false }
+            ids.insert(offer.entry.id)
+            names.insert(key(offer.entry.name))
+            return true
+        }.sorted { $0.entry.name.localizedStandardCompare($1.entry.name) == .orderedAscending }
     }
 }
 

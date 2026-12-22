@@ -1080,9 +1080,11 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 **下架和撤銷**（2026-12-20；2026-12-21 改成只擋安裝）：市場清單的每一筆可以有 `minimumVersion` 和 `revocationReason`，
 比最低版本舊的就算撤銷，`"inf"` 是下架。`MarketService` 把每份驗過的清單存在 `MarketIndexes/<市場 ID>.json`
 （下一次拉到就覆蓋），啟動時把每個插件的最低版本和原因交給 `PluginRegistry.setMinimumVersions`。
-被撤銷的版本不能再安裝（「新增插件」不列出、`MarketClient.downloadBundle` 拒絕），已經裝好的照常執行：
-`MarketService.revocationMessage` 組出「已下架：原因」，插件列表、設定頁頂端和 `AppModel.run` 的提示都用它。
-打開「新增插件」每次都重新拉清單。更新源被使用者刪掉的插件也算下架（`PluginRegistry.hasNoSource`）。細節見 [market.md](market.md)。
+被撤銷的版本不能再安裝（「插件管理」不列出、`MarketClient.downloadBundle` 拒絕），已經裝好的照常執行：
+`MarketService.revocationMessage` 組出「已下架：原因」，插件管理、設定頁頂端和 `AppModel.run` 的提示都用它。
+**插件管理**（`PluginManagerView`，使用者 2026-12-22 定）：「插件」分頁右上角的「管理」。下拉拉清單、搜尋；已安裝的可以更新、停用／啟用、移除。
+還沒安裝的平常不列出：設定的「搜尋未安裝的插件」（預設開）讓搜尋也找它們，「顯示未安裝的插件」（預設關）直接列出來。分頁上的數字是可以更新的插件數。
+打開「插件管理」每次都重新拉清單。更新源被使用者刪掉的插件也算下架（`PluginRegistry.hasNoSource`）。細節見 [market.md](market.md)。
 
 ## 兩種版本
 
@@ -1105,5 +1107,5 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
   BT 的進入點（`addMagnet`、`addTorrentFile`）在 App Store 版也存在，只回「App Store 版不支援 BitTorrent」，
   解析結果裡同時有種子和一般檔案時，略過種子、照樣加入其他檔案。
 - 網址 scheme 是 `indium://`。
-- `indium://install?list=<清單網址>&id=<插件 id>`（市場網頁的「在 Indium 安裝」）：「插件」分頁打開「新增插件」，
+- `indium://install?list=<清單網址>&id=<插件 id>`（市場網頁的「在 Indium 安裝」）：「插件」分頁打開「插件管理」，
   最上面列出這個插件和它的權限（`AppModel.marketFocus`、`MarketService.focus`）。只認已經加入的市場，由使用者按安裝。

@@ -20,16 +20,23 @@ struct SourcesView: View {
                             Button { removing = source } label: { Label("刪除", systemImage: "trash") }.tint(.red)
                         }
                 }
+                .onMove { from, to in
+                    var ids = model.markets.sources.map(\.id)
+                    ids.move(fromOffsets: from, toOffset: to)
+                    model.markets.reorder(ids)
+                }
                 if model.markets.sources.isEmpty {
                     Text("沒有更新源，所以不能安裝或更新插件。按右上角的 + 新增。").foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("插件只從這裡安裝和更新。停用的更新源不列出插件，也不檢查更新。刪除更新源，從它安裝的插件會變成「已下架」。")
+                Text("插件只從這裡安裝和更新。停用的更新源不列出插件，也不檢查更新。刪除更新源，從它安裝的插件會變成「已下架」。\n同名的插件，用排在前面的更新源的；按「編輯」可以調整順序。")
             }
         }
         .navigationTitle("更新源")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // The handles to change the order.
+            ToolbarItem(placement: .primaryAction) { if model.markets.sources.count > 1 { EditButton() } }
             ToolbarItem(placement: .primaryAction) {
                 Button { model.addingSource = AddSourceRequest() } label: { Image(systemName: "plus") }
                     .accessibilityLabel("新增更新源")

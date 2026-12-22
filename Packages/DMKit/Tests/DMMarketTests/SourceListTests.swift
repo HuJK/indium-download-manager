@@ -63,6 +63,35 @@ final class SourceListTests: XCTestCase {
         XCTAssertNoThrow(try list.add(custom("mine", key: "other"), installed: []))
     }
 
+    func testTheOrderIsTheUsers() throws {
+        let file = try makeTemporaryDirectory().appendingPathComponent("sources.json")
+        var list = SourceList(presets: presets, file: file)
+        list.setEnabled("official", false)
+        list.reorder(["local", "official-full", "official"])
+        list.reorder(["local", "official"]) // not all of them: ignored
+        list = SourceList(presets: presets, file: file)
+        XCTAssertEqual(list.sources.map(\.id), ["local", "official-full", "official"])
+        XCTAssertEqual(list.source("official")?.isEnabled, false)
+    }
+
+    /// One list of every source's plugins: of the same name (or id), the earlier source's.
+    func testPluginsWithTheSameNameComeFromTheEarlierSource() {
+        let fixture = MarketFixture()
+        func offer(_ source: String, _ id: String, _ name: String) -> PluginOffer {
+            var entry = fixture.entry(id: id, bundle: Data(), urls: [])
+            entry.name = name
+            return PluginOffer(entry: entry, source: MarketSource(id: source, name: source, indexURL: fixture.indexURL, publicKey: ""))
+        }
+        let offers = [offer("a", "video", "Video"), offer("a", "zip", "Zip"),
+                      offer("b", "video", "Other name"), offer("b", "clip", "ｖｉｄｅｏ "), offer("b", "books", "Books")]
+        XCTAssertEqual(PluginOffer.merged(offers).map(\.id), ["b/books", "a/video", "a/zip"])
+        XCTAssertEqual(PluginOffer.merged(Array(offers.reversed())).map(\.id), ["b/books", "b/clip", "b/video", "a/zip"].sorted { x, y in
+            let names = ["b/books": "Books", "b/clip": "ｖｉｄｅｏ ", "b/video": "Other name", "a/zip": "Zip"]
+            return names[x]!.localizedStandardCompare(names[y]!) == .orderedAscending
+        })
+        XCTAssertEqual(PluginOffer.merged(offers, installed: [("zip", "My zip"), ("x", "books")]).map(\.id), ["a/video"])
+    }
+
     func testANewAppVersionMayMoveAPreset() throws {
         let file = try makeTemporaryDirectory().appendingPathComponent("sources.json")
         var list = SourceList(presets: presets, file: file)

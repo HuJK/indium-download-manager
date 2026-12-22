@@ -73,6 +73,16 @@ final class AppModel {
             pluginService.linuxDropsMDNS = linuxDropsMDNS || !BuildFlavor.current.canLiftMDNSRule
         }
     }
+    /// 插件管理 (設定 → 插件): whether a search also finds plugins that are not installed, and whether they
+    /// are listed without one (user decision 2026-12-22).
+    static let searchesUninstalledKey = "searchesUninstalledPlugins"
+    static let showsUninstalledKey = "showsUninstalledPlugins"
+    var searchesUninstalled: Bool = UserDefaults.standard.object(forKey: AppModel.searchesUninstalledKey) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(searchesUninstalled, forKey: Self.searchesUninstalledKey) }
+    }
+    var showsUninstalled: Bool = UserDefaults.standard.bool(forKey: AppModel.showsUninstalledKey) {
+        didSet { UserDefaults.standard.set(showsUninstalled, forKey: Self.showsUninstalledKey) }
+    }
     /// How the browser tells a download from a page (設定 → 網頁下載的判斷; plan section 10).
     static let downloadGuessKey = "downloadGuess"
     var downloadGuess: DownloadGuess = UserDefaults.standard.data(forKey: AppModel.downloadGuessKey)
@@ -332,6 +342,12 @@ final class AppModel {
         if showDownloads { selectedTab = .downloads }
     }
 
+    /// The user's switch. Turned off, its task handles go (plan section 7).
+    func setEnabled(_ plugin: InstalledPlugin, _ on: Bool) {
+        if !on { coordinator.releaseHandles(of: plugin.id) }
+        plugins.setEnabled(plugin.id, on)
+    }
+
     func uninstall(_ plugin: InstalledPlugin) {
         coordinator.releaseHandles(of: plugin.id)
         if let identity = pluginService.gopeedIdentity(of: plugin) { blobs.release(owner: identity) }
@@ -353,7 +369,7 @@ final class AppModel {
                     await WebDataStores.remove(storeID)
                 }
             }
-            showBanner("已刪除插件：\(plugin.manifest.name)")
+            showBanner("已移除插件：\(plugin.manifest.name)")
         } catch {
             showBanner(error.localizedDescription)
         }
@@ -365,7 +381,7 @@ final class AppModel {
     ///                                     several url= items give one line each)
     /// indium://browse?url=<encoded URL>  open the page in the built-in browser
     /// indium://install?list=<signed list URL>&id=<plugin id>
-    ///                                     a directory page's 「安裝」: 新增插件 on that plugin
+    ///                                     a directory page's 「安裝」: 插件管理 with that plugin on top
     ///                                     (only sources already added; the user taps 安裝)
     /// indium://source?url=<encoded address>    a directory page's 「加入更新源」: the 新增更新源 window, filled
     ///                                     in (full build); the user looks and adds it

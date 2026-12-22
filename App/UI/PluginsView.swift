@@ -4,26 +4,12 @@ import DMCore
 struct PluginsView: View {
     @Environment(AppModel.self) private var model
     @State private var settingsFor: InstalledPlugin?
-    @State private var adding = false
+    /// The 插件管理 page is open.
+    @State private var managing = false
 
     var body: some View {
         NavigationStack {
             List {
-                let updates = model.markets.updates
-                if !updates.isEmpty {
-                    Section("有新版本") {
-                        ForEach(updates, id: \.plugin.id) { update in
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(update.plugin.manifest.name).font(.body.weight(.medium))
-                                    Text("\(update.plugin.manifest.version) → \(update.offer.entry.version)").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                OfferButton(offer: update.offer)
-                            }
-                        }
-                    }
-                }
                 ForEach(model.plugins.plugins) { plugin in
                     PluginRow(plugin: plugin, revoked: model.markets.revocationNote(plugin),
                               reason: model.plugins.revocationReason(plugin.id),
@@ -33,34 +19,32 @@ struct PluginsView: View {
                     } onSettings: {
                         settingsFor = plugin
                     }
-                    .swipeActions {
-                        if !plugin.builtin {
-                            Button(role: .destructive) { model.uninstall(plugin) } label: {
-                                Label("刪除", systemImage: "trash")
-                            }
-                        }
-                    }
                 }
             }
             .navigationTitle("插件")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { adding = true } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("新增插件")
+                    let updates = model.markets.updates.count
+                    Button { managing = true } label: {
+                        HStack(spacing: 5) {
+                            Text("管理")
+                            if updates > 0 {
+                                Text("\(updates)").font(.caption2.weight(.semibold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 6).padding(.vertical, 1).background(.red, in: Capsule())
+                            }
+                        }
+                    }
+                    .accessibilityLabel(updates > 0 ? "插件管理，\(updates) 個可以更新" : "插件管理")
                 }
             }
+            .navigationDestination(isPresented: $managing) { PluginManagerView() }
             .sheet(item: $settingsFor, onDismiss: { Task { await model.refreshAllAccounts() } }) { plugin in
                 PluginSettingsView(plugin: plugin)
             }
             .task { await model.refreshAllAccounts() }
             .task { await model.markets.refreshIfOld() }
-            .refreshable { await model.markets.refresh() }
-            // A link that came in while the sheet was closing opens it again; keep its focus then.
-            .sheet(isPresented: $adding, onDismiss: { if !adding { model.marketFocus = nil } }) {
-                AddPluginView()
-            }
             // A directory page's install link.
-            .task(id: model.marketFocus) { if model.marketFocus != nil { adding = true } }
+            .task(id: model.marketFocus) { if model.marketFocus != nil { managing = true } }
         }
     }
 }

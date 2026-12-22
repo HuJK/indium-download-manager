@@ -23,15 +23,17 @@ struct SettingsView: View {
                 } footer: {
                     Text("網頁上的回應要當成檔案下載，還是照常顯示。")
                 }
-                #if !STORE_BUILD
                 Section {
+                    #if !STORE_BUILD
                     NavigationLink("更新源") { SourcesView() }
+                    #endif
+                    Toggle("搜尋未安裝的插件", isOn: Binding(get: { model.searchesUninstalled }, set: { model.searchesUninstalled = $0 }))
+                    Toggle("顯示未安裝的插件", isOn: Binding(get: { model.showsUninstalled }, set: { model.showsUninstalled = $0 }))
                 } header: {
                     Text("插件")
                 } footer: {
-                    Text("插件從哪裡安裝和更新。")
+                    Text("「插件管理」平常只列出已安裝的插件。這兩個開關決定搜尋時要不要也找還沒安裝的，以及要不要直接把它們列出來。")
                 }
-                #endif
                 if BuildFlavor.current.canLiftMDNSRule {
                     Section {
                         Toggle("封鎖 mDNS（5353）", isOn: Binding(get: { model.linuxDropsMDNS }, set: { model.linuxDropsMDNS = $0 }))
