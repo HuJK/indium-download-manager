@@ -1080,17 +1080,17 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 **下架和撤銷**（2026-12-20；2026-12-21 改成只擋安裝）：市場清單的每一筆可以有 `minimumVersion` 和 `revocationReason`，
 比最低版本舊的就算撤銷，`"inf"` 是下架。`MarketService` 把每份驗過的清單存在 `MarketIndexes/<市場 ID>.json`
 （下一次拉到就覆蓋），啟動時把每個插件的最低版本和原因交給 `PluginRegistry.setMinimumVersions`。
-被撤銷的版本不能再安裝（市場畫面不給按、`MarketClient.downloadBundle` 拒絕），已經裝好的照常執行：
+被撤銷的版本不能再安裝（「新增插件」不列出、`MarketClient.downloadBundle` 拒絕），已經裝好的照常執行：
 `MarketService.revocationMessage` 組出「已下架：原因」，插件列表、設定頁頂端和 `AppModel.run` 的提示都用它。
-打開市場畫面每次都重新拉清單。細節見 [market.md](market.md)。
+打開「新增插件」每次都重新拉清單。更新源被使用者刪掉的插件也算下架（`PluginRegistry.hasNoSource`）。細節見 [market.md](market.md)。
 
 ## 兩種版本
 
 | | App Store 版（`STORE_BUILD`） | 完整版（`FULL_BUILD`） |
 |---|---|---|
 | 發佈管道 | App Store | 歐盟的 AltStore PAL（預計），其他地區用 AltStore、SideStore 等 |
-| 市場列表 | 寫死官方市場的 `store.json` | 官方市場的 `store.json` 和 `full.json`，另外可以新增、刪除 |
-| 從資料夾安裝插件 | 程式碼整段編譯掉 | 有，標示為「本機・未審核」 |
+| 更新源 | 固定 `store.json`，沒有設定頁 | 設定 → 更新源：預裝官方兩份清單和「未簽名插件」，都可以刪除、停用、新增 |
+| 從資料夾安裝插件 | 程式碼整段編譯掉 | 有（更新源「未簽名插件」開著時），標示為「未簽名」 |
 | BitTorrent | 沒有：不連結 TorrentKit，沒有註冊 `magnet:` 和 `.torrent` | 有（`HAS_BITTORRENT`） |
 | Linux 環境的 mDNS（5353） | 固定封鎖 | 設定頁可以關掉，預設封鎖 |
 | 贊助（App 內購買） | 設定頁「贊助開發」，三個消耗性項目，不解鎖任何功能 | 沒有 |
@@ -1105,5 +1105,5 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
   BT 的進入點（`addMagnet`、`addTorrentFile`）在 App Store 版也存在，只回「App Store 版不支援 BitTorrent」，
   解析結果裡同時有種子和一般檔案時，略過種子、照樣加入其他檔案。
 - 網址 scheme 是 `indium://`。
-- `indium://install?list=<清單網址>&id=<插件 id>`（市場網頁的「在 Indium 安裝」）：「插件」分頁打開市場畫面，
+- `indium://install?list=<清單網址>&id=<插件 id>`（市場網頁的「在 Indium 安裝」）：「插件」分頁打開「新增插件」，
   最上面列出這個插件和它的權限（`AppModel.marketFocus`、`MarketService.focus`）。只認已經加入的市場，由使用者按安裝。

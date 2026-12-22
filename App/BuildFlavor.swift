@@ -19,10 +19,8 @@ enum BuildFlavor: String {
         }
     }
 
-    /// Users may add and remove markets.
-    var canManageMarkets: Bool { self == .full }
-    /// Plugins may be installed from a local folder (developer mode).
-    var canInstallLocalPlugins: Bool { self == .full }
+    /// Users have a list of update sources of their own (設定 → 更新源).
+    var canManageSources: Bool { self == .full }
 
     /// BitTorrent (libtorrent) is linked into the full build only (user decision 2026-12-20).
     static var hasBitTorrent: Bool {

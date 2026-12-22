@@ -27,7 +27,7 @@ struct UserscriptInstallView: View {
                     if let origin = request.origin { LabeledContent("來源", value: origin.host ?? origin.absoluteString) }
                     if let summary = manifest.summary { Text(summary).font(.callout) }
                 } footer: {
-                    Text("這個腳本沒有經過插件目錄審核。請確認你信任它的作者再安裝。")
+                    Text("這個腳本沒有人審核過。請確認你信任它的作者再安裝。")
                 }
                 // `@antifeature` and the like, before installing (as Tampermonkey shows them).
                 if let info = manifest.userscript { UserscriptInfoSection(info: info) }

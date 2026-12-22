@@ -4,11 +4,26 @@ import DMCore
 struct PluginsView: View {
     @Environment(AppModel.self) private var model
     @State private var settingsFor: InstalledPlugin?
-    @State private var showingMarket = false
+    @State private var adding = false
 
     var body: some View {
         NavigationStack {
             List {
+                let updates = model.markets.updates
+                if !updates.isEmpty {
+                    Section("有新版本") {
+                        ForEach(updates, id: \.plugin.id) { update in
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(update.plugin.manifest.name).font(.body.weight(.medium))
+                                    Text("\(update.plugin.manifest.version) → \(update.offer.entry.version)").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                OfferButton(offer: update.offer)
+                            }
+                        }
+                    }
+                }
                 ForEach(model.plugins.plugins) { plugin in
                     PluginRow(plugin: plugin, revoked: model.markets.revocationNote(plugin),
                               reason: model.plugins.revocationReason(plugin.id),
@@ -30,28 +45,29 @@ struct PluginsView: View {
             .navigationTitle("插件")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showingMarket = true } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("從插件目錄安裝插件")
+                    Button { adding = true } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("新增插件")
                 }
             }
             .sheet(item: $settingsFor, onDismiss: { Task { await model.refreshAllAccounts() } }) { plugin in
                 PluginSettingsView(plugin: plugin)
             }
             .task { await model.refreshAllAccounts() }
+            .task { await model.markets.refreshIfOld() }
+            .refreshable { await model.markets.refresh() }
             // A link that came in while the sheet was closing opens it again; keep its focus then.
-            .sheet(isPresented: $showingMarket, onDismiss: { if !showingMarket { model.marketFocus = nil } }) {
-                MarketView()
+            .sheet(isPresented: $adding, onDismiss: { if !adding { model.marketFocus = nil } }) {
+                AddPluginView()
             }
-            // A market page's install link.
-            .task(id: model.marketFocus) { if model.marketFocus != nil { showingMarket = true } }
+            // A directory page's install link.
+            .task(id: model.marketFocus) { if model.marketFocus != nil { adding = true } }
         }
     }
 }
 
 private struct PluginRow: View {
-    @Environment(AppModel.self) private var model
     let plugin: InstalledPlugin
-    /// The market pulled it ("已下架", "版本已撤銷"); it still runs.
+    /// It was pulled, or its update source was removed ("已下架", "版本已撤銷"); it still runs.
     let revoked: String?
     /// The market's reason, shown under the summary (the chip says what happened).
     let reason: String?
@@ -78,7 +94,7 @@ private struct PluginRow: View {
                     Text(reason).font(.caption).foregroundStyle(.red).lineLimit(3)
                 }
                 HStack(spacing: 4) {
-                    Chip(text: sourceLabel, color: plugin.namespace == "local" ? .orange : .gray)
+                    if plugin.namespace == OfficialSource.unsigned.id { Chip(text: "未簽名", color: .orange) }
                     ForEach(partLabels, id: \.self) { Chip(text: $0, color: .blue) }
                     if let revoked { Chip(text: revoked, color: .red) }
                     if !enabled { Chip(text: "已停用", color: .gray) }
@@ -101,14 +117,6 @@ private struct PluginRow: View {
         }
         .padding(.vertical, 2)
         .opacity(enabled ? 1 : 0.55)
-    }
-
-    private var sourceLabel: String {
-        switch plugin.namespace {
-        case "builtin": return "內建"
-        case "local": return "本機・未審核"
-        default: return model.markets.sources.first { $0.id == plugin.namespace }?.name ?? plugin.namespace
-        }
     }
 
     private var partLabels: [String] {

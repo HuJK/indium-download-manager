@@ -77,9 +77,8 @@ PUBLIC_KEY="$("$TOOL" pubkey --key-file "$HERE/.devkey")"
 "$TOOL" verify --pubkey "$PUBLIC_KEY" "$WWW/market/index.json" >/dev/null
 
 echo
-echo "Market id:   dev"
-echo "Index URL:   http://localhost:$PORT/market/index.json"
-echo "Public key:  $PUBLIC_KEY"
+echo "Update source (設定 → 更新源 → +, one line):"
+echo "  http://localhost:$PORT/market/index.json#key=$PUBLIC_KEY"
 echo "Resolver:    http://localhost:$PORT/album/測試相簿"
 echo "Media:       http://localhost:$PORT/show/測試影片"
 echo "             http://localhost:$PORT/clip/測試片段  (blob URL created in onStart, like YouTube)"

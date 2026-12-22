@@ -76,6 +76,9 @@ public final class PluginRegistry {
     public private(set) var minimumVersions: [String: String] = [:]
     /// Why the market revoked or delisted a plugin (`revocationReason` in its index), by full id.
     public private(set) var revocationReasons: [String: String] = [:]
+    /// The namespaces of the user's update sources (nil: not checked). A plugin whose source was removed
+    /// is delisted: it keeps running, but nothing installs or updates it (user decision 2026-12-22).
+    public private(set) var sources: Set<String>?
     /// Recent log lines per plugin (`gopeed.logger`, engine errors), newest last.
     public private(set) var logs: [String: [String]] = [:]
     public static let logLimit = 300
@@ -117,15 +120,30 @@ public final class PluginRegistry {
     /// May run: turned on. A market's revocation doesn't stop a plugin that is already installed.
     public func isActive(_ id: String) -> Bool { isEnabled(id) }
 
-    /// True when the installed version is below its market's minimum version. Built-in plugins and
-    /// plugins from markets without an index are never revoked.
+    /// True when the installed version is below its market's minimum version, or its update source was
+    /// removed. Built-in plugins are never revoked.
     public func isRevoked(_ id: String) -> Bool {
         guard let plugin = plugin(id), !plugin.builtin else { return false }
-        return PluginVersion.isBelow(plugin.manifest.version, minimum: minimumVersions[id])
+        return hasNoSource(id) || PluginVersion.isBelow(plugin.manifest.version, minimum: minimumVersions[id])
+    }
+
+    /// The update source the plugin came from is not in the user's list any more.
+    public func hasNoSource(_ id: String) -> Bool {
+        guard let sources, let plugin = plugin(id), !plugin.builtin else { return false }
+        return !sources.contains(plugin.namespace)
+    }
+
+    /// Every version of it was pulled: by its market, or with its source.
+    public func isDelisted(_ id: String) -> Bool {
+        hasNoSource(id) || (isRevoked(id) && minimumVersions[id] == PluginVersion.delisted)
+    }
+
+    public func setSources(_ namespaces: Set<String>) {
+        if sources != namespaces { sources = namespaces }
     }
 
     /// The market's reason, when the installed version is revoked and the market gave one.
-    public func revocationReason(_ id: String) -> String? { isRevoked(id) ? revocationReasons[id] : nil }
+    public func revocationReason(_ id: String) -> String? { isRevoked(id) && !hasNoSource(id) ? revocationReasons[id] : nil }
 
     /// Replaces one market's minimum versions and their reasons (keys are plugin ids local to the
     /// market). Nothing stops running: revocation only blocks installing and shows a warning.

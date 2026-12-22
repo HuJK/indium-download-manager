@@ -99,6 +99,10 @@ final class AppModel {
     var selectedTab: AppTab = .downloads
     /// The plugin a market page's install link asked for; the Plugins tab opens the market on it.
     var marketFocus: MarketFocus?
+    #if !STORE_BUILD
+    /// The 新增更新源 window (設定 → 更新源, or a directory page's link).
+    var addingSource: AddSourceRequest?
+    #endif
     /// The plugin whose UI is open full screen (one at a time).
     var runningPlugin: InstalledPlugin?
     /// Short message shown at the bottom of the screen.
@@ -361,8 +365,10 @@ final class AppModel {
     ///                                     several url= items give one line each)
     /// indium://browse?url=<encoded URL>  open the page in the built-in browser
     /// indium://install?list=<signed list URL>&id=<plugin id>
-    ///                                     a market page's 「安裝」: the market screen on that plugin
-    ///                                     (only markets already added; the user taps 安裝)
+    ///                                     a directory page's 「安裝」: 新增插件 on that plugin
+    ///                                     (only sources already added; the user taps 安裝)
+    /// indium://source?url=<encoded address>    a directory page's 「加入更新源」: the 新增更新源 window, filled
+    ///                                     in (full build); the user looks and adds it
     /// magnet:?xt=...                          the new-task window with the link filled in
     /// file:///.../x.torrent                   .torrent opened with the app
     func handleOpenURL(_ url: URL) {
@@ -376,6 +382,17 @@ final class AppModel {
             runningPlugin = nil
             newTask = nil
             marketFocus = MarketFocus(list: list, pluginID: id)
+            return
+        }
+        if url.scheme?.lowercased() == "indium", url.host == "source" {
+            #if STORE_BUILD
+            showBanner("App Store 版不能新增更新源")
+            #else
+            selectedTab = .settings
+            runningPlugin = nil
+            newTask = nil
+            addingSource = AddSourceRequest(text: url.absoluteString)
+            #endif
             return
         }
         switch url.scheme?.lowercased() {

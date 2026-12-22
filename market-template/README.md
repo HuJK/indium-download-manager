@@ -47,7 +47,7 @@ scripts/                       CI 用的腳本
 4. 改 `market.json`（下一節）。
 5. 刪掉 `lists/index/plugins/example.json`（它指向不存在的 repo）。
 6. 推到 `main`。網頁在 `https://OWNER.github.io/REPO/`，清單在 `https://OWNER.github.io/REPO/index.json`。
-7. 把**清單網址、公鑰、指紋**給使用者，在完整版 App 的「設定 → 插件目錄管理」新增。指紋請另外用別的管道公布，讓使用者比對。
+7. 把**網站的網址**給使用者，在完整版 App 的「設定 → 更新源 → +」貼上就能新增；網頁上的「加入更新源」也可以。App 會顯示公鑰指紋，請另外用別的管道公布，讓使用者比對。
 
 ## market.json
 
@@ -131,7 +131,7 @@ PR 如果改了 `scripts/`、`.github/`、`pages/` 或 `market.json`，那份報
 
 App 每次拉到清單都會存下來（下一次拉到就覆蓋）。版本低於 `minimumVersion` 的插件不能再從插件目錄或安裝檔裝回來；
 已經裝好的照常能用，App 會提醒使用者它被下架（或這個版本被撤銷）和原因，要不要刪由使用者決定。
-App 在打開插件目錄畫面時、以及匯入安裝檔前會重新拉清單。
+App 在打開「新增插件」時會重新拉清單，打開「插件」分頁時幾小時拉一次。
 
 為什麼不能刪：刪掉的話，index 裡就沒有這一筆，App 也就收不到撤銷。publish 會抓目前網站上的清單（`market.json` 的 `siteURL`），
 少了任何一筆就拒絕發佈；審查報告也會把刪除標成失敗。

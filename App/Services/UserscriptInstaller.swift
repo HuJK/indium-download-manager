@@ -34,11 +34,18 @@ final class UserscriptInstaller {
     private(set) var pending: [String: UserscriptInstallRequest] = [:]
     @ObservationIgnored private var offering = false
 
-    static let namespace = "local"
+    static let namespace = OfficialSource.unsigned.id
+
+    /// Scripts come from the 「未簽名插件」 source; without it nothing is installed or updated from files.
+    private func isAllowed() -> Bool {
+        guard let model, !model.markets.allowsUnsigned else { return true }
+        model.showBanner("沒有開「未簽名插件」，不能安裝。到「設定 → 更新源」打開")
+        return false
+    }
 
     /// A `.user.js` a browser was about to open.
     func offer(_ url: URL) {
-        guard !offering, model?.userscriptInstall == nil else { return }
+        guard !offering, model?.userscriptInstall == nil, isAllowed() else { return }
         offering = true
         model?.showBanner("正在讀取腳本…")
         Task {
@@ -57,6 +64,7 @@ final class UserscriptInstaller {
 
     /// A `.user.js` file the user picked.
     func offer(source: String, fileName: String) {
+        guard isAllowed() else { return }
         Task {
             do {
                 let (stage, prepared) = try await Self.background { try Self.prepare(source, fileName: fileName, origin: nil) }
@@ -127,7 +135,7 @@ final class UserscriptInstaller {
 
     /// Looks for a newer version. Same permissions: it replaces the old one. More: the user decides.
     func checkUpdate(_ plugin: InstalledPlugin) {
-        guard let urls = Self.updateURLs(of: plugin), !checking.contains(plugin.id) else { return }
+        guard let urls = Self.updateURLs(of: plugin), !checking.contains(plugin.id), isAllowed() else { return }
         if let old = pending.removeValue(forKey: plugin.id) { try? FileManager.default.removeItem(at: old.stage) }
         results[plugin.id] = nil
         checking.insert(plugin.id)

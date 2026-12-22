@@ -8,8 +8,8 @@
 - 8765 被占用時可以換埠號：`PORT=8771 Samples/dev-server/serve.sh`。範例影音插件會從網址取得伺服器位址，開發用插件目錄的索引網址也要跟著改。
 - BitTorrent：`/announce` 是給 `bt-seed --tracker` 用的極簡 tracker（只回報做種中的 peer）。
 - 開發用插件目錄：`serve.sh` 會產生一組開發用金鑰、打包 `Samples/` 裡的插件、建立並簽章索引，
-  然後在 `http://localhost:8765/market/index.json` 提供。把它印出的公鑰貼到
-  「設定 → 插件目錄管理 → +」（完整版）。
+  然後在 `http://localhost:8765/market/index.json` 提供。把它印出的那一行網址（含公鑰）貼到
+  「設定 → 更新源 → +」（完整版）。
 
 ```bash
 ./serve.sh

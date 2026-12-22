@@ -3,19 +3,21 @@ import Observation
 import DMCore
 import DMMarket
 
-/// Market list (fixed in the store build, user-managed in the full build), indexes and installs.
+/// The update sources (`SourceList`: one fixed in the store build, the user's own list in the full build),
+/// their indexes, and installing and updating plugins from them. Removing a source delists its plugins
+/// (`PluginRegistry.setSources`); turning it off only stops looking at it.
 ///
 /// Revocation (user decision 2026-12-20): a plugin that has been in a market stays in its index for
 /// good; the market pulls versions with the entry's `minimumVersion` ("inf" pulls them all). Each
 /// verified index is kept on disk and replaced by the next fetch; its minimum versions and reasons
 /// go to the plugin registry. A revoked version can't be installed; one already installed keeps
-/// running and shows the warning with the reason (user decision 2026-12-21). Opening the market screen fetches
-/// every index again; installing an install file fetches its market's index first (a failed fetch
+/// running and shows the warning with the reason (user decision 2026-12-21). Opening 新增插件 fetches
+/// every index again, the plugins tab when the last time is a few hours ago; installing an install file fetches its market's index first (a failed fetch
 /// does not block the install, the cached index is used).
 @MainActor
 @Observable
 final class MarketService {
-    private(set) var sources: [MarketSource] = []
+    private var list: SourceList
     private(set) var indexes: [String: MarketIndex] = [:]
     private(set) var errors: [String: String] = [:]
     private(set) var loading = false
@@ -30,12 +32,14 @@ final class MarketService {
         self.plugins = plugins
         client = MarketClient(stateStore: JSONFileKeyValueStore(fileURL: layout.marketStateFile))
         cache = MarketIndexCache(directory: layout.marketIndexesDir)
-        loadSources()
+        list = SourceList(presets: OfficialSource.presets(for: BuildFlavor.current),
+                          file: BuildFlavor.current.canManageSources ? layout.marketSourcesFile : nil)
+        plugins.setSources(Set(list.sources.map(\.id)))
         loadCachedIndexes()
     }
 
-    /// Cached indexes of every market ever fetched, removed ones included: a plugin from a market
-    /// the user removed keeps the revocations last seen for it.
+    /// Cached indexes of every source ever fetched, removed ones included: when one is added back, the
+    /// revocations last seen for its plugins still count.
     private func loadCachedIndexes() {
         let ids = Set(sources.map(\.id))
         for index in cache.loadAll() {
@@ -63,61 +67,103 @@ final class MarketService {
         holdInstalled(to: index, market: source.id)
     }
 
-    // MARK: Market list
+    // MARK: Update sources
 
-    private func loadSources() {
-        var list = OfficialMarket.sources(for: BuildFlavor.current)
-        if BuildFlavor.current.canManageMarkets,
-           let data = try? Data(contentsOf: layout.marketSourcesFile),
-           let saved = try? JSONDecoder().decode([MarketSource].self, from: data) {
-            list += saved.filter { !$0.builtin }
-        }
-        sources = list
-    }
+    var sources: [UpdateSource] { list.sources }
+    var missingPresets: [UpdateSource] { list.missingPresets }
+    func isPreset(_ source: UpdateSource) -> Bool { list.presets.contains { $0.id == source.id } }
+    func source(of plugin: InstalledPlugin) -> UpdateSource? { list.source(plugin.namespace) }
 
-    private func saveSources() {
-        let custom = sources.filter { !$0.builtin }
-        try? FileManager.default.createDirectory(at: layout.supportRoot, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(custom).write(to: layout.marketSourcesFile, options: .atomic)
-    }
+    /// The user may install plugins without a store's signature, from files.
+    var allowsUnsigned: Bool { list.sources.contains { $0.isUnsigned && $0.isEnabled } }
+
+    /// The sources that are looked at: turned on, with a signed index.
+    private var active: [MarketSource] { list.sources.filter(\.isEnabled).compactMap(\.market) }
 
     #if !STORE_BUILD
-    /// Fetches and verifies a market's index with the key the user entered, before adding it.
-    func preview(_ source: MarketSource) async throws -> MarketIndex {
-        let index = try await client.previewIndex(indexURL: source.indexURL, publicKey: source.publicKey)
-        guard index.market.id == source.id else {
-            throw UserFacingError("索引裡的目錄 ID 是「\(index.market.id)」，和輸入的「\(source.id)」不一致")
+    /// What is at an address the user pasted; nothing is added yet.
+    func find(_ address: SourceAddress) async throws -> [(source: UpdateSource, plugins: Int)] { try await client.sources(at: address) }
+
+    func add(_ source: UpdateSource) async throws {
+        do {
+            try list.add(source, installed: Set(plugins.plugins.map(\.namespace)))
+        } catch SourceList.Failure.alreadyThere(let name) {
+            throw UserFacingError("已經有這個更新源：「\(name)」")
+        } catch SourceList.Failure.reservedID(let id) {
+            throw UserFacingError("這個更新源的 ID「\(id)」是 Indium 自己用的，不能新增")
+        } catch SourceList.Failure.otherKey(let id) {
+            throw UserFacingError("以前有同一個 ID（\(id)）、公鑰不同的更新源，它的插件還裝著。先刪除那些插件，才能新增這一個")
         }
-        return index
+        sourcesChanged()
+        if let market = list.source(source.id)?.market { await refresh(market) }
     }
 
-    /// Full build only: the store build has no way to add a market at all.
-    func addSource(_ source: MarketSource) throws {
-        guard !sources.contains(where: { $0.id == source.id }) else {
-            throw UserFacingError("已經有 ID 為「\(source.id)」的插件目錄")
-        }
-        sources.append(source)
-        saveSources()
+    /// Its plugins stay and keep running, delisted (user decision 2026-12-22). The cached index stays on
+    /// disk for when the source is added back.
+    func remove(_ source: UpdateSource) {
+        list.remove(source.id)
+        client.forgetMarket(id: source.id)
+        indexes[source.id] = nil
+        errors[source.id] = nil
+        sourcesChanged()
     }
 
-    /// Installed plugins from a removed market stay, but no longer get updates. The cached index
-    /// stays on disk so their revocations still apply.
-    func removeSource(_ id: String) {
-        sources.removeAll { $0.id == id && !$0.builtin }
-        client.forgetMarket(id: id)
-        indexes[id] = nil
-        errors[id] = nil
-        saveSources()
+    func setEnabled(_ source: UpdateSource, _ on: Bool) {
+        list.setEnabled(source.id, on)
+        errors[source.id] = nil
+        if on, let market = source.market { Task { await refresh(market) } }
     }
+
+    private func sourcesChanged() { plugins.setSources(Set(list.sources.map(\.id))) }
     #endif
+
+    // MARK: What there is to install
+
+    /// A plugin of one of the sources.
+    struct Offer: Identifiable {
+        let entry: MarketEntry
+        let source: MarketSource
+        var id: String { "\(source.id)/\(entry.id)" }
+    }
+
+    /// Every plugin that can be installed, whatever source it is from, by name.
+    var offers: [Offer] {
+        active.flatMap { source in (indexes[source.id]?.installablePlugins ?? []).map { Offer(entry: $0, source: source) } }
+            .sorted { $0.entry.name.localizedStandardCompare($1.entry.name) == .orderedAscending }
+    }
+
+    /// Newer versions of the installed plugins.
+    var updates: [(plugin: InstalledPlugin, offer: Offer)] {
+        let offers = Dictionary(uniqueKeysWithValues: offers.map { ($0.id, $0) })
+        return plugins.plugins.compactMap { plugin in
+            guard let offer = offers[plugin.id], isSupported(offer.entry),
+                  MarketEntry.compareVersions(offer.entry.version, plugin.manifest.version) == .orderedDescending else { return nil }
+            return (plugin, offer)
+        }
+    }
+
+    /// What went wrong with the sources that are looked at, by name.
+    var failures: [(name: String, text: String)] { active.compactMap { source in errors[source.id].map { (source.name, $0) } } }
 
     // MARK: Index
 
-    /// Fetches every market's index (the market screen does this each time it opens).
+    /// Fetches every index (新增插件 does this each time it opens).
     func refresh() async {
+        guard !loading else { return }
         loading = true
         defer { loading = false }
-        for source in sources { await refresh(source) }
+        await withTaskGroup(of: Void.self) { group in
+            for source in active { group.addTask { await self.refresh(source) } }
+        }
+        UserDefaults.standard.set(Date(), forKey: Self.refreshedKey)
+    }
+
+    private static let refreshedKey = "sourcesRefreshed"
+
+    /// For the plugins tab, which shows updates: not more often than every few hours.
+    func refreshIfOld() async {
+        let last = UserDefaults.standard.object(forKey: Self.refreshedKey) as? Date ?? .distantPast
+        if abs(last.timeIntervalSinceNow) > 6 * 3600 { await refresh() }
     }
 
     /// Fetches one market's index. On failure the cached one stays in use. Returns whether it worked.
@@ -135,15 +181,15 @@ final class MarketService {
     /// For an install file: fetch its market's index first; a failure only means the cached index
     /// (or none) decides. Returns the index to check the file against.
     func latestIndex(marketID: String) async -> MarketIndex? {
-        if let source = sources.first(where: { $0.id == marketID }) { await refresh(source) }
+        if let source = active.first(where: { $0.id == marketID }) { await refresh(source) }
         return indexes[marketID] ?? cache.load(marketID: marketID)
     }
 
-    /// Whether this build can run the plugin (runtime environments, compat layer, app version).
-    /// Where a market page's install link leads (`AppModel.marketFocus`). Only markets already
-    /// added count: a link never adds a market or installs by itself.
+    /// Where a directory page's install link leads (`AppModel.marketFocus`). Only sources already
+    /// added count: a link never adds one or installs by itself.
     enum Focus {
         case unknownMarket(URL)
+        case off(MarketSource)
         case loading(MarketSource)
         case failed(MarketSource, String)
         case missing(MarketSource, String)
@@ -156,7 +202,9 @@ final class MarketService {
             a.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
                 == b.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
         }
-        guard let source = sources.first(where: { same($0.indexURL, request.list) }) else { return .unknownMarket(request.list) }
+        guard let known = sources.first(where: { $0.indexURL.map { same($0, request.list) } ?? false }), let source = known.market
+        else { return .unknownMarket(request.list) }
+        guard known.isEnabled else { return .off(source) }
         guard let index = indexes[source.id] else {
             if let error = errors[source.id] { return .failed(source, error) }
             return .loading(source)
@@ -165,6 +213,7 @@ final class MarketService {
         return .found(source, entry)
     }
 
+    /// Whether this build can run the plugin (runtime environments, compat layer, app version).
     func isSupported(_ entry: MarketEntry) -> Bool {
         let compatOK = entry.compat == nil || [GopeedConversion.compat, UserscriptConversion.compat].contains(entry.compat)
         return compatOK && entry.canRun(availableEnvs: BuildFlavor.current.supportedEnvs,
@@ -175,17 +224,19 @@ final class MarketService {
         plugins.plugin("\(source.id)/\(entry.id)")
     }
 
-    /// The warning for an installed plugin its market pulled: delisted, or this version revoked.
+    /// The warning for an installed plugin that was pulled: delisted (also when its update source was
+    /// removed), or this version revoked.
     /// It keeps running (user decision 2026-12-21); the market just won't install it again.
     func revocationNote(_ plugin: InstalledPlugin) -> String? {
         guard plugins.isRevoked(plugin.id) else { return nil }
-        if plugins.minimumVersions[plugin.id] == PluginVersion.delisted { return "已下架" }
+        if plugins.isDelisted(plugin.id) { return "已下架" }
         return "版本已撤銷"
     }
 
     /// The warning with the market's reason, e.g. "已下架：發現惡意腳本".
     func revocationMessage(_ plugin: InstalledPlugin) -> String? {
         guard let note = revocationNote(plugin) else { return nil }
+        if plugins.hasNoSource(plugin.id) { return note + "：它的更新源已經刪除" }
         var message = note
         if let reason = plugins.revocationReason(plugin.id) { message += "：\(reason)" }
         if let minimum = plugins.minimumVersions[plugin.id], minimum != PluginVersion.delisted {
@@ -218,10 +269,10 @@ final class MarketService {
     /// Downloads and verifies (signed index + sha256). Nothing is installed yet: `finish` or `discard`.
     func prepare(_ entry: MarketEntry, from source: MarketSource) async throws -> Prepared {
         guard entry.isInstallable else {
-            throw UserFacingError(entry.isDelisted ? "插件目錄已下架「\(entry.name)」" : "插件目錄已撤銷「\(entry.name)」\(entry.version)")
+            throw UserFacingError(entry.isDelisted ? "「\(entry.name)」已經下架" : "「\(entry.name)」\(entry.version) 已經撤銷")
         }
         guard let reviewed = try? entry.reviewedPermissions() else {
-            throw UserFacingError("看不懂插件目錄裡「\(entry.name)」的權限")
+            throw UserFacingError("看不懂插件清單裡「\(entry.name)」的權限")
         }
         let release = try release(of: entry)
         let current = installed(entry, from: source), before = current.flatMap { installedRelease($0.id) }
@@ -232,7 +283,7 @@ final class MarketService {
             let folder = try await client.downloadBundle(entry, into: work)
             var manifest = try PluginManifest.load(from: folder)
             guard manifest.id == entry.id else {
-                throw UserFacingError("插件包的 ID（\(manifest.id)）和插件目錄的索引（\(entry.id)）不一致")
+                throw UserFacingError("插件包的 ID（\(manifest.id)）和插件清單裡的（\(entry.id)）不一致")
             }
             manifest.limit(to: reviewed)
             return Prepared(entry: entry, source: source, manifest: manifest,
@@ -290,30 +341,30 @@ final class MarketService {
     func discard(_ prepared: Prepared) { try? FileManager.default.removeItem(at: prepared.work) }
 }
 
-/// The built-in markets: two signed lists on the same site (indium-app.github.io; the organization
-/// was indium-plugins until 2026-12-22), each with its own signing key. To the app they are two
-/// separate markets. `store.json` is what the App Store build offers; `full.json` holds plugins that
-/// would be hard to get through App Store review, and only the full build shows it. The private keys
-/// are secrets of the `signing` environment in indium-app/indium-app-website.
-enum OfficialMarket {
-    static let store = MarketSource(
+/// The sources a new installation has: two signed lists on the same site (indium-app.github.io), each
+/// with its own signing key. `store.json` is what the App Store build offers; `full.json` holds plugins
+/// only the full build can offer. The private keys are secrets of the `signing` environment in
+/// indium-app/indium-app-website. The names show only where the user manages sources (the full build).
+enum OfficialSource {
+    static let store = UpdateSource(
         id: "official",
-        name: "官方插件目錄",
+        name: "Indium 官方商店",
         indexURL: URL(string: "https://indium-app.github.io/store.json")!,
-        publicKey: "96M0DV73VoCd3lxAZ/89P6w43pGkzJzRD1CeE4mTS5I=",
-        builtin: true)
+        publicKey: "96M0DV73VoCd3lxAZ/89P6w43pGkzJzRD1CeE4mTS5I=")
 
-    static let full = MarketSource(
+    static let extended = UpdateSource(
         id: "official-full",
-        name: "官方插件目錄（完整版）",
+        name: "Indium 官方商店（延伸）",
         indexURL: URL(string: "https://indium-app.github.io/full.json")!,
-        publicKey: "e14R3WKHXcsIDSIf9b8bzPn8JTOnOsnpPu7sRWg0/hA=",
-        builtin: true)
+        publicKey: "e14R3WKHXcsIDSIf9b8bzPn8JTOnOsnpPu7sRWg0/hA=")
 
-    static func sources(for flavor: BuildFlavor) -> [MarketSource] {
+    /// Plugin folders and userscripts the user installs from files; nobody signed or reviewed them.
+    static let unsigned = UpdateSource(id: "local", name: "未簽名插件", indexURL: nil, publicKey: nil)
+
+    static func presets(for flavor: BuildFlavor) -> [UpdateSource] {
         switch flavor {
         case .store: return [store]
-        case .full: return [store, full]
+        case .full: return [store, extended, unsigned]
         }
     }
 }

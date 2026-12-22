@@ -48,4 +48,30 @@ final class PluginRevocationTests: XCTestCase {
         XCTAssertFalse(registry.isRevoked("m/demo"))
         XCTAssertNil(registry.revocationReasons["m/demo"])
     }
+
+    /// Without its update source a plugin is delisted, and it is not when the source is added back.
+    @MainActor func testAPluginWithoutItsSourceIsDelisted() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("src", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data(#"{ "id": "demo", "version": "1.2.0" }"#.utf8).write(to: source.appendingPathComponent("plugin.json"))
+        let registry = PluginRegistry(layout: StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"),
+                                                            supportRoot: root.appendingPathComponent("Support")), builtinDirectory: nil)
+        try registry.install(from: source, namespace: "m")
+        XCTAssertFalse(registry.isRevoked("m/demo"), "not checked")
+        registry.setSources(["m", "local"])
+        XCTAssertFalse(registry.isDelisted("m/demo"))
+        registry.setMinimumVersions(["demo": "2"], reasons: ["demo": "舊版有問題"], market: "m")
+        XCTAssertTrue(registry.isRevoked("m/demo"))
+        XCTAssertFalse(registry.isDelisted("m/demo"), "a newer version is fine")
+        registry.setSources(["local"])
+        XCTAssertTrue(registry.isDelisted("m/demo"))
+        XCTAssertTrue(registry.hasNoSource("m/demo"))
+        XCTAssertNil(registry.revocationReason("m/demo"), "the market's reason is not why")
+        XCTAssertTrue(registry.isActive("m/demo"), "it keeps running")
+        registry.setMinimumVersions([:], market: "m")
+        registry.setSources(["m"])
+        XCTAssertFalse(registry.isRevoked("m/demo"))
+    }
 }

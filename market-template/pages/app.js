@@ -123,6 +123,10 @@ async function showList(container, list, root) {
       print ? `公鑰指紋：${print}` : null,
       index.generatedAt ? `更新於 ${new Date(index.generatedAt).toLocaleString('zh-TW')}` : null,
     ].filter(Boolean).join('　');
+    // The app shows what is there and the key's fingerprint; the user adds it (full build only).
+    const add = el('a', null, '加入更新源');
+    add.href = `indium://source?url=${encodeURIComponent(`${listURL}#key=${encodeURIComponent(String(list.publicKey))}`)}`;
+    meta.append('　', add);
     if (!plugins.length) section.append(el('p', 'muted', '這份清單目前沒有插件。'));
     for (const plugin of plugins) section.append(pluginCard(plugin, listURL));
   } catch (error) {

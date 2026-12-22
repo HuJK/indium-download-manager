@@ -20,7 +20,7 @@ struct PluginSettingsView: View {
                     Section {
                         Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
                     } footer: {
-                        Text("插件目錄已經不再提供這個版本，不能再安裝；已經裝好的照常可以用。要不要繼續用、停用或刪除，由你決定。")
+                        Text("這個版本不能再安裝；已經裝好的照常可以用。要不要繼續用、停用或刪除，由你決定。")
                     }
                 }
                 if !plugin.builtin {
@@ -103,6 +103,11 @@ struct PluginSettingsView: View {
                 if plugin.cookieCustodyAdjustable {
                     CookieCustodySection(plugin: plugin)
                 }
+                #if !STORE_BUILD
+                if let source = model.markets.source(of: plugin) {
+                    LabeledContent("更新源", value: source.name + (source.isEnabled ? "" : "（已停用）"))
+                }
+                #endif
                 if let release = model.markets.installedRelease(plugin.id) {
                     Section {
                         ReleaseRows(release: release)

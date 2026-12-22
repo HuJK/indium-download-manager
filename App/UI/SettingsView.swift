@@ -1,6 +1,5 @@
 import SwiftUI
 import DMCore
-import DMMarket
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
@@ -24,9 +23,15 @@ struct SettingsView: View {
                 } footer: {
                     Text("網頁上的回應要當成檔案下載，還是照常顯示。")
                 }
-                Section("插件目錄") {
-                    NavigationLink("插件目錄管理") { MarketListView() }
+                #if !STORE_BUILD
+                Section {
+                    NavigationLink("更新源") { SourcesView() }
+                } header: {
+                    Text("插件")
+                } footer: {
+                    Text("插件從哪裡安裝和更新。")
                 }
+                #endif
                 if BuildFlavor.current.canLiftMDNSRule {
                     Section {
                         Toggle("封鎖 mDNS（5353）", isOn: Binding(get: { model.linuxDropsMDNS }, set: { model.linuxDropsMDNS = $0 }))
@@ -47,134 +52,12 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("設定")
+            #if !STORE_BUILD
+            .sheet(item: Binding(get: { model.addingSource }, set: { model.addingSource = $0 })) { AddSourceView(request: $0) }
+            #endif
         }
     }
 }
-
-/// Store build: the official market only, read-only. Full build: add and remove markets.
-struct MarketListView: View {
-    @Environment(AppModel.self) private var model
-    @State private var adding = false
-
-    var body: some View {
-        List {
-            Section {
-                ForEach(model.markets.sources) { source in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(source.name).font(.body.weight(.medium))
-                            if source.builtin { Chip(text: "內建", color: .gray) }
-                        }
-                        Text(source.indexURL.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        Text("公鑰指紋：\(source.keyFingerprint ?? "無效")").font(.caption.monospaced()).foregroundStyle(.secondary)
-                    }
-                    #if !STORE_BUILD
-                    .swipeActions {
-                        if !source.builtin {
-                            Button(role: .destructive) { model.markets.removeSource(source.id) } label: {
-                                Label("刪除", systemImage: "trash")
-                            }
-                        }
-                    }
-                    #endif
-                }
-            } footer: {
-                if BuildFlavor.current.canManageMarkets {
-                    Text("刪除插件目錄後，從它安裝的插件會保留，但不會再收到更新。第三方目錄的審核標準由該目錄自己決定。")
-                } else {
-                    Text("App Store 版只使用官方插件目錄。需要其他目錄請使用完整版。")
-                }
-            }
-        }
-        .navigationTitle("插件目錄管理")
-        #if !STORE_BUILD
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { adding = true } label: { Image(systemName: "plus") }
-                    .accessibilityLabel("新增插件目錄")
-            }
-        }
-        .sheet(isPresented: $adding) { AddMarketView() }
-        #endif
-    }
-}
-
-#if !STORE_BUILD
-/// A market is an index URL plus the Ed25519 key that signs it. The user confirms the key fingerprint.
-private struct AddMarketView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @State private var id = ""
-    @State private var name = ""
-    @State private var url = ""
-    @State private var key = ""
-    @State private var error: String?
-    @State private var checking = false
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("插件目錄") {
-                    TextField("ID（英數字，例如 my-plugins）", text: $id)
-                    TextField("名稱", text: $name)
-                    TextField("索引網址（…/index.json）", text: $url).keyboardType(.URL)
-                }
-                Section {
-                    TextField("Ed25519 公鑰（base64）", text: $key, axis: .vertical)
-                        .font(.callout.monospaced())
-                } header: {
-                    Text("簽章公鑰")
-                } footer: {
-                    if let source = candidate {
-                        Text("指紋：\(source.keyFingerprint ?? "無效")\n請向目錄的經營者確認這組指紋。之後索引若改用別的金鑰簽章，App 會拒絕載入。")
-                    }
-                }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
-            }
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .navigationTitle("新增插件目錄")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    if checking {
-                        ProgressView()
-                    } else {
-                        Button("新增") { add() }.disabled(candidate == nil)
-                    }
-                }
-            }
-        }
-    }
-
-    private var candidate: MarketSource? {
-        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !id.isEmpty, !name.isEmpty, let indexURL = URL(string: url.trimmingCharacters(in: .whitespaces)),
-              indexURL.scheme?.hasPrefix("http") == true,
-              let raw = Data(base64Encoded: trimmedKey), raw.count == 32 else { return nil }
-        return MarketSource(id: id, name: name, indexURL: indexURL, publicKey: trimmedKey, builtin: false)
-    }
-
-    /// Only adds the market after its index downloads and verifies with the entered key.
-    private func add() {
-        guard let source = candidate else { return }
-        checking = true
-        error = nil
-        Task {
-            do {
-                _ = try await model.markets.preview(source)
-                try model.markets.addSource(source)
-                dismiss()
-                await model.markets.refresh()
-            } catch {
-                self.error = error.marketText
-            }
-            checking = false
-        }
-    }
-}
-#endif
 
 /// The app's own licence and the notices of the third-party code shipped in this build (texts in App/Licenses).
 struct LicensesView: View {

@@ -4,12 +4,11 @@ import DMMarket
 
 /// Before a market's plugin is installed: what it may do. The market's review is the limit
 /// (`PluginManifest.limit`), so this is what the plugin really gets. An update asks only when it may do
-/// more than the version installed.
+/// more than the version installed. Whoever shows it discards `prepared` once it is closed.
 struct MarketInstallView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let prepared: MarketService.Prepared
-    @State private var done = false
 
     private var manifest: PluginManifest { prepared.manifest }
     private var isUpdate: Bool { prepared.additions != nil }
@@ -21,7 +20,9 @@ struct MarketInstallView: View {
                     LabeledContent("名稱", value: manifest.name)
                     LabeledContent("版本", value: manifest.version)
                     LabeledContent("作者", value: prepared.entry.author)
-                    LabeledContent("插件目錄", value: prepared.source.name)
+                    #if !STORE_BUILD
+                    LabeledContent("更新源", value: prepared.source.name)
+                    #endif
                 }
                 Section {
                     ReleaseRows(release: prepared.release)
@@ -51,7 +52,7 @@ struct MarketInstallView: View {
                 } header: {
                     Text(isUpdate ? "更新後的全部權限" : "它可以做的事")
                 } footer: {
-                    Text("插件只拿得到目錄審查過的這些權限。安裝後可以在插件的設定頁再看。")
+                    Text("插件只拿得到審查過的這些權限。安裝後可以在插件的設定頁再看。")
                 }
             }
             .navigationTitle(isUpdate ? "更新插件" : "安裝插件")
@@ -63,11 +64,9 @@ struct MarketInstallView: View {
         }
         // All of it at once: where it comes from and what it may do are what the user agrees to.
         .presentationDetents([.large])
-        .onDisappear { if !done { model.markets.discard(prepared) } }
     }
 
     private func install() {
-        done = true
         do {
             try model.markets.finish(prepared)
             model.showBanner("\(isUpdate ? "已更新" : "已安裝")：\(manifest.name)")
@@ -122,7 +121,7 @@ extension InstalledRelease {
     }
 
     var explanation: String {
-        if origin == .build { return "插件目錄從公開的原始碼編譯這個插件包，和作者簽章的是同一個檔案。" }
+        if origin == .build { return "從公開的原始碼重新編譯，和作者簽章的是同一個檔案。" }
         if closedSource { return "作者自己編譯的檔案，沒有公開原始碼，別人沒辦法核對它做了什麼。簽章證明是作者發的、沒有被改過。" }
         if let verifiedBy, matchesSource { return "作者自己編譯的檔案；\(verifiedBy) 從原始碼重新編譯，得到同一個檔案。" }
         return "作者自己編譯的檔案。簽章證明是作者發的、沒有被改過，但沒有人核對它和原始碼是不是一致。"
