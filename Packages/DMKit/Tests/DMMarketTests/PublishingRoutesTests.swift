@@ -1,0 +1,188 @@
+import DMCore
+@testable import DMMarket
+import XCTest
+
+/// The two ways a plugin gets into a store (plan section 15, 上架的兩條路).
+final class PublishingRoutesTests: XCTestCase {
+    private var root: URL!
+    private let author = TestAuthor()
+    private let both = ListPolicy(accepts: [.build, .prebuilt])
+
+    override func setUpWithError() throws { root = try makeTemporaryDirectory() }
+
+    private func bundle(_ content: String, version: String = "1.0.0", network: [String] = ["example.com"], env: String = "js") throws -> Data {
+        let manifest: [String: Any] = ["id": "demo", "name": "Demo", "version": version, "type": "task",
+                                       "operation": ["env": env, "entry": "a.js", "permissions": ["network": network]] as [String: Any]]
+        return try TarArchive.write([.file("a.js", Data(content.utf8)), .file("plugin.json", try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys))])
+    }
+
+    private func entry(_ data: Data, by signer: TestAuthor? = nil, key: TestAuthor? = nil, commit: ReleaseCommit? = nil,
+                       _ change: (inout RegistryEntry) -> Void = { _ in }) throws -> (RegistryEntry, ReleaseCommit) {
+        let commit = try commit ?? (signer ?? author).commit(for: data)
+        var entry = RegistryEntry(id: "demo", repo: "https://github.com/example/demo", commit: commit.id, authorKey: (key ?? signer ?? author).key.openSSH)
+        change(&entry)
+        return (entry, commit)
+    }
+
+    private func prebuilt(_ entry: inout RegistryEntry) { entry.prebuilt = "https://github.com/example/demo/releases/download/v1/demo.tar" }
+
+    /// One plugin through build-index and back, as the app reads it.
+    private func publish(_ data: Data, _ pair: (RegistryEntry, ReleaseCommit), after previous: MarketEntry? = nil, policy: ListPolicy = ListPolicy()) throws -> MarketEntry {
+        for folder in ["registry/plugins", "bundles"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        try pair.0.encoded().write(to: root.appendingPathComponent("registry/plugins/demo.json"))
+        try data.write(to: root.appendingPathComponent("bundles/demo.tar"))
+        try pair.1.raw.write(to: root.appendingPathComponent("bundles/demo.commit"))
+        let info = MarketInfo(id: "m", name: "M")
+        let index = try IndexBuilder.build(
+            registry: root.appendingPathComponent("registry"), bundles: root.appendingPathComponent("bundles"), output: root.appendingPathComponent("site"),
+            options: .init(market: info, serial: 2, bundleURLs: ["https://m.test"], previous: previous.map {
+                MarketIndex(market: info, serial: 1, generatedAt: Date(), expiresAt: Date(), plugins: [$0])
+            }, policy: policy))
+        return try XCTUnwrap(MarketIndex.decode(try index.encoded()).entry(id: "demo"))
+    }
+
+    private func assertRefused(_ text: String, line: UInt = #line, _ work: () throws -> MarketEntry) {
+        XCTAssertThrowsError(try work(), line: line) { error in
+            guard case .invalidRegistryEntry(_, let reason)? = error as? MarketError else { return XCTFail("\(error)", line: line) }
+            XCTAssertTrue(reason.contains(text), reason, line: line)
+        }
+    }
+
+    func testEveryPluginIsSignedByItsAuthor() throws {
+        let data = try bundle("one"), other = TestAuthor()
+        let listed = try publish(data, try entry(data))
+        XCTAssertEqual(listed.release.origin, .build)
+        XCTAssertTrue(listed.release.matchesSource)
+        XCTAssertEqual(try listed.verifiedAuthorKey(), author.key)
+        assertRefused("The author signed the bundle") { try publish(try bundle("two"), try entry(data)) } // CI built something else
+        assertRefused("is signed by") { try publish(data, try entry(data, by: other, key: author)) }
+        assertRefused("Bundle-Digest") { try publish(data, try entry(data, commit: try author.commit("Release"))) }
+
+        // The app checks again: another file under the author's name does not pass.
+        var swapped = listed
+        swapped.bundle?.sha256 = String(repeating: "0", count: 64)
+        XCTAssertThrowsError(try swapped.verifiedAuthorKey())
+        swapped = listed
+        swapped.release.commit = nil
+        XCTAssertThrowsError(try swapped.verifiedAuthorKey())
+        XCTAssertThrowsError(try MarketIndex(market: MarketInfo(id: "m", name: "M"), serial: 1, generatedAt: Date(), expiresAt: Date(), plugins: [swapped]).validate())
+    }
+
+    func testPrebuiltAndClosedSourceAreForListsThatTakeThem() throws {
+        let data = try bundle("one"), open = try entry(data, prebuilt), closed = try entry(data) { prebuilt(&$0); $0.closedSource = true }
+        assertRefused("only takes plugins it can build from source") { try publish(data, open) }
+        let listed = try publish(data, open, policy: both)
+        XCTAssertEqual(listed.release.origin, .prebuilt)
+        XCTAssertFalse(listed.release.matchesSource)
+        XCTAssertTrue(try publish(data, closed, policy: both).release.closedSource)
+        assertRefused("closed source") { try publish(data, closed, policy: ListPolicy(accepts: [.prebuilt], prebuiltNeedsSource: true)) }
+    }
+
+    func testSomeoneElseCanRebuildAPrebuiltPlugin() throws {
+        let data = try bundle("one")
+        func verified(_ sha256: String) throws -> (RegistryEntry, ReleaseCommit) {
+            try entry(data) { prebuilt(&$0); $0.verified = .init(sha256: sha256, by: "someone") }
+        }
+        let listed = try publish(data, try verified(Digest.sha256Hex(data)), policy: both)
+        XCTAssertEqual(listed.release.verified?.by, "someone")
+        XCTAssertTrue(listed.release.matchesSource)
+        assertRefused("about another file") { try publish(data, try verified(String(repeating: "0", count: 64)), policy: both) }
+    }
+
+    func testAPublishedVersionNeverChanges() throws {
+        let data = try bundle("one"), pair = try entry(data), first = try publish(data, pair)
+        XCTAssertTrue(IndexBuilder.canReuse(first, for: pair.0), "the weekly signing takes the published file")
+        XCTAssertEqual(try publish(data, pair, after: first), first)
+
+        let changed = try bundle("changed")
+        XCTAssertFalse(IndexBuilder.canReuse(first, for: try entry(changed).0))
+        assertRefused("a version never changes") { try publish(changed, try entry(changed), after: first) }
+        let old = try bundle("old", version: "0.9"), next = try bundle("next", version: "1.1.0")
+        assertRefused("older than the published") { try publish(old, try entry(old), after: first) }
+        XCTAssertEqual(try publish(next, try entry(next), after: first).version, "1.1.0")
+        assertRefused("another author key") { try publish(next, try entry(next, by: TestAuthor()), after: first) }
+    }
+
+    func testWhichUpdatesNeedNobody() throws {
+        let data = try bundle("one"), old = try entry(data, prebuilt), published = try publish(data, old, policy: both)
+        func reasons(_ next: Data, _ change: (inout RegistryEntry) -> Void = { _ in }) throws -> [String] {
+            let pair = try entry(next) { prebuilt(&$0); change(&$0) }
+            return UpdateCheck.reasons(old: old.0, new: pair.0, published: published, candidate: try publish(next, pair, policy: both))
+        }
+        XCTAssertEqual(try reasons(try bundle("two", version: "1.1.0")), [])
+        XCTAssertEqual(try reasons(try bundle("two", version: "1.1.0", network: [])), [], "less is fine")
+        XCTAssertEqual(try reasons(try bundle("two", version: "1.1.0", network: ["example.com", "evil.test"])), ["it asks for more: network: evil.test"])
+        XCTAssertEqual(try reasons(try bundle("two", version: "1.1.0", env: "linux")), ["new environments: linux"])
+        XCTAssertEqual(try reasons(try bundle("two")), ["the version is not newer"])
+        XCTAssertEqual(try reasons(try bundle("two", version: "1.1.0")) { $0.closedSource = true }, ["more than the commit and the file's address changed"])
+        XCTAssertEqual(try reasons(try bundle("two", version: "1.1.0")) { $0.repo = "https://github.com/other/demo" }, ["more than the commit and the file's address changed"])
+
+        let next = try bundle("two", version: "1.1.0"), built = try entry(data), after = try entry(next, prebuilt)
+        XCTAssertEqual(UpdateCheck.reasons(old: built.0, new: after.0, published: try publish(data, built), candidate: try publish(next, after, policy: both)),
+                       ["it was built from source and is prebuilt now"])
+        XCTAssertEqual(UpdateCheck.reasons(old: old.0, new: after.0, published: nil, candidate: try publish(next, after, policy: both)),
+                       ["the plugin is not published yet"])
+    }
+
+    func testAnIndexThatDoesNotSayCountsAsTheWeakerClaim() throws {
+        func release(_ json: String) throws -> MarketEntry.Release { try JSONDecoder().decode(MarketEntry.Release.self, from: Data(json.utf8)) }
+        XCTAssertEqual(try release("{}").origin, .prebuilt)
+        XCTAssertEqual(try release(#"{"origin":"magic"}"#).origin, .prebuilt)
+        XCTAssertEqual(try release(#"{"origin":"build"}"#).origin, .build)
+    }
+
+    func testListPolicies() throws {
+        let file = root.appendingPathComponent("market.json")
+        func policy(_ list: String) throws -> ListPolicy {
+            try Data(#"{"lists":[{"name":"store"\#(list)}]}"#.utf8).write(to: file)
+            return try ListPolicy.load(from: file, list: "store")
+        }
+        XCTAssertEqual(try policy(""), ListPolicy(accepts: [.build], prebuiltNeedsSource: false, maxBundleSize: 64 << 20))
+        XCTAssertEqual(try policy(#","accepts":["build","prebuilt"],"prebuiltNeedsSource":true,"autoApprove":true,"maxBundleMiB":200"#),
+                       ListPolicy(accepts: [.build, .prebuilt], prebuiltNeedsSource: true, autoApprove: true, maxBundleSize: 200 << 20))
+        for bad in [#","accepts":[]"#, #","accepts":["binary"]"#, #","maxBundleMiB":300"#] { XCTAssertThrowsError(try policy(bad), bad) }
+        XCTAssertThrowsError(try ListPolicy.load(from: file, list: "full"))
+    }
+
+    func testRecipes() throws {
+        let image = "docker.io/library/node@sha256:" + String(repeating: "a", count: 64)
+        func recipe(_ json: String) throws -> BuildRecipe? {
+            try Data(json.utf8).write(to: root.appendingPathComponent(BuildRecipe.fileName))
+            return try BuildRecipe.load(from: root)
+        }
+        XCTAssertNil(try BuildRecipe.load(from: root.appendingPathComponent("bundles")))
+        XCTAssertEqual(try recipe(#"{"image":"\#(image)","command":"npm run build","outputDir":"dist"}"#)?.effectiveClean, ["dist"])
+        XCTAssertEqual(try recipe(#"{"include":["plugin.json"]}"#)?.effectiveClean, [], "nothing is built")
+        for bad in [#"{"command":"make","outputDir":"dist"}"#, #"{"image":"node:22","command":"make","outputDir":"dist"}"#,
+                    #"{"image":"\#(image)","command":"make"}"#, #"{"outputDir":"../x"}"#, #"{"include":["/etc/passwd"]}"#,
+                    #"{"image":"--privileged@sha256:\#(String(repeating: "a", count: 64))","command":"make","outputDir":"dist"}"#,
+                    #"{"comand":"make"}"#, #"{"platform":"windows"}"#] {
+            XCTAssertThrowsError(try recipe(bad), bad)
+        }
+    }
+
+    /// A build may leave links to files of the machine it ran on.
+    func testStagingDoesNotFollowLinks() throws {
+        let fm = FileManager.default
+        let plugin = root.appendingPathComponent("plugin"), outside = root.appendingPathComponent("outside")
+        try fm.createDirectory(at: plugin.appendingPathComponent("dist"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("secret".utf8).write(to: outside.appendingPathComponent("file"))
+        try Data("a".utf8).write(to: plugin.appendingPathComponent("dist/a.js"))
+        try Data("{}".utf8).write(to: plugin.appendingPathComponent(BuildRecipe.fileName))
+        try SourceStage.collect(BuildRecipe(), from: plugin, to: root.appendingPathComponent("s1"))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.appendingPathComponent("s1").path), ["dist"], "the recipe stays out")
+
+        try fm.createSymbolicLink(at: plugin.appendingPathComponent("link"), withDestinationURL: outside)
+        XCTAssertThrowsError(try SourceStage.collect(BuildRecipe(outputDir: "link"), from: plugin, to: root.appendingPathComponent("s2")))
+        XCTAssertThrowsError(try SourceStage.collect(BuildRecipe(include: ["link/file"]), from: plugin, to: root.appendingPathComponent("s3")))
+        XCTAssertThrowsError(try SourceStage.clean(BuildRecipe(command: "x", clean: ["link/file"]), in: plugin))
+        XCTAssertTrue(fm.fileExists(atPath: outside.appendingPathComponent("file").path))
+        // A whole folder with a link in it: copied as a link, which packing refuses.
+        try SourceStage.collect(BuildRecipe(), from: plugin, to: root.appendingPathComponent("s4"))
+        XCTAssertThrowsError(try TarArchive.pack(directory: root.appendingPathComponent("s4")))
+        XCTAssertThrowsError(try SourceStage.collect(BuildRecipe(include: ["missing"]), from: plugin, to: root.appendingPathComponent("s5")))
+    }
+}

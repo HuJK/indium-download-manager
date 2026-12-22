@@ -1,0 +1,9 @@
+{
+  "id": "sample-resolver",
+  "name": "範例解析器（Gopeed 相容）",
+  "version": "0.1.0",
+  "author": "samples",
+  "summary": "示範 gopeed@2：把 localhost:8765/album/<名稱> 解析成資料夾任務。",
+  "compat": "gopeed@2",
+  "permissions": { "network": ["localhost", "127.0.0.1"], "tasks": true }
+}

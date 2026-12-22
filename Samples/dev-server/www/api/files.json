@@ -1,0 +1,4 @@
+{ "files": [
+  { "name": "a.txt", "url": "/files/a.txt", "size": 26 },
+  { "name": "b.bin", "path": "sub", "url": "/files/sub/b.bin", "size": 2097152 }
+] }

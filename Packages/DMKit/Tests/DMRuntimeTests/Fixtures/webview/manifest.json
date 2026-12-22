@@ -1,0 +1,8 @@
+{
+  "name": "webview",
+  "author": "fixtures",
+  "version": "1.0.0",
+  "scripts": [
+    { "event": "onResolve", "match": { "urls": ["*://127.0.0.1/*"] }, "entry": "index.js" }
+  ]
+}

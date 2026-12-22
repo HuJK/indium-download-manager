@@ -1,0 +1,513 @@
+// The sample daemon of Indium's Linux environment (plan section 13): a segmented HTTP downloader
+// that runs in its own container. It speaks the app's line protocol (one JSON object per line) on
+// 127.0.0.1:$INDIUM_PORT; see Packages/DMKit/Sources/DMLinux/LinuxDaemonEngine.swift.
+//
+// mfetch://host/path downloads http://host/path; mfetchs:// is https.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+type object = map[string]any
+
+var (
+	outMu sync.Mutex
+	out   *json.Encoder
+
+	mu    sync.Mutex
+	jobs  = map[string]*job{}
+	known []any
+)
+
+type job struct {
+	id          string
+	name        string
+	cancel      context.CancelFunc
+	received    atomic.Int64
+	total       int64
+	connections int
+	state       string
+}
+
+func send(v any) {
+	outMu.Lock()
+	defer outMu.Unlock()
+	if out != nil {
+		_ = out.Encode(v)
+	}
+}
+
+func report(name string, args object) { send(object{"type": "op", "op": name, "args": args}) }
+
+func logf(level, format string, args ...any) {
+	send(object{"type": "log", "level": level, "message": fmt.Sprintf(format, args...)})
+}
+
+func main() {
+	port, token := os.Getenv("INDIUM_PORT"), os.Getenv("INDIUM_TOKEN")
+	listener, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "listen:", err)
+		os.Exit(1)
+	}
+	fmt.Println("linux-fetch listening on", listener.Addr(), runtime.Version())
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			continue
+		}
+		serve(conn, token)
+	}
+}
+
+// One connection from the app at a time; nothing is answered before its hello.
+func serve(conn net.Conn, token string) {
+	defer conn.Close()
+	lines := bufio.NewScanner(conn)
+	lines.Buffer(make([]byte, 64*1024), 32<<20)
+	if !lines.Scan() {
+		return
+	}
+	var hello object
+	if json.Unmarshal(lines.Bytes(), &hello) != nil || hello["type"] != "hello" || hello["token"] != token {
+		fmt.Fprintln(os.Stderr, "a connection without the token was refused")
+		return
+	}
+	outMu.Lock()
+	out = json.NewEncoder(conn)
+	outMu.Unlock()
+	for lines.Scan() {
+		var message object
+		if json.Unmarshal(lines.Bytes(), &message) == nil {
+			handle(message)
+		}
+	}
+	outMu.Lock()
+	out = nil
+	outMu.Unlock()
+	mu.Lock()
+	for _, j := range jobs {
+		j.cancel()
+	}
+	mu.Unlock()
+}
+
+func handle(m object) {
+	switch m["type"] {
+	case "tasks":
+		list, _ := m["tasks"].([]any)
+		mu.Lock()
+		known = list
+		mu.Unlock()
+	case "event":
+		payload, _ := m["payload"].(object)
+		switch m["event"] {
+		case "start":
+			start(payload)
+		case "stop":
+			mu.Lock()
+			if j := jobs[str(payload["task"])]; j != nil {
+				j.cancel()
+				j.state = "stopped"
+			}
+			mu.Unlock()
+		}
+	case "call":
+		id, method, params := m["id"], str(m["method"]), m["params"]
+		go func() {
+			result, err := call(method, params)
+			reply := object{"type": "reply", "id": id}
+			if err != nil {
+				reply["error"] = err.Error()
+			} else {
+				reply["result"] = result
+			}
+			send(reply)
+		}()
+	}
+}
+
+func call(method string, params any) (any, error) {
+	p, _ := params.(object)
+	switch method {
+	case "add":
+		return add(str(p["input"]))
+	case "request":
+		return request(p), nil
+	}
+	return nil, errors.New("unknown method " + method)
+}
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+var client = &http.Client{Timeout: 0, Transport: &http.Transport{
+	DialContext:           (&net.Dialer{Timeout: 20 * time.Second}).DialContext,
+	ResponseHeaderTimeout: 30 * time.Second,
+	MaxIdleConnsPerHost:   16,
+}}
+
+func target(input string) (string, error) {
+	u, err := url.Parse(input)
+	if err != nil {
+		return "", err
+	}
+	switch u.Scheme {
+	case "mfetch":
+		u.Scheme = "http"
+	case "mfetchs":
+		u.Scheme = "https"
+	case "http", "https":
+	default:
+		return "", errors.New("not an mfetch link")
+	}
+	return u.String(), nil
+}
+
+type head struct {
+	size   int64
+	ranges bool
+	name   string
+}
+
+func probe(ctx context.Context, link string) (head, error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", link, nil)
+	req.Header.Set("Range", "bytes=0-0")
+	res, err := client.Do(req)
+	if err != nil {
+		return head{}, err
+	}
+	defer res.Body.Close()
+	h := head{size: -1}
+	switch res.StatusCode {
+	case http.StatusPartialContent:
+		h.ranges = true
+		if cr := res.Header.Get("Content-Range"); strings.Contains(cr, "/") {
+			h.size, _ = strconv.ParseInt(cr[strings.LastIndex(cr, "/")+1:], 10, 64)
+		}
+	case http.StatusOK:
+		h.size = res.ContentLength
+	default:
+		return head{}, fmt.Errorf("HTTP %d", res.StatusCode)
+	}
+	if _, params, err := mime.ParseMediaType(res.Header.Get("Content-Disposition")); err == nil && params["filename"] != "" {
+		h.name = filepath.Base(params["filename"])
+	}
+	if h.name == "" {
+		h.name = path.Base(res.Request.URL.Path)
+	}
+	if h.name == "" || h.name == "/" || h.name == "." {
+		h.name = "download"
+	}
+	return h, nil
+}
+
+func add(input string) (any, error) {
+	link, err := target(input)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	h, err := probe(ctx, link)
+	if err != nil {
+		return nil, fmt.Errorf("連不上 %s：%v", link, err)
+	}
+	file := object{"name": h.name, "request": object{"url": link}, "engine": "self"}
+	if h.size >= 0 {
+		file["size"] = h.size
+	}
+	return object{"name": nil, "tasks": []any{file}}, nil
+}
+
+func start(p object) {
+	id := str(p["task"])
+	folder := str(p["folder"])
+	descriptor, _ := p["descriptor"].(object)
+	files, _ := p["files"].([]any)
+	requests, _ := descriptor["requests"].([]any)
+	if id == "" || len(files) == 0 || len(requests) == 0 {
+		report("state", object{"task": id, "failed": "沒有要下載的檔案"})
+		return
+	}
+	first, _ := files[0].(object)
+	request, _ := requests[0].(object)
+	rel := str(first["name"])
+	if dir := str(first["path"]); dir != "" {
+		rel = dir + "/" + rel
+	}
+	connections := 4
+	if settings, ok := descriptor["settings"].(object); ok {
+		if n, ok := settings["connections"].(float64); ok && n >= 1 && n <= 16 {
+			connections = int(n)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j := &job{id: id, name: rel, cancel: cancel, connections: connections, state: "running"}
+	mu.Lock()
+	if old := jobs[id]; old != nil {
+		old.cancel()
+	}
+	jobs[id] = j
+	mu.Unlock()
+	go func() {
+		err := run(ctx, j, str(request["url"]), filepath.Join(folder, rel))
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case ctx.Err() != nil:
+			// Stopped by the app.
+		case err != nil:
+			j.state = "failed"
+			report("state", object{"task": id, "failed": err.Error()})
+		default:
+			j.state = "completed"
+			report("files", object{"task": id, "files": []any{object{"path": rel, "size": j.total, "received": j.total}}})
+			report("state", object{"task": id, "state": "completed"})
+		}
+	}()
+}
+
+func run(ctx context.Context, j *job, link, file string) error {
+	h, err := probe(ctx, link)
+	if err != nil {
+		return err
+	}
+	j.total = h.size
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	if st, err := os.Stat(file); err == nil && h.size >= 0 && st.Size() == h.size {
+		j.received.Store(h.size)
+		return nil
+	}
+	f, err := os.OpenFile(file+".part", os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	n := j.connections
+	if !h.ranges || h.size < int64(n)*256*1024 {
+		n = 1
+	}
+	j.connections = n
+	if h.size >= 0 {
+		_ = f.Truncate(h.size)
+	}
+	done := make(chan struct{})
+	go progress(j, done)
+	defer close(done)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	part := int64(0)
+	if h.size > 0 {
+		part = (h.size + int64(n) - 1) / int64(n)
+	}
+	for i := 0; i < n; i++ {
+		from, to := int64(i)*part, int64(i+1)*part-1
+		if to >= h.size {
+			to = h.size - 1
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := segment(ctx, j, link, f, from, to, n > 1); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	if err := <-errs; err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if h.size < 0 {
+		j.total = j.received.Load()
+	}
+	f.Close()
+	return os.Rename(file+".part", file)
+}
+
+// One range, tried again from where it stopped (three times).
+func segment(ctx context.Context, j *job, link string, f *os.File, from, to int64, ranged bool) error {
+	offset := from
+	var last error
+	for attempt := 0; attempt < 3; attempt++ {
+		req, _ := http.NewRequestWithContext(ctx, "GET", link, nil)
+		if ranged {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, to))
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			last = err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
+		}
+		if ranged && res.StatusCode != http.StatusPartialContent || !ranged && res.StatusCode != http.StatusOK {
+			res.Body.Close()
+			return fmt.Errorf("HTTP %d", res.StatusCode)
+		}
+		buf := make([]byte, 128*1024)
+		for {
+			k, err := res.Body.Read(buf)
+			if k > 0 {
+				if _, werr := f.WriteAt(buf[:k], offset); werr != nil {
+					res.Body.Close()
+					return werr
+				}
+				offset += int64(k)
+				j.received.Add(int64(k))
+			}
+			if err == io.EOF {
+				res.Body.Close()
+				if ranged && offset <= to {
+					last = io.ErrUnexpectedEOF
+					break
+				}
+				return nil
+			}
+			if err != nil {
+				res.Body.Close()
+				last = err
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	return last
+}
+
+func progress(j *job, done <-chan struct{}) {
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	last, lastAt := j.received.Load(), time.Now()
+	for {
+		select {
+		case <-done:
+			return
+		case now := <-tick.C:
+			got := j.received.Load()
+			rate := float64(got-last) / now.Sub(lastAt).Seconds()
+			last, lastAt = got, now
+			args := object{"task": j.id, "received": got, "rate": int64(rate),
+				"info": object{"connections": strconv.Itoa(j.connections)}}
+			if j.total >= 0 {
+				args["expected"] = j.total
+			}
+			report("progress", args)
+		}
+	}
+}
+
+// MARK: Pages (ui.serve: runtime — every path of the plugin's page comes here)
+
+func request(p object) any {
+	reqPath := str(p["path"])
+	query, _ := url.ParseQuery(str(p["query"]))
+	switch {
+	case reqPath == "/api/status":
+		return reply(200, "application/json", status())
+	case reqPath == "/api/probe":
+		return reply(200, "application/json", probeNetwork(query.Get("proto"), query.Get("host"), query.Get("port")))
+	case reqPath == "/" || reqPath == "/index.html":
+		return object{"status": 200, "headers": object{"content-type": "text/html; charset=utf-8"}, "body": page}
+	}
+	return reply(404, "application/json", object{"error": "not found"})
+}
+
+func reply(status int, kind string, value any) any {
+	body, _ := json.Marshal(value)
+	return object{"status": status, "headers": object{"content-type": kind + "; charset=utf-8"}, "body": string(body)}
+}
+
+func status() any {
+	var uts syscall.Utsname
+	_ = syscall.Uname(&uts)
+	release := make([]byte, 0, len(uts.Release))
+	for _, c := range uts.Release {
+		if c == 0 {
+			break
+		}
+		release = append(release, byte(c))
+	}
+	alpine, _ := os.ReadFile("/etc/alpine-release")
+	mu.Lock()
+	defer mu.Unlock()
+	list := []any{}
+	for _, j := range jobs {
+		list = append(list, object{"task": j.id, "name": j.name, "state": j.state, "received": j.received.Load(),
+			"total": j.total, "connections": j.connections})
+	}
+	return object{"go": runtime.Version(), "kernel": string(release), "alpine": strings.TrimSpace(string(alpine)),
+		"known": len(known), "jobs": list}
+}
+
+// Tries the network from inside the container: what the firewall lets through.
+func probeNetwork(proto, host, port string) any {
+	if proto == "" {
+		proto = "tcp"
+	}
+	address := net.JoinHostPort(host, port)
+	conn, err := net.DialTimeout(proto, address, 5*time.Second)
+	if err == nil && proto == "udp" {
+		_, err = conn.Write([]byte("probe"))
+	}
+	if conn != nil {
+		conn.Close()
+	}
+	if err != nil {
+		return object{"ok": false, "address": address, "proto": proto, "error": err.Error()}
+	}
+	return object{"ok": true, "address": address, "proto": proto}
+}
+
+const page = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>多連線下載</title>
+<style>body{font:16px -apple-system,sans-serif;margin:16px;color:#222}h1{font-size:20px}
+.card{border:1px solid #ddd;border-radius:10px;padding:10px 12px;margin:8px 0}
+.bar{height:6px;background:#eee;border-radius:3px;overflow:hidden}.bar>i{display:block;height:100%;background:#0a84ff}
+small{color:#666}button{font-size:15px;margin:4px 4px 0 0}pre{white-space:pre-wrap;word-break:break-all}</style></head><body>
+<h1>多連線下載（Linux 示範）</h1><div id="env"><small>讀取中…</small></div><div id="jobs"></div>
+<h2 style="font-size:17px">防火牆測試</h2>
+<button onclick="probe('udp','224.0.0.251','5353')">mDNS 5353</button>
+<button onclick="probe('tcp','1.1.1.1','80')">TCP 1.1.1.1:80</button>
+<pre id="probe"></pre>
+<script>
+const fmt=(n)=>n<0?'?':n>1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(0)+' KB';
+async function load(){const s=await (await fetch('/api/status')).json();
+document.getElementById('env').innerHTML='<small>Alpine '+s.alpine+'・核心 '+s.kernel+'・'+s.go+'・啟動時已有的任務 '+s.known+'</small>';
+document.getElementById('jobs').innerHTML=s.jobs.map(j=>'<div class="card"><b>'+j.name+'</b> <small>'+j.state+'・'+j.connections+' 條連線</small><div class="bar"><i style="width:'+(j.total>0?100*j.received/j.total:0)+'%"></i></div><small>'+fmt(j.received)+' / '+fmt(j.total)+'</small></div>').join('')||'<small>沒有任務</small>';}
+async function probe(p,h,port){const r=await (await fetch('/api/probe?proto='+p+'&host='+h+'&port='+port)).json();
+document.getElementById('probe').textContent=JSON.stringify(r,null,1);}
+load();setInterval(load,1000);
+</script></body></html>`

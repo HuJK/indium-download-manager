@@ -1,0 +1,7 @@
+module CLibTorrent {
+    header "ltbridge.h"
+    link "c++"
+    link framework "CoreFoundation"
+    link framework "SystemConfiguration"
+    export *
+}

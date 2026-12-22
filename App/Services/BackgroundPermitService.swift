@@ -1,0 +1,93 @@
+import BackgroundTasks
+import DMCore
+import Foundation
+
+/// The plan's 背景許可 (section 12): on iOS 26 and later, when the user starts a task whose engine
+/// stops with the app (BitTorrent, a plugin's own runtime), the app asks for a continued processing
+/// task. The system then keeps the app running in the background and shows the progress, which the
+/// user can cancel from there. On iOS 17 and 18 there is none, and those tasks pause in the background
+/// as before.
+@MainActor
+final class BackgroundPermitService: BackgroundPermitProvider {
+    static var identifier: String { (Bundle.main.bundleIdentifier ?? "org.hujk.indium") + ".continued" }
+
+    private(set) var isActive = false
+    private var submitted = false
+    private var task: AnyObject?
+    private var timer: Timer?
+    private weak var coordinator: TaskCoordinator?
+
+    init(coordinator: TaskCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    /// Must run while the app is launching, before any request.
+    func register() {
+        guard #available(iOS 26, *) else { return }
+        let ok = BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.identifier, using: .main) { [weak self] task in
+            MainActor.assumeIsolated {
+                guard let self, let task = task as? BGContinuedProcessingTask else {
+                    task.setTaskCompleted(success: false)
+                    return
+                }
+                self.began(task)
+            }
+        }
+        if !ok { NSLog("[permit] cannot register \(Self.identifier)") }
+    }
+
+    func requestPermit() {
+        guard #available(iOS 26, *), !isActive, !submitted else { return }
+        let request = BGContinuedProcessingTaskRequest(identifier: Self.identifier, title: "Indium 正在下載",
+                                                       subtitle: "背景執行中")
+        // Run now or not at all: the tasks fall back to pausing in the background.
+        request.strategy = .fail
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            submitted = true
+        } catch {
+            NSLog("[permit] request refused: \(error)")
+        }
+    }
+
+    @available(iOS 26, *)
+    private func began(_ task: BGContinuedProcessingTask) {
+        submitted = false
+        isActive = true
+        self.task = task
+        task.expirationHandler = { [weak self] in
+            // The system took it back, or the user cancelled it from the progress UI.
+            Task { @MainActor [weak self] in self?.end(success: false) }
+        }
+        task.progress.totalUnitCount = 1000
+        report()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.report() }
+        }
+    }
+
+    /// Progress over the work the permit is for; done when there is none left.
+    private func report() {
+        guard #available(iOS 26, *), let task = task as? BGContinuedProcessingTask, let coordinator else { return }
+        let work = coordinator.foregroundOnlyWork
+        if work.isEmpty {
+            end(success: true)
+            return
+        }
+        let totals = TaskTotals(work)
+        task.progress.completedUnitCount = Int64((totals.fractionCompleted ?? 0) * 1000)
+        let title = work.count == 1 ? work[0].title : "\(work.count) 個任務"
+        task.updateTitle("Indium 正在下載", subtitle: "\(title)・\(Bytes.string(totals.receivedBytes))")
+    }
+
+    private func end(success: Bool) {
+        timer?.invalidate()
+        timer = nil
+        if #available(iOS 26, *), let task = task as? BGContinuedProcessingTask {
+            task.setTaskCompleted(success: success)
+        }
+        task = nil
+        isActive = false
+        coordinator?.backgroundPermitEnded()
+    }
+}

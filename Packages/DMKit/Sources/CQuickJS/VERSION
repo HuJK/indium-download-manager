@@ -1,0 +1,8 @@
+quickjs-ng v0.18.0
+commit d7215b0ad3fc2c562e8317fd9bca058fd4863804
+source https://github.com/quickjs-ng/quickjs (MIT, see LICENSE)
+
+Vendored files: the engine only (quickjs.c/h, libregexp, libunicode, cutils.h,
+dtoa, list.h, opcode/atom headers and the generated builtin-*.h bytecode).
+quickjs-libc (std/os modules) is intentionally not included.
+qjs_shim.c and include/qjs_shim.h are ours, not part of quickjs-ng.

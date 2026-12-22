@@ -1,0 +1,9 @@
+{
+  "name": "blob-merge",
+  "author": "fixtures",
+  "version": "1.0.0",
+  "scripts": [
+    { "event": "onResolve", "match": { "urls": ["*://media.example.test/watch/*"] }, "entry": "index.js" },
+    { "event": "onStart", "match": { "labels": ["fixtures@blob-merge"] }, "entry": "index.js" }
+  ]
+}

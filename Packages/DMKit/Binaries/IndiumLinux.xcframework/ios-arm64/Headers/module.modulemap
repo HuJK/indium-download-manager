@@ -1,0 +1,7 @@
+module CIndiumLinux {
+    header "indium_linux.h"
+    link "z"
+    link "sqlite3"
+    link "resolv"
+    export *
+}

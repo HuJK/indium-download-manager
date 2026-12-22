@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>BrowserDownload</title>
+<link rel="stylesheet" href="ui.css">
+<script src="ui.js" defer></script>
+</head>
+<body>
+<div id="banner">插件自己的內容（捲動版面才有）<br>往下捲，佔位元素跟著捲。</div>
+<header id="bar">
+  <button id="back" disabled aria-label="上一頁">‹</button>
+  <button id="fwd" disabled aria-label="下一頁">›</button>
+  <form id="urlform" autocomplete="off">
+    <img id="fav" alt="" hidden>
+    <input id="url" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="搜尋或輸入網址">
+  </form>
+  <button id="reload" aria-label="重新整理">⟳</button>
+  <button id="newtab" aria-label="新分頁">＋</button>
+  <button id="tabsbtn" aria-label="分頁"><span id="tabcount">0</span></button>
+  <div id="progress"><div id="progressfill"></div></div>
+</header>
+<main id="main"><web-surface name="main"></web-surface></main>
+<div id="after">更多插件內容（捲動版面才有）</div>
+<section id="suggest" hidden><div class="sg">建議清單（編輯網址時佔位元素收起來）</div></section>
+<section id="overview" hidden>
+  <div id="grid"></div>
+  <div id="ovbar"><button id="ovnew">＋ 新分頁</button><span id="ovinfo"></span><button id="ovdone">完成</button></div>
+</section>
+</body>
+</html>

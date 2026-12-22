@@ -1,0 +1,151 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// `HTTPTransport` on Foundation's URLSession: the implementation for Apple platforms.
+/// Redirects are refused in the session delegate so the 3xx comes back to the caller. Everything goes
+/// through the session-level delegate, which FoundationNetworking honours too (it ignores the per-task
+/// delegate), so this also works on Linux; other platforms use `CurlTransport` in production.
+public final class URLSessionTransport: NSObject, HTTPTransport, @unchecked Sendable {
+    public static let shared = URLSessionTransport()
+
+    private final class Transfer: @unchecked Sendable {
+        var head: CheckedContinuation<HTTPResponse, Error>?
+        let body: AsyncThrowingStream<Data, Error>.Continuation
+        let bodyStream: AsyncThrowingStream<Data, Error>
+
+        init(head: CheckedContinuation<HTTPResponse, Error>) {
+            self.head = head
+            (bodyStream, body) = AsyncThrowingStream<Data, Error>.makeStream()
+        }
+    }
+
+    private var session: URLSession!
+    private let lock = NSLock()
+    private var transfers: [Int: Transfer] = [:]
+
+    /// - Parameter configure: last-chance changes to the configuration (tests install URLProtocol stubs).
+    public init(configure: ((URLSessionConfiguration) -> Void)? = nil) {
+        super.init()
+        let config = URLSessionConfiguration.ephemeral
+        // Cookies travel only as explicit Cookie headers; nothing is cached.
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpMaximumConnectionsPerHost = 6
+        configure?(config)
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+    }
+
+    public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        let task = session.dataTask(with: Self.urlRequest(request))
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let transfer = Transfer(head: continuation)
+                transfer.body.onTermination = { reason in
+                    if case .cancelled = reason { task.cancel() }
+                }
+                lock.withLock { transfers[task.taskIdentifier] = transfer }
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    static func urlRequest(_ request: HTTPRequest) -> URLRequest {
+        var r = URLRequest(url: request.url, cachePolicy: .reloadIgnoringLocalCacheData,
+                           timeoutInterval: request.timeout)
+        r.httpMethod = request.method
+        r.httpShouldHandleCookies = false
+        for header in request.headers { r.addValue(header.value, forHTTPHeaderField: header.name) }
+        r.httpBody = request.body
+        return r
+    }
+
+    static func transportError(_ error: Error) -> Error {
+        guard let urlError = error as? URLError else {
+            return HTTPTransportError(.other, error.localizedDescription)
+        }
+        let kind: HTTPTransportError.Kind
+        switch urlError.code {
+        case .cancelled:
+            return CancellationError()
+        case .timedOut:
+            kind = .timedOut
+        case .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet,
+             .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed:
+            kind = .cannotConnect
+        case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected,
+             .clientCertificateRequired:
+            kind = .tls
+        case .badServerResponse, .unsupportedURL, .badURL, .cannotParseResponse:
+            kind = .invalidResponse
+        default:
+            kind = .other
+        }
+        return HTTPTransportError(kind, urlError.localizedDescription)
+    }
+
+    private func transfer(_ task: URLSessionTask) -> Transfer? {
+        lock.withLock { transfers[task.taskIdentifier] }
+    }
+}
+
+extension URLSessionTransport: URLSessionDataDelegate {
+    public func urlSession(_ session: URLSession, task: URLSessionTask,
+                           willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                           completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                           completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let transfer = transfer(dataTask), let http = response as? HTTPURLResponse else {
+            return completionHandler(.cancel)
+        }
+        let headers = http.allHeaderFields.compactMap { key, value -> HTTPHeader? in
+            guard let name = key as? String else { return nil }
+            return HTTPHeader(name, "\(value)")
+        }
+        let result = HTTPResponse(
+            url: dataTask.originalRequest?.url ?? http.url ?? URL(string: "about:blank")!,
+            status: http.statusCode, headers: headers,
+            expectedLength: http.expectedContentLength >= 0 ? http.expectedContentLength : nil,
+            body: HTTPBody(transfer.bodyStream, cancel: { dataTask.cancel() }))
+        let head = lock.withLock { () -> CheckedContinuation<HTTPResponse, Error>? in
+            defer { transfer.head = nil }
+            return transfer.head
+        }
+        completionHandler(.allow)
+        head?.resume(returning: result)
+    }
+
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        transfer(dataTask)?.body.yield(data)
+    }
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let (transfer, head) = lock.withLock { () -> (Transfer?, CheckedContinuation<HTTPResponse, Error>?) in
+            let transfer = transfers.removeValue(forKey: task.taskIdentifier)
+            defer { transfer?.head = nil }
+            return (transfer, transfer?.head)
+        }
+        guard let transfer else { return }
+        let failure = error.map(Self.transportError)
+        if let head {
+            head.resume(throwing: failure ?? HTTPTransportError(.invalidResponse, "no HTTP response"))
+        }
+        if let failure {
+            transfer.body.finish(throwing: failure)
+        } else {
+            transfer.body.finish()
+        }
+    }
+}

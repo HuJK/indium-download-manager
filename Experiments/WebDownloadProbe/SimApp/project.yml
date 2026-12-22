@@ -1,0 +1,19 @@
+name: WebDownloadProbeApp
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  WebDownloadProbeApp:
+    type: application
+    platform: iOS
+    sources: [Sources, ../Probe.swift]
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.webdownloadprobe
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: NO

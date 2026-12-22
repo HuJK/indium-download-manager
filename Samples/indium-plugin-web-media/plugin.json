@@ -1,0 +1,30 @@
+{
+  "id": "web-media",
+  "name": "媒體嗅探瀏覽器",
+  "version": "0.1.0",
+  "minAppVersion": "0.4",
+  "author": "Indium",
+  "summary": "瀏覽網頁時找出影片和音訊（HLS、DASH、MP4 等），點一下就加入下載。網頁上的下載連結也直接交給背景下載。",
+  "type": "task",
+  "operation": {
+    "env": "js",
+    "entry": "operation.js",
+    "browser": {
+      "title": "媒體嗅探",
+      "home": "https://www.google.com",
+      "toolbar": [
+        { "id": "media", "icon": "film", "title": "這一頁的媒體", "panel": "ui/media.html" }
+      ]
+    },
+    "permissions": {
+      "web": {
+        "navigate": ["*"],
+        "downloads": { "page": "on", "user": "on" },
+        "linkMenu": ["download"],
+        "sniff": ["hls", "dash", "video", "audio"]
+      },
+      "tasks": true,
+      "engines": ["builtin/http", "builtin/hls", "builtin/webkit"]
+    }
+  }
+}

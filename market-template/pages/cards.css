@@ -1,0 +1,15 @@
+/* The lists of plug-ins (app.js); colours come from the page's own style. */
+.meta { font-size: 13px; margin: 4px 0 12px; word-break: break-all; }
+input[type=search] { width: 100%; margin-top: 12px; padding: 10px 12px; font: inherit; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: inherit; }
+.card { background: var(--card); border-radius: 12px; padding: 14px 16px; margin: 10px 0; }
+.card h3 { margin: 0; font-size: 17px; }
+.card .ver { color: var(--muted); font-weight: normal; font-size: 14px; margin-left: 6px; }
+.card p { margin: 6px 0; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.tag { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.tag.warn { color: #b45309; border-color: #b4530966; }
+details { margin-top: 6px; font-size: 14px; }
+.error { color: #d70015; }
+.card .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.install { flex: none; font-size: 14px; padding: 4px 12px; border-radius: 999px; background: var(--accent); color: #fff; }
+.install:hover { text-decoration: none; opacity: .85; }

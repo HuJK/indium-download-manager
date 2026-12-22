@@ -1,0 +1,7 @@
+{
+  "name": "message-error",
+  "version": "0.1.0",
+  "scripts": [
+    { "event": "onResolve", "match": { "urls": ["https://locked.example.test/*"] }, "entry": "index.js" }
+  ]
+}

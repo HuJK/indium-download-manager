@@ -1,0 +1,27 @@
+{
+  "homepage": "https://github.com/OWNER/REPO",
+  "siteURL": "https://OWNER.github.io/REPO",
+  "bundleURLs": [
+    "https://github.com/OWNER/REPO/releases/download/{list}-{id}-{version}/{sha256}.tar"
+  ],
+  "serialOffset": 0,
+  "tool": {
+    "repo": "https://github.com/OWNER/ios-download-manager",
+    "commit": "0000000000000000000000000000000000000000"
+  },
+  "lists": [
+    {
+      "name": "index",
+      "id": "example-market",
+      "title": "Example Plug-in Directory",
+      "description": "這個目錄收錄的插件。",
+      "accepts": [
+        "build"
+      ],
+      "publicKey": "REPLACE_WITH_PUBLIC_KEY_FROM_market-tool_keygen",
+      "signingKeySecret": "MARKET_SIGNING_KEY",
+      "expiresDays": 30,
+      "autoApprove": false
+    }
+  ]
+}

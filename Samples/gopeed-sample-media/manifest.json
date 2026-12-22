@@ -1,0 +1,13 @@
+{
+  "name": "sample-media",
+  "author": "samples",
+  "title": "範例影音（Gopeed 相容）",
+  "description": "示範 gopeed@2 的工作事件與影音合併，包含像 YouTube 擴充那樣在 onStart 才產生 blob 網址的情況。",
+  "version": "0.2.0",
+  "scripts": [
+    { "event": "onResolve", "match": { "urls": ["*://localhost/show/*", "*://127.0.0.1/show/*", "*://localhost/clip/*", "*://127.0.0.1/clip/*"] }, "entry": "index.js" },
+    { "event": "onStart", "match": { "labels": ["samples@sample-media"] }, "entry": "index.js" },
+    { "event": "onError", "match": { "labels": ["samples@sample-media"] }, "entry": "index.js" },
+    { "event": "onDone", "match": { "labels": ["samples@sample-media"] }, "entry": "index.js" }
+  ]
+}

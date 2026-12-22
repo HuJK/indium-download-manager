@@ -1,0 +1,29 @@
+name: ProxyProbeApp
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  WebProxyProbe:
+    path: ..
+targets:
+  ProxyProbeApp:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: WebProxyProbe
+        product: ProbeCore
+    # The same App Transport Security setting as the downloader app. Without it ATS checks the
+    # certificate again for a media file's requests and refuses the proxy's leaf.
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.proxyprobe
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: NO

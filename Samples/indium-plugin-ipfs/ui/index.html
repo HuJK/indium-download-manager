@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IPFS 區塊庫</title>
+<style>
+  :root { color-scheme: light dark; font: 16px -apple-system, system-ui, sans-serif; }
+  body { margin: 0; padding: 16px; }
+  h2 { font-size: 15px; color: #888; font-weight: 500; margin: 24px 0 8px; text-transform: uppercase; }
+  .card { background: rgba(127,127,127,.12); border-radius: 12px; padding: 12px 14px; }
+  .row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
+  .row span:last-child { color: #888; text-align: right; overflow-wrap: anywhere; }
+  input { width: 100%; box-sizing: border-box; font: inherit; padding: 10px; border-radius: 10px; border: 1px solid #8884; }
+  button { font: inherit; padding: 10px 14px; border-radius: 10px; border: 0; background: #0a84ff; color: white; margin-top: 8px; }
+  button.secondary { background: rgba(127,127,127,.25); color: inherit; }
+  #message { min-height: 1.4em; margin-top: 8px; color: #888; }
+  .task { padding: 6px 0; border-bottom: 1px solid #8882; }
+  .task:last-child { border-bottom: 0; }
+  .small { font-size: 13px; color: #888; }
+</style>
+</head>
+<body>
+  <h2>新增</h2>
+  <div class="card">
+    <input id="input" placeholder="ipfs://bafy…、https://閘道/ipfs/…" autocapitalize="off" autocorrect="off">
+    <button id="add">下載</button>
+    <button id="collect" class="secondary">加到收藏</button>
+    <div id="message"></div>
+  </div>
+
+  <p class="small">「加到收藏」把檔案放進同一個資料夾任務：第一次會問你，之後直接加。可以在任務頁收回。</p>
+
+  <h2>區塊庫</h2>
+  <div class="card">
+    <div class="row"><span>區塊</span><span id="blocks">…</span></div>
+    <div class="row"><span>大小</span><span id="bytes">…</span></div>
+    <div class="row"><span>閘道</span><span id="gateway">…</span></div>
+    <button id="clear" class="secondary">清空區塊庫</button>
+  </div>
+  <p class="small">每個區塊都用它的 CID 驗證過；同一個區塊只存一份，所有任務共用。</p>
+
+  <h2>任務</h2>
+  <div class="card" id="tasks"><div class="small">沒有任務</div></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const size = (n) => n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const value = await res.json();
+  if (!res.ok) throw new Error(value.error || res.status);
+  return value;
+}
+
+async function refresh() {
+  try {
+    const s = await api('/api/status');
+    $('blocks').textContent = s.store.blocks;
+    $('bytes').textContent = size(s.store.bytes);
+    $('gateway').textContent = s.gateway;
+    const list = $('tasks');
+    list.textContent = '';
+    if (!s.tasks.length) list.innerHTML = '<div class="small">沒有任務</div>';
+    for (const t of s.tasks) {
+      const div = document.createElement('div');
+      div.className = 'task';
+      div.textContent = t.title;
+      const info = document.createElement('div');
+      info.className = 'small';
+      info.textContent = `${t.state}・${size(t.received)}${t.expected ? ' / ' + size(t.expected) : ''}`;
+      div.appendChild(info);
+      list.appendChild(div);
+    }
+  } catch (e) {
+    $('message').textContent = '讀不到狀態：' + e.message;
+  }
+}
+
+$('add').onclick = async () => {
+  $('message').textContent = '解析中…';
+  try {
+    const r = await api('/api/add', { input: $('input').value });
+    $('message').textContent = r.added ? `加入了 ${r.added} 個檔案` : '取消了';
+    $('input').value = '';
+  } catch (e) {
+    $('message').textContent = e.message;
+  }
+  refresh();
+};
+
+$('collect').onclick = async () => {
+  $('message').textContent = '解析中…';
+  try {
+    const r = await api('/api/collect', { input: $('input').value });
+    $('message').textContent = r.added ? `收藏了 ${r.added} 個檔案` : '取消了';
+    $('input').value = '';
+  } catch (e) {
+    $('message').textContent = e.message;
+  }
+  refresh();
+};
+
+$('clear').onclick = async () => {
+  try { await api('/api/clear', {}); } catch (e) { $('message').textContent = e.message; }
+  refresh();
+};
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "name": "settings-storage",
+  "author": "fixtures",
+  "version": "2.0.0",
+  "scripts": [
+    { "event": "onResolve", "match": { "urls": ["*://*.files.test/*"], "labels": ["settings-storage"] }, "entry": "index.js" }
+  ],
+  "settings": [
+    { "name": "quality", "title": "Quality", "type": "number", "value": "720" },
+    { "name": "token", "title": "Token", "type": "string" },
+    { "name": "hd", "title": "HD", "type": "boolean", "value": true },
+    { "name": "codec", "title": "Codec", "type": "string", "value": "h264",
+      "options": [{ "label": "H.264", "value": "h264" }, { "label": "AV1", "value": "av1" }] }
+  ]
+}

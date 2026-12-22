@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<defs>
+  <linearGradient id="c-bg" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#5B53F2"/><stop offset="1" stop-color="#221792"/>
+  </linearGradient>
+  <linearGradient id="c-drop" x1="360" y1="150" x2="660" y2="690" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FFFFFF"/><stop offset=".55" stop-color="#DDE2F2"/><stop offset="1" stop-color="#9EA7C6"/>
+  </linearGradient>
+</defs>
+<rect width="1024" height="1024" fill="url(#c-bg)"/>
+<path d="M512 140C580 270 700 366 700 484A188 188 0 1 1 324 484C324 366 444 270 512 140Z" fill="url(#c-drop)"/>
+<path d="M404 500C404 440 436 392 470 350" fill="none" stroke="#FFFFFF" stroke-opacity=".85" stroke-width="30" stroke-linecap="round"/>
+<path d="M428 470L512 554L596 470" fill="none" stroke="#3324BE" stroke-width="62" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M250 752V812A56 56 0 0 0 306 868H718A56 56 0 0 0 774 812V752" fill="none" stroke="#FFFFFF" stroke-width="72" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,11 @@
+{
+  "name": "task-events",
+  "author": "fixtures",
+  "version": "1.0.0",
+  "scripts": [
+    { "event": "onResolve", "match": { "urls": ["*://files.example.test/page/*"] }, "entry": "index.js" },
+    { "event": "onStart", "match": { "labels": ["fixtures@task-events"] }, "entry": "index.js" },
+    { "event": "onError", "match": { "labels": ["fixtures@task-events"] }, "entry": "index.js" },
+    { "event": "onDone", "match": { "labels": ["fixtures@task-events"] }, "entry": "index.js" }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "id": "ipfs",
+  "name": "IPFS（示範）",
+  "version": "0.1.0",
+  "minAppVersion": "0.4",
+  "author": "Indium",
+  "summary": "從 IPFS 閘道下載 CAR，逐一驗證區塊的雜湊，所有任務共用一個區塊庫，再組回檔案和資料夾。",
+  "type": "daemon",
+  "accepts": {
+    "schemes": ["ipfs"],
+    "urls": ["*://*/ipfs/*"]
+  },
+  "runtime": {
+    "env": "js",
+    "entry": "daemon.js",
+    "pages": [ { "id": "main", "title": "區塊庫", "entry": "ui/index.html" } ],
+    "permissions": { "network": ["*"], "transfers": true, "tasks": true, "storage": true }
+  },
+  "settings": [
+    { "name": "gateway", "title": "閘道（trustless gateway）", "type": "string",
+      "value": "https://trustless-gateway.link",
+      "description": "要支援 ?format=car。內容都會用 CID 驗證，閘道不用信任。" }
+  ]
+}

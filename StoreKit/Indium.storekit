@@ -1,0 +1,68 @@
+{
+  "identifier" : "6F1D2C3B",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "30",
+      "familyShareable" : false,
+      "internalID" : "6740000001",
+      "localizations" : [
+        {
+          "description" : "請開發者喝杯飲料",
+          "displayName" : "小額贊助",
+          "locale" : "zh_TW"
+        }
+      ],
+      "productID" : "org.hujk.indium.tip.small",
+      "referenceName" : "Tip small",
+      "type" : "Consumable"
+    },
+    {
+      "displayPrice" : "90",
+      "familyShareable" : false,
+      "internalID" : "6740000002",
+      "localizations" : [
+        {
+          "description" : "請開發者吃頓飯",
+          "displayName" : "中額贊助",
+          "locale" : "zh_TW"
+        }
+      ],
+      "productID" : "org.hujk.indium.tip.medium",
+      "referenceName" : "Tip medium",
+      "type" : "Consumable"
+    },
+    {
+      "displayPrice" : "290",
+      "familyShareable" : false,
+      "internalID" : "6740000003",
+      "localizations" : [
+        {
+          "description" : "支持插件市場和伺服器的開銷",
+          "displayName" : "大額贊助",
+          "locale" : "zh_TW"
+        }
+      ],
+      "productID" : "org.hujk.indium.tip.large",
+      "referenceName" : "Tip large",
+      "type" : "Consumable"
+    }
+  ],
+  "settings" : {
+    "_failTransactionsEnabled" : false,
+    "_locale" : "zh_TW",
+    "_storefront" : "TWN",
+    "_storeKitErrors" : [
+
+    ]
+  },
+  "subscriptionGroups" : [
+
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "sample-media",
+  "name": "範例影音（Gopeed 相容）",
+  "version": "0.2.0",
+  "author": "samples",
+  "summary": "示範 onStart / onError / onDone 與 blob、ffmpeg.merge：/show/<名稱> 解析成合併好的影片和一個簽章連結；/clip/<名稱> 像 YouTube 擴充，在 onStart 才產生 blob 網址。",
+  "compat": "gopeed@2",
+  "permissions": { "network": ["localhost", "127.0.0.1"], "tasks": true }
+}

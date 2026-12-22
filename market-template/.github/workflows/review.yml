@@ -1,0 +1,61 @@
+# Review: runs on every PR that touches plugin files (revoking is "minimumVersion" in a file).
+#
+# It gets each changed plugin's bundle the way publishing will: built from the author's release commit in
+# the container its recipe names (never trusting a committed dist/), or the author's own file for lists
+# that accept those. Then it writes a review report.
+#
+# Security: this job runs the plugins' own builds (in containers), so it runs as a plain
+# `pull_request` workflow: read-only token, no secrets. For PRs from forks that token cannot
+# comment, so the report is uploaded as an artifact and review-comment.yml posts it.
+# Never switch this to `pull_request_target`.
+name: review
+
+on:
+  pull_request:
+    paths:
+      - "lists/*/plugins/**.json"
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    # Linux: containers need it. The image has Docker, jq and Swift (for market-tool).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # need the base commit to diff against
+          persist-credentials: false
+
+      - name: Build market-tool (pinned in market.json)
+        run: scripts/install-market-tool.sh
+
+      - name: Get the changed plugins and write the report
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          scripts/review-comment.sh "$BASE_SHA" "$HEAD_SHA" review
+          echo "$PR_NUMBER" > review/pr-number
+          echo "$HEAD_SHA" > review/head-sha
+          cat review/comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report and bundles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: review
+          path: |
+            review/comment.md
+            review/status
+            review/pr-number
+            review/head-sha
+            review/bundles
+          retention-days: 14
+
+      # Fail the check after uploading, so the report still gets posted.
+      - name: Fail if a plugin did not pass
+        run: test "$(cat review/status)" = ok

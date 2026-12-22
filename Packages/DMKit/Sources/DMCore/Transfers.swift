@@ -1,0 +1,268 @@
+import Foundation
+
+// Delegated transfers (plan section 5): an engine asks the app to fetch one request into one file of
+// its task folder. On Apple platforms the app does it with a background URLSession, which is why a
+// plugin's engine can download in the background too: the runtime can be stopped while it only
+// waits, and started again when a transfer reports.
+
+/// One delegated transfer, as the app keeps it.
+public struct TransferJob: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var taskID: UUID
+    public var request: TaskRequest
+    /// Path inside the task folder, "/"-separated.
+    public var file: String
+    /// Where the file goes (task folder + `file`).
+    public var destination: URL
+    /// Headers added only while this process sends the request (the login cookie of a `cookies: "jar"`
+    /// request); never written to the ledger.
+    public var runtimeHeaders: [String: String] = [:]
+
+    public init(id: UUID = UUID(), taskID: UUID, request: TaskRequest, file: String, destination: URL) {
+        self.id = id
+        self.taskID = taskID
+        self.request = request
+        self.file = file
+        self.destination = destination
+    }
+
+    /// The request as sent: `request` plus `runtimeHeaders`.
+    public var sentRequest: TaskRequest {
+        var r = request
+        for (name, value) in runtimeHeaders { r.headers[name] = value }
+        return r
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, taskID, request, file, destination }
+}
+
+/// How far a transfer got; handed to the engine in `start` (plan section 5).
+public struct TransferStatus: Codable, Hashable, Sendable, Identifiable {
+    public enum Phase: String, Codable, Sendable {
+        case running, finished, failed, cancelled
+    }
+
+    public var id: UUID
+    public var file: String
+    public var phase: Phase
+    public var receivedBytes: Int64
+    public var expectedBytes: Int64?
+    public var error: String?
+
+    public init(id: UUID, file: String, phase: Phase = .running, receivedBytes: Int64 = 0,
+                expectedBytes: Int64? = nil, error: String? = nil) {
+        self.id = id
+        self.file = file
+        self.phase = phase
+        self.receivedBytes = receivedBytes
+        self.expectedBytes = expectedBytes
+        self.error = error
+    }
+}
+
+/// What a transfer reports.
+public enum TransferEvent: Hashable, Sendable {
+    case progress(id: UUID, received: Int64, expected: Int64?)
+    case finished(id: UUID, file: String)
+    case failed(id: UUID, file: String, message: String)
+}
+
+/// Fetches delegated transfers. One per platform: a background URLSession on Apple platforms
+/// (DMApple), `HTTPTransferService` (any `HTTPTransport`, foreground) elsewhere and in tests.
+@MainActor
+public protocol TransferService: AnyObject {
+    /// Called for every event, with the task the transfer belongs to.
+    var onEvent: ((UUID, TransferEvent) -> Void)? { get set }
+    /// Where a finished transfer goes now. The app's container can move between launches, so the
+    /// path saved with the job may be stale; the coordinator answers from the task and `file`.
+    var resolveDestination: ((TransferJob) -> URL?)? { get set }
+    func start(_ job: TransferJob)
+    func cancel(_ id: UUID)
+    /// Cancels every transfer of a task (it was removed).
+    func cancelAll(taskID: UUID)
+    /// The task's transfers, including finished and failed ones, until the task is removed.
+    func statuses(taskID: UUID) -> [TransferStatus]
+    /// Forgets the task's finished, failed and cancelled transfers.
+    func forget(taskID: UUID)
+}
+
+/// The transfer records, kept in one JSON file so an engine learns how its transfers went even when
+/// the app was ended in between. Shared by the transfer services.
+@MainActor
+public final class TransferLedger {
+    public struct Record: Codable, Hashable, Sendable {
+        public var job: TransferJob
+        public var status: TransferStatus
+    }
+
+    private let fileURL: URL?
+    public private(set) var records: [UUID: Record] = [:]
+
+    /// Without a file the records live in memory only (tests).
+    public init(fileURL: URL?) {
+        self.fileURL = fileURL
+        if let fileURL, let data = try? Data(contentsOf: fileURL),
+           let list = try? JSONDecoder().decode([Record].self, from: data) {
+            records = Dictionary(list.map { ($0.job.id, $0) }, uniquingKeysWith: { a, _ in a })
+        }
+    }
+
+    public func add(_ job: TransferJob) {
+        records[job.id] = Record(job: job, status: TransferStatus(id: job.id, file: job.file))
+        save()
+    }
+
+    public func update(_ id: UUID, save persist: Bool = true, _ change: (inout TransferStatus) -> Void) {
+        guard var record = records[id] else { return }
+        change(&record.status)
+        records[id] = record
+        if persist { save() }
+    }
+
+    public func remove(_ id: UUID) {
+        records[id] = nil
+        save()
+    }
+
+    public func jobs(taskID: UUID) -> [TransferJob] {
+        records.values.filter { $0.job.taskID == taskID }.map(\.job).sorted { $0.file < $1.file }
+    }
+
+    public func statuses(taskID: UUID) -> [TransferStatus] {
+        records.values.filter { $0.job.taskID == taskID }.map(\.status).sorted { $0.file < $1.file }
+    }
+
+    public func forget(taskID: UUID) {
+        records = records.filter { $0.value.job.taskID != taskID || $0.value.status.phase == .running }
+        save()
+    }
+
+    public func save() {
+        guard let fileURL else { return }
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(Array(records.values)).write(to: fileURL, options: .atomic)
+        } catch {
+            NSLog("TransferLedger: save failed: \(error)")
+        }
+    }
+}
+
+/// Delegated transfers over any `HTTPTransport`, resumable with the same partial-file and `If-Range`
+/// logic as `HTTPDownloadEngine`. Foreground only: it runs in the app's process.
+@MainActor
+public final class HTTPTransferService: TransferService {
+    public var onEvent: ((UUID, TransferEvent) -> Void)?
+    public var resolveDestination: ((TransferJob) -> URL?)?
+    public let ledger: TransferLedger
+    private let transport: any HTTPTransport
+    private let stagingDir: URL
+    private let timeout: TimeInterval
+    private var running: [UUID: Task<Void, Never>] = [:]
+
+    public init(ledger: TransferLedger, transport: any HTTPTransport, stagingDir: URL, timeout: TimeInterval = 60) {
+        self.ledger = ledger
+        self.transport = transport
+        self.stagingDir = stagingDir
+        self.timeout = timeout
+    }
+
+    /// Restarts transfers that were running when the last process ended.
+    public func resumeUnfinished() {
+        for record in ledger.records.values where record.status.phase == .running && running[record.job.id] == nil {
+            launch(record.job)
+        }
+    }
+
+    public func start(_ job: TransferJob) {
+        ledger.add(job)
+        launch(job)
+    }
+
+    private func launch(_ job: TransferJob) {
+        let partial = stagingDir.appendingPathComponent("transfer-\(job.id.uuidString).part")
+        let resume = stagingDir.appendingPathComponent("transfer-\(job.id.uuidString).resume")
+        let work = Job(request: job.sentRequest, partial: partial, resumeFile: resume, transport: transport, timeout: timeout)
+        let id = job.id
+        running[id] = Task { [weak self] in
+            let outcome = await work.run { [weak self] received, expected in
+                Task { @MainActor [weak self] in self?.progress(id, received, expected) }
+            }
+            self?.finish(job, outcome, partial: partial, resume: resume)
+        }
+    }
+
+    private func progress(_ id: UUID, _ received: Int64, _ expected: Int64?) {
+        guard running[id] != nil, let record = ledger.records[id] else { return }
+        ledger.update(id, save: false) {
+            $0.receivedBytes = received
+            if let expected { $0.expectedBytes = expected }
+        }
+        onEvent?(record.job.taskID, .progress(id: id, received: received, expected: expected))
+    }
+
+    private func finish(_ job: TransferJob, _ outcome: Job.Outcome, partial: URL, resume: URL) {
+        guard running.removeValue(forKey: job.id) != nil else { return } // cancelled meanwhile
+        switch outcome {
+        case .finished(let staged, _):
+            do {
+                try TransferFiles.place(staged, for: job, at: resolveDestination?(job) ?? job.destination, ledger: ledger)
+                try? FileManager.default.removeItem(at: resume)
+                onEvent?(job.taskID, .finished(id: job.id, file: job.file))
+            } catch {
+                fail(job, error.localizedDescription)
+            }
+        case .failed(let message):
+            fail(job, message)
+        case .httpStatus(let status):
+            fail(job, "HTTP \(status)") // the engine that asked for the transfer decides what it means
+        case .cancelled:
+            ledger.update(job.id) { $0.phase = .cancelled }
+        }
+    }
+
+    private func fail(_ job: TransferJob, _ message: String) {
+        ledger.update(job.id) {
+            $0.phase = .failed
+            $0.error = message
+        }
+        onEvent?(job.taskID, .failed(id: job.id, file: job.file, message: message))
+    }
+
+    public func cancel(_ id: UUID) {
+        running.removeValue(forKey: id)?.cancel()
+        ledger.update(id) { if $0.phase == .running { $0.phase = .cancelled } }
+        for suffix in ["part", "resume"] {
+            try? FileManager.default.removeItem(at: stagingDir.appendingPathComponent("transfer-\(id.uuidString).\(suffix)"))
+        }
+    }
+
+    public func cancelAll(taskID: UUID) {
+        for job in ledger.jobs(taskID: taskID) { cancel(job.id) }
+        for job in ledger.jobs(taskID: taskID) { ledger.remove(job.id) }
+    }
+
+    public func statuses(taskID: UUID) -> [TransferStatus] { ledger.statuses(taskID: taskID) }
+
+    public func forget(taskID: UUID) { ledger.forget(taskID: taskID) }
+}
+
+/// Shared by the transfer services.
+public enum TransferFiles {
+    /// Moves a finished transfer's file to its destination and records it as finished.
+    @MainActor
+    public static func place(_ staged: URL, for job: TransferJob, at destination: URL, ledger: TransferLedger) throws {
+        let fm = FileManager.default
+        // Check before touching the destination, so a missing file never costs the one already there.
+        guard fm.fileExists(atPath: staged.path) else { throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: staged.path]) }
+        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+        try fm.moveItem(at: staged, to: destination)
+        let size = (try? fm.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? nil
+        ledger.update(job.id) {
+            $0.phase = .finished
+            $0.error = nil
+            if let size { $0.receivedBytes = size; $0.expectedBytes = size }
+        }
+    }
+}

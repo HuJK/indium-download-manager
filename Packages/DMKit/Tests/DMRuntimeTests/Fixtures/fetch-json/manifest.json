@@ -1,0 +1,9 @@
+{
+  "name": "fetch-json",
+  "author": "fixtures",
+  "title": "Fetch JSON fixture",
+  "version": "1.0.0",
+  "scripts": [
+    { "event": "onResolve", "match": { "urls": ["*://video.example.test/watch/*"] }, "entry": "dist/index.js" }
+  ]
+}

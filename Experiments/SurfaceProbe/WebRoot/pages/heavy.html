@@ -1,0 +1,23 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>重的頁面</title><link rel="icon" href="/favicon.png">
+<style>body { font: 14px -apple-system; margin: 0; padding: 8px; } canvas { width: 100%; display: block; margin: 4px 0; } .row { padding: 4px; border-bottom: 1px solid #eee; }</style>
+</head><body>
+<h3>重的頁面（大量 DOM 和畫布）</h3>
+<div id="c"></div>
+<script>
+// Roughly a news site: several large images and a few thousand elements.
+const c = document.getElementById('c');
+for (let k = 0; k < 6; k++) {
+  const cv = document.createElement('canvas');
+  cv.width = 1200; cv.height = 900;
+  const g = cv.getContext('2d');
+  const img = g.createImageData(1200, 900);
+  for (let i = 0; i < img.data.length; i += 4) { img.data[i] = (i * 7 + k * 40) & 255; img.data[i + 1] = img.data[i]; img.data[i + 2] = (k * 50 + (i >> 11)) & 255; img.data[i + 3] = 255; }
+  g.putImageData(img, 0, 0);
+  c.append(cv);
+  for (let j = 0; j < 500; j++) { const d = document.createElement('div'); d.className = 'row'; d.textContent = `區塊 ${k}-${j}：一些文字讓 DOM 變大 ${'lorem '.repeat(8)}`; c.append(d); }
+}
+window.__arrays = []; for (let i = 0; i < 4; i++) window.__arrays.push(new Float64Array(1 << 20).fill(i));
+</script>
+</body></html>

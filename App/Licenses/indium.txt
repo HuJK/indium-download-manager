@@ -1,0 +1,13 @@
+Indium Download Manager
+https://github.com/HuJK/indium-download-manager
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, version 3.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License
+for more details: https://www.gnu.org/licenses/gpl-3.0.html
+
+The copyright holders also allow distribution through app stores whose terms add restrictions
+(see LICENSE.APPSTORE.md in the source code), and allow plug-ins under any licence, also closed source ones
+(see LICENSE.PLUGINS.md in the source code).

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>範例插件</title>
+<style>
+  :root { color-scheme: light dark; font-family: -apple-system, system-ui, sans-serif; }
+  body { margin: 0; padding: 20px; line-height: 1.5; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { color: #888; margin: 0 0 16px; }
+  .card { border: 1px solid #8884; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+  .card b { display: block; }
+  .card small { color: #888; word-break: break-all; }
+  button { font: inherit; border: 0; border-radius: 10px; padding: 10px 14px; margin-top: 10px;
+           background: #2e6bf2; color: white; width: 100%; }
+  button.secondary { background: #8883; color: inherit; }
+  #log { font: 12px ui-monospace, monospace; white-space: pre-wrap; color: #888; }
+</style>
+</head>
+<body>
+  <h1>範例插件</h1>
+  <p>這個頁面不能自己連網，只能請操作邏輯連線和建立下載任務。</p>
+
+  <div class="card">
+    <b>單一檔案</b>
+    <small>https://httpbin.org/bytes/1048576（1 MB 隨機資料）</small>
+    <button id="single">下載</button>
+  </div>
+
+  <div class="card">
+    <b>資料夾任務（兩個檔案）</b>
+    <small>httpbin.org 的 JSON 與 PNG，放進設定裡的資料夾名稱</small>
+    <button id="folder">下載資料夾</button>
+  </div>
+
+  <div class="card">
+    <b>權限檢查</b>
+    <small>請操作邏輯連到沒有宣告的 example.com，應該被拒絕</small>
+    <button id="denied" class="secondary">測試</button>
+  </div>
+
+  <div id="log"></div>
+
+<script>
+  const log = (m) => { document.getElementById('log').textContent += m + '\n'; };
+  const call = async (path) => {
+    const r = await fetch('/api/' + path);
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || 'HTTP ' + r.status);
+    return data;
+  };
+  const run = (fn) => async () => { try { await fn(); } catch (e) { log('錯誤：' + e.message); } };
+  const create = (path) => run(async () => {
+    const { task } = await call(path);
+    log(task ? '已建立任務 ' + task : '已取消');
+  });
+
+  document.getElementById('single').onclick = create('single');
+  document.getElementById('folder').onclick = create('folder');
+  document.getElementById('denied').onclick = run(async () => {
+    await call('denied');
+    log('沒有被拒絕（不應該發生）');
+  });
+</script>
+</body>
+</html>

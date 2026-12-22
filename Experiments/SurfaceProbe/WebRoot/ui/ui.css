@@ -1,0 +1,48 @@
+:root { --bar-h: 48px; --sat: env(safe-area-inset-top); --sab: env(safe-area-inset-bottom); --pb: var(--sab); --kb: 0px; --dur: 200ms; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; font: 15px -apple-system, system-ui; background: #f6f6f8; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+web-surface { display: block; background: #ff00ff; }
+#bar { display: flex; align-items: center; gap: 2px; padding: 0 6px; background: #f6f6f8; border-bottom: 0.5px solid #c8c8cc; overflow: hidden; position: relative; }
+#bar button { flex: none; width: 34px; height: 36px; border: 0; background: transparent; font-size: 22px; color: #007aff; padding: 0; }
+#bar button:disabled { color: #c0c0c4; }
+#urlform { flex: 1; min-width: 0; display: flex; align-items: center; height: 36px; background: #e3e3e8; border-radius: 10px; padding: 0 8px; margin: 0 2px; }
+#fav { width: 16px; height: 16px; margin-right: 6px; border-radius: 3px; flex: none; }
+#url { flex: 1; min-width: 0; border: 0; background: transparent; font-size: 16px; outline: none; -webkit-user-select: text; user-select: text; color: #111; }
+#tabsbtn span { display: inline-block; min-width: 22px; height: 22px; line-height: 19px; border: 2px solid #007aff; border-radius: 5px; font-size: 12px; font-weight: 700; text-align: center; }
+#progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; }
+#progressfill { height: 100%; width: 0; background: #007aff; }
+
+/* fixed layout: toolbar fixed, placeholder fills the rest, the page itself never scrolls */
+html.fixed, body.fixed { height: 100%; overflow: hidden; }
+body.fixed #banner, body.fixed #after { display: none; }
+body.fixed #bar { position: fixed; left: 0; right: 0; top: 0; height: calc(var(--sat) + var(--bar-h)); padding-top: var(--sat); }
+body.fixed web-surface { position: fixed; left: 0; right: 0; top: calc(var(--sat) + var(--bar-h)); bottom: 0; }
+body.fixed.collapsed #bar { height: var(--sat); }
+body.fixed.collapsed web-surface { top: var(--sat); }
+body.fixed.bottom #bar { top: auto; bottom: var(--kb); height: calc(var(--bar-h) + var(--pb)); padding-top: 0; padding-bottom: var(--pb); border-bottom: 0; border-top: 0.5px solid #c8c8cc; }
+body.fixed.bottom web-surface { top: var(--sat); bottom: calc(var(--bar-h) + var(--pb) + var(--kb)); }
+body.fixed.bottom.collapsed #bar { height: var(--pb); }
+body.fixed.bottom.collapsed web-surface { bottom: var(--pb); }
+body.fixed.bottom #progress { top: 0; bottom: auto; }
+body.anim #bar { transition: height var(--dur) ease-out; }
+body.anim web-surface { transition: top var(--dur) ease-out, bottom var(--dur) ease-out; }
+
+/* scroll layout: the UI page scrolls, the placeholder is in normal flow */
+body.scroll #banner { height: 220px; padding: calc(var(--sat) + 16px) 16px 16px; background: linear-gradient(#d8d8ee, #f6f6f8); color: #333; }
+body.scroll #bar { height: var(--bar-h); }
+body.scroll web-surface { height: 460px; margin: 8px 10px; }
+body.scroll #after { height: 1400px; padding: 16px; color: #333; background: linear-gradient(#f6f6f8, #d8eed8); }
+
+#suggest { position: fixed; left: 0; right: 0; top: calc(var(--sat) + var(--bar-h)); bottom: 0; background: #fff; padding: 16px; color: #555; }
+body.bottom #suggest { top: var(--sat); bottom: calc(var(--bar-h) + var(--pb) + var(--kb)); }
+#overview { position: fixed; left: 0; right: 0; top: 0; bottom: 0; background: #2b2b30; padding: calc(var(--sat) + 10px) 10px calc(var(--sab) + 64px); overflow-y: auto; z-index: 10; }
+#grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.cell { background: #fff; border-radius: 10px; overflow: hidden; position: relative; }
+.cell.current { outline: 3px solid #0a84ff; }
+.cell img { width: 100%; display: block; aspect-ratio: 3 / 4; object-fit: cover; object-position: top; background: #ddd; }
+.cell .t { font-size: 12px; padding: 4px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #222; }
+.cell .x { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; border-radius: 12px; border: 0; background: rgba(0,0,0,.55); color: #fff; font-size: 14px; padding: 0; }
+#ovbar { position: fixed; left: 0; right: 0; bottom: 0; padding: 10px 16px calc(var(--sab) + 10px); display: flex; justify-content: space-between; align-items: center; background: rgba(43,43,48,.96); z-index: 11; }
+#ovbar button { color: #fff; background: transparent; border: 0; font-size: 17px; }
+#ovinfo { color: #aaa; font-size: 12px; }

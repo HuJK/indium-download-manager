@@ -1,0 +1,257 @@
+# Publish: gets every plugin's bundle, builds one signed index per list, puts the bundles into GitHub
+# releases of this repository, and deploys the lists with the static page to GitHub Pages.
+#
+# A release that is published stays the file it was: it is fetched again, not built again, and the index
+# job refuses a version whose file changed. Only new releases are built, or, for lists that accept
+# "prebuilt" in market.json, downloaded from their author.
+#
+# A store can publish several lists from one site, each signed with its own key: the official store has
+# store.json (what the App Store build offers) and full.json (plugins that would be hard to get through
+# App Store review; only the full build shows it). market.json "lists" names them; each is lists/<name>/
+# and is published as <name>.json.
+#
+# Job layout (keep it this way):
+#   plan     lists lists and plugins                          no secrets
+#   build    one isolated job per plugin, runs its build      no secrets, read-only
+#            in the container its indium-build.json names
+#   index    one job per list: checks, builds + signs         that list's signing key only
+#   release  uploads the bundles the signed lists name        contents: write, no signing key
+#   deploy   merges the signed lists and the page, deploys    Pages deploy, no signing key
+#   push     the same, for a site in another repository       that repository's deploy key only
+# Plugin build commands are untrusted code, so they never run in a job that holds a key, and
+# market-tool is compiled from pinned source in every job rather than taken from an artifact.
+#
+# Setup: Settings > Pages > Source = "GitHub Actions". Put each list's private key as a secret of
+# the "github-pages" environment ("signingEnvironment" in market.json), named by the list's
+# "signingKeySecret" (e.g. MARKET_SIGNING_KEY_STORE, MARKET_SIGNING_KEY_FULL), and restrict that
+# environment to the main branch. With "pagesRepo" the site is pushed to that repository instead of
+# being deployed here: put a deploy key with write access to it in the same environment as SITE_DEPLOY_KEY.
+name: publish
+
+on:
+  push:
+    branches: [main]
+  # Re-sign regularly: clients reject an index after expiresAt (the list's "expiresDays").
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+# Publish runs one at a time, in order: deploying an older serial after a newer one would make
+# clients that already saw the newer index reject it as a rollback until the next publish.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      lists: ${{ steps.list.outputs.lists }}
+      plugins: ${{ steps.list.outputs.plugins }}
+      environment: ${{ steps.list.outputs.environment }}
+      pagesRepo: ${{ steps.list.outputs.pagesRepo }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: list
+        run: |
+          echo "lists=$(scripts/lists.sh)" >> "$GITHUB_OUTPUT"
+          echo "plugins=$(scripts/plugin-ids.sh)" >> "$GITHUB_OUTPUT"
+          echo "environment=$(jq -r '.signingEnvironment // "github-pages"' market.json)" >> "$GITHUB_OUTPUT"
+          echo "pagesRepo=$(jq -r '.pagesRepo // empty' market.json)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.plugins != '[]'
+    # Linux: containers need it. The image has Docker, jq and Swift (for market-tool).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      # One broken plugin stops the publish; fix it, or roll its file back.
+      fail-fast: true
+      matrix:
+        plugin: ${{ fromJSON(needs.plan.outputs.plugins) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build market-tool (pinned in market.json)
+        run: scripts/install-market-tool.sh
+      - name: Get ${{ matrix.plugin.list }}/${{ matrix.plugin.id }}
+        env:
+          LIST: ${{ matrix.plugin.list }}
+          PLUGIN_ID: ${{ matrix.plugin.id }}
+        run: |
+          scripts/fetch-previous.sh "$LIST" previous
+          scripts/build-plugin.sh "$LIST" "$PLUGIN_ID" out previous
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.plugin.list }}-${{ matrix.plugin.id }}
+          path: |
+            out/${{ matrix.plugin.id }}.tar
+            out/${{ matrix.plugin.id }}.commit
+          retention-days: 7
+
+  index:
+    needs: [plan, build]
+    # Also runs when there are no plugins (build skipped), e.g. to publish revocations.
+    if: always() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # For the signing secret only; the deploy job publishes.
+    environment: ${{ needs.plan.outputs.environment }}
+    strategy:
+      fail-fast: true
+      matrix:
+        list: ${{ fromJSON(needs.plan.outputs.lists) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build market-tool (pinned in market.json)
+        run: scripts/install-market-tool.sh
+
+      - uses: actions/download-artifact@v4
+        if: needs.build.result == 'success'
+        with:
+          pattern: bundle-${{ matrix.list.name }}-*
+          merge-multiple: true
+          path: bundles
+
+      - name: Build ${{ matrix.list.name }}.json
+        env:
+          LIST: ${{ matrix.list.name }}
+        run: |
+          mkdir -p bundles
+          # The serial must only grow. run_number restarts if this workflow is ever recreated;
+          # raise "serialOffset" in market.json above the last published serial when that happens.
+          scripts/build-index.sh "$LIST" bundles site "$(( GITHUB_RUN_NUMBER + $(jq -r '.serialOffset // 0' market.json) ))"
+
+      - name: Sign ${{ matrix.list.name }}.json
+        env:
+          MARKET_SIGNING_KEY: ${{ secrets[matrix.list.secret] }}
+          LIST: ${{ matrix.list.name }}
+        run: |
+          if [[ -z "$MARKET_SIGNING_KEY" ]]; then
+            echo "the signing environment has no secret named $(jq -r --arg n "$LIST" '.lists[] | select(.name == $n) | .signingKeySecret' market.json)" >&2
+            exit 1
+          fi
+          market-tool sign --key-env MARKET_SIGNING_KEY "site/$LIST.json"
+
+      # Catches a signing key that does not match the public key users were given.
+      - name: Verify with the published public key
+        env:
+          LIST: ${{ matrix.list.name }}
+        run: market-tool verify --pubkey "$(jq -r --arg n "$LIST" '.lists[] | select(.name == $n) | .publicKey' market.json)" "site/$LIST.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: index-${{ matrix.list.name }}
+          path: |
+            site/${{ matrix.list.name }}.json
+            site/${{ matrix.list.name }}.json.sig
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-${{ matrix.list.name }}
+          path: site/bundles
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Before the lists go out, so what they point at is there.
+  release:
+    needs: [plan, index]
+    if: always() && needs.index.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    strategy:
+      max-parallel: 1
+      matrix:
+        list: ${{ fromJSON(needs.plan.outputs.lists) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: index-${{ matrix.list.name }}
+          path: index
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: files-${{ matrix.list.name }}
+          merge-multiple: true
+          path: files
+      - name: Upload the bundles of ${{ matrix.list.name }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LIST: ${{ matrix.list.name }}
+        run: scripts/release-bundles.sh "$LIST" "index/$LIST.json" files
+
+  deploy:
+    needs: [plan, release]
+    if: always() && needs.release.result == 'success' && needs.plan.outputs.pagesRepo == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: index-*
+          merge-multiple: true
+          path: signed
+      - name: Add the pages people see
+        run: scripts/build-site.sh signed site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+      # Optional mirrors, e.g. your own storage reachable from mainland China. Bundles are verified by
+      # sha256, so any host works: copy the files-* artifacts there and add its address to market.json
+      # "bundleURLs" (clients try them in order).
+
+  # Instead of deploy: the site's files live in another repository, which GitHub Pages serves.
+  push:
+    needs: [plan, release]
+    if: always() && needs.release.result == 'success' && needs.plan.outputs.pagesRepo != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # For the deploy key only.
+    environment: ${{ needs.plan.outputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: index-*
+          merge-multiple: true
+          path: signed
+      - name: Add the pages people see
+        run: scripts/build-site.sh signed site
+      - name: Push to ${{ needs.plan.outputs.pagesRepo }}
+        env:
+          SITE_DEPLOY_KEY: ${{ secrets.SITE_DEPLOY_KEY }}
+          PAGES_REPO: ${{ needs.plan.outputs.pagesRepo }}
+        run: scripts/push-site.sh "$PAGES_REPO" site "Publish $GITHUB_SHA"

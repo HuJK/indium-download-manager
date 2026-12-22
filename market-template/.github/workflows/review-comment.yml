@@ -1,0 +1,87 @@
+# Posts the report produced by review.yml as a PR comment, and merges updates that need nobody (only for
+# lists with "autoApprove" in market.json).
+#
+# review.yml runs untrusted plugin builds with a read-only token, so it can do neither for PRs from forks.
+# This workflow runs in the base repository with more permissions, but it never checks out or executes
+# PR code: it reads the uploaded files as data. Treat them as untrusted (a PR can change review.yml).
+name: review-comment
+
+on:
+  workflow_run:
+    workflows: [review]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      pull-requests: write
+    outputs:
+      pr: ${{ steps.post.outputs.pr }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: review
+          path: review
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Post or update the comment
+        id: post
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          pr="$(cat review/pr-number)"
+          if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
+            echo "invalid PR number in artifact" >&2
+            exit 1
+          fi
+          # Only comment if that PR really is at the commit that was reviewed.
+          actual="$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)"
+          if [[ "$actual" != "$RUN_HEAD_SHA" ]]; then
+            echo "PR #$pr is now at $actual, report is for $RUN_HEAD_SHA; skipping"
+            exit 0
+          fi
+          gh pr comment "$pr" --repo "$REPO" --body-file review/comment.md --edit-last --create-if-none \
+            || gh pr comment "$pr" --repo "$REPO" --body-file review/comment.md
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+
+  approve:
+    needs: comment
+    if: needs.comment.outputs.pr != '' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      # The default branch, not the PR.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: wanted
+        run: echo "any=$(jq '[.lists[] | select(.autoApprove == true)] | length > 0' market.json)" >> "$GITHUB_OUTPUT"
+      - if: steps.wanted.outputs.any == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: review
+          path: review
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - if: steps.wanted.outputs.any == 'true'
+        run: scripts/install-market-tool.sh
+      - if: steps.wanted.outputs.any == 'true'
+        name: Merge it if nobody has to look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.comment.outputs.pr }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: scripts/auto-approve.sh "$PR_NUMBER" "$RUN_HEAD_SHA" review

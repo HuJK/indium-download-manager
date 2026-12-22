@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<defs>
+  <linearGradient id="a-bg" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#6F63FF"/><stop offset="1" stop-color="#2A1CB4"/>
+  </linearGradient>
+  <linearGradient id="a-fg" x1="0" y1="300" x2="0" y2="830" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#D5DAF7"/>
+  </linearGradient>
+</defs>
+<rect width="1024" height="1024" fill="url(#a-bg)"/>
+<text x="118" y="226" font-family="ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="118" font-weight="700" fill="#FFFFFF" fill-opacity=".6">49</text>
+<g fill="none" stroke="url(#a-fg)" stroke-width="98" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M342 336V766"/>
+  <path d="M212 636L342 766L472 636"/>
+  <path d="M600 766V526"/>
+  <path d="M600 636A108 108 0 0 1 816 636V766"/>
+</g>
+</svg>

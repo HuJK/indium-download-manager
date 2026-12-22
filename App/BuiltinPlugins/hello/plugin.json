@@ -1,0 +1,17 @@
+{
+  "id": "hello",
+  "name": "範例插件",
+  "version": "0.2.0",
+  "author": "built-in",
+  "summary": "示範插件怎麼做：自己的畫面和建立下載任務。",
+  "type": "task",
+  "operation": {
+    "env": "js",
+    "entry": "operation.js",
+    "pages": [ { "id": "main", "title": "範例插件", "entry": "index.html" } ],
+    "permissions": { "network": ["httpbin.org", "*.githubusercontent.com"], "tasks": true }
+  },
+  "settings": [
+    { "name": "folder", "title": "資料夾名稱", "type": "string", "value": "範例下載" }
+  ]
+}
