@@ -60,7 +60,7 @@
 - **插件從哪裡來**：插件目錄裡標明每個插件是從原始碼編譯、作者自己編譯（未核對原始碼），還是未公開原始碼。
   每一版都有作者簽章；App 記住第一次安裝時的作者，不是同一位作者簽的更新不會裝。
   怎麼上架見 [market-template/CONTRIBUTING.md](market-template/CONTRIBUTING.md)。
-- **網站**：App 說明、插件目錄和插件開發者文件在 [indium-app.github.io](https://indium-app.github.io)（準備中），
+- **網站**：App 說明、插件目錄和插件開發者文件在 [indium-app.github.io](https://indium-app.github.io)，
   原始碼在 `indium-app/indium-app-website`。改了 `market-template/` 之後跑 `scripts/sync-website.sh` 複製過去。
 - **網頁上的安裝連結**：插件目錄的網頁上每個插件有「在 Indium 安裝」，打開 App 的插件目錄、停在那個插件，列出權限，由你按安裝。
   只認已經加入的插件目錄；連結本身不會加入新的目錄，也不會自己安裝。
@@ -296,7 +296,7 @@ cd Packages/TorrentKit && swift run bt-seed ~/Movies/test.mp4 --port 6881
   - App 內含 OpenSSL：送審時的加密出口問題要照實回答。OpenSSL 和 CA 清單都要定期更新（`scripts/build-libtorrent.sh`、`scripts/update-ca-bundle.sh`）。
 - **上傳**：還沒做。
 - **插件目錄**：
-  - 官方插件目錄還沒上線：兩份清單的正式公鑰已經編進 App，網站做好了，還沒發佈。
+  - 官方插件目錄 2026-12-22 上線，目前只有「媒體嗅探瀏覽器」。
   - 安裝連結用的是 `indium://`；規劃中的通用連結（`https://indium-app.github.io/install/…`）要等插件目錄的網站上線。
   - 被撤銷或下架的插件只是不能再裝，已安裝的照常執行並提醒。撤銷清單在打開「新增插件」或「插件」分頁時更新，App 啟動時不主動拉。
   - 詳見 [docs/market.md](docs/market.md) 的「用戶端檢查」。

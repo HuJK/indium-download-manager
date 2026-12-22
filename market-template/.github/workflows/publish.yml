@@ -218,11 +218,11 @@ jobs:
           merge-multiple: true
           path: signed
       - name: Add the pages people see
-        run: scripts/build-site.sh signed site
+        run: scripts/build-site.sh signed _site
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: _site
 
       - id: deploy
         uses: actions/deploy-pages@v4
@@ -249,9 +249,9 @@ jobs:
           merge-multiple: true
           path: signed
       - name: Add the pages people see
-        run: scripts/build-site.sh signed site
+        run: scripts/build-site.sh signed _site
       - name: Push to ${{ needs.plan.outputs.pagesRepo }}
         env:
           SITE_DEPLOY_KEY: ${{ secrets.SITE_DEPLOY_KEY }}
           PAGES_REPO: ${{ needs.plan.outputs.pagesRepo }}
-        run: scripts/push-site.sh "$PAGES_REPO" site "Publish $GITHUB_SHA"
+        run: scripts/push-site.sh "$PAGES_REPO" _site "Publish $GITHUB_SHA"
