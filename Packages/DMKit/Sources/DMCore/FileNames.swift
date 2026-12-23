@@ -24,6 +24,15 @@ public enum FileNames {
             .joined(separator: "/")
     }
 
+    /// A file name without its ending ("a.tar.gz" and "a.mp4" are "a"). An ending is letters and digits,
+    /// with a letter: "Film 2.0", "Mr. Fox" and "Film.2026" have none.
+    public static func stem(_ name: String) -> String {
+        let ending = (name as NSString).pathExtension, stem = (name as NSString).deletingPathExtension
+        guard !stem.isEmpty, (1...8).contains(ending.count), ending.contains(where: \.isLetter),
+              ending.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return name }
+        return stem.lowercased().hasSuffix(".tar") && stem.count > 4 ? String(stem.dropLast(4)) : stem
+    }
+
     /// A file name taken from the URL's last path component, or nil if it has none.
     public static func name(from url: URL) -> String? {
         let last = url.lastPathComponent
@@ -109,7 +118,8 @@ public struct StorageLayout: Sendable {
         }
         let sub = FileNames.sanitizePath(entry.path)
         if !sub.isEmpty { dir.appendPathComponent(sub, isDirectory: true) }
-        let name = entry.name.isEmpty ? fallbackName : FileNames.sanitize(entry.name)
+        let own = task.placedName(of: entry)
+        let name = own.isEmpty ? fallbackName : FileNames.sanitize(own)
         return dir.appendingPathComponent(name)
     }
 }

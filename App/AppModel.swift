@@ -33,8 +33,12 @@ final class AppModel {
     let webKitEngine: WebKitEngine
     /// HLS and DASH (plan section 11): segments as delegated transfers, joined when the app runs.
     let streamEngine: StreamEngine
+    /// Web pages that moved into tasks and are recorded while they play (MSE 錄製).
+    let recordings: RecordingEngine
     /// The web area's local proxy (plan section 10): sniffing and taking downloads over.
     let webProxy = WebProxyService()
+    /// Certificates the user accepted in the plugins' browsers.
+    let certificates: CertificateStore
     #if HAS_BITTORRENT
     /// BitTorrent (libtorrent), full build only. Foreground only. Nil if libtorrent could not start a session.
     let torrentEngine: TorrentEngine?
@@ -65,12 +69,24 @@ final class AppModel {
     var liveActivityEnabled: Bool = true {
         didSet { liveActivity.isEnabled = liveActivityEnabled }
     }
-    /// Linux environment: drop everything to port 5353 (mDNS). Fixed on in the App Store build.
-    static let linuxDropsMDNSKey = "linuxDropsMDNS"
-    var linuxDropsMDNS: Bool = UserDefaults.standard.object(forKey: AppModel.linuxDropsMDNSKey) as? Bool ?? true {
+    /// 防火牆設定: the user's rules, after the build's fixed ones (`BuildFlavor.fixedFirewallRules`).
+    static let firewallKey = "firewallRules"
+    var firewall: FirewallRules = AppModel.savedFirewall() {
         didSet {
-            UserDefaults.standard.set(linuxDropsMDNS, forKey: Self.linuxDropsMDNSKey)
-            pluginService.linuxDropsMDNS = linuxDropsMDNS || !BuildFlavor.current.canLiftMDNSRule
+            guard firewall != oldValue else { return }
+            UserDefaults.standard.set(try? JSONEncoder().encode(firewall), forKey: Self.firewallKey)
+            Firewall.shared.apply(firewall, fixed: BuildFlavor.current.fixedFirewallRules)
+            webProxy.rulesChanged()
+        }
+    }
+
+    private static func savedFirewall() -> FirewallRules {
+        guard let data = UserDefaults.standard.data(forKey: firewallKey) else { return FirewallRules() }
+        do {
+            return try JSONDecoder().decode(FirewallRules.self, from: data)
+        } catch {
+            NSLog("[firewall] the saved rules cannot be read: \(error)")
+            return FirewallRules()
         }
     }
     /// 插件管理 (設定 → 插件): whether a search also finds plugins that are not installed, and whether they
@@ -145,6 +161,8 @@ final class AppModel {
     #endif
 
     private init() {
+        // Before anything connects: downloads and torrents from last time start again below.
+        Firewall.shared.apply(Self.savedFirewall(), fixed: BuildFlavor.current.fixedFirewallRules)
         let layout = StorageLayout.standard()
         self.layout = layout
         let store = TaskStore(fileURL: layout.tasksFile)
@@ -165,6 +183,7 @@ final class AppModel {
         webKitEngine = WebKitEngine(store: store, layout: layout)
         streamEngine = StreamEngine(store: store, tools: AppleStreamTools())
         streamEngine.coordinator = coordinator
+        recordings = RecordingEngine(store: store, layout: layout, coordinator: coordinator)
         let plugins = PluginRegistry(
             layout: layout,
             builtinDirectory: Bundle.main.resourceURL?.appendingPathComponent("BuiltinPlugins"),
@@ -172,6 +191,7 @@ final class AppModel {
             // builtin/libtorrent only declares the BitTorrent engine's settings: no engine, no plugin.
             excludedBuiltins: BuildFlavor.hasBitTorrent ? [] : ["libtorrent"])
         self.plugins = plugins
+        certificates = CertificateStore { plugins.stateFile("certificates.json", for: $0) }
         let blobs = GopeedBlobRegistry(directory: FileManager.default.temporaryDirectory
             .appendingPathComponent("PluginBlobs", isDirectory: true))
         self.blobs = blobs
@@ -180,8 +200,6 @@ final class AppModel {
         pluginService = PluginService(registry: plugins, coordinator: coordinator, store: store,
                                       blobs: blobs, webPages: webPages,
                                       linuxFolder: layout.supportRoot.appendingPathComponent("Linux", isDirectory: true))
-        pluginService.linuxDropsMDNS = (UserDefaults.standard.object(forKey: Self.linuxDropsMDNSKey) as? Bool ?? true)
-            || !BuildFlavor.current.canLiftMDNSRule
         markets = MarketService(layout: layout, plugins: plugins)
         #if HAS_BITTORRENT
         do {
@@ -195,9 +213,16 @@ final class AppModel {
         coordinator.register(urlEngine)
         coordinator.register(webKitEngine)
         coordinator.register(streamEngine)
+        coordinator.register(recordings)
         // Streams that were downloading: their segments may have gone on while the app was away.
         coordinator.restartRunning(engine: EngineRef.hls.id)
         webProxy.model = self
+        // Pages a plugin opens itself use its browser's data store, so the same proxy.
+        webPages.prepare = { [weak self] profile, store in
+            guard let self, let plugin = self.plugins.plugins.first(where: { self.plugins.webDataStoreID(for: $0.id) == profile }) else { return }
+            store.proxyConfigurations = self.dataStore(for: plugin.id).proxyConfigurations
+        }
+        webPages.trust = { [weak self] in self?.webProxy.credential(for: $0) }
         #if !STORE_BUILD
         userscriptInstaller.model = self
         #endif
@@ -250,6 +275,7 @@ final class AppModel {
     func scenePhaseChanged(active: Bool) {
         isInForeground = active
         measureRates(active)
+        if active { pluginService.resumeLinux() }
         if active { coordinator.appWillEnterForeground() } else { coordinator.appDidEnterBackground() }
     }
 
@@ -358,6 +384,7 @@ final class AppModel {
         webDataStores[plugin.id] = nil
         cookieJars[plugin.id] = nil
         webProxy.forget(plugin.id)
+        certificates.forget(plugin.id)
         accountStates = accountStates.filter { !$0.key.hasPrefix(plugin.id + "/") }
         do {
             if let storeID = try plugins.uninstall(plugin.id) {

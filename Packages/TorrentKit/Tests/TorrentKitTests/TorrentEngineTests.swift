@@ -80,6 +80,28 @@ final class TorrentEngineTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: client.resumeFile(taskID).path))
     }
 
+    /// 防火牆設定 → L3: libtorrent's own sockets ask it.
+    func testTheFirewallDecidesWhichPeersAreReached() async throws {
+        defer { Firewall.shared.apply(FirewallRules()) }
+        let content = try makeContent(name: "one.bin", files: ["": 200_000])
+        let seeder = try await startSeeder(content: content)
+        let client = try makeClient()
+        Firewall.shared.apply(FirewallRules(packets: [.init(endpoints: [try XCTUnwrap(FirewallEndpoint("127.0.0.0/8:\(seeder.port)"))])]))
+        let taskID = try client.engine.add(torrentFile: seeder.torrentData)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        try await sleep(3)
+        XCTAssertEqual(client.store.task(taskID)?.receivedBytes, 0)
+        XCTAssertNotEqual(client.store.task(taskID)?.state, .seeding)
+
+        Firewall.shared.apply(FirewallRules())
+        let deadline = Date().addingTimeInterval(40)
+        while client.store.task(taskID)?.state != .seeding, Date() < deadline {
+            client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+            try await sleep(1)
+        }
+        XCTAssertEqual(client.store.task(taskID)?.state, .seeding)
+    }
+
     func testMagnetFetchesMetadataFromSeeder() async throws {
         let content = try makeContent(name: "movie.mkv", files: ["": 500_000])
         let seeder = try await startSeeder(content: content)
@@ -225,6 +247,9 @@ final class TorrentEngineTests: XCTestCase {
         client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
         try await waitUntil("the chosen file finishes") { client.store.task(taskID)?.state == .seeding }
         XCTAssertEqual(client.store.task(taskID)?.entries.map(\.name), ["one.bin"])
+        // libtorrent's disk thread is a moment behind the state.
+        let copy = layout.downloadsRoot.appendingPathComponent("Twins/one.bin")
+        try await waitUntil("on disk") { (try? FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? Int) == 200_000 }
         try assertSameFiles(["one.bin": 200_000], source: content,
                             copy: layout.downloadsRoot.appendingPathComponent("Twins", isDirectory: true))
     }

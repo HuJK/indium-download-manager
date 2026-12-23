@@ -96,7 +96,7 @@ struct NewTaskView: View {
         switch engine {
         case .plugin(let id), .builtin(let id): return id
         case .auto:
-            if let held { return held.replayable ? EngineRef.http.id : EngineRef.webKit.id }
+            if let held { return held.recording ? EngineRef.recorder.id : held.replayable ? EngineRef.http.id : EngineRef.webKit.id }
             let choices = model.engineChoices(for: lines.prefix(1).compactMap(\.url))
             let plugin = source?.pluginID == nil ? choices.plugins.first?.id : nil
             return plugin ?? choices.builtins.first?.id ?? EngineRef.http.id
@@ -196,16 +196,19 @@ struct NewTaskView: View {
                     Section { LabeledContent("種子檔", value: openedFile) }
                 } else {
                 Section {
-                    TextField("https://… 或 magnet:?…", text: $text, axis: .vertical)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .lineLimit(2...8)
-                        .focused($editing)
-                    // PasteButton reads the clipboard without the system "Allow Paste" prompt.
-                    PasteButton(payloadType: String.self) { strings in
-                        let pasted = strings.joined(separator: "\n")
-                        text = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? pasted : text + "\n" + pasted
+                    HStack(alignment: .top) {
+                        TextField("https://", text: $text, axis: .vertical)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .lineLimit(2...8)
+                            .focused($editing)
+                        // PasteButton reads the clipboard without the system "Allow Paste" prompt.
+                        PasteButton(payloadType: String.self) { strings in
+                            let pasted = strings.joined(separator: "\n")
+                            text = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? pasted : text + "\n" + pasted
+                        }
+                        .labelStyle(.iconOnly)
                     }
                 } header: {
                     Text("連結（一行一個）")
@@ -219,7 +222,7 @@ struct NewTaskView: View {
                 }
                 }
                 taskSection(lines)
-                if proposal == nil, openedFile == nil {
+                if proposal == nil, openedFile == nil, held?.recording != true {
                 Section {
                     Picker("引擎", selection: $engine) {
                         Text("自動").tag(NewTaskEngine.auto)
@@ -246,7 +249,7 @@ struct NewTaskView: View {
                     dropPreviews()
                 }
                 .id(engine)
-                PluginFieldsSection(fields: proposal == nil ? model.requestFields(engine, urls: lines.compactMap(\.url)) : [],
+                PluginFieldsSection(fields: proposal == nil && held?.recording != true ? model.requestFields(engine, urls: lines.compactMap(\.url)) : [],
                                     values: requestValues) { field, value in
                     requestValues[field.name] = value
                     dropPreviews()
@@ -262,7 +265,7 @@ struct NewTaskView: View {
                     }
                     .disabled(working || lines.compactMap(\.url).isEmpty)
                 } footer: {
-                    Text("先解析，列出檔案讓你勾選（BT 種子要等取得種子資訊）。也可以直接按「下載」。")
+                    Text("先解析，列出檔案讓你勾選。也可以直接按「下載」。")
                 }
                 }
                 ForEach(lines.filter { $0.url != nil }, id: \.line) { item in
@@ -356,7 +359,7 @@ struct NewTaskView: View {
                     get: { directory },
                     set: { directory = $0; pickedDirectory = true; folderError = nil }))
             } label: {
-                LabeledContent("存到", value: directory.map { "Indium › " + $0.replacingOccurrences(of: "/", with: " › ") } ?? "Indium")
+                LabeledContent("下載位置", value: directory.map { "Indium › " + $0.replacingOccurrences(of: "/", with: " › ") } ?? "Indium")
             }
         } header: {
             Text("任務")
@@ -365,7 +368,8 @@ struct NewTaskView: View {
                 Text(folderError).foregroundStyle(.red)
             } else if one != nil {
                 let shown = TaskPlacement(name: fileName.isEmpty ? name : fileName).cleanName ?? name
-                Text("下載路徑：檔案 App › 我的 iPhone › Indium › " + ((directory.map { $0.replacingOccurrences(of: "/", with: " › ") + " › " } ?? "") + shown))
+                Text("下載路徑：檔案 App › 我的 iPhone › Indium › " + ((directory.map { $0.replacingOccurrences(of: "/", with: " › ") + " › " } ?? "") + shown)
+                    + (held?.recording == true ? "\n錄到多支影片時，會放進同名的資料夾。" : ""))
             } else if lines.count > 1 {
                 Text("每一行用自己的檔名，都存到這個資料夾。")
             }
@@ -379,6 +383,21 @@ struct NewTaskView: View {
         let held: HeldResponse
 
         var body: some View {
+            if held.recording { recording } else { file }
+        }
+
+        private var recording: some View {
+            Section {
+                LabeledContent("影片", value: (held.name as NSString).deletingPathExtension)
+                Text(held.line).font(.caption).foregroundStyle(.secondary).lineLimit(3).truncationMode(.middle)
+            } header: {
+                Text("MSE 錄製")
+            } footer: {
+                Text("網頁會移到任務裡，在那裡把影片抓下來。按「取消」照原本的方式播放。")
+            }
+        }
+
+        private var file: some View {
             Section {
                 LabeledContent("檔案", value: held.name)
                 if let size = held.size { LabeledContent("大小", value: Bytes.string(size)) }
@@ -460,7 +479,8 @@ struct NewTaskView: View {
         var parts: [String] = []
         if let size { parts.append(Bytes.string(size)) }
         if let engine {
-            parts.append(model.plugins.plugin(engine)?.manifest.name ?? engine)
+            parts.append(model.plugins.plugin(engine)?.manifest.name
+                         ?? EngineDeclaration.builtins.first { $0.ref.id == engine }?.ref.displayName ?? engine)
         } else if AppModel.looksLikeTorrent(request) {
             parts.append("BitTorrent")
         }

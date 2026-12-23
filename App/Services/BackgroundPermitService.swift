@@ -59,7 +59,6 @@ final class BackgroundPermitService: BackgroundPermitProvider {
             // The system took it back, or the user cancelled it from the progress UI.
             Task { @MainActor [weak self] in self?.end(success: false) }
         }
-        task.progress.totalUnitCount = 1000
         report()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.report() }
@@ -74,10 +73,12 @@ final class BackgroundPermitService: BackgroundPermitProvider {
             end(success: true)
             return
         }
-        let totals = TaskTotals(work)
-        task.progress.completedUnitCount = Int64((totals.fractionCompleted ?? 0) * 1000)
+        // In bytes, set on the task's own progress: every report moves it.
+        let progress = TaskTotals.systemProgress(work)
+        task.progress.totalUnitCount = progress.total
+        task.progress.completedUnitCount = progress.completed
         let title = work.count == 1 ? work[0].title : "\(work.count) 個任務"
-        task.updateTitle("Indium 正在下載", subtitle: "\(title)・\(Bytes.string(totals.receivedBytes))")
+        task.updateTitle("Indium 正在下載", subtitle: "\(title)・\(Bytes.string(progress.completed))")
     }
 
     private func end(success: Bool) {

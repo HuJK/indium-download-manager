@@ -14,6 +14,11 @@ struct PluginRunnerView: View {
     /// Its own page (`ext://`), not a website.
     private var hasPage: Bool { plugin.manifest.mainPage != nil && plugin.manifest.website == nil }
 
+    /// Above the browser's floating controls, and the plugin's own buttons when it has some.
+    private var browserBannerOffset: CGFloat {
+        BrowserBar.height + 12 + (plugin.manifest.operation?.browser?.toolbar?.isEmpty == false ? 48 : 0)
+    }
+
     var body: some View {
         NavigationStack {
             content
@@ -41,22 +46,14 @@ struct PluginRunnerView: View {
                 }
                 .fullScreenCover(isPresented: $showingBrowser) {
                     NavigationStack {
-                        RichBrowserView(browser: model.browser(for: plugin))
-                            .navigationTitle(plugin.manifest.operation?.browser?.title ?? plugin.manifest.name)
-                            .navigationBarTitleDisplayMode(.inline)
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button { showingBrowser = false } label: { Image(systemName: "chevron.down") }
-                                        .accessibilityLabel("收起瀏覽器")
-                                }
-                            }
+                        RichBrowserView(browser: model.browser(for: plugin), closeTitle: "收起瀏覽器") { showingBrowser = false }
                     }
                     .environment(model)
-                    .banner(offset: 70)
+                    .banner(offset: browserBannerOffset)
                     .newTaskSheet(active: true)
                 }
         }
-        .banner(offset: 70)
+        .banner(offset: hasBrowser && !hasPage ? browserBannerOffset : 70)
         .newTaskSheet(active: !showingBrowser)
         // `indium.browser.present()`: the browser comes to the front.
         .onChange(of: hasBrowser ? model.browser(for: plugin).presentRequests : 0) { _, _ in
@@ -70,7 +67,9 @@ struct PluginRunnerView: View {
             PluginWebView(plugin: plugin, model: model)
                 .ignoresSafeArea(edges: .bottom)
         } else if hasBrowser {
-            RichBrowserView(browser: model.browser(for: plugin))
+            RichBrowserView(browser: model.browser(for: plugin), closeTitle: "關閉「\(plugin.manifest.name)」") {
+                model.exitPlugin(showDownloads: false)
+            }
         } else {
             ContentUnavailableView("這個插件沒有介面", systemImage: "puzzlepiece.extension")
         }

@@ -65,6 +65,8 @@ extension AppModel {
                                        engine: ref, source: source)
         task.directory = placement.cleanDirectory
         task.place(name: placement.cleanName, title: placement.cleanTitle)
+        // The plugin's own engine may name the folder once it knows (`setFileName`).
+        if (resolution.resource.name ?? "").isEmpty, placement.cleanName == nil, ref.taskKind == .unknown { task.folderName = nil }
         task.managedBy = single.managedBy
         addTask(task)
         return task.id

@@ -22,6 +22,16 @@ extern "C" {
 
 typedef struct ltb_session ltb_session;
 
+struct sockaddr;
+
+/// The app's firewall, for every session: asked before libtorrent connects or sends a datagram
+/// (`outbound` 1, `peer` is where to), and about what came in (`outbound` 0, `peer` is where from,
+/// `fd` the listening socket). `protocol` is 6 (TCP) or 17 (UDP). 0 refuses: a connection fails, a
+/// datagram is dropped. Called on libtorrent's threads, often: it must be quick. NULL (the default)
+/// allows everything.
+typedef int (*ltb_firewall)(int outbound, int protocol, const struct sockaddr *peer, int fd);
+LTB_API void ltb_set_firewall(ltb_firewall check);
+
 /// Bridge-assigned torrent id, unique within a session. 0 means "none".
 typedef int64_t ltb_torrent_id;
 

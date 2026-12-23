@@ -7,7 +7,7 @@ async function activeTab() {
   return (await indium.browser.tabs()).find((t) => t.active) || null;
 }
 
-// 工具列按鈕上的數字：目前分頁找到幾個媒體。
+// 工具列按鈕上的數字：目前這一頁找到幾個媒體。
 async function updateBadge() {
   const tab = await activeTab();
   const count = tab ? (await tab.requests()).length : 0;
@@ -15,6 +15,7 @@ async function updateBadge() {
 }
 
 indium.on('sniff', async (e) => { if (e.tab && e.tab.active) await updateBadge(); });
+indium.on('navigation', async (e) => { if (e.state === 'committed' && e.tab && e.tab.active) await updateBadge(); }); // 換頁：重新數
 indium.on('tabActivated', updateBadge);
 indium.on('tabClosed', updateBadge);
 
@@ -35,15 +36,24 @@ function describe(r) {
   };
 }
 
+// MSE 錄製：網頁自己拼分段播放時，播放前先問要不要錄成任務。舊版 app 沒有這個功能，回 null。
+async function recording(on) {
+  return indium.browser.record ? indium.browser.record('mse', on) : null;
+}
+
 indium.operation.onRequest(async (req) => {
   if (req.path === '/api/media') {
     const tab = await activeTab();
-    if (!tab) return { title: null, items: [] };
+    const mse = await recording();
+    if (!tab) return { title: null, items: [], mse };
     const items = (await tab.requests()).map(describe);
     // 播放清單（HLS、DASH）排在前面：通常就是使用者要的那支影片。
     const order = { hls: 0, dash: 1, video: 2, audio: 3 };
     items.sort((a, b) => (order[a.media] ?? 9) - (order[b.media] ?? 9));
-    return { title: tab.title || tab.url, items };
+    return { title: tab.title || tab.url, items, mse };
+  }
+  if (req.path === '/api/mse') {
+    return { mse: await recording(new URLSearchParams(req.query || '').get('on') === '1') };
   }
   if (req.path === '/api/add') {
     const ref = new URLSearchParams(req.query || '').get('ref');

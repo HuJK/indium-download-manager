@@ -13,4 +13,7 @@ li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bott
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .kind { font-size: 11px; font-weight: 600; text-transform: uppercase; padding: 2px 6px; border-radius: 6px; background: var(--chip); }
+#mse { display: flex; align-items: center; gap: 10px; padding: 12px 0; }
+#mse[hidden] { display: none; }
+#mse .name, #mse .meta { display: block; white-space: normal; }
 #empty, #error { color: var(--muted); }

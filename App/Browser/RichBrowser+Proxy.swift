@@ -32,12 +32,15 @@ final class HeldResponse {
     let note: String?
     /// False when `name` is only a stand-in: the page names the file once it makes it.
     let knowsName: Bool
+    /// Nothing the page received, but the page itself: MSE 錄製.
+    let recording: Bool
 
     private var answer: CheckedContinuation<Choice, Never>?
     private var decided: Choice?
 
     init(line: String, method: String, name: String, size: Int64?, type: String?, resumable: Bool,
-         replayable: Bool? = nil, note: String? = nil, knowsName: Bool = true) {
+         replayable: Bool? = nil, note: String? = nil, knowsName: Bool = true, recording: Bool = false) {
+        self.recording = recording
         self.line = line
         self.method = method
         self.name = name
@@ -125,6 +128,8 @@ extension RichBrowser {
         if let referrer = request.referrer.flatMap(URL.init(string:)) {
             if let tab = tabs.first(where: { $0.pageURL == referrer }) { return tab }
             let origin = Self.origin(referrer)
+            // A page that moved into a task is no tab's.
+            if handedOver.contains(where: { $0.tab?.pageURL.map(Self.origin) == origin }) { return nil }
             if let active, active.pageURL.map(Self.origin) == origin { return active }
             if let tab = tabs.first(where: { $0.pageURL.map(Self.origin) == origin }) { return tab }
         }
@@ -251,7 +256,7 @@ extension RichBrowser {
 
     /// The media kind of a response: HLS and DASH by type or extension, video and audio files by
     /// type (segments of a stream are left out: the stream is what matters).
-    static func media(_ url: URL, type: String?) -> String? {
+    nonisolated static func media(_ url: URL, type: String?) -> String? {
         let type = type?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
         let ext = url.pathExtension.lowercased()
         if ["application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl"].contains(type) || ext == "m3u8" {
@@ -265,11 +270,34 @@ extension RichBrowser {
         return nil
     }
 
+    /// Playlists under another name and type (`text/plain`, `.txt`, an image's name): told by how they begin.
+    nonisolated static func playlist(_ beginning: Data) -> String? {
+        var text = Substring(String(decoding: beginning, as: UTF8.self))
+        if text.hasPrefix("\u{FEFF}") { text = text.dropFirst() }
+        text = text.drop(while: \.isWhitespace)
+        if text.hasPrefix("#EXTM3U") { return "hls" }
+        return text.hasPrefix("<") && text.contains(/<(?:\w+:)?MPD[\s>]/) ? "dash" : nil
+    }
+
+    /// Whether how a response begins could say more than its head did.
+    var looksAtBeginnings: Bool { web.sniffs("hls") || web.sniffs("dash") }
+
+    /// A response the page got, seen from its first bytes (the proxy asks for GETs only).
+    func began(_ request: WebProxyRequest, headers: [String: String], with bytes: Data) {
+        guard let media = Self.playlist(bytes), let url = URL(string: request.url), let tab = tab(for: request) else { return }
+        note(media, url, request: request, headers: headers, tab: tab)
+    }
+
     private func sniff(_ url: URL, request: WebProxyRequest, headers: [String: String], tab: BrowserTab) {
-        guard request.method.uppercased() == "GET", let media = Self.media(url, type: headers["content-type"]),
-              web.sniffs(media) else { return }
+        guard request.method.uppercased() == "GET", let media = Self.media(url, type: headers["content-type"]) else { return }
+        note(media, url, request: request, headers: headers, tab: tab)
+    }
+
+    private func note(_ media: String, _ url: URL, request: WebProxyRequest, headers: [String: String], tab: BrowserTab) {
+        guard web.sniffs(media) else { return }
         var list = sniffed[tab.id] ?? []
-        // A player asks for the same file in ranges: one entry per URL.
+        // A player asks for the same file in ranges: one entry per URL and page.
+        list.removeAll { $0.url == url && $0.at < tab.pageSince }
         guard !list.contains(where: { $0.url == url }) else { return }
         var reissued = Self.reusableHeaders(request.fields)
         if reissued["Referer"] == nil, let page = tab.pageURL { reissued["Referer"] = page.absoluteString }
@@ -290,13 +318,19 @@ extension RichBrowser {
 
     static let sniffedPerTab = 100
 
+    /// What was found on the page a tab shows now. What earlier pages had keeps its code until the tab closes.
+    func sniffedHere(_ tab: BrowserTab) -> [SniffedRequest] { (sniffed[tab.id] ?? []).filter { $0.at >= tab.pageSince } }
+
     /// A sniffed request by its code: it can be proposed again and again until its tab closes.
     func sniffedRequest(_ ref: String) -> PluginRequestRef? {
-        for list in sniffed.values {
+        for (tab, list) in sniffed {
             if let item = list.first(where: { $0.ref == ref }) {
-                let name = FileNames.name(from: item.url)
-                return PluginRequestRef(request: item.request, name: item.media == "hls" || item.media == "dash" ? nil : name,
-                                        size: item.size)
+                let stream = item.media == "hls" || item.media == "dash"
+                // A stream's playlist need not look like one: the address alone would make it a plain file.
+                let title = tabs.first { $0.id == tab }?.title ?? ""
+                return PluginRequestRef(request: item.request, name: !stream ? FileNames.name(from: item.url)
+                                            : title.isEmpty ? nil : FileNames.sanitize(title, fallback: "video") + ".mp4",
+                                        size: stream ? nil : item.size, engine: stream ? EngineRef.hls.id : nil)
             }
         }
         return nil

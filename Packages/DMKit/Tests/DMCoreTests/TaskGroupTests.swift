@@ -35,7 +35,8 @@ final class TaskBatchTests: XCTestCase {
         XCTAssertEqual(group.title, "Album_1")
         XCTAssertEqual(batch.tasks.map(\.title), ["p0.jpg", "p1.jpg", "v.mp4"])
         XCTAssertEqual(batch.tasks.map(\.engine.id), [EngineRef.http.id, EngineRef.http.id, EngineRef.pluginStream.id])
-        XCTAssertTrue(batch.tasks.allSatisfy { $0.groupID == group.id && $0.kind == .file && $0.entries.count == 1 })
+        XCTAssertTrue(batch.tasks.allSatisfy { $0.groupID == group.id && $0.entries.count == 1 })
+        XCTAssertEqual(batch.tasks.map(\.kind), [.file, .file, .unknown], "a plugin's own engine may make more than one")
         XCTAssertEqual(batch.tasks[1].entries[0].path, "sub")
         XCTAssertEqual(batch.tasks[0].entries[0].expectedBytes, 10)
         XCTAssertEqual(batch.tasks[0].source.pluginID, "m/p")
@@ -66,8 +67,28 @@ final class TaskBatchTests: XCTestCase {
         XCTAssertEqual(TaskTotals([a]).commonEngine, .http)
         b.entries[0].expectedBytes = nil
         XCTAssertNil(TaskTotals([a, b]).expectedBytes)
+        XCTAssertNil(TaskTotals([a, b]).fractionCompleted)
         b.entries[0].state = .failed
         XCTAssertEqual(TaskTotals([a, b]).state, .failed)
+    }
+
+    func testTheSystemsBarMovesWithoutASize() {
+        var task = DownloadTask(title: "live", kind: .file, engine: .recorder, entries: [
+            TaskEntry(name: "live", request: TaskRequest(url: URL(string: "https://a.test/live")!), expectedBytes: 300)])
+        task.entries[0].receivedBytes = 100
+        XCTAssertEqual(TaskTotals.systemProgress([task]).completed, 100)
+        XCTAssertEqual(TaskTotals.systemProgress([task]).total, 300)
+        task.entries[0].expectedBytes = nil
+        var last = 0.0
+        for bytes: Int64 in [1_000_000, 50_000_000, 5_000_000_000, 90_000_000_000] {
+            task.entries[0].receivedBytes = bytes
+            let bar = TaskTotals.systemProgress([task]), part = Double(bar.completed) / Double(bar.total)
+            XCTAssertEqual(bar.completed, bytes)
+            XCTAssertGreaterThan(part, last)
+            XCTAssertLessThan(part, 1)
+            last = part
+        }
+        XCTAssertGreaterThan(TaskTotals.systemProgress([]).total, 0)
     }
 }
 

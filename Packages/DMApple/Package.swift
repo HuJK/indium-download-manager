@@ -20,6 +20,7 @@ let package = Package(
         .target(
             name: "DMApple",
             dependencies: [
+                "DMSniff",
                 .product(name: "DMCore", package: "DMKit"),
                 .product(name: "DMRuntime", package: "DMKit"),
             ]

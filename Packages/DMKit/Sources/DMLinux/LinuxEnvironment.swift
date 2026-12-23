@@ -5,7 +5,7 @@ import FoundationNetworking
 #endif
 
 /// The Linux environment as the app keeps it (plan section 13): the backend's filesystem, the
-/// image cache, the global firewall rule, and each Linux plugin's root.
+/// image cache, and each Linux plugin's root.
 ///
 /// Layout under `folder`: `fs/` (the backend's filesystem, a fakefs), `images/` (downloaded
 /// images by hash), `tmp/` (host sockets behind the guests' unix sockets). In the guest each
@@ -26,19 +26,16 @@ public final class LinuxEnvironment: @unchecked Sendable {
         self.images = LinuxImageStore(folder: folder.appendingPathComponent("images"), session: session)
     }
 
-    /// `dstport 5353 drop` for every container: fixed in the App Store build, the full build's
-    /// setting otherwise (user, 2026-12-20).
-    public var dropMDNS = true {
-        didSet { backend.setDropMDNS(dropMDNS) }
-    }
-
     func boot() async throws {
-        let folder = self.folder, drop = dropMDNS
+        let folder = self.folder
         try await backend.run { [backend] in
             try backend.boot(folder: folder.appendingPathComponent("fs"), temporary: folder.appendingPathComponent("tmp"))
-            backend.setDropMDNS(drop)
+            backend.watchNetwork()
         }
     }
+
+    /// The app is in front again: running containers need their name server back.
+    public func resume() { Task { try? await backend.run { [backend] in backend.watchNetwork() } } }
 
     struct Stamp: Codable, Equatable {
         var image: String

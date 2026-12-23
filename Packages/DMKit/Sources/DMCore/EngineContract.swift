@@ -105,6 +105,9 @@ public enum EngineReportedState: Hashable, Sendable {
 public protocol EngineHost: AnyObject {
     func engine(_ taskID: UUID, progress: EngineProgress)
     func engine(_ taskID: UUID, files: [EngineFileInfo])
+    /// `setFileName`: what the file, or the task's folder, is to be called. The user's own name stays;
+    /// a folder is named once. Returns where the task's folder is now, when this moved it.
+    func engine(_ taskID: UUID, fileName: String) -> URL?
     func engine(_ taskID: UUID, state: EngineReportedState)
     /// `save`: kept with the task and handed back on the next `start`.
     func engine(_ taskID: UUID, save: JSONValue)

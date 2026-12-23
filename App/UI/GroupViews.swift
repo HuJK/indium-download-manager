@@ -31,12 +31,8 @@ struct GroupRow: View {
                             .background(Color.secondary.opacity(0.12), in: Capsule())
                     }
                 }
-                if totals.state != .completed {
-                    if let fraction = totals.fractionCompleted {
-                        ProgressView(value: fraction)
-                    } else if totals.state == .downloading {
-                        ProgressView().progressViewStyle(.linear)
-                    }
+                if totals.state != .completed, let fraction = totals.fractionCompleted {
+                    ProgressView(value: fraction)
                 }
                 HStack(spacing: 6) {
                     Text(totals.state.label).foregroundStyle(totals.state.color)

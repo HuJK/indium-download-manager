@@ -49,6 +49,16 @@
 ## 任務
 
 - 使用者和插件只看得到**任務**：一個檔案，或一個資料夾（architecture-next.md 第 0 節）。檔案在程式裡叫 entry。
+- 任務有三種類型（`TaskKind`，使用者 2026-12-23 定）：
+  - **檔案**（`file`）：最後只留一個檔案。內建引擎的，和插件寫了 `folder: false` 的。
+  - **資料夾**（`folder`）：引擎寫在下載位置裡它自己的資料夾，全部留著。
+  - **未知**（`unknown`）：完成時才定。插件的引擎、MSE 錄製、磁力連結預設是這種。只有一個檔案就變成檔案任務
+    （外面不留資料夾），兩個以上變成同名的資料夾任務；全部檔案都在同一個資料夾裡時（解壓縮）就用那個資料夾，不多包一層。
+    定了就不再變（`TaskCoordinator.decideKind`，BT 自己做）。只算引擎回報過、而且真的在的檔案。
+- 名稱：使用者取的（`chosenName`）最優先，引擎改不掉；沒有取時引擎可以叫 `setFileName(name)`（`engineName`）。
+  - 引擎回報的檔名只是它在任務資料夾裡的路徑；使用者的名字沒有副檔名時補上檔案的。
+  - 檔案和未知型到完成才用到名稱。資料夾型沒有名稱時先在工作資料夾寫，取名後 app 把整個資料夾搬進下載位置，只能取一次
+    （引擎照常寫：JS 換路徑時鎖住 `indium.fs`，Wasm 和 Linux 靠開著的資料夾，Linux 再告訴核心新路徑 `ilx_mount_moved`）。
 - 資料夾任務在程式裡有兩種存法：
   - 全部檔案同一個引擎：一個 `DownloadTask`（`kind: folder`）。BT 的多檔種子、守護進程用 `tasks.create` 建立的都是。
   - 每個檔案各自選引擎：一個 `TaskGroup` 加上每個檔案一個 `DownloadTask`（`TaskBatch`）。解析器回傳多個檔案、或替整個結果取了名字時是這種，
@@ -140,8 +150,13 @@ libtorrent 和插件的引擎在 App 進背景時會停下來，把項目標成�
 | 引擎 → app | `progress`、`files`、`state`、`save`、`transfer` | `EngineHost`，由協調器實作 |
 
 - 內建引擎（URLSession、WebKit、libtorrent）還是原本的 `start`、`pause`、`cancel`，由 `DownloadEngine` 的預設實作把訊息轉過去，行為不變。
-- **任務資料夾**：引擎只能寫這裡。資料夾任務是它自己的資料夾（在群組資料夾裡面）；檔案任務是 `Staging/tasks/<任務 id>/` 這個工作資料夾，
-  引擎回報完成時，協調器把裡面的檔案照一般規則（群組資料夾、重名加編號）搬到下載資料夾，再刪掉工作資料夾。
+- **任務資料夾**：引擎只能寫這裡。資料夾任務是它自己的資料夾（在群組資料夾裡面）；檔案、未知型和還沒取名的資料夾任務是
+  `Staging/tasks/<任務 id>/` 這個工作資料夾，引擎回報完成時，協調器把回報過的檔案照一般規則（群組資料夾、重名加編號）
+  搬到下載資料夾，再刪掉工作資料夾。
+- **插件的程式不可信，app 自己也不能被它帶出去**（2026-12-23）：
+  - 以前 Wasm 和 Linux 引擎可以在任務資料夾裡建符號連結，app 再照路徑寫入（委託傳輸）或搬檔案時會走到外面，
+    能改掉或拿走別的插件的資料。現在兩種環境都不能在 app 的資料夾裡建連結（EPERM），啟動前也清掉舊的。
+  - app 照引擎給的路徑寫、讀、搬之前，`EngineFolder` 再檢查一次：任何一層是符號連結就拒絕。
 - `files` 回報的路徑對到任務的檔案；沒有的就新增一個檔案。`state` 的「需要使用者處理」對到新的任務狀態「需要處理」，附上說明。
 - `progress` 裡位元組以外的部分（速度、階段、`taskInfo` 的值）放在 `TaskStore.liveProgress`，不存檔。
 
@@ -271,12 +286,43 @@ URLSession 引擎的細節：
   - App Store 版不列出這個插件（`PluginRegistry(excludedBuiltins:)`）。內建插件沒有「啟用」開關。
   - LSD、UPnP 不列出：iOS 上要多播的 entitlement，app 沒有。
 
+### MSE 錄製（`RecordingEngine`，`builtin/recorder`；2026-12-23）
+
+給自己拼分段播放、代理又認不出清單的網站。使用者定的：「這一頁的媒體」面板有開關；打開後網頁一創建 MSE 物件就先問要不要建立任務，
+取消照原本的方式播，建立的話這個網頁原樣移進任務。
+
+- 網頁裡的腳本 `App/Browser/MediaSourceScript.js`（網頁自己的 world、文件開始時、所有 frame，開關開著才注入）把
+  `ManagedMediaSource`／`MediaSource` 換成我們的物件。使用者回答前它不發 `sourceopen`，所以什麼都不會播。
+  - **取消**：物件背後接上真的，之後全部轉過去；同一個網址不再問。
+  - **建立任務**：資料不進真的 MSE。我們的 `SourceBuffer` 只讀 `moov`、`moof` 裡的時間來回答 `buffered`，位元組原樣交給 app。
+    `<video>` 也要跟著模擬（`currentTime`、`buffered`、`readyState`、`paused`、事件等），因為播放器看它決定下一段抓什麼。
+  - **時鐘**是我們的，不必照 1 倍速：緩衝保持在播放器平常的八成以上（太低它會降畫質），播放器閒著不抓時才放掉更多。
+  - 播到最後，還沒抓過的部分（網站從上次看到的地方開始）倒回去補；10 秒沒有東西進來就放棄那一段。
+  - 只答應 MP4（`isTypeSupported`、`decodingInfo`），不讓網頁在 Worker 裡開 MSE。任務的網頁以為自己一直在畫面上。
+- `MediaSourceHook`（一個瀏覽器一個，名稱是隨機的）把訊息分給每個網頁的 `MediaSourceRecorder`；分段經 `MediaRecordingWriter`（DMCore）
+  照原樣寫進 `Staging/recordings/<代號>/<第幾個來源>/`，加一份記錄（時間位移、視窗、`abort`）。只會往後加，所以 app 被關掉後資料還在。
+- `RecordedMovie`（DMCore，純 Swift）把它拼成一般的 MP4，不重新編碼：後來的分段取代重疊的部分，換畫質時一軌多個格式，
+  兩軌都沒有的空洞收掉。每個媒體來源一個檔案，最長的用任務的名字（廣告是另一個檔案）；不到 1 秒的不要。
+- 類型是「未知」：只錄到一支是檔案任務，兩支以上（前面有廣告）是同名的資料夾任務，最長的那支用影片的名字。
+- 任務（`RecordingSession`）拿著網頁本身，沒人看時放在視窗最底層。播完 4 秒後沒有別的來源就存檔；直播要自己按結束。
+  假物件的事件一律排到網頁目前的呼叫之後才發（跟瀏覽器一樣），否則網頁在 `endOfStream()` 之後才掛的 `ended` 監聽會漏掉。
+  不能續傳：app 被關掉、網頁的程序死掉後，只能把收到的部分存成影片。有 DRM（`encv`、`enca`）就失敗並說明。
+- 背景：沒有東西在播，所以 WebKit 沒有影片可以暫停；app 本身要靠 iOS 26 的持續處理任務（`BackgroundPermitService`），沒有就停在
+  「需要前景」。**不用無聲音訊**（使用者定，2026-12-23）。iPhone 上的背景行為還沒實測；模擬器沒有持續處理任務，也不會真的凍結 app。
+- 總大小是可選的（`TaskEntry.expectedBytes`）：直播、伺服器沒給長度的檔案都沒有。這時只顯示已收到和速度，不畫進度條、不算剩餘時間
+  （一條空的進度條看起來像 0%）。持續處理任務的進度條例外：系統規定要有進度，沒有進展的會優先被結束，所以
+  `TaskTotals.systemProgress` 把未知的部分當成「永遠還有 1 GB」，條會動但不會滿。
+- 測試：`MediaRecordingTests`（真的 H.264、AAC，逐格核對）、`MediaSourceScriptTests`（真的 WebKit 頁面）。
+
 ### HLS／DASH（`StreamEngine`，DMCore；`AppleStreamTools`、`TransportStreamRemuxer`，DMApple）
 
 2026-12-20 起（第 17 節階段 6）。
 
 - 選引擎：網址的副檔名是 `m3u8` 或 `mpd`（含查詢字串）時選 `builtin/hls`（`EngineDeclaration.hls`）。嗅探到的
   HLS／DASH 用代號提出時也是。
+- 偽裝的清單（2026-12-23）：型別和副檔名都不像清單的 GET 回應，代理把解壓後的前 512 位元組給 app 看
+  （`WebProxyHandler.wantsBeginning`、`began`），開頭是 `#EXTM3U` 算 HLS，`<…MPD` 算 DASH。用代號提出時 app 指定 `builtin/hls`
+  （`PluginRequestRef.engine`），不看網址。
 - 讀清單（`HLSPlaylist`、`DASHManifest`，DMCore 的 `Streaming/`）：
   - HLS 主清單：選最高畫質的變體（`HLSMaster.choose(height:)` 可以指定高度），有獨立音軌時一起抓。
   - HLS 媒體清單：分段、`#EXT-X-KEY`（只支援 `AES-128`；同一把金鑰只抓一次；沒寫 IV 時用分段序號）、
@@ -443,7 +489,7 @@ URLSession 引擎的細節：
   `tasks.create`，網頁下載（代理接手前先問、長按「下載連結」、`<a download>`、WebKit 存的 blob／data），
   `GM_download`。等視窗回答的地方用 `AppModel.askNewTask`（回新加的任務 ID）。沒有不經過視窗的路。
   App 在背景時建立任務直接回錯誤（`AppModel.requireForeground`，看 `scenePhase`），更新已有的任務不受影響。
-- 固定欄位：「任務名稱」（預設檔名）、「檔名」或「資料夾名稱」、「存到」（`DocumentsFolderPicker`：Documents 底下的資料夾，
+- 固定欄位：「任務名稱」（預設檔名）、「檔名」或「資料夾名稱」、「下載位置」（`DocumentsFolderPicker`：Documents 底下的資料夾，
   可以新增；註腳寫出在「檔案」App 裡的位置）。
   - **任務的資料夾不能選**（2026-12-22，`OwnedFolders`）：資料夾任務的資料夾和它裡面的都不行，因為刪除那個任務和檔案時整個資料夾會刪掉。
     選擇器把它們顯示成灰色，寫出是哪個任務的；按「下載」時再檢查一次（`TaskCoordinator.checkFolder`）；改路徑（`edit`）也檢查。
@@ -659,7 +705,8 @@ indium.engine.onTransfer(async (event) => { if (event.type === 'finished') indiu
 indium.engine.onUpdate(...); indium.engine.onStop(...);
 ```
 
-- 回報：`indium.progress`、`indium.files`、`indium.state`、`indium.save`；`indium.cancelTransfer(id)`。
+- 回報：`indium.progress`、`indium.files`、`indium.state`、`indium.save`；`indium.cancelTransfer(id)`；`indium.setFileName(name)`。
+  `start` 帶 `kind`（`file`、`folder`、`unknown`）和 `name`（使用者取的名字，沒有就是 null）。
 - `indium.fs` 只能讀寫任務自己的資料夾（守護進程：插件自己的資料夾）：`writeText`、`appendText`、`readText`、
   `writeBase64`、`appendBase64`、`readBase64(path, offset?, length?)`（一段最多 16 MB）、`size`、`exists`、`move`、
   `remove`、`list`。
@@ -712,7 +759,7 @@ swift-system 也固定在 1.5.x（1.6 以後和 WasmKit 0.2 的 SystemExtras 衝
   |---|---|
   | `next(buf, cap) -> len` | 等下一則訊息（`start`、`update`、`stop`、`transfer`），寫進緩衝區 |
   | `poll(buf, cap) -> len` | 同上，沒有訊息就回 0，不等 |
-  | `call(req, reqLen, buf, cap) -> len` | 一個要求（`progress`、`files`、`state`、`save`、`transfer`、`cancelTransfer`、`log`），回答寫進緩衝區；錯誤回 `{"error": …}` |
+  | `call(req, reqLen, buf, cap) -> len` | 一個要求（`progress`、`files`、`state`、`save`、`transfer`、`cancelTransfer`、`setFileName`、`log`），回答寫進緩衝區；錯誤回 `{"error": …}` |
   | `result(buf, cap) -> len` | 上一則太長、放不進緩衝區的訊息或回答：回傳的長度大於 `cap` 時，用更大的緩衝區再拿一次 |
 
 - **委託傳輸**：要 `permissions.transfers`。`transfer` 的回答是傳輸代號；完成或失敗用 `transfer` 訊息送來。
@@ -788,8 +835,8 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
 ```
 
 - **單一網站**（外網 WebView，2026-12-22）：主畫面的 `pages` 寫 `url` 時，用同一個 `RichBrowser`，只是 `isSingle`：
-  - 沒有網址列（只顯示網域和鎖頭）、沒有分頁、不開放附加腳本、不存分頁；每次從 `url` 開始。
-  - 網站開的彈窗是第二個 WebView，蓋住原頁，按網域旁的 ✕ 或網頁自己關掉就回原頁。插件照樣收到 `tabCreated`、`tabClosed`。
+  - 網址列不能輸入（只顯示網域和鎖頭）、沒有分頁、不開放附加腳本、不存分頁；每次從 `url` 開始。
+  - 網站開的彈窗是第二個 WebView，蓋住原頁，按左邊的 ✕ 或網頁自己關掉就回原頁。插件照樣收到 `tabCreated`、`tabClosed`。
   - 插件呼叫 `browser.open()`、關掉網站本身會得到錯誤。其他（`scripts`、下載、嗅探、代理、cookie、事件）和 RichWebview 一樣。
   - 連到 `navigate` 以外的網站時，問使用者要不要用系統的瀏覽器打開。
 - 開法：
@@ -801,8 +848,13 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
   - 網站資料用插件自己的 `WKWebsiteDataStore`（`webDataStoreID`），和其他插件、Safari 分開。
   - 刪除插件時先關掉它的瀏覽器、刪掉 `browser.json`，再刪網站資料。
 - 畫面：
-  - 網址列顯示網站名稱和鎖頭（http 顯示警告），點一下可以輸入網址或搜尋（Google）。
-  - 下方工具列：上一頁、下一頁、插件宣告的按鈕、分頁、下載（數字是這次加入的下載數，點了結束插件並看下載）。
+  - 2026-12-23 起網頁佔滿畫面，控制項浮在下方，照 Safari 的順序排（`BrowserBar`，使用者定的）：`<` `>`｜選單、網址、重新載入｜分頁。
+  - 網址列顯示網站名稱和鎖頭（http 顯示警告；允許過的憑證在網域下面用紅字寫「不安全」），點一下可以輸入網址或搜尋（Google）。
+  - 網址左邊的選單：不再允許這張憑證、新分頁、下載列表（結束插件並看下載）、使用者腳本、關閉。有腳本在這一頁執行時，上面有數字。
+  - 插件宣告的按鈕在網址列上方另成一塊；只有一顆時連名稱一起顯示。
+  - 往下捲縮成只剩網域，往上捲、回到頂端或點一下就恢復；開著旁白時不縮。打不開的提示在控制項上方。
+  - 網頁知道哪裡被擋住：安全區域加上控制項的高度，iOS 26 起再加 `obscuredContentInsets`。所以頁尾捲得出來，網頁自己固定在底部的東西會在控制項上面。
+    iOS 17 到 25 只有安全區域，重新載入後可能要捲一下才對（沒有這些版本的模擬器，還沒測）。
   - 分頁總覽是縮圖格子。換分頁前先拍目前分頁的縮圖。
   - 插件的工具列按鈕打開 `panel`：插件自己的頁面，用插件網頁的同一套（`PluginWebView`，`ext://`）。
     沒有 `panel` 的按鈕送 `toolbar` 事件給操作邏輯。按鈕上可以有操作邏輯設的數字（`setBadge`，最多 4 個字）。
@@ -884,12 +936,16 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
   - 本機代理攔到的下載（2026-12-22 起也是「先問再接」）：代理停住回應，先送 `download` 事件（`response` 有 `status`、`type`，
     `can.resume` 說能不能續傳）。插件用 `ref` 建立任務時網頁留在原頁、這個回應丟掉；回 `false` 交回網頁；其他回答都打開新建任務視窗，
     使用者按了才接手。
-- 分頁物件還有 `requests()`：這個分頁嗅探到的媒體（和 `sniff` 事件同樣的物件，每個分頁最多 100 個），代號到分頁關掉前都能用。
+- 分頁物件還有 `requests()`：分頁**目前這一頁**嗅探到的媒體（和 `sniff` 事件同樣的物件；2026-12-23 起換頁後只算新的那一頁），
+  代號到分頁關掉前都能用。換頁時送 `navigation`，`state` 是 `committed`。
+- `indium.browser.record("mse", 開關)`（宣告 `web.sniff` 有 `mse` 才行；不給開關只問現在是不是開著）：見「MSE 錄製」。
 
 ### 本機代理：接手下載和嗅探（`DMSniff`，DMApple；`WebProxyService`、`RichBrowser+Proxy.swift`，App）
 
 2026-12-20 起（第 17 節階段 6，第 10 節「代理接手」、「嗅探」）。
 
+- **連線被系統收走**：App 暫停或手機鎖定時，iOS 可能收走監聽的 socket，而且不一定通知監聽器。所以每次回到前景、還有走代理的網頁打不開時，
+  `WebProxyService.restartIfDead` 會自己連一次看還有沒有人聽；沒有就重新啟動，再載入那一頁一次。`WebProxyTunnel` 每次使用前也先看。
 - 程式來自 iDroid 的 WebProxyServer（GPL-2.0-or-later，Indium 用 GPLv3），改了什麼寫在
   `Packages/DMApple/Sources/DMSniff/README.md`。
 - 哪些插件走代理：`web.downloads` 不是全部 `off`、`web.sniff` 不是空的（`WebPermissions.usesProxy`），
@@ -996,6 +1052,18 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
   - 踩過的坑：WebKit 問憑證的方法是 `webView(_:respondTo:)`。寫成 URLSession 的 `didReceive challenge:` 也編譯得過，
     但 WebKit 不會呼叫，HTTPS 網站全部變成 -1202（憑證無效）。
 
+### 不受信任的憑證（`CertificateStore`、`CertificateWarningView`，App；`CertificateExceptions`，DMCore）
+
+使用者 2026-12-23 定的：自簽憑證要和 Chrome 一樣，讓使用者知情後自己選。
+
+- 憑證不受信任時，瀏覽器用整頁警告蓋住分頁：原因、憑證名稱、期限、SHA-256 指紋；展開「進階」才有「繼續前往（不安全）」。
+- 允許的是「這個插件的瀏覽器、這個主機和埠、這一張憑證」，記 7 天（`PluginState/<id>/certificates.json`）。憑證換了會再警告，並說和上次不一樣。
+- 允許之後網址列一直有紅色的「不安全」，選單裡可以「不再允許」；清除網站資料、移除插件時一起清掉。
+- 不能繼續的兩種：憑證已撤銷（iOS 查得出來時）、網站之前要求只用安全連線（HSTS）。允許過的網站說的 HSTS 不算數，否則憑證一換就再也進不去。
+- 走代理的由代理的 `proceed` 問；WebKit 自己連的（不走代理的插件、本機的位址）在 `webView(_:respondTo:)` 問。兩邊用同一份。
+- 只在插件的瀏覽器裡有效：登入視窗、插件自己的網頁、一般下載（系統的 URLSession）遇到不受信任的憑證照樣失敗。
+- 網址列只打 IP、`localhost`、`.local`、`.lan` 等區網名稱時用 `http://`（`AddressInput`），其他用 `https://`。
+
 ### 網頁打不開
 
 - WebKit 打不開網頁時留在原來的頁面。瀏覽器在網址列下面顯示一條「打不開 X：原因」，可以重試（不是 GET 的不行）或關掉
@@ -1003,6 +1071,34 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
 - 經過代理的網頁，WebKit 只看得到連線斷掉；真正的原因問代理（`WebProxyServer.failure(for:)`：找不到主機、連不上、憑證無效、逾時）。
   代理只記導覽（`WebProxyRequest.navigation`，HTTP 網站沒有 `Sec-Fetch-Dest` 也算）。
 - 接手下載時代理會切斷網頁的連線，那不算失敗（`BrowserTab.takenAway`）。
+
+### 防火牆（`Firewall`、`FirewallRules`，DMCore；`CFirewall`；`FirewallView`，App）
+
+設定 → 防火牆設定，兩種版本都有（使用者 2026-12-22）。兩份規則，各自由上往下比對，第一條符合的生效，都不符合就放行：
+
+- **L3**：方向（Outbound、Inbound）、協定（TCP＋UDP、TCP、UDP）、一或多個「網段:埠」、DROP 或 ALLOW。
+  Outbound 的埠是對方的，Inbound 的埠是自己監聽的那一個。寫法：`0.0.0.0/0:5353`、`[::/0]:5353`、`192.168.1.0/24`、`*:6881-6889`；
+  `*` 是所有 IPv4 和 IPv6。IPv4 對應的 IPv6 位址（`::ffff:1.2.3.4`）當成 IPv4。
+- **L4**：網域（`example.com`、`*.example.com`、`*`）、DROP 或 ALLOW。位址不是網域，只看 L3。
+- **App Store 版固定的一條**（`FirewallRules.Packet.appStore`）：Outbound、5353 和 49152、所有位址，DROP。永遠排第一，不能改也不能刪。
+  完整版沒有固定的規則，預設是空的。`::/0` 是補上的，只寫 `0.0.0.0/0` 時走 IPv6 就能繞過。
+
+L3 的表在 C（`CFirewall`），整個行程一份：Linux 環境和 libtorrent 是預先編好的函式庫，從 C 的函式指標直接問同一份。
+
+| 連線 | L4 | L3 |
+|---|---|---|
+| 插件的 `fetch`（`FirewallTransport`） | 每一次轉址都比對 | 規則和位址有關時走 App 內的通道（`WebProxyTunnel`），由它解析、只連放行的位址；只和埠有關時直接判斷 |
+| 插件的網頁、`GM_xmlhttpRequest` | 本機代理連線前（`WebProxyGate`），擋下時回 403 和原因 | 同左 |
+| Linux 環境 | 查 DNS 時（53 埠轉到 App） | `connect`、`sendto`、`accept`、收 UDP 時 |
+| BitTorrent | 不看 | Asio 的 socket 呼叫（`Bridge/indium_socket.h`，`scripts/build-libtorrent.sh` 改的） |
+| 系統的背景下載（一般下載、`indium.transfer`、HLS／DASH 的分段） | 開始前一次 | 開始前解析一次，有任何一個位址被擋就不下載 |
+
+- **有自訂規則時，所有插件的網頁都走本機代理**，平常不走的也走；代理沒在跑時不直連。只有固定的那條時照舊。
+- **Inbound**：只有 Linux 環境和 BitTorrent 會監聽。擋下的 TCP 連上後馬上重設；UDP 丟掉。迴路一律放行（App 靠它和插件說話）；
+  三分鐘內送過 UDP 的對象，回覆也放行。
+- **管不到的**：直接連 IP、或自己用加密 DNS 查的程式，只有 L3 有用；系統的背景下載開始之後的轉址；
+  網頁裡連 `localhost`、`127.0.0.1` 的請求（WebKit 不把它們交給代理）和 WebRTC；App 自己拿插件目錄、更新的連線。
+- 49152 是裝置配對服務常用的埠，不是保證的埠，所以固定的那條只擋得住常見的情況。
 
 ### Linux 環境（`runtime.env: "linux"`，`LinuxDaemonEngine`，DMLinux）
 
@@ -1026,19 +1122,25 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 - **掛載**：插件自己的資料夾（`PluginState/<id>/data`）在 `/indium/data`；每個在跑的任務的資料夾在
   `/indium/tasks/<任務 id>`，任務結束就卸載。另外有 `/dev`（null、zero、full、random、urandom）、`/tmp`、`/proc`、
   主機 DNS 寫成的 `/etc/resolv.conf`。
+- **關在裡面**（fork 裡用 `task->container` 判斷，2026-12-23）：容器裡的程式是 root，但不能 `mount`、`umount`
+  （以前可以用 `real` 掛載 app 沙盒裡的任何資料夾，卸載 tmpfs 還會讓 app 結束），看不到也不能發信號給別的容器的程序
+  （以前可以讀寫它們的記憶體），`/proc/mounts` 不寫主機的路徑，沒有 `/proc/ish`。`DMLinuxTests/jail` 是一個試著跑出來的程式。
 - **啟動**：以 root 跑 `init` 和 `args`，工作目錄 `/`，環境變數 `PATH`、`HOME=/root`、`LANG=C.UTF-8`、
   `INDIUM_PROTOCOL=0`、`INDIUM_PORT`、`INDIUM_TOKEN`、`INDIUM_DATA`、`INDIUM_TASKS`。stdout、stderr 一行一行進插件的紀錄。
   程式要聽 `127.0.0.1:port`，app 每 0.1 秒試一次，最多 60 秒（第一次要下載和展開映像檔，另外最多 15 分鐘）。
 - **通訊**：TCP 上每行一個 JSON。app 先送 `hello`（帶 `token`），之後 `tasks`、`event`（`start` 多帶 `folder`）、
-  `call`（`add`、`request`）；程式回 `op`（`progress`、`files`、`state`、`save`、`cancelTransfer`，參數同 `indium.*`）、
+  `call`（`add`、`request`）；程式回 `op`（`progress`、`files`、`state`、`save`、`cancelTransfer`、`setFileName`，參數同 `indium.*`）、
   `reply`、`log`，`call` 的 `transfer` 是委託傳輸。回報經過和 JS 引擎相同的 `EngineReport`。
 - **頁面**：`ui.serve: "runtime"` 時整頁（不只 `/api/…`）都交給程式回答，入口是 `ui.start`。
 - **一個接一個**：同一個插件的容器共用根目錄、掛載點和通訊埠，下一個要等上一個收乾淨才啟動（`LinuxEnvironment.close`／`waitUntilClosed`）。
   2026-12-22 以前，閒置關掉的 Linux 插件在同一次執行期間再也啟動不了：準備根目錄時對已經掛著 procfs 的 `/proc` 再建一次資料夾，回 EPERM。
 - **何時在跑**：和 QuickJS 的守護進程一樣，閒置 30 秒結束；結束時先送 SIGTERM，5 秒後 SIGKILL，
   卸載所有資料夾，釋放容器編號（最多 63 個）。程式自己結束時，還在跑、不是在等委託傳輸的任務標成失敗。
-- **防火牆**（容器的 socket 都經過 `sock_policy_hook`）：
-  - 送往通訊埠 5353 的一律擋（mDNS）。App Store 版固定；完整版設定頁「封鎖 mDNS（5353）」可以關掉，預設開。
+- **網路**（容器的 socket 都經過 fork 的 `sock_policy_hook`）：
+  - 先問 App 的防火牆（見上面「防火牆」），再看插件自己的權限。
+  - 送往迴路以外 53 埠的 TCP、UDP 都轉到 App 的小 DNS（`LinuxNameServer`，fork 的 `sock_set_dns_relay`），
+    不管程式寫的是哪一台伺服器：先比對 L4，擋下的回 NXDOMAIN；其他交給系統查（`DNSServiceQueryRecord`，VPN 和 DNS 描述檔照樣有效）。
+    容器看到的來源位址還是它問的那一台。`.local` 會變成 mDNS，所以 L3 擋 5353 時一律回查無此名稱，否則最多等 2 秒。
   - 迴路（127.0.0.0/8、::1）都可以連。其他位址要 `network` 有 `*`，再看 `sockets` 有沒有 `tcp`／`udp`
     （有 `*` 沒寫 `sockets` 時兩個都有）。`listen` 才能在迴路以外的位址聽。
   - 其他 socket 類型（raw 等）都擋。網域名單在 socket 層看不到，目前只認 `*`。
@@ -1094,7 +1196,7 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 | 更新源 | 固定 `store.json`，沒有設定頁 | 設定 → 更新源：預裝官方兩份清單和「未簽名插件」，都可以刪除、停用、新增 |
 | 從資料夾安裝插件 | 程式碼整段編譯掉 | 有（更新源「未簽名插件」開著時），標示為「未簽名」 |
 | BitTorrent | 沒有：不連結 TorrentKit，沒有註冊 `magnet:` 和 `.torrent` | 有（`HAS_BITTORRENT`） |
-| Linux 環境的 mDNS（5353） | 固定封鎖 | 設定頁可以關掉，預設封鎖 |
+| 防火牆 | 固定擋 5353 和 49152，可以再加規則 | 預設沒有規則 |
 | 贊助（App 內購買） | 設定頁「贊助開發」，三個消耗性項目，不解鎖任何功能 | 沒有 |
 | 主畫面上的名稱 | Indium | Indium |
 | Bundle ID | `org.hujk.indium` | `org.hujk.indium.full` |

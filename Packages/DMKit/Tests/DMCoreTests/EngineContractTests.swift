@@ -228,7 +228,8 @@ final class EngineContractTests: XCTestCase {
     }
 
     func testTheEntryNamedAfterTheLinkGivesWayToTheFilesTheEngineNames() {
-        let t = task("bundle.tar.gz")
+        var t = task("bundle.tar.gz")
+        t.kind = .unknown
         coordinator.add(t)
         coordinator.engine(t.id, files: [EngineFileInfo(path: "bundle/a.txt", size: 3), EngineFileInfo(path: "bundle/b.txt", size: 4)])
         XCTAssertEqual(store.task(t.id)?.entries.map { "\($0.path)/\($0.name)" }, ["bundle/a.txt", "bundle/b.txt"])
@@ -237,14 +238,160 @@ final class EngineContractTests: XCTestCase {
         coordinator.engine(t.id, files: [EngineFileInfo(path: "bundle/c.txt", size: 1)])
         XCTAssertEqual(store.task(t.id)?.entries.count, 3)
         // A report that names the link's file keeps it.
-        let named = task("movie.mp4")
+        var named = task("movie.mp4")
+        named.kind = .unknown
         coordinator.add(named)
         coordinator.engine(named.id, files: [EngineFileInfo(path: "subs.srt", size: 1), EngineFileInfo(path: "movie.mp4", size: 4)])
         XCTAssertEqual(store.task(named.id)?.entries.map(\.name), ["movie.mp4", "subs.srt"])
     }
 
+    // MARK: File, folder, unknown, and their names
+
+    /// Writes files into the engine's folder and says so.
+    private func make(_ paths: [String], for t: DownloadTask, hidden: [String] = []) throws {
+        let folder = coordinator.folder(for: try XCTUnwrap(store.task(t.id)))
+        for path in paths + hidden {
+            let file = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(path.utf8).write(to: file)
+        }
+        coordinator.engine(t.id, files: paths.map { EngineFileInfo(path: $0, size: Int64($0.utf8.count)) })
+    }
+
+    private var documents: [String] {
+        ((try? FileManager.default.subpathsOfDirectory(atPath: layout.downloadsRoot.path)) ?? [])
+            .filter { layout.downloadsRoot.appendingPathComponent($0).hasDirectoryPath == false }
+            .filter { var isFolder: ObjCBool = false; FileManager.default.fileExists(atPath: layout.downloadsRoot.appendingPathComponent($0).path, isDirectory: &isFolder); return !isFolder.boolValue }
+            .sorted()
+    }
+
+    private func add(_ name: String, _ kind: TaskKind, chosen: String? = nil, title: String? = nil) -> DownloadTask {
+        var t = task(name, engine: EngineRef(id: "local/maker", displayName: "Maker", backgroundCapable: false))
+        t.kind = kind
+        if kind == .folder { t.folderName = nil }
+        t.place(name: chosen, title: title)
+        coordinator.register(ContractEngine(t.engine, store: store))
+        coordinator.add(t)
+        return t
+    }
+
+    func testAFileTaskKeepsOneFile() throws {
+        let t = add("a.mp4", .file)
+        try make(["part/1.ts", "a.mp4"], for: t)
+        XCTAssertEqual(store.task(t.id)?.entries.map(\.name), ["a.mp4"])
+        coordinator.engine(t.id, state: .completed)
+        XCTAssertEqual(documents, ["a.mp4"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: layout.stagingDir.appendingPathComponent("tasks/\(t.id.uuidString)").path))
+    }
+
+    func testAnUnknownTaskWithOneFileBecomesAFileTask() throws {
+        let t = add("watch", .unknown)
+        try make(["out/clip.mp4"], for: t, hidden: ["cache/1.tmp"])
+        coordinator.engine(t.id, state: .completed)
+        let done = try XCTUnwrap(store.task(t.id))
+        XCTAssertEqual(done.kind, .file)
+        XCTAssertNil(done.folderName)
+        XCTAssertEqual(documents, ["clip.mp4"], "no folder around it, and only what was reported")
+        XCTAssertEqual(done.entries.map(\.savedPath), ["clip.mp4"])
+    }
+
+    func testAnUnknownTaskWithSeveralFilesBecomesAFolderTask() throws {
+        let t = add("clip.mp4", .unknown)
+        try make(["clip.mp4", "subs/zh.srt"], for: t, hidden: ["1.tmp"])
+        coordinator.engine(t.id, files: [EngineFileInfo(path: "gone.txt", size: 1)])
+        coordinator.engine(t.id, state: .completed)
+        let done = try XCTUnwrap(store.task(t.id))
+        XCTAssertEqual([done.kind.rawValue, done.folderName, done.title], ["folder", "clip", "clip"])
+        XCTAssertEqual(documents, ["clip/clip.mp4", "clip/subs/zh.srt"])
+        XCTAssertTrue(done.entries.allSatisfy { $0.state == .completed && $0.savedPath != nil })
+        // The next of the same name gets a folder of its own.
+        let again = add("clip.mp4", .unknown)
+        try make(["1.txt", "2.txt"], for: again)
+        coordinator.engine(again.id, state: .completed)
+        XCTAssertEqual(store.task(again.id)?.folderName, "clip (1)")
+    }
+
+    func testTheUsersNameStaysWhateverTheEngineSays() throws {
+        let one = add("watch", .unknown, chosen: "我的影片")
+        _ = coordinator.engine(one.id, fileName: "engine.mp4")
+        try make(["x9f3.mp4"], for: one)
+        coordinator.engine(one.id, state: .completed)
+        XCTAssertEqual(documents, ["我的影片.mp4"], "with the ending of the file")
+        XCTAssertEqual(store.task(one.id)?.title, "我的影片")
+
+        let several = add("watch", .unknown, chosen: "旅行.mp4", title: "暑假")
+        try make(["1.mp4", "2.mp4"], for: several)
+        coordinator.engine(several.id, state: .completed)
+        XCTAssertEqual(documents, ["我的影片.mp4", "旅行/1.mp4", "旅行/2.mp4"])
+        XCTAssertEqual(store.task(several.id)?.title, "暑假")
+    }
+
+    func testTheEngineNamesWhatTheUserDidNot() throws {
+        let t = add("watch", .unknown)
+        XCTAssertNil(coordinator.engine(t.id, fileName: "../第一集.mp4"))
+        XCTAssertEqual(store.task(t.id)?.title, "_第一集.mp4")
+        _ = coordinator.engine(t.id, fileName: "第一集.mp4")
+        try make(["x9f3.part"], for: t)
+        coordinator.engine(t.id, state: .completed)
+        XCTAssertEqual(documents, ["第一集.mp4"])
+        XCTAssertEqual(store.task(t.id)?.entries.map(\.name), ["第一集.mp4"])
+        // Later it is too late, and the title the user gave stays.
+        _ = coordinator.engine(t.id, fileName: "別的.mp4")
+        XCTAssertEqual(store.task(t.id)?.entries.map(\.savedPath), ["第一集.mp4"])
+        let titled = add("watch", .unknown, title: "我的標題")
+        _ = coordinator.engine(titled.id, fileName: "b.mp4")
+        XCTAssertEqual(store.task(titled.id)?.title, "我的標題")
+        // A new name on the task's page, while its engine writes another file: that is still found.
+        try make(["x.part"], for: titled)
+        try coordinator.edit(titled.id, TaskPlacement(name: "改名"))
+        coordinator.engine(titled.id, state: .completed)
+        XCTAssertEqual(documents, ["改名.part", "第一集.mp4"])
+    }
+
+    func testAFolderTaskIsNamedOnceAndMovesWithItsFiles() throws {
+        try FileManager.default.createDirectory(at: layout.downloadsRoot.appendingPathComponent("Season 1"), withIntermediateDirectories: true)
+        let t = add("feed", .folder)
+        XCTAssertTrue(coordinator.folder(for: t).path.contains("Staging/tasks/"))
+        try make(["1.mp4"], for: t)
+        let place = coordinator.engine(t.id, fileName: "Season 1")
+        XCTAssertEqual(place?.lastPathComponent, "Season 1 (1)", "the name was taken")
+        try make(["2.mp4"], for: t)
+        XCTAssertNil(coordinator.engine(t.id, fileName: "Season 2"), "once")
+        XCTAssertEqual(documents, ["Season 1 (1)/1.mp4", "Season 1 (1)/2.mp4"])
+        XCTAssertEqual(store.task(t.id)?.title, "Season 1 (1)")
+        XCTAssertEqual(store.ownedFolders.owner(of: "Season 1 (1)"), "Season 1 (1)")
+        // Never named: at the end, by its title.
+        let unnamed = add("other", .folder)
+        try make(["a.txt"], for: unnamed)
+        coordinator.engine(unnamed.id, state: .completed)
+        XCTAssertEqual(documents, ["Season 1 (1)/1.mp4", "Season 1 (1)/2.mp4", "other/a.txt"])
+    }
+
+    func testAnUnknownTaskOfAGroupStaysInItsFolder() throws {
+        let ref = EngineRef(id: "local/maker", displayName: "Maker", backgroundCapable: false)
+        coordinator.register(ContractEngine(ref, store: store))
+        let request = TaskRequest(url: URL(string: "https://a.test/x")!)
+        coordinator.add(TaskBatch.from(ResolvedResource(name: "Album", files: [
+            ResolvedFile(name: "one.jpg", path: "d1", request: request), ResolvedFile(name: "two", request: request),
+        ]), source: TaskSource(), fallbackTitle: "x") { _ in ref })
+        let one = try XCTUnwrap(store.tasks.first { $0.title == "one.jpg" }), two = try XCTUnwrap(store.tasks.first { $0.title == "two" })
+        XCTAssertEqual([one.kind, two.kind], [.unknown, .unknown])
+        try make(["d1/one.jpg"], for: one)
+        try make(["a.txt", "b.txt"], for: two)
+        coordinator.engine(one.id, state: .completed)
+        coordinator.engine(two.id, state: .completed)
+        XCTAssertEqual(documents, ["Album/d1/one.jpg", "Album/two/a.txt", "Album/two/b.txt"])
+    }
+
+    func testNamesWithoutTheirEnding() {
+        for (name, stem) in [("a.mp4", "a"), ("a.tar.gz", "a"), ("Mr. Fox", "Mr. Fox"), ("Film 2.0", "Film 2.0"), (".hidden", ".hidden"), ("第 1 集.mkv", "第 1 集")] {
+            XCTAssertEqual(FileNames.stem(name), stem)
+        }
+    }
+
     func testFilesReportsAddEntriesAndStatesMapToTaskStates() {
-        let t = task("")
+        var t = task("")
+        t.kind = .unknown
         coordinator.add(t)
         coordinator.engine(t.id, files: [EngineFileInfo(path: "a/1.ts", size: 3), EngineFileInfo(path: "a/2.ts", size: 3)])
         XCTAssertEqual(store.task(t.id)?.entries.map { "\($0.path)/\($0.name)" }, ["a/1.ts", "a/2.ts"])
@@ -470,6 +617,35 @@ final class TransferTests: XCTestCase {
             XCTAssertEqual($0 as? EngineContractError, .requestReferenceUnavailable("r1"))
         }
         XCTAssertThrowsError(try coordinator.engine(UUID(), transfer: TransferOrder(request: request, file: "a")))
+    }
+
+    /// A link in the task's folder, however it came there: the app neither writes nor takes a file through it.
+    func testALinkInTheTaskFolderLeadsNowhere() async throws {
+        let t = task("", engine: engine.ref)
+        coordinator.add(t)
+        let folder = coordinator.folder(for: t), others = layout.supportRoot.appendingPathComponent("Others")
+        let fm = FileManager.default
+        for place in [folder, others] { try fm.createDirectory(at: place, withIntermediateDirectories: true) }
+        try Data("not yours".utf8).write(to: others.appendingPathComponent("secret.txt"))
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("out"), withDestinationURL: others)
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("leaf.txt"), withDestinationURL: others.appendingPathComponent("secret.txt"))
+        _ = try coordinator.engine(t.id, transfer: TransferOrder(
+            request: .request(TaskRequest(url: URL(string: server.baseURL + "/b")!)), file: "out/planted.bin"))
+        await waitForEvents(1)
+        guard case .failed? = engine.events.last else { return XCTFail("\(engine.events)") }
+        XCTAssertThrowsError(try EngineFolder.url("out/secret.txt", in: folder))
+        XCTAssertThrowsError(try EngineFolder.url("leaf.txt", in: folder))
+
+        coordinator.engine(t.id, files: [EngineFileInfo(path: "out/secret.txt", size: 9), EngineFileInfo(path: "leaf.txt", size: 9)])
+        coordinator.engine(t.id, state: .completed)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: others.path), ["secret.txt"])
+        XCTAssertEqual((try? fm.subpathsOfDirectory(atPath: layout.downloadsRoot.path)) ?? [], [])
+
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("out"), withDestinationURL: others)
+        EngineFolder.removeLinks(in: folder)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path), [])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: others.path), ["secret.txt"])
     }
 
     func testTheLedgerOutlivesTheProcess() async throws {

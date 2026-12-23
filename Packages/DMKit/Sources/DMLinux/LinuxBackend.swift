@@ -1,5 +1,7 @@
+import DMCore
 import Foundation
 #if canImport(CIndiumLinux)
+import CFirewall
 import CIndiumLinux
 #endif
 
@@ -69,10 +71,13 @@ public final class LinuxBackend: @unchecked Sendable {
         #endif
     }
 
-    /// The App Store build's fixed rule, or the full build's setting (plan section 13 防火牆).
-    public func setDropMDNS(_ drop: Bool) {
+    /// The containers' sockets ask the app's firewall (`Firewall.shared`), and what they ask on port
+    /// 53 is answered here, where names are checked. Again whenever the app comes to the front: the
+    /// system may have taken the name server's sockets back.
+    func watchNetwork() {
         #if canImport(CIndiumLinux)
-        ilx_set_global_rules(drop ? 1 : 0)
+        ilx_set_firewall { indium_fw_check($0, $1, $2, $3) }
+        LinuxNameServer.shared.start()
         #endif
     }
 
@@ -131,9 +136,18 @@ public final class LinuxBackend: @unchecked Sendable {
         #endif
     }
 
+    /// Symbolic links cannot be made there: the app follows paths in it too (`EngineFolder`).
     func mount(_ host: URL, at guest: String) throws {
         #if canImport(CIndiumLinux)
+        EngineFolder.removeLinks(in: host)
         _ = try Self.check(ilx_mount(host.path, guest))
+        #endif
+    }
+
+    /// The host folder shown at `guest` has another place now.
+    func moved(_ host: URL, at guest: String) throws {
+        #if canImport(CIndiumLinux)
+        _ = try Self.check(ilx_mount_moved(host.path, guest))
         #endif
     }
 

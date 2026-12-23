@@ -31,17 +31,9 @@ struct SettingsView: View {
                     Toggle("顯示未安裝的插件", isOn: Binding(get: { model.showsUninstalled }, set: { model.showsUninstalled = $0 }))
                 } header: {
                     Text("插件")
-                } footer: {
-                    Text("「插件管理」平常只列出已安裝的插件。這兩個開關決定搜尋時要不要也找還沒安裝的，以及要不要直接把它們列出來。")
                 }
-                if BuildFlavor.current.canLiftMDNSRule {
-                    Section {
-                        Toggle("封鎖 mDNS（5353）", isOn: Binding(get: { model.linuxDropsMDNS }, set: { model.linuxDropsMDNS = $0 }))
-                    } header: {
-                        Text("Linux 環境的防火牆")
-                    } footer: {
-                        Text("Linux 插件送往通訊埠 5353 的封包全部丟掉，避免插件在區域網路上廣播或探測裝置。關掉以後，插件可以用 mDNS 找區域網路上的服務（插件自己的網路權限仍然有效）。App Store 版固定封鎖。")
-                    }
+                Section {
+                    NavigationLink("防火牆設定") { FirewallView() }
                 }
                 #if STORE_BUILD
                 TipJarSection()

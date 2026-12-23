@@ -29,6 +29,12 @@ final class RichBrowser {
     var badges: [String: String] = [:]
     /// The toolbar panel that is open (the user's tap or `indium.browser.openPanel`).
     var panel: PluginToolbarItem?
+    /// MSE 錄製 is on (`indium.browser.record`): a page that plays through a media source is asked about.
+    private(set) var recordsMedia = false
+    @ObservationIgnored private(set) lazy var mediaSources = MediaSourceHook(browser: self)
+    struct WeakTab { weak var tab: BrowserTab? }
+    /// Tabs that are tasks now: their pages still send requests through this plugin's proxy.
+    @ObservationIgnored private(set) var handedOver: [WeakTab] = []
     /// Bumped by `indium.browser.present()`: the plugin's screen shows the browser.
     var presentRequests = 0
     /// Downloads waiting for the operation logic's answer, by the code it was given.
@@ -89,8 +95,43 @@ final class RichBrowser {
         return config
     }
 
+    /// MSE 錄製 on or off. It has to be there before the page's own scripts, so the page on screen loads
+    /// again; other tabs have it from their next load on.
+    func setRecordsMedia(_ on: Bool) {
+        guard on != recordsMedia else { return }
+        recordsMedia = on
+        refreshAttachedScripts()
+        active?.webView?.reload()
+    }
+
+    /// A tab moves into a task with its web view as it is; the browser goes on without it.
+    func handOver(_ tab: BrowserTab) {
+        guard let i = tabs.firstIndex(where: { $0 === tab }) else { return }
+        tab.isHandedOver = true
+        handedOver.removeAll { $0.tab == nil }
+        handedOver.append(WeakTab(tab: tab))
+        send("tabClosed", ["tab": info(tab), "by": .string(CloseReason.user.rawValue)])
+        tabs.remove(at: i)
+        sniffed[tab.id] = nil
+        // One website's screen is never without its page.
+        if isSingle, i == 0 { open() }
+        if activeID == tab.id || active == nil {
+            let next = tab.opener.flatMap { o in tabs.first { $0.id == o.id } } ?? (tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)])
+            activeID = nil
+            if let next { activate(next) }
+        }
+        save()
+    }
+
     /// The plugin's own scripts, `host.post`, then the script plugins that are on (plan section 14).
     private func addUserScripts(to controller: WKUserContentController) {
+        if recordsMedia {
+            if let controller = controller as? BrowserContentController, !controller.hearsMediaSources {
+                controller.hearsMediaSources = true
+                controller.add(mediaSources, contentWorld: .page, name: mediaSources.name)
+            }
+            controller.addUserScript(mediaSources.script)
+        }
         userScripts.forEach(controller.addUserScript)
         if hasOperationLogic {
             controller.addUserScript(WKUserScript(source: BrowserMessageRelay.script, injectionTime: .atDocumentStart,
@@ -267,12 +308,8 @@ final class RichBrowser {
     func go(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
-        let url: URL?
-        if let u = URL(string: trimmed), u.scheme != nil, u.host != nil || u.scheme == "about" {
-            url = u
-        } else if trimmed.contains("."), !trimmed.contains(" "), let u = URL(string: "https://" + trimmed) {
-            url = u
-        } else {
+        var url = AddressInput.url(for: trimmed)
+        if url == nil {
             var c = URLComponents(string: "https://www.google.com/search")!
             c.queryItems = [URLQueryItem(name: "q", value: trimmed)]
             url = c.url
@@ -331,6 +368,7 @@ final class RichBrowser {
     func clearWebsiteData() async {
         await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
         await model?.cookieJar(for: plugin.id).removeAll() // and those the proxy keeps
+        model?.certificates.forget(plugin.id)
         for tab in tabs { tab.webView?.reload() }
         model?.showBanner("已清除「\(plugin.manifest.name)」的網站資料")
     }
@@ -492,6 +530,8 @@ final class RichBrowser {
 /// A tab's user content controller, which remembers the userscript channels it has (pop-ups share it).
 final class BrowserContentController: WKUserContentController {
     var channels: Set<String> = []
+    /// `MediaSourceHook` is there (added once, like the channels).
+    var hearsMediaSources = false
 }
 
 /// An alert waiting for the user: download or not.
@@ -528,6 +568,8 @@ final class BrowserTab: NSObject, Identifiable {
     var snapshot: UIImage?
     /// Why the last navigation did not load; nil once another one starts.
     var failure: PageFailure?
+    /// The last navigation stopped at a certificate the device does not trust: the warning is on screen.
+    var certificateProblem: CertificateProblem?
     /// Restored from the saved tabs; loaded when the tab is first shown.
     private(set) var restoreURL: URL?
 
@@ -547,6 +589,10 @@ final class BrowserTab: NSObject, Identifiable {
     @ObservationIgnored var takenAway: [URL: Date] = [:]
     /// When the main frame's last navigation started (`UserscriptHub.pageChanged`).
     @ObservationIgnored var navigationStarted: Date?
+    /// It belongs to a task now (`RecordingSession`), with its web view.
+    @ObservationIgnored var isHandedOver = false
+    /// When the page on screen began to load: what was found since is its own.
+    @ObservationIgnored private(set) var pageSince = Date.distantPast
 
     init(browser: RichBrowser, webView: WKWebView) {
         self.browser = browser
@@ -586,6 +632,7 @@ final class BrowserTab: NSObject, Identifiable {
     }
 
     func tearDown() {
+        if let webView { browser?.mediaSources.closed(webView, keep: isHandedOver) }
         observations = []
         webView?.stopLoading()
         webView?.navigationDelegate = nil
@@ -715,6 +762,13 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async
         -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         if let credential = browser?.model?.webProxy.credential(for: challenge) { return (.useCredential, credential) }
+        // Not behind the proxy: a certificate the user accepted for this site.
+        let space = challenge.protectionSpace
+        if space.authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = space.serverTrust, let browser,
+           let model = browser.model, let leaf = CertificateStore.leaf(trust),
+           model.certificates.hasAccepted(leaf, host: space.host, port: space.port, pluginID: browser.plugin.id) {
+            return (.useCredential, URLCredential(trust: trust))
+        }
         return (.performDefaultHandling, nil)
     }
 
@@ -729,12 +783,22 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         navigationStarted = Date()
         failure = nil
+        certificateProblem = nil
     }
 
     /// Another page: the scripts of the last one are gone (their menu commands too).
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        browser?.model?.userscripts.pageChanged(webView, since: navigationStarted ?? Date())
+        let since = navigationStarted ?? Date()
+        browser?.model?.userscripts.pageChanged(webView, since: since)
+        pageSince = since
+        browser?.mediaSources.pageChanged(webView)
         navigationStarted = nil
+        browser?.navigated(self, "committed")
+    }
+
+    /// WebKit's process for the page is gone (out of memory, mostly).
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if isHandedOver { browser?.model?.recordings.pageGone(tab: self) } else { webView.reload() }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -767,8 +831,47 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         let info = error as NSError
         guard info.code != NSURLErrorCancelled, info.domain != "WebKitErrorDomain",
               let url = info.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? requestedURL else { return }
-        failure = PageFailure(url: url, error: error, proxied: browser?.model?.webProxy.failure(for: url),
-                              method: lastRequests[url]?.httpMethod ?? "GET")
+        if let problem = certificateProblem(at: url, info) {
+            certificateProblem = problem
+            return
+        }
+        let failure = PageFailure(url: url, error: error, proxied: browser?.model?.webProxy.failure(for: url),
+                                  method: lastRequests[url]?.httpMethod ?? "GET")
+        self.failure = failure
+        guard let browser, let proxy = browser.model?.webProxy, proxy.isProxied(browser.plugin.id), failure.canRetry else { return }
+        // Perhaps not the site at all: the proxy's own sockets may be gone. Then the page is loaded again.
+        Task { [weak self] in
+            guard await proxy.restartIfDead(), let self, self.failure == failure else { return }
+            self.load(url)
+        }
+    }
+
+    /// The certificate a page failed on: what the proxy refused, or what WebKit did.
+    private func certificateProblem(at url: URL, _ error: NSError) -> CertificateProblem? {
+        guard url.scheme?.lowercased() == "https", let host = url.host, let browser, let model = browser.model else { return nil }
+        let port = url.port ?? 443
+        let found: (certificate: Data, reason: CertificateProblem.Reason)
+        if let refused = model.certificates.lastRefused(host: host, port: port, pluginID: browser.plugin.id) {
+            found = (refused.certificate, .init(trustError: refused.error))
+        } else if let reason = CertificateProblem.Reason(urlError: error.code),
+                  let peer = error.userInfo[NSURLErrorFailingURLPeerTrustErrorKey], CFGetTypeID(peer as CFTypeRef) == SecTrustGetTypeID(),
+                  let leaf = CertificateStore.leaf(peer as! SecTrust) {
+            // WebKit's own judgement: no proxy, or an address it does not send there.
+            found = (leaf, reason)
+        } else {
+            return nil
+        }
+        return CertificateProblem(url: url, host: host, port: port, certificate: found.certificate, reason: found.reason,
+                                  requiresSecure: model.webProxy.requiresSecure(host),
+                                  changed: model.certificates.isAccepted(url, pluginID: browser.plugin.id))
+    }
+
+    /// 「繼續前往」 on the warning: the certificate is accepted for this site, and the page loaded again.
+    func proceedPastWarning() {
+        guard let problem = certificateProblem, let browser, let model = browser.model else { return }
+        model.certificates.accept(problem, pluginID: browser.plugin.id)
+        certificateProblem = nil
+        load(problem.url)
     }
 
     /// A page opens a window: a new tab with WebKit's configuration (keeps `window.opener`).

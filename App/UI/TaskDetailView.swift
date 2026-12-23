@@ -28,7 +28,7 @@ struct TaskDetailView: View {
                     LabeledContent("狀態", value: task.state.label)
                     if let rate = model.rateText([task]) { LabeledContent("速度", value: rate) }
                     LabeledContent("引擎") { EngineBadge(engine: task.engine, state: task.state) }
-                    LabeledContent("類型", value: task.kind == .folder ? "資料夾" : "檔案")
+                    LabeledContent("類型", value: task.kind.label)
                     if let group = task.groupID.flatMap({ model.store.group($0) }) {
                         LabeledContent("所屬任務", value: group.title)
                     }
@@ -40,6 +40,7 @@ struct TaskDetailView: View {
                     }
                     LabeledContent("建立時間", value: task.createdAt.formatted(date: .abbreviated, time: .shortened))
                 }
+                if task.engine.id == EngineRef.recorder.id { RecordingSection(task: task) }
                 TaskPlacementSection(task: task)
                 // A daemon's handle (plan section 7): it adds files without asking; the user can take it back.
                 if let manager = task.managedBy {
@@ -133,7 +134,7 @@ private struct TaskPlacementSection: View {
                     DocumentsFolderPicker(root: model.layout.downloadsRoot, owned: model.store.ownedFolders, selection: Binding(
                         get: { directory }, set: { directory = $0; save() }))
                 } label: {
-                    LabeledContent("存到", value: directory.map { "Indium › " + $0.replacingOccurrences(of: "/", with: " › ") } ?? "Indium")
+                    LabeledContent("下載位置", value: directory.map { "Indium › " + $0.replacingOccurrences(of: "/", with: " › ") } ?? "Indium")
                 }
             }
         } header: {
@@ -149,7 +150,7 @@ private struct TaskPlacementSection: View {
             guard !loaded else { return }
             loaded = true
             title = task.title
-            name = task.entries.first?.name ?? ""
+            name = task.finalName
             directory = task.directory
         }
         .onDisappear(perform: save)
@@ -157,7 +158,7 @@ private struct TaskPlacementSection: View {
 
     private func save() {
         let changedTitle = title != task.title
-        let changedName = task.canMove && name != (task.entries.first?.name ?? "")
+        let changedName = task.canMove && name != task.finalName
         let changedFolder = task.canMove && directory != task.directory
         guard changedTitle || changedName || changedFolder else { return }
         do {

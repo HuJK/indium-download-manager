@@ -24,7 +24,7 @@ struct DownloadsLiveActivity: Widget {
                         .foregroundStyle(.tint)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(percent(context.state)).font(.headline.monospacedDigit())
+                    if let percent = percent(context.state) { Text(percent).font(.headline.monospacedDigit()) }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -37,7 +37,7 @@ struct DownloadsLiveActivity: Widget {
                 Image(systemName: context.state.finished ? "checkmark.circle.fill" : "arrow.down.circle.fill")
                     .foregroundStyle(.tint)
             } compactTrailing: {
-                Text(percent(context.state)).font(.caption.monospacedDigit())
+                Text(percent(context.state) ?? ActivityBytes.string(context.state.receivedBytes)).font(.caption.monospacedDigit())
             } minimal: {
                 ProgressRing(state: context.state)
             }
@@ -55,7 +55,7 @@ private struct LockScreenView: View {
                     .foregroundStyle(.tint)
                 Text(state.finished ? "下載完成" : state.title).font(.headline).lineLimit(1)
                 Spacer()
-                Text(percent(state)).font(.headline.monospacedDigit())
+                if let percent = percent(state) { Text(percent).font(.headline.monospacedDigit()) }
             }
             ProgressBar(state: state)
             Text(detail(state)).font(.caption).foregroundStyle(.secondary)
@@ -67,13 +67,8 @@ private struct ProgressBar: View {
     let state: DownloadsActivityAttributes.ContentState
 
     var body: some View {
-        if state.finished {
-            ProgressView(value: 1)
-        } else if let fraction = state.fraction {
-            ProgressView(value: fraction)
-        } else {
-            ProgressView(value: 0).opacity(0.4)
-        }
+        // None while a size is unknown: an empty bar looks like 0%.
+        if let fraction = state.finished ? 1 : state.fraction { ProgressView(value: fraction) }
     }
 }
 
@@ -81,16 +76,20 @@ private struct ProgressRing: View {
     let state: DownloadsActivityAttributes.ContentState
 
     var body: some View {
-        ProgressView(value: state.finished ? 1 : (state.fraction ?? 0))
-            .progressViewStyle(.circular)
-            .tint(.accentColor)
+        if let fraction = state.finished ? 1 : state.fraction {
+            ProgressView(value: fraction)
+                .progressViewStyle(.circular)
+                .tint(.accentColor)
+        } else {
+            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint)
+        }
     }
 }
 
-private func percent(_ state: DownloadsActivityAttributes.ContentState) -> String {
+/// Nil while a size is unknown.
+private func percent(_ state: DownloadsActivityAttributes.ContentState) -> String? {
     if state.finished { return "100%" }
-    guard let fraction = state.fraction else { return "…" }
-    return "\(Int(fraction * 100))%"
+    return state.fraction.map { "\(Int($0 * 100))%" }
 }
 
 private func detail(_ state: DownloadsActivityAttributes.ContentState) -> String {

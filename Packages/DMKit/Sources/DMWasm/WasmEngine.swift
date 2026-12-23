@@ -71,6 +71,8 @@ public final class WasmEngine: ForegroundOnlyEngine {
             "saved": message.savedState ?? .null,
             "transfers": Self.json(message.transfers),
             "options": .object(message.pendingOptions),
+            "kind": .string((store.task(message.taskID)?.kind ?? .unknown).rawValue),
+            "name": store.task(message.taskID)?.chosenName.map { .string($0) } ?? .null,
             "settings": .object(context().settings),
             "files": .array((store.task(message.taskID)?.entries ?? []).map { entry in
                 .object(["name": .string(entry.name), "path": .string(entry.path),
@@ -118,7 +120,7 @@ public final class WasmEngine: ForegroundOnlyEngine {
         case .pause: setEntries(taskID, .paused)
         case .background: setEntries(taskID, .needsForeground)
         case .cancel(let deleteFiles):
-            if let task = store.task(taskID), let coordinator, deleteFiles || task.kind == .file {
+            if let task = store.task(taskID), let coordinator, deleteFiles || task.worksApart {
                 try? FileManager.default.removeItem(at: coordinator.folder(for: task))
                 if deleteFiles, let root = coordinator.layout?.downloadsRoot {
                     for case let saved? in task.entries.map(\.savedPath) {
@@ -297,6 +299,10 @@ public final class WasmEngine: ForegroundOnlyEngine {
                     run.transfers.remove(id)
                     engine.host?.engine(taskID, cancelTransfer: id)
                 }
+            case "setFileName":
+                guard let name = request["name"]?.stringValue else { throw WasmCallError("setFileName needs a name") }
+                // The module holds its folder open: when the app moves it, `/task` is still the same.
+                report { _ = $0.host?.engine(taskID, fileName: name) }
             case "log":
                 let level = request["level"]?.stringValue.flatMap(PluginLogLevel.init(rawValue:)) ?? .info
                 logger(level, request["message"]?.stringValue ?? "")

@@ -131,8 +131,8 @@ final class UserscriptHub {
             let store = browser.dataStore.httpCookieStore
             // The page's network: through the proxy when it keeps the host's cookies (they go along,
             // the script never sees them). Without cookies there is nothing to keep.
-            let route: WebProxyService.Route = request.anonymous == true ? .direct
-                : browser.model?.webProxy.route(for: browser.plugin) ?? .unavailable
+            let route: WebProxyService.Route = browser.model?.webProxy
+                .route(for: request.anonymous == true ? nil : browser.plugin) ?? .unavailable
             var events: UserscriptFetch.Events?
             if request.events == true || request.stream == true {
                 events = { [weak self, weak instance] (event: [String: Any]) in
@@ -478,7 +478,7 @@ final class UserscriptHub {
                         continue
                     }
                     let loaded = task.entries.reduce(0) { $0 + $1.receivedBytes }
-                    let total = task.entries.reduce(0) { $0 + ($1.expectedBytes ?? 0) }
+                    let total = task.expectedBytes ?? 0 // 0: unknown
                     switch TaskState.combined(task.entries.map(\.state)) {
                     case .completed, .seeding:
                         self.downloads[key] = nil
@@ -622,7 +622,11 @@ enum UserscriptFetch {
             configuration.proxyConfigurations = [proxy]
             proxyKey = key
         case .unavailable:
-            return encode(["error": "error", "message": "本機代理沒有在執行；這個瀏覽器的登入由代理保管，請稍後再試"])
+            return encode(["error": "error", "message": "本機代理沒有在執行，請稍後再試"])
+        }
+        // Said here because the direct way does not ask, and loopback never goes through a proxy.
+        if case .refuse(let error) = Firewall.shared.screen(url) {
+            return encode(["error": "error", "message": error.localizedDescription])
         }
         let cookies = anonymous ? [] : await cookieStore.allCookies()
         guard let urlRequest = request.urlRequest(cookieHeader: BrowserRequest.cookieHeader(for: url, from: cookies)) else {
@@ -837,7 +841,9 @@ enum UserscriptFetch {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest) async -> URLRequest? {
             guard mode == "follow" else { return nil }
-            guard let next = request.url, UserscriptRules.allowsConnection(to: next, network: network, pageHost: pageHost) else {
+            var refused = false
+            if let next = request.url, case .refuse = Firewall.shared.screen(next) { refused = true }
+            guard !refused, let next = request.url, UserscriptRules.allowsConnection(to: next, network: network, pageHost: pageHost) else {
                 lock.withLock { _blocked = request.url }
                 return nil
             }

@@ -19,12 +19,9 @@ struct TaskRow: View {
                     Spacer(minLength: 8)
                     EngineBadge(engine: task.engine, state: task.state)
                 }
-                if task.state != .completed {
-                    if let fraction = task.fractionCompleted {
-                        ProgressView(value: fraction)
-                    } else if task.state == .downloading {
-                        ProgressView().progressViewStyle(.linear)
-                    }
+                // No size, no bar: an empty one looks like 0%.
+                if task.state != .completed, let fraction = task.fractionCompleted {
+                    ProgressView(value: fraction)
                 }
                 HStack(spacing: 6) {
                     Text(task.state.label).foregroundStyle(task.state.color)
@@ -88,6 +85,16 @@ struct EngineBadge: View {
         return engine.backgroundCapable
             ? "正在使用 \(engine.displayName) 下載，可背景下載"
             : "正在使用 \(engine.displayName) 下載，請保持前景"
+    }
+}
+
+extension TaskKind {
+    var label: String {
+        switch self {
+        case .file: return "檔案"
+        case .folder: return "資料夾"
+        case .unknown: return "完成時決定"
+        }
     }
 }
 

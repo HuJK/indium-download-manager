@@ -228,7 +228,8 @@ extension TaskStore {
             let root = layout.downloadsRoot.standardizedFileURL.path
             let saved = target.standardizedFileURL.path
             updateEntry(task: taskID, entry: entryID) {
-                if $0.name.isEmpty { $0.name = target.lastPathComponent }
+                let name = task.placedName(of: entry)
+                $0.name = name.isEmpty ? target.lastPathComponent : name
                 $0.savedPath = saved.hasPrefix(root + "/") ? String(saved.dropFirst(root.count + 1)) : target.lastPathComponent
                 if let size { $0.receivedBytes = size; $0.expectedBytes = size }
                 $0.state = .completed
@@ -237,7 +238,7 @@ extension TaskStore {
             // A one-file task added without a name is called by the file it got; a title the task was
             // added with (the user's in the new-task window) stays, and so does that of one that became
             // several files (an archive unpacked).
-            if !named, let updated = self.task(taskID), updated.kind == .file, updated.entries.count == 1,
+            if !named, let updated = self.task(taskID), updated.kind != .folder, updated.entries.count == 1,
                let name = updated.entries.first?.name {
                 update(taskID) { $0.title = name }
             }

@@ -245,7 +245,7 @@ public final class TaskCoordinator: EngineHost {
         store.update(id) { task in
             if let title = placement.cleanTitle { task.title = title }
             guard task.canMove else { return }
-            if let name = placement.cleanName { task.place(name: name, title: placement.cleanTitle ?? task.title) }
+            if let name = placement.cleanName { task.place(name: name, title: placement.cleanTitle ?? task.title, running: true) }
             task.directory = placement.cleanDirectory
         }
         if task.canMove, placement.cleanName != nil, let descriptor = store.task(id)?.descriptor {
@@ -464,6 +464,12 @@ public final class TaskCoordinator: EngineHost {
         return dir.isEmpty ? name : dir + "/" + name
     }
 
+    /// A name for a task's own folder that is free where it goes (a group's folder, for one of a group).
+    private func freeFolderName(_ name: String, for task: DownloadTask) -> String {
+        guard let layout, let group = task.groupID.flatMap({ store.group($0) }) else { return freeFolderName(name, in: task.directory) }
+        return FileNames.unique(layout.base(for: task, group: group).appendingPathComponent(name, isDirectory: true)).lastPathComponent
+    }
+
     private func freeFolderName(_ name: String, in directory: String?) -> String {
         let used = usedFolderNames
         func taken(_ candidate: String) -> Bool {
@@ -559,13 +565,73 @@ extension TaskCoordinator {
         }
     }
 
+    public func engine(_ taskID: UUID, fileName: String) -> URL? {
+        guard let task = store.task(taskID), task.chosenName == nil, task.worksApart, task.entries.allSatisfy({ $0.savedPath == nil }) else { return nil }
+        let name = FileNames.sanitize(fileName, fallback: "")
+        guard !name.isEmpty else { return nil }
+        if task.kind == .folder { return giveFolder(taskID, name: name) }
+        store.update(taskID) { task in
+            task.engineName = name
+            if task.titleChosen != true { task.title = name }
+        }
+        return nil
+    }
+
+    /// A folder task that had no name gets its folder under the downloads root, with what its engine
+    /// made so far. Returns the folder.
+    private func giveFolder(_ taskID: UUID, name: String) -> URL? {
+        guard layout != nil, let task = store.task(taskID), task.kind == .folder, task.folderName == nil else { return nil }
+        let working = folder(for: task), folder = freeFolderName(name, for: task)
+        var named = task
+        named.folderName = folder
+        if named.titleChosen != true { named.title = folder }
+        let place = self.folder(for: named), fm = FileManager.default
+        do {
+            try fm.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fm.fileExists(atPath: working.path) { try fm.moveItem(at: working, to: place) } else {
+                try fm.createDirectory(at: place, withIntermediateDirectories: true)
+            }
+        } catch { return nil } // stays where it is; asked again at the end
+        store.update(taskID) { $0.folderName = named.folderName; $0.title = named.title }
+        return place
+    }
+
+    /// The files of an `unknown` task are known: one makes it a file task, more a folder task with a
+    /// folder named like the file would have been. Files that all lie in one folder (an unpacked
+    /// archive) bring theirs. Others it had been told of are gone.
+    public func decideKind(_ taskID: UUID, made: Set<UUID>) {
+        guard let task = store.task(taskID), task.kind == .unknown else { return }
+        let several = made.count > 1
+        let paths = task.entries.filter { made.contains($0.id) }.map { $0.path.split(separator: "/").first.map(String.init) ?? "" }
+        let shared = several && task.groupID == nil && Set(paths).count == 1 ? paths[0] : ""
+        let wanted = task.chosenName ?? task.engineName ?? (shared.isEmpty ? task.title : shared)
+        let folder = several ? freeFolderName(FileNames.sanitize(FileNames.stem(wanted), fallback: "download"), for: task) : nil
+        store.update(taskID) { task in
+            if !made.isEmpty { task.entries.removeAll { !made.contains($0.id) } }
+            task.kind = several ? .folder : .file
+            task.folderName = folder
+            if let folder {
+                if task.titleChosen != true || task.title == wanted { task.title = folder }
+                if !shared.isEmpty {
+                    for i in task.entries.indices { task.entries[i].path = task.entries[i].path.split(separator: "/").dropFirst().joined(separator: "/") }
+                }
+            } else if task.groupID == nil, made.count == 1 {
+                task.entries[0].path = "" // the only one: no folder for it
+            }
+        }
+    }
+
     public func engine(_ taskID: UUID, files: [EngineFileInfo]) {
         guard let task = store.task(taskID) else { return }
         let request = task.effectiveDescriptor.plainRequests.first ?? task.entries.first?.request
-        let reported = files.compactMap { file -> (file: EngineFileInfo, name: String, dir: String)? in
+        var reported = files.compactMap { file -> (file: EngineFileInfo, name: String, dir: String)? in
             let parts = FileNames.sanitizePath(file.path).split(separator: "/").map(String.init)
             guard let name = parts.last else { return nil }
             return (file, name, parts.dropLast().joined(separator: "/"))
+        }
+        // A file task has one file: the one it already has, else the first.
+        if task.kind == .file, reported.count > 1 {
+            reported = [reported.first { file in task.entries.contains { $0.name == file.name && $0.path == file.dir } } ?? reported[0]]
         }
         store.update(taskID) { task in
             // The one entry the task was added with (named after the link) is a placeholder until the
@@ -678,14 +744,23 @@ extension TaskCoordinator {
 
     /// A file task's engine wrote into its working folder: move each finished file into place, as
     /// built-in engines do with `placeFinishedFile`.
+    ///
+    /// Only what the engine reported counts, and only if it is there: the rest was its own.
     private func placeWorkingFiles(of task: DownloadTask) {
-        guard task.kind == .file, let layout else { return }
-        let working = folder(for: task)
-        for entry in task.entries where entry.savedPath == nil {
-            let staged = working.appendingPathComponent(entry.path).appendingPathComponent(entry.name)
-            guard !entry.name.isEmpty, FileManager.default.fileExists(atPath: staged.path) else { continue }
-            store.placeFinishedFile(taskID: task.id, entryID: entry.id, staged: staged, suggestedName: nil, layout: layout)
+        guard task.worksApart, let layout else { return }
+        if task.kind == .folder {
+            _ = giveFolder(task.id, name: FileNames.sanitize(task.title, fallback: "download"))
+            return
         }
+        let working = folder(for: task)
+        var made: [(id: UUID, file: URL)] = []
+        for entry in task.entries where entry.savedPath == nil {
+            let path = entry.path.isEmpty ? entry.name : entry.path + "/" + entry.name
+            guard !entry.name.isEmpty, let staged = try? EngineFolder.file(path, in: working) else { continue }
+            made.append((entry.id, staged))
+        }
+        decideKind(task.id, made: Set(made.map(\.id)))
+        for (id, file) in made { store.placeFinishedFile(taskID: task.id, entryID: id, staged: file, suggestedName: nil, layout: layout) }
         try? FileManager.default.removeItem(at: working)
     }
 }

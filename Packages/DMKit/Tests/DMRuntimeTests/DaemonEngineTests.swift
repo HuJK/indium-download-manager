@@ -35,6 +35,59 @@ final class DaemonEngineTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    /// A folder task without a name works apart until the engine names it; then its folder moves under
+    /// the script, which goes on writing there. A name the user gave is told and stays.
+    func testAnEngineNamesItsFolderWhileItRuns() async throws {
+        let script = """
+        onStart(async (start) => {
+          const t = TASK;
+          t.fs.writeText('start.json', JSON.stringify([start.kind, start.name]));
+          t.setFileName('我的訂閱');
+          for (let i = 1; i <= 50; i++) t.fs.writeText('parts/' + i + '.txt', 'part ' + i);
+          await new Promise((r) => setTimeout(r, 200));
+          t.fs.appendText('parts/1.txt', '!');
+          t.files([{ path: 'parts/1.txt', size: 7 }]);
+          t.state('completed');
+        });
+        """
+        for (id, type, area, js) in [("names-daemon", "daemon", "runtime", "indium.engine." + script.replacingOccurrences(of: "TASK", with: "indium.task(start.task)")),
+                                     ("names-task", "task", "engine", "indium.engine." + script.replacingOccurrences(of: "TASK", with: "indium"))] {
+            let dir = root.appendingPathComponent("src/\(id)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data(#"{ "id": "\#(id)", "name": "N", "version": "1.0.0", "type": "\#(type)", "accepts": { "urls": ["*://names.example.test/*"] }, "\#(area)": { "env": "js", "entry": "a.js" } }"#.utf8)
+                .write(to: dir.appendingPathComponent("plugin.json"))
+            try Data(js.utf8).write(to: dir.appendingPathComponent("a.js"))
+            let plugin = try registry.install(from: dir, namespace: "local"), ref = try XCTUnwrap(plugin.engineRef)
+            let engine: ForegroundOnlyEngine
+            if type == "daemon" {
+                let daemon = DaemonEngine(plugin: plugin, ref: ref, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
+                daemon.coordinator = coordinator
+                engine = daemon
+            } else {
+                let own = ScriptEngine(ref: ref, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+                own.coordinator = coordinator
+                engine = own
+            }
+            coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+            for chosen in [nil, "使用者取的-" + id] as [String?] {
+                let file = ResolvedFile(name: "feed", request: TaskRequest(url: URL(string: "https://names.example.test/feed")!))
+                var task = DownloadTask.folder(named: "x", files: [file], engine: ref, source: TaskSource())
+                task.folderName = nil
+                task.place(name: chosen, title: nil)
+                coordinator.add(task)
+                let done = try await finished(task.id)
+                XCTAssertEqual(done.state, .completed, done.entries.compactMap(\.error).joined())
+                let folder = layout.downloadsRoot.appendingPathComponent(try XCTUnwrap(done.folderName))
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("parts").path).count, 50)
+                XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("parts/1.txt"), encoding: .utf8), "part 1!")
+                XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("start.json"), encoding: .utf8),
+                               chosen.map { #"["folder","\#($0)"]"# } ?? #"["folder",null]"#)
+                XCTAssertTrue(done.folderName!.hasPrefix(chosen ?? "我的訂閱"), done.folderName!)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: layout.stagingDir.appendingPathComponent("tasks/\(task.id.uuidString)").path))
+            }
+        }
+    }
+
     func testADaemonAddsRunsAndServesItsTasksAndIsStartedAgainWithThem() async throws {
         StubTransport.stub("https://files.example.test/data.bin", .init(body: Data("binary".utf8)))
         let dir = root.appendingPathComponent("src/daemon")

@@ -32,7 +32,7 @@ app 用 ish-arm64 的分支在自己的容器裡跑它。容器的根目錄是 `
 
 `overlay.zip` 裡只有 `opt/linux-fetch/daemon`（靜態連結的 linux/arm64 程式，權限 0755）。
 官方插件目錄從原始碼自己建置，所以 repo 裡不放 zip。DMKit 的 `LinuxDaemonEngineTests` 會呼叫這個腳本，
-用本機的測試伺服器跑完整個流程（4 段 Range、頁面、5353 被擋、關掉規則後放行）。
+用本機的測試伺服器跑完整個流程（4 段 Range、頁面、防火牆規則擋下和放行）。
 
 ## 授權
 

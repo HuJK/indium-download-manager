@@ -51,12 +51,18 @@
   解析時需要登入會自動打開，登入完自動重試。
 - **嗅探和 HLS／DASH**：插件的瀏覽器可以掛本機代理，找出網頁裡的影片和音訊；HLS（含 AES-128）和 DASH 下載後存成 MP4。
   範例「媒體嗅探瀏覽器」（`Samples/indium-plugin-web-media`）。
+- **MSE 錄製**：網頁自己拼分段播放、找不到清單的影片，可以在「這一頁的媒體」打開錄製，存成 MP4（不重新編碼）。
+  不支援有 DRM 的影片；中斷後不能續傳。在 iPhone 背景錄製要靠 iOS 26 的背景許可，還沒實測。
+- **任務類型**：檔案、資料夾，或「完成時決定」：下載完只有一個檔案就只留那個檔案，兩個以上放進同名的資料夾。
+  使用者取的名稱優先；沒有取的話，引擎可以在下載途中用 `setFileName` 取名。引擎只能寫自己的任務資料夾，不能建立符號連結。
+- **不受信任的憑證**：插件的瀏覽器遇到自簽憑證會先警告，由你決定要不要繼續；只對那一張憑證有效，記 7 天。
 - **WASM 環境**：引擎可以是 WASI 模組（例如 Go 的 `GOOS=wasip1`），用 WasmKit 直譯。範例「下載後解壓縮」（`Samples/indium-plugin-unpack`）。
 - **守護進程型插件**：整個插件一個常駐的 runtime，吃新建任務視窗的輸入、跑所有任務、回答自己的頁面。
   範例「IPFS（示範）」（`Samples/indium-plugin-ipfs`）：從閘道下載 CAR，逐塊驗證後組回檔案。
 - **Linux 環境**：守護進程型插件可以是一個 Linux 程式，在自己的容器裡跑（ish-arm64 的分支；Alpine 3.22.8，加上插件的 `overlay.zip`）。
-  程式經過宣告的本機通訊埠和 App 溝通，介面也可以由它自己回。送往 5353（mDNS）的封包一律擋下：App Store 版固定，
-  完整版可以在設定裡關掉。範例「多連線下載（Linux 示範）」（`Samples/indium-plugin-linux-fetch`，Go）。
+  程式經過宣告的本機通訊埠和 App 溝通，介面也可以由它自己回。範例「多連線下載（Linux 示範）」（`Samples/indium-plugin-linux-fetch`，Go）。
+- **防火牆**：設定裡可以加規則。L3 比對解析後的 IP 和埠（連出去、連進來），L4 比對網域；套用到插件、插件的網頁、下載和 BT。
+  App Store 版固定擋 5353 和 49152。細節和管不到的地方見 [docs/architecture.md](docs/architecture.md) 的「防火牆」。
 - **插件從哪裡來**：插件目錄裡標明每個插件是從原始碼編譯、作者自己編譯（未核對原始碼），還是未公開原始碼。
   每一版都有作者簽章；App 記住第一次安裝時的作者，不是同一位作者簽的更新不會裝。
   怎麼上架見 [market-template/CONTRIBUTING.md](market-template/CONTRIBUTING.md)。
@@ -286,11 +292,11 @@ cd Packages/TorrentKit && swift run bt-seed ~/Movies/test.mp4 --port 6881
   第一版插件格式的 `backend`、`engine` 只定義了格式，要執行程式請用第二版。
 - **Linux 環境**：
   - 映像檔只有 Alpine 3.22.8；白名單寫在 App 裡，還沒放進插件目錄索引。
-  - 防火牆只認網路權限的 `*` 和 `tcp`／`udp`／`listen`，還不能限 IP、通訊埠或網域；完整版的全域規則只有 5353 這一個開關。
-  - 實機上沒有多播的 entitlement，iOS 本身會擋多播，關掉 5353 規則也送不出去。
-  - 容器沒有記憶體、CPU 上限；所有容器在同一個行程裡，chroot 不是安全邊界。
+  - 插件自己宣告的權限只認 `*` 和 `tcp`／`udp`／`listen`，還不能限 IP、通訊埠或網域。要限制得靠使用者的防火牆規則。
+  - 實機上沒有多播的 entitlement，iOS 本身會擋多播，防火牆放行 5353 也送不出去。
+  - 容器沒有記憶體、CPU 上限。容器看不到別的容器的程式，也不能掛載資料夾；但所有容器在同一個行程裡，模擬器本身的漏洞仍可能突破隔離。
   - 解除安裝的插件，它的根目錄和映像檔不會自動清掉。
-  - 用的 ish-arm64 分支（GPLv3）公開在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/e29e5c4e4c71234f84dbf579a18e6284209b0e97) 的 `indium/platform-linux`，改了分支要一起更新這個連結。
+  - 用的 ish-arm64 分支（GPLv3）公開在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/30a9d9ae2de0f9ccd22bf0dd681fedb31ab01f87) 的 `indium/platform-linux`，改了分支要一起更新這個連結。
 - **BitTorrent**：
   - 只能在前景下載和做種。
   - HTTPS 只信任內附的 Mozilla 根憑證清單，使用者自己安裝的根憑證不算。SSL 種子還沒有介面。
@@ -368,6 +374,6 @@ Experiments/         規劃用的小實驗，不屬於 App
 - 本專案以 [GNU GPL 第 3 版](LICENSE) 授權，另外附加允許經由 App Store 這類商店發佈的許可（[LICENSE.APPSTORE.md](LICENSE.APPSTORE.md)），以及插件可以用任何授權、包括閉源的許可（[LICENSE.PLUGINS.md](LICENSE.PLUGINS.md)）。附加許可只涵蓋本專案自己的程式碼；第三方元件照各自的授權。
 - `Packages/DMKit/Sources/CQuickJS` 是 quickjs-ng，採用 MIT 授權，授權條款見該資料夾。
 - BitTorrent 引擎使用 libtorrent（BSD 3-Clause）、Boost 標頭（Boost Software License 1.0）和 OpenSSL（Apache License 2.0），並附上 Mozilla 的根憑證清單（MPL 2.0）。發佈 App 時必須附上它們的授權文字，App 的「設定 → 開放原始碼授權」裡已經有（`App/Licenses/`）。
-- Linux 環境用 iSH 的 ish-arm64 分支（GPLv3，另附 `LICENSE.IOS` 允許經由 App Store 發佈）；分支的原始碼在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/e29e5c4e4c71234f84dbf579a18e6284209b0e97)，repo 裡的 `Packages/DMKit/Binaries` 就是從那個 commit 編出來的（`Linux/build.sh`，用 `ISH_SRC` 指定位置）。
+- Linux 環境用 iSH 的 ish-arm64 分支（GPLv3，另附 `LICENSE.IOS` 允許經由 App Store 發佈）；分支的原始碼在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/30a9d9ae2de0f9ccd22bf0dd681fedb31ab01f87)，repo 裡的 `Packages/DMKit/Binaries` 就是從那個 commit 編出來的（`Linux/build.sh`，用 `ISH_SRC` 指定位置）。
   WASM 環境用 WasmKit（MIT）和 Swift System（Apache License 2.0）。
 - Gopeed 擴充的程式碼不在本 repo 裡。相容層是依照 Gopeed 公開的 API 自己實作的，沒有使用 Gopeed 的程式碼（Gopeed 採 GPLv3）。

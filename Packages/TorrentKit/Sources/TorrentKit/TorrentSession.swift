@@ -1,3 +1,4 @@
+import CFirewall
 import CLibTorrent
 import Foundation
 
@@ -209,7 +210,11 @@ public final class TorrentSession: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var notifyBox: NotifyBox?
 
+    /// libtorrent's sockets ask the app's firewall (DMCore's `Firewall`), in every session.
+    private static let firewall: Void = ltb_set_firewall { indium_fw_check($0, $1, $2, $3) }
+
     public init(settings: TorrentSettings = .default) throws {
+        _ = Self.firewall
         var created: OpaquePointer?
         let message = Self.withConfig(settings) { cfg in
             withErrorBuffer { err, len in created = ltb_session_create(&cfg, err, len) }

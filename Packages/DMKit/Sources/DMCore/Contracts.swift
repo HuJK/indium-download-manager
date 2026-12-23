@@ -73,6 +73,8 @@ public struct ResolvedResource: Codable, Hashable, Sendable {
     /// Folder name when the resource is a folder; nil for a single file.
     public var name: String?
     public var files: [ResolvedFile]
+    /// The plugin said that its engine makes one file of it (`tasks.create`, `folder: false`).
+    public var oneFile: Bool?
 
     public init(name: String? = nil, files: [ResolvedFile]) {
         self.name = name

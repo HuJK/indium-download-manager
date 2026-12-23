@@ -21,7 +21,7 @@ let package = Package(
         .binaryTarget(name: "CLibTorrent", path: "../../Vendor/LibTorrent.xcframework"),
         .target(
             name: "TorrentKit",
-            dependencies: ["CLibTorrent", .product(name: "DMCore", package: "DMKit")],
+            dependencies: ["CLibTorrent", .product(name: "DMCore", package: "DMKit"), .product(name: "CFirewall", package: "DMKit")],
             resources: [.copy("Resources/cacert.pem")],
             linkerSettings: [
                 .linkedLibrary("c++"),

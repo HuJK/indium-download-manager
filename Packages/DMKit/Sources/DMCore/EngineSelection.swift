@@ -118,10 +118,12 @@ extension EngineDeclaration {
         capabilities: EngineCapabilities(background: false, resume: false, requestBody: true),
         restricted: true)
 
-    /// HLS playlists and DASH manifests by their extension; a sniffed stream names the engine.
+    /// HLS playlists and DASH manifests by their extension; a sniffed stream names the engine, whatever
+    /// its address looks like.
     public static let hls = EngineDeclaration(
         ref: .hls, accepts: [EngineAcceptRule(schemes: ["http", "https"], extensions: ["m3u8", "mpd"])],
-        capabilities: EngineCapabilities(background: true, resume: true, requestBody: false))
+        capabilities: EngineCapabilities(background: true, resume: true, requestBody: false),
+        namedOnly: [EngineAcceptRule(schemes: ["http", "https"])])
 
     /// The built-in engines, in the order used to break ties.
     public static let builtins: [EngineDeclaration] = [.http, .hls, .libtorrent, .webKit]

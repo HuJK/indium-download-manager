@@ -146,7 +146,7 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
         host?.engine(message.taskID, state: .running)
         if active[message.taskID] == nil { active[message.taskID] = waiting.removeValue(forKey: message.taskID) ?? [] }
         let id = message.taskID
-        let payload: JSHostValue = [
+        let values: [String: JSHostValue] = [
             "task": .string(id.uuidString),
             "descriptor": EngineOps.json(message.descriptor),
             "saved": message.savedState.map { EngineOps.json($0) } ?? .null,
@@ -155,6 +155,7 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
             "files": EngineOps.files(of: store.task(id)),
             "folder": .string("/indium/tasks/\(id.uuidString)"),
         ]
+        let payload = JSHostValue.object(values.merging(EngineOps.naming(of: store.task(id))) { $1 })
         let folder = message.folder
         let container = self.container ?? launch()
         enqueue(container) { [weak self] in
@@ -214,7 +215,7 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
         case .pause: setEntries(taskID, .paused)
         case .background: setEntries(taskID, .needsForeground)
         case .cancel(let deleteFiles):
-            if let task = store.task(taskID), let coordinator, deleteFiles || task.kind == .file {
+            if let task = store.task(taskID), let coordinator, deleteFiles || task.worksApart {
                 try? FileManager.default.removeItem(at: coordinator.folder(for: task))
                 if deleteFiles, let root = coordinator.layout?.downloadsRoot {
                     for case let saved? in task.entries.map(\.savedPath) {
@@ -605,4 +606,10 @@ extension LinuxDaemonEngine: EngineReportOwner {
     }
     package func transferStarted(_ taskID: UUID, _ id: UUID) { active[taskID]?.insert(id) }
     package func transferCancelled(_ taskID: UUID, _ id: UUID) { active[taskID]?.remove(id) }
+    /// The container goes on in the same folder (it holds it open), under the same path.
+    package func moveFolder(_ taskID: UUID, _ move: () -> URL?) {
+        guard let folder = move(), let container, let guest = container.mounted[taskID] else { return }
+        let backend = environment.backend
+        enqueue(container) { _ = try? await backend.run { try backend.moved(folder, at: guest) } }
+    }
 }

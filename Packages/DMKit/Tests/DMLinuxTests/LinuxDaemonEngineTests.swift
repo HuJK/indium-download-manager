@@ -11,7 +11,7 @@ import XCTest
 @MainActor
 final class LinuxDaemonEngineTests: XCTestCase {
     /// One backend per process: every test shares its filesystem.
-    private static let environmentFolder = FileManager.default.temporaryDirectory
+    static let environmentFolder = FileManager.default.temporaryDirectory
         .appendingPathComponent("indium-linux-tests-\(ProcessInfo.processInfo.processIdentifier)")
 
     private var root: URL!
@@ -111,18 +111,27 @@ final class LinuxDaemonEngineTests: XCTestCase {
         let page = await engine.request(PluginHTTPRequest(method: "GET", path: "/", query: nil, headers: [:], body: nil))
         XCTAssertTrue(String(decoding: page.body, as: UTF8.self).contains("多連線下載"))
 
-        // The firewall: nothing goes to port 5353 unless the rule is lifted (the full build's setting).
+        // The firewall: the App Store build's rule, then the user's.
         func probe(_ query: String) async throws -> [String: Any] {
             let reply = await engine.request(PluginHTTPRequest(method: "GET", path: "/api/probe", query: query, headers: [:], body: nil))
             return try XCTUnwrap(try JSONSerialization.jsonObject(with: reply.body) as? [String: Any])
         }
-        let mdns = try await probe("proto=udp&host=127.0.0.1&port=5353")
-        XCTAssertEqual(mdns["ok"] as? Bool, false)
-        XCTAssertTrue((mdns["error"] as? String)?.contains("operation not permitted") ?? false, "\(mdns)")
-        environment.dropMDNS = false
+        defer { Firewall.shared.apply(FirewallRules()) }
+        Firewall.shared.apply(FirewallRules(), fixed: [.appStore])
+        for blocked in ["proto=udp&host=127.0.0.1&port=5353", "proto=tcp&host=127.0.0.1&port=49152"] {
+            let result = try await probe(blocked)
+            XCTAssertEqual(result["ok"] as? Bool, false, blocked)
+            XCTAssertTrue((result["error"] as? String)?.contains("operation not permitted") ?? false, "\(result)")
+        }
+        Firewall.shared.apply(FirewallRules())
         let lifted = try await probe("proto=udp&host=127.0.0.1&port=5353")
-        environment.dropMDNS = true
         XCTAssertEqual(lifted["ok"] as? Bool, true, "\(lifted)")
+        // Names are answered by the app: one that is dropped does not exist, another is the system's answer.
+        Firewall.shared.apply(FirewallRules(names: [.init(hosts: [HostPattern("*.blocked.test")]), .init(hosts: [HostPattern("localhost")], action: .allow)]))
+        let refused = try await probe("proto=tcp&host=a.blocked.test&port=\(server.port)")
+        XCTAssertEqual(refused["ok"] as? Bool, false)
+        XCTAssertTrue((refused["error"] as? String)?.contains("no such host") ?? false, "\(refused)")
+        Firewall.shared.apply(FirewallRules())
         let local = try await probe("proto=tcp&host=127.0.0.1&port=\(server.port)")
         XCTAssertEqual(local["ok"] as? Bool, true, "\(local)")
 
@@ -148,6 +157,111 @@ final class LinuxDaemonEngineTests: XCTestCase {
                 return XCTFail("round \(round): \(error.localizedDescription)\n" + log.all.suffix(20).joined(separator: "\n"))
             }
             try await waitUntil("closed when idle") { !engine.isRunning }
+        }
+    }
+
+    /// The app's folders in a container: no program makes a symbolic link there, which would lead the app
+    /// out of them; in the container's own files it can.
+    func testNoLinksInTheAppsFolders() async throws {
+        let shared = root.appendingPathComponent("shared"), pack = root.appendingPathComponent("pack"), others = root.appendingPathComponent("others")
+        let fm = FileManager.default
+        for folder in [shared, pack, others] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data("a".utf8).write(to: pack.appendingPathComponent("a.txt"))
+        try fm.createSymbolicLink(atPath: pack.appendingPathComponent("out").path, withDestinationPath: others.path)
+        try fm.createSymbolicLink(atPath: shared.appendingPathComponent("old").path, withDestinationPath: others.path)
+        let archive = root.appendingPathComponent("pack.tar"), tar = Process()
+        tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        tar.arguments = ["-cf", archive.path, "-C", pack.path, "a.txt", "out"]
+        try tar.run()
+        tar.waitUntilExit()
+
+        let backend = try makeEnvironment().backend, guest = "/links-\(UUID().uuidString)"
+        let place = Self.environmentFolder
+        try await backend.run { try backend.boot(folder: place.appendingPathComponent("fs"), temporary: place.appendingPathComponent("tmp")) }
+        try await backend.run {
+            try backend.mount(shared, at: guest)
+            try? backend.importArchive(archive, into: guest)
+            backend.unmount(guest)
+        }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: shared.path), ["a.txt"])
+    }
+
+    /// A container's root user cannot reach the app's files, another container's, or its processes
+    /// (`jail/main.go` tries). Needs Go.
+    func testAContainerStaysInItsOwnFolders() async throws {
+        let fm = FileManager.default, name = "jail-\(UUID().uuidString.prefix(8))"
+        let host = root.appendingPathComponent("host"), pack = root.appendingPathComponent("pack")
+        for folder in [host, pack.appendingPathComponent("etc")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data("the app's".utf8).write(to: host.appendingPathComponent("secret.txt"))
+        let build = Process()
+        build.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        build.arguments = ["go", "build", "-o", pack.appendingPathComponent("jail").path, "."]
+        build.currentDirectoryURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("jail")
+        build.environment = ProcessInfo.processInfo.environment.merging(["CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "arm64"]) { $1 }
+        build.environment?["PATH", default: "/usr/bin"] += ":/opt/homebrew/bin:/usr/local/go/bin"
+        try build.run()
+        build.waitUntilExit()
+        guard build.terminationStatus == 0 else { throw XCTSkip("the test program did not build (Go missing?)") }
+        try Data("the victim's".utf8).write(to: pack.appendingPathComponent("secret.txt"))
+        for (who, files) in [("victim", ["jail", "etc", "secret.txt"]), ("attacker", ["jail", "etc"]), ("mover", ["jail", "etc"])] {
+            let tar = Process()
+            tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            tar.arguments = ["-cf", root.appendingPathComponent(who + ".tar").path, "-C", pack.path] + files
+            try tar.run()
+            tar.waitUntilExit()
+        }
+
+        let environment = try makeEnvironment(), backend = environment.backend
+        try await environment.boot()
+        func start(_ who: String, _ arguments: [String]) async throws -> (number: Int32, data: URL, root: String) {
+            let data = root.appendingPathComponent(who), guest = "/\(name)/\(who)/root"
+            try fm.createDirectory(at: data, withIntermediateDirectories: true)
+            let number = try XCTUnwrap(backend.allocate())
+            let log = root.appendingPathComponent(who + ".log")
+            fm.createFile(atPath: log.path, contents: nil)
+            let output = try FileHandle(forWritingTo: log), archive = root.appendingPathComponent(who + ".tar")
+            try await backend.run {
+                try backend.importArchive(archive, into: guest)
+                try backend.prepareRoot(guest)
+                try backend.mount(data, at: guest + "/indium/data")
+                _ = try backend.start(number, network: [], root: guest, argv: ["/jail", who] + arguments, env: ["PATH=/"],
+                                      output: output.fileDescriptor)
+            }
+            return (number, data, guest)
+        }
+        let victim = try await start("victim", [])
+        try await waitUntil("the victim runs") { fm.fileExists(atPath: victim.data.appendingPathComponent("pid").path) }
+        // The app names a task's folder while its program works there.
+        let mover = try await start("mover", [])
+        let log = mover.data.appendingPathComponent("sub/log.txt"), moved = root.appendingPathComponent("moved")
+        try await waitUntil("the mover runs") { (try? String(contentsOf: log, encoding: .utf8)) == "before\n" }
+        try fm.moveItem(at: mover.data, to: moved)
+        try await backend.run { try backend.moved(moved, at: mover.root + "/indium/data") }
+        try Data("go".utf8).write(to: moved.appendingPathComponent("go"))
+        try await waitUntil("the mover is done") { backend.count(mover.number) == 0 }
+        XCTAssertEqual(try fm.subpathsOfDirectory(atPath: moved.path).sorted(), ["also.txt", "go", "sub", "sub/log.txt", "sub/new.txt"])
+        XCTAssertEqual(try String(contentsOf: moved.appendingPathComponent("sub/log.txt"), encoding: .utf8), "before\nafter\n")
+        XCTAssertFalse(fm.fileExists(atPath: mover.data.path))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("mover.log"), encoding: .utf8)
+            .replacingOccurrences(of: mover.root, with: ""), "/indium/data /indium/data/sub/log.txt\n")
+
+        let attacker = try await start("attacker", [host.path, victim.root])
+        let report = root.appendingPathComponent("attacker.log")
+        try await waitUntil("the attacker is done") { backend.count(attacker.number) == 0 }
+        XCTAssertEqual(try String(contentsOf: report, encoding: .utf8), "done\n")
+        XCTAssertEqual(backend.count(victim.number), 1, "the other container still runs")
+        backend.signal(victim.number, 9)
+        try await waitUntil("ended") { backend.count(victim.number) == 0 }
+        await backendCleanUp(backend, [victim, mover, attacker].map { ($0.number, $0.root) }, "/" + name)
+    }
+
+    private func backendCleanUp(_ backend: LinuxBackend, _ containers: [(number: Int32, root: String)], _ folder: String) async {
+        _ = try? await backend.run {
+            for container in containers {
+                backend.unmount(container.root + "/indium/data")
+                backend.release(container.number)
+            }
+            try backend.removeTree(folder)
         }
     }
 

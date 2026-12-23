@@ -108,7 +108,7 @@ public final class GopeedEngine: ForegroundOnlyEngine {
             setEntries(taskID, .needsForeground)
         case .cancel(let deleteFiles):
             if deleteFiles, let task = store.task(taskID), let coordinator {
-                if task.kind == .folder {
+                if !task.worksApart {
                     try? FileManager.default.removeItem(at: coordinator.folder(for: task))
                 } else if let root = coordinator.layout?.downloadsRoot {
                     for case let saved? in task.entries.map(\.savedPath) {
@@ -116,7 +116,7 @@ public final class GopeedEngine: ForegroundOnlyEngine {
                     }
                 }
             }
-            if let task = store.task(taskID), task.kind == .file, let coordinator {
+            if let task = store.task(taskID), task.worksApart, let coordinator {
                 try? FileManager.default.removeItem(at: coordinator.folder(for: task))
             }
             store.remove(taskID)

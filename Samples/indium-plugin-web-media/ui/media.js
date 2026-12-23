@@ -56,9 +56,32 @@ function show(e) {
   error.hidden = false;
 }
 
+const mse = document.getElementById('mse');
+const mseSwitch = mse.querySelector('input');
+let switching = false;
+
+function showRecording(on) {
+  mse.hidden = typeof on !== 'boolean';
+  if (!switching) mseSwitch.checked = on === true;
+}
+
+mseSwitch.onchange = async () => {
+  switching = true;
+  try {
+    const result = await api('mse?on=' + (mseSwitch.checked ? 1 : 0));
+    switching = false;
+    showRecording(result.mse);
+  } catch (e) {
+    switching = false;
+    mseSwitch.checked = !mseSwitch.checked;
+    show(e);
+  }
+};
+
 async function refresh() {
   try {
-    const { title: page, items } = await api('media');
+    const { title: page, items, mse } = await api('media');
+    showRecording(mse);
     title.textContent = page || '這一頁的媒體';
     list.replaceChildren(...items.map(row));
     empty.hidden = items.length > 0;

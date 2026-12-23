@@ -343,5 +343,9 @@ final class StreamEngineTests: XCTestCase {
             XCTAssertEqual(try selector.select(.auto, for: [TaskRequest(url: URL(string: link)!)]), .chosen(.hls), link)
         }
         XCTAssertEqual(try selector.select(.auto, for: [TaskRequest(url: URL(string: "https://a.test/a.mp4")!)]), .chosen(.http))
+        // A playlist under another name: only what found it can tell, so it names the engine.
+        let disguised = TaskRequest(url: URL(string: "https://a.test/cover.jpg")!)
+        XCTAssertEqual(try selector.select(.auto, for: [disguised]), .chosen(.http))
+        XCTAssertGreaterThan(EngineDeclaration.hls.match(disguised, named: true), 0)
     }
 }

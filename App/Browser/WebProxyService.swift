@@ -28,6 +28,7 @@ final class WebProxyService {
     let routes = BackgroundRoutes()
     private var server: WebProxyServer?
     private var starting = false
+    private var checking = false
     private var uids: [String: Int] = [:]
     /// The application's own requests for a plugin's pages (a script's `GM_xmlhttpRequest`).
     private var ownUIDs: [String: Int] = [:]
@@ -43,7 +44,10 @@ final class WebProxyService {
         handler.service = self
         handler.routes = routes
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.start() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.server == nil { self.start() } else { Task { await self.restartIfDead() } }
+            }
         }
     }
 
@@ -54,7 +58,7 @@ final class WebProxyService {
         guard server == nil, !starting else { return }
         guard let key else { problem = "無法產生本機代理的金鑰"; return }
         starting = true
-        let server = WebProxyServer(key: key, credential: credential, handler: handler)
+        let server = WebProxyServer(key: key, credential: credential, handler: handler, gate: FirewallGate())
         server.failed = { [weak self] in
             Task { @MainActor in self?.lost() }
         }
@@ -72,11 +76,30 @@ final class WebProxyService {
         }
     }
 
+    /// Finds out whether the proxy still listens, and starts it again when it does not (its sockets
+    /// can go without notice). True when it was dead and is up again: a page that failed can be loaded
+    /// once more.
+    @discardableResult
+    func restartIfDead() async -> Bool {
+        guard let server, !checking else { return false }
+        checking = true
+        defer { checking = false }
+        if await server.isListening() { return false }
+        guard self.server === server else { return self.server != nil }
+        NSLog("[proxy] its sockets are gone; starting again")
+        server.failed = nil
+        server.stop()
+        lost()
+        for _ in 0..<50 where self.server == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+        return self.server != nil
+    }
+
     private func lost() {
         server = nil
         problem = "本機代理停了（app 在背景時系統收回了連線），回到前景會重新啟動"
-        // Pages go direct meanwhile, except where the proxy keeps the cookies (they wait for it).
-        for (pluginID, store) in stores where vaults[pluginID] == nil { store.proxyConfigurations = [] }
+        // Pages go direct meanwhile, except where the proxy keeps the cookies or there are firewall
+        // rules (they wait for it).
+        for (pluginID, store) in stores where !waits(pluginID) { store.proxyConfigurations = [] }
         if UIApplication.shared.applicationState == .active { start() }
     }
 
@@ -97,7 +120,7 @@ final class WebProxyService {
             }
             returnKeptCookies(of: plugin.id, from: kept, to: store)
         }
-        guard custody || plugin.manifest.operation?.permissions.web?.usesProxy == true else {
+        guard custody || Firewall.shared.hasCustomRules || plugin.manifest.operation?.permissions.web?.usesProxy == true else {
             // Neither any more: its pages go direct.
             if stores.removeValue(forKey: plugin.id) != nil { store.proxyConfigurations = [] }
             return
@@ -107,10 +130,22 @@ final class WebProxyService {
         configure(store, pluginID: plugin.id)
     }
 
+    /// The firewall's rules changed: with rules of the user's, every plugin's pages go through the
+    /// proxy, which is where they are checked.
+    func rulesChanged() {
+        guard let model else { return }
+        for (pluginID, store) in model.webDataStores {
+            if let plugin = model.plugins.plugin(pluginID) { attach(store, plugin: plugin) }
+        }
+    }
+
+    /// Whether a plugin's pages must not go around the proxy while it is down.
+    private func waits(_ pluginID: String) -> Bool { vaults[pluginID] != nil || Firewall.shared.hasCustomRules }
+
     private func configure(_ store: WKWebsiteDataStore, pluginID: String) {
         guard let server else {
-            // Not started yet: a kept plugin's pages wait (an address nothing listens on, no failover).
-            if vaults[pluginID] != nil {
+            // Not started yet: such pages wait (an address nothing listens on, no failover).
+            if waits(pluginID) {
                 var closed = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: 9))
                 closed.allowFailover = false
                 store.proxyConfigurations = [closed]
@@ -173,16 +208,22 @@ final class WebProxyService {
 
     /// How the application's own requests for a plugin's pages reach the network.
     enum Route {
-        /// Directly: the proxy does not keep the plugin's cookies.
+        /// Directly: the proxy does not keep the plugin's cookies, and there are no firewall rules.
         case direct
         /// Through the proxy as the plugin's first party: the kept cookies go along and stay kept.
         case proxy(ProxyConfiguration, WebProxyKey)
-        /// The proxy keeps the cookies and is not running: no request (going direct would hand them out).
+        /// The proxy keeps the cookies or checks the rules, and is not running: no request.
         case unavailable
     }
 
-    func route(for plugin: InstalledPlugin) -> Route {
-        guard let vault = vault(for: plugin) else { return .direct }
+    /// - Parameter plugin: nil for a request without the plugin's login.
+    func route(for plugin: InstalledPlugin?) -> Route {
+        guard let plugin, let vault = vault(for: plugin) else {
+            guard Firewall.shared.hasCustomRules else { return .direct }
+            guard let server, let key else { return .unavailable }
+            // Nobody's proxy user: nothing is kept and nothing is sniffed.
+            return .proxy(server.configuration(uid: 9_999), key)
+        }
         guard let server, let key else { return .unavailable }
         let uid: Int
         if let own = ownUIDs[plugin.id] {
@@ -209,6 +250,15 @@ final class WebProxyService {
     /// Why the proxy could not load a page's address, which WebKit only sees as a closed connection.
     func failure(for url: URL) -> URLError.Code? { server?.failure(for: url.absoluteString) }
 
+    /// The user took back an accepted certificate: connections made with it are not used again.
+    func dropConnections(to url: URL) {
+        guard let host = url.host else { return }
+        server?.dropConnections(host: host, port: url.port ?? 443)
+    }
+
+    /// The host asked to be reached over good HTTPS only.
+    func requiresSecure(_ host: String) -> Bool { server?.requiresSecure(host: host) ?? false }
+
     /// The answer to a server-trust challenge of a proxied page: the proxy's own leaf for the host
     /// (only this app's web views accept it). Nil: not the proxy's, handle as usual.
     func credential(for challenge: URLAuthenticationChallenge) -> URLCredential? {
@@ -225,6 +275,12 @@ final class WebProxyService {
 
     // MARK: From the proxy
 
+    fileprivate func proceed(_ request: WebProxyRequest, certificate: Data, error: Int) -> Bool {
+        guard let pluginID = pluginIDs[request.uid] ?? ownUIDs.first(where: { $0.value == request.uid })?.key,
+              let url = URL(string: request.url), let host = url.host, let model else { return false }
+        return model.certificates.allows(certificate, error: error, host: host, port: url.port ?? 443, pluginID: pluginID)
+    }
+
     fileprivate func answer(_ request: WebProxyRequest) async -> WebProxyAnswer? {
         guard let pluginID = pluginIDs[request.uid], let browser = model?.existingBrowser(for: pluginID) else { return nil }
         return await browser.answer(request, route: routes.take(request))
@@ -233,6 +289,11 @@ final class WebProxyService {
     fileprivate func responded(_ request: WebProxyRequest, status: Int, fields: [WebProxyHead.Field]) async -> WebProxyDecision {
         guard let pluginID = pluginIDs[request.uid], let browser = model?.existingBrowser(for: pluginID) else { return .pass }
         return await browser.proxied(request, status: status, fields: fields)
+    }
+
+    fileprivate func began(_ request: WebProxyRequest, fields: [WebProxyHead.Field], with bytes: Data) {
+        guard let pluginID = pluginIDs[request.uid], let browser = model?.existingBrowser(for: pluginID), browser.looksAtBeginnings else { return }
+        browser.began(request, headers: Dictionary(fields.map { ($0.name.lowercased(), $0.value) }) { first, _ in first }, with: bytes)
     }
 
     /// The proxy's calls arrive off the main actor; the decisions are made on it.
@@ -247,13 +308,28 @@ final class WebProxyService {
             return await service.answer(request)
         }
 
-        /// Certificates the device does not trust: no (WebKit shows the error).
-        func proceed(_ request: WebProxyRequest, certificate: Data, error: Int) async -> Bool { false }
+        /// Certificates the device does not trust: only the ones the user accepted (`CertificateStore`).
+        func proceed(_ request: WebProxyRequest, certificate: Data, error: Int) async -> Bool {
+            await service?.proceed(request, certificate: certificate, error: error) ?? false
+        }
 
         /// May wait for the user (a download to confirm): the proxy holds the response meanwhile.
         func responded(_ request: WebProxyRequest, status: Int, fields: [WebProxyHead.Field]) async -> WebProxyDecision {
             guard let service else { return .pass }
             return await service.responded(request, status: status, fields: fields)
+        }
+
+        /// Playlists that do not say what they are. What has a clear type of its own is not looked at.
+        func wantsBeginning(_ request: WebProxyRequest, status: Int, fields: [WebProxyHead.Field]) -> Bool {
+            guard request.method.uppercased() == "GET", status == 200 || status == 206, let url = URL(string: request.url) else { return false }
+            let type = fields.first { $0.name.lowercased() == "content-type" }?.value.lowercased() ?? ""
+            return RichBrowser.media(url, type: type) == nil && !["text/css", "text/javascript", "application/javascript", "font/"].contains { type.hasPrefix($0) }
+        }
+
+        func began(_ request: WebProxyRequest, fields: [WebProxyHead.Field], with bytes: Data) {
+            // Nearly every response stops here, before the main actor.
+            guard RichBrowser.playlist(bytes) != nil else { return }
+            Task { @MainActor [weak service] in service?.began(request, fields: fields, with: bytes) }
         }
     }
 }

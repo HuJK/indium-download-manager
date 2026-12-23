@@ -30,6 +30,8 @@ public final class ScriptEngine: ForegroundOnlyEngine {
         init(runtime: JSRuntimeHost) { self.runtime = runtime }
     }
     private var runs: [UUID: Run] = [:]
+    /// Task folders, read on the JS thread by `indium.fs`.
+    private let folders = FolderTable()
     /// Transfers of tasks whose runtime was ended while they ran.
     private var waiting: [UUID: Set<UUID>] = [:]
 
@@ -51,7 +53,7 @@ public final class ScriptEngine: ForegroundOnlyEngine {
             return
         }
         host?.engine(message.taskID, state: .running)
-        let payload: JSHostValue = [
+        let payload: [String: JSHostValue] = [
             "task": .string(message.taskID.uuidString),
             "descriptor": Self.json(message.descriptor),
             "saved": message.savedState.flatMap(JSHostValue.init(json:)) ?? .null,
@@ -59,7 +61,8 @@ public final class ScriptEngine: ForegroundOnlyEngine {
             "options": .object(message.pendingOptions.compactMapValues { JSHostValue(json: $0) }),
             "files": EngineOps.files(of: store.task(message.taskID)),
         ]
-        dispatch(message.taskID, folder: message.folder, event: "start", payload)
+        dispatch(message.taskID, folder: message.folder, event: "start",
+                 .object(payload.merging(EngineOps.naming(of: store.task(message.taskID))) { $1 }))
     }
 
     public func start(_ taskID: UUID) {
@@ -106,7 +109,7 @@ public final class ScriptEngine: ForegroundOnlyEngine {
         case .pause: setEntries(taskID, .paused)
         case .background: setEntries(taskID, .needsForeground)
         case .cancel(let deleteFiles):
-            if let task = store.task(taskID), let coordinator, deleteFiles || task.kind == .file {
+            if let task = store.task(taskID), let coordinator, deleteFiles || task.worksApart {
                 try? FileManager.default.removeItem(at: coordinator.folder(for: task))
                 if deleteFiles, let root = coordinator.layout?.downloadsRoot {
                     for case let saved? in task.entries.map(\.savedPath) {
@@ -205,7 +208,8 @@ public final class ScriptEngine: ForegroundOnlyEngine {
     }
 
     private func installOps(_ runtime: JSRuntimeHost, taskID: UUID, folder: URL, run: Run) {
-        EngineOps.install(runtime, area: area, owner: self, task: { _ in taskID }, folder: { _ in folder })
+        folders.set(taskID, folder)
+        EngineOps.install(runtime, area: area, owner: self, task: { _ in taskID }, folder: { [folders] _, work in try folders.use(taskID, work) })
     }
 
     private func setEntries(_ taskID: UUID, _ state: TaskState) {
@@ -224,4 +228,5 @@ extension ScriptEngine: ScriptTaskOwner {
     package func end(_ taskID: UUID) { endRun(taskID) }
     package func transferStarted(_ taskID: UUID, _ id: UUID) { runs[taskID]?.transfers.insert(id) }
     package func transferCancelled(_ taskID: UUID, _ id: UUID) { runs[taskID]?.transfers.remove(id) }
+    package func moveFolder(_ taskID: UUID, _ move: () -> URL?) { folders.move(taskID, move) }
 }

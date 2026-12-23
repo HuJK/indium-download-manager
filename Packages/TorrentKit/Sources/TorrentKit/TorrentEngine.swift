@@ -209,7 +209,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         }
         let url = URL(string: link) ?? URL(string: "magnet:?xt=urn:btih:\(parsed.infoHash)")!
         let title = parsed.name.map { FileNames.sanitize($0, fallback: parsed.infoHash) } ?? parsed.infoHash
-        var task = DownloadTask(id: taskID, title: title, kind: .folder, engine: ref, source: source,
+        var task = DownloadTask(id: taskID, title: title, kind: .unknown, engine: ref, source: source,
                                 entries: [Self.placeholder(url: url, infoHash: parsed.infoHash)])
         Self.prepare(&task, selectFiles: selectFiles, placement: placement)
         store.add(task)

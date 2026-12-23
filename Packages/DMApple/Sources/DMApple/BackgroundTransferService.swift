@@ -75,6 +75,17 @@ public final class BackgroundTransferService: NSObject, TransferService, @unchec
 
     @MainActor
     private func launch(_ job: TransferJob) {
+        // The system connects, and follows redirects, by itself: the firewall is asked once, here.
+        Firewall.shared.beforeStart(job.sentRequest.url, go: { [weak self] in
+            guard self?.ledger.records[job.id]?.status.phase == .running else { return }
+            self?.send(job)
+        }, refuse: { [weak self] in
+            if self?.ledger.records[job.id]?.status.phase == .running { self?.fail(job.id, $0) }
+        })
+    }
+
+    @MainActor
+    private func send(_ job: TransferJob) {
         let task: URLSessionDownloadTask
         if let data = try? Data(contentsOf: resumeFile(job.id)) {
             task = session.downloadTask(withResumeData: data)

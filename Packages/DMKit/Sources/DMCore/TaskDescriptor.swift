@@ -90,7 +90,7 @@ extension DownloadTask {
     public var effectiveDescriptor: TaskDescriptor {
         if let descriptor { return descriptor }
         return TaskDescriptor(engine: engine.id, input: source.originURL?.absoluteString,
-                              name: kind == .file ? entries.first?.name : folderName,
+                              name: kind == .folder ? folderName : entries.first?.name,
                               requests: entries.map { .request($0.request) })
     }
 }

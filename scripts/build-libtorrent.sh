@@ -71,7 +71,7 @@ sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
 fingerprint() {
     {
         cat "${BASH_SOURCE[0]}"
-        cat "$BRIDGE/CMakeLists.txt" "$BRIDGE/ltbridge.h" "$BRIDGE/ltbridge.cpp" "$BRIDGE/module.modulemap"
+        cat "$BRIDGE/CMakeLists.txt" "$BRIDGE/ltbridge.h" "$BRIDGE/ltbridge.cpp" "$BRIDGE/module.modulemap" "$BRIDGE/indium_socket.h"
         xcodebuild -version 2>/dev/null
         echo "sim-x86_64=$SIM_X86_64"
     } | shasum -a 256 | awk '{print $1}'
@@ -123,6 +123,23 @@ if [[ ! -f "$BOOST_ROOT/.extracted-$BOOST_SHA256" ]]; then
     rm -rf "$BOOST_ROOT"
     tar -xJf "$CACHE/boost-${BOOST_VERSION}-b2-nodocs.tar.xz" -C "$SRC" "boost-${BOOST_VERSION}/boost"
     touch "$BOOST_ROOT/.extracted-$BOOST_SHA256"
+fi
+# Asio's socket calls ask the app's firewall first (Bridge/indium_socket.h). The six system calls
+# are the only ones Asio makes to connect, accept, send and receive.
+SOCKET_OPS="$BOOST_ROOT/boost/asio/detail/impl/socket_ops.ipp"
+cmp -s "$BRIDGE/indium_socket.h" "$(dirname "$SOCKET_OPS")/indium_socket.h" \
+    || cp "$BRIDGE/indium_socket.h" "$(dirname "$SOCKET_OPS")/"
+if ! grep -q indium_socket.h "$SOCKET_OPS"; then
+    log "Putting the firewall check into Asio's socket calls"
+    perl -0pi -e '
+        s/(#include <boost\/asio\/detail\/config\.hpp>\n)/$1#include "indium_socket.h"\n/;
+        s/([ =])::(connect|accept|sendto|recvfrom)\(s,/$1::indium_$2(s,/g;
+        s/([ =])::(sendmsg|recvmsg)\(s, &msg,/$1::indium_$2(s, &msg,/g;
+    ' "$SOCKET_OPS"
+fi
+[[ "$(grep -c '::indium_' "$SOCKET_OPS")" == 9 ]] || die "Asio's socket calls are not where they were: check $SOCKET_OPS"
+if grep -nE '[ =]::(connect|accept|sendto|recvfrom|sendmsg|recvmsg)\(' "$SOCKET_OPS"; then
+    die "a socket call in Asio does not ask the firewall"
 fi
 if [[ ! -f "$OPENSSL_SRC/.extracted-$OPENSSL_SHA256" ]]; then
     log "Extracting OpenSSL $OPENSSL_VERSION"
@@ -204,7 +221,9 @@ build_slice() { # name system sysroot deployment-target openssl-target openssl-m
                 "-DCMAKE_OSX_ARCHITECTURES=$arch" "-DCMAKE_OSX_DEPLOYMENT_TARGET=$min"
                 "-DOPENSSL_ROOT_DIR=$ssl" "-DOPENSSL_INCLUDE_DIR=$ssl/include"
                 "-DOPENSSL_SSL_LIBRARY=$ssl/lib/libssl.a" "-DOPENSSL_CRYPTO_LIBRARY=$ssl/lib/libcrypto.a")
-    local args_fp; args_fp="$(printf '%s\n' "${args[@]}" | shasum -a 256 | awk '{print $1}')"
+    # CMake keeps the SDK's path, which has its version in it: a new Xcode means configuring again.
+    local args_fp; args_fp="$(printf '%s\n' "${args[@]}" "$(xcrun --sdk "$sysroot" --show-sdk-path)" \
+        | shasum -a 256 | awk '{print $1}')"
     if [[ ! -f "$dir/build.ninja" || "$(cat "$dir/.args" 2>/dev/null)" != "$args_fp" ]]; then
         log "Configuring $name"
         rm -rf "$dir"

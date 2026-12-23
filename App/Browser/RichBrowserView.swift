@@ -2,59 +2,55 @@ import SwiftUI
 import WebKit
 import DMCore
 
-/// The app-drawn browser of a plugin (plan section 1.8): the address bar shows the real host and a
-/// lock, the tabs and buttons are the app's; the plugin's toolbar buttons sit next to them.
+/// The app-drawn browser of a plugin (plan section 1.8): the page fills the screen, and the app's
+/// controls float over its bottom end (`BrowserBar`): the real host with a lock, back, a menu, and the
+/// plugin's toolbar buttons.
 /// For a plugin whose screen is one website (`isSingle`) the bar only shows the host, and there are no
 /// tabs; a window the site opens covers it until it is closed.
 struct RichBrowserView: View {
-    @Environment(AppModel.self) private var model
     let browser: RichBrowser
-    @State private var address = ""
+    /// Leaving the browser: the last entry of its menu.
+    let closeTitle: String
+    let close: () -> Void
     @State private var showingTabs = false
-    /// The address bar shows its text field. Not the focus itself: a focus set while no field is on
-    /// screen is dropped, so the field asks for it once it appears.
     @State private var editing = false
-    @FocusState private var addressFocused: Bool
+    @State private var compact = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            addressBar
-            if let tab = browser.active, tab.isLoading {
-                ProgressView(value: tab.progress).progressViewStyle(.linear).frame(height: 2)
+        ZStack(alignment: .bottom) {
+            page
+            if editing {
+                Color.black.opacity(0.2).ignoresSafeArea()
+                    .onTapGesture { editing = false }
+                    .accessibilityHidden(true)
             }
-            if let tab = browser.active, let failure = tab.failure {
-                PageFailureStrip(failure: failure) {
-                    tab.load(failure.url)
-                } close: {
-                    tab.failure = nil
-                }
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                BrowserBar(browser: browser, closeTitle: closeTitle, close: close,
+                           editing: $editing, compact: $compact, showingTabs: $showingTabs)
             }
-            if let tab = browser.active {
-                TabWebView(tab: tab).id(tab.id)
-            } else {
-                ContentUnavailableView {
-                    Label("沒有分頁", systemImage: "square.on.square")
-                } actions: {
-                    Button("開新分頁") { browser.open() }
-                }
-                .frame(maxHeight: .infinity)
-            }
-            bottomBar
+            // Above the keyboard for the address only: a page's own fields keep the room.
+            .ignoresSafeArea(editing ? [] : .keyboard, edges: .bottom)
         }
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             browser.isPresented = true
             if browser.tabs.isEmpty { browser.open() } else { browser.active?.wake() }
         }
         .onDisappear { browser.isPresented = false }
-        .onChange(of: browser.active?.url) { _, url in
-            if !editing { address = url?.absoluteString ?? "" }
-        }
+        // Another page, or something to say about this one: all controls.
+        .onChange(of: browser.active?.url) { _, _ in compact = false }
+        .onChange(of: browser.activeID) { _, _ in compact = false }
+        .onChange(of: browser.active?.failure) { _, failure in if failure != nil { compact = false } }
+        .onChange(of: browser.active?.certificateProblem) { _, problem in if problem != nil { compact = false } }
         .sheet(isPresented: $showingTabs) {
             TabOverview(browser: browser)
         }
         .sheet(item: Binding(get: { browser.panel }, set: { browser.panel = $0 })) { item in
             ToolbarPanel(plugin: browser.plugin, item: item)
                 .presentationDetents([.medium, .large])
+                // The panel is on top now, so the new-task window opens over it.
+                .newTaskSheet(active: true)
         }
         .alert("下載", isPresented: Binding(get: { browser.confirmation != nil },
                                            set: { if !$0 { browser.confirmation?.answer(false) } }),
@@ -66,152 +62,113 @@ struct RichBrowserView: View {
         }
     }
 
-    // MARK: Address bar
-
-    private var addressBar: some View {
-        HStack(spacing: 8) {
-            let url = browser.active?.url
-            if let popup = browser.popup {
-                Button { browser.close(popup) } label: { Image(systemName: "xmark.circle.fill") }
-                    .accessibilityLabel("關閉彈出視窗")
+    @ViewBuilder
+    private var page: some View {
+        if let tab = browser.active {
+            TabWebView(tab: tab) { down in
+                guard down != compact, !editing, !UIAccessibility.isVoiceOverRunning else { return }
+                withAnimation(.snappy(duration: 0.25)) { compact = down }
             }
-            Image(systemName: url?.scheme == "https" ? "lock.fill" : (url?.scheme == "http" ? "exclamationmark.triangle" : "globe"))
-                .foregroundStyle(url?.scheme == "http" ? .orange : .secondary)
-                .accessibilityLabel(url?.scheme == "https" ? "安全連線" : "不是安全連線")
-            if editing {
-                TextField("輸入網址或搜尋", text: $address)
-                    .keyboardType(.webSearch)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .focused($addressFocused)
-                    .onAppear { addressFocused = true }
-                    .onChange(of: addressFocused) { _, focused in
-                        if !focused { editing = false }
+            .id(tab.id)
+            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.keyboard)
+            .overlay {
+                if let problem = tab.certificateProblem {
+                    CertificateWarningView(problem: problem) {
+                        tab.certificateProblem = nil
+                    } proceed: {
+                        tab.proceedPastWarning()
                     }
-                    .onSubmit {
-                        browser.go(address)
-                        editing = false
-                    }
-                Button("取消") { editing = false }.font(.callout)
-            } else {
-                // Not editing: the real host, which a page can't change.
-                let host = Text(url?.host ?? (url?.absoluteString ?? (browser.isSingle ? "" : "輸入網址或搜尋")))
-                    .lineLimit(1)
-                    .foregroundStyle(url == nil ? .secondary : .primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if browser.isSingle {
-                    host.accessibilityLabel("網站：\(url?.host ?? "沒有")")
-                } else {
-                    Button {
-                        address = url?.absoluteString ?? ""
-                        editing = true
-                    } label: { host }
-                    .accessibilityLabel("網址：\(url?.absoluteString ?? "沒有")")
-                }
-                if let tab = browser.active {
-                    Button {
-                        if tab.isLoading { tab.webView?.stopLoading() } else { tab.webView?.reload() }
-                    } label: {
-                        Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
-                    }
-                    .accessibilityLabel(tab.isLoading ? "停止" : "重新載入")
+                    .id(problem.fingerprint + problem.host)
                 }
             }
+        } else {
+            ContentUnavailableView {
+                Label("沒有分頁", systemImage: "square.on.square")
+            } actions: {
+                Button("開新分頁") { browser.open() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-        .padding(.horizontal, 12).padding(.vertical, 6)
-    }
-
-    // MARK: Bottom bar
-
-    private var bottomBar: some View {
-        HStack {
-            Button { browser.active?.webView?.goBack() } label: { Image(systemName: "chevron.backward") }
-                .disabled(!(browser.active?.canGoBack ?? false))
-                .accessibilityLabel("上一頁")
-            Spacer()
-            Button { browser.active?.webView?.goForward() } label: { Image(systemName: "chevron.forward") }
-                .disabled(!(browser.active?.canGoForward ?? false))
-                .accessibilityLabel("下一頁")
-            Spacer()
-            if browser.plugin.manifest.operation?.browser?.attach != nil {
-                ScriptsMenu(browser: browser)
-                Spacer()
-            }
-            ForEach(browser.plugin.manifest.operation?.browser?.toolbar ?? []) { item in
-                Button {
-                    // A panel opens; a button without one is the operation logic's (`toolbar` event).
-                    if item.panel != nil { browser.panel = item } else { browser.pressed(item) }
-                } label: {
-                    Image(systemName: item.icon ?? "puzzlepiece.extension")
-                        .overlay(alignment: .topTrailing) {
-                            if let badge = browser.badges[item.id] {
-                                Text(badge).font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                                    .padding(.horizontal, 4).padding(.vertical, 1)
-                                    .background(Capsule().fill(.red)).offset(x: 10, y: -8)
-                            }
-                        }
-                }
-                .accessibilityLabel(item.title ?? item.id)
-                .accessibilityValue(browser.badges[item.id] ?? "")
-                .disabled(item.panel == nil && !browser.hasOperationLogic)
-                Spacer()
-            }
-            if !browser.isSingle {
-                Button { showingTabs = true } label: {
-                    Image(systemName: "square.on.square")
-                        .overlay {
-                            Text("\(browser.tabs.count)").font(.system(size: 9, weight: .bold)).offset(x: -2, y: 2)
-                        }
-                }
-                .accessibilityLabel("分頁，\(browser.tabs.count) 個")
-                Spacer()
-            }
-            Button { model.exitPlugin(showDownloads: true) } label: {
-                Image(systemName: "arrow.down.circle")
-                    .overlay(alignment: .topTrailing) {
-                        if browser.capturedCount > 0 {
-                            Text("\(browser.capturedCount)")
-                                .font(.caption2.bold()).foregroundStyle(.white)
-                                .padding(3).background(.red, in: Circle())
-                                .offset(x: 8, y: -8)
-                        }
-                    }
-            }
-            .accessibilityLabel("下載列表")
-        }
-        .font(.title3)
-        .padding(.horizontal, 28).padding(.vertical, 10)
-        .background(.bar)
     }
 }
 
-/// Shows the active tab's web view.
-private struct TabWebView: UIViewRepresentable {
+/// Shows the active tab's web view, to the bottom edge of the screen. The page is told what the
+/// controls cover, as part of the safe area: its end scrolls clear of them, and what it fixes to the
+/// bottom stays above.
+private struct TabWebView: UIViewControllerRepresentable {
     let tab: BrowserTab
+    /// The user scrolls down the page (true), or back up (false).
+    let scrolled: (Bool) -> Void
 
-    func makeUIView(context: Context) -> UIView {
-        let container = UIView()
-        if let webView = tab.wake() { embed(webView, in: container) }
+    func makeUIViewController(context: Context) -> WebContainer {
+        let container = WebContainer()
+        container.additionalSafeAreaInsets.bottom = BrowserBar.height
+        container.scrolled = scrolled
+        if let webView = tab.wake() { container.embed(webView) }
         return container
     }
 
-    func updateUIView(_ container: UIView, context: Context) {
-        if let webView = tab.webView, webView.superview !== container { embed(webView, in: container) }
+    func updateUIViewController(_ container: WebContainer, context: Context) {
+        container.scrolled = scrolled
+        if !tab.isHandedOver, let webView = tab.webView { container.embed(webView) }
     }
+}
 
-    private func embed(_ webView: WKWebView, in container: UIView) {
+private final class WebContainer: UIViewController {
+    var scrolled: ((Bool) -> Void)?
+    private weak var webView: WKWebView?
+    private var observation: NSKeyValueObservation?
+    private var last: CGFloat = 0
+    /// How far the finger went one way; turning around starts again.
+    private var travel: CGFloat = 0
+
+    func embed(_ webView: WKWebView) {
+        guard webView.superview !== view else { return }
         webView.removeFromSuperview()
         webView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(webView)
+        view.addSubview(webView)
         NSLayoutConstraint.activate([
-            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: container.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+        self.webView = webView
+        tellWhatIsCovered()
+        last = webView.scrollView.contentOffset.y
+        observation = webView.scrollView.observe(\.contentOffset) { [weak self] scrollView, _ in
+            MainActor.assumeIsolated { self?.moved(scrollView) }
+        }
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        tellWhatIsCovered()
+    }
+
+    /// The safe area alone reaches a page only once it scrolls: until then, after a reload, what the
+    /// page fixes to the bottom would sit under the controls (seen on iOS 27).
+    private func tellWhatIsCovered() {
+        if #available(iOS 26.0, *) { webView?.obscuredContentInsets = view.safeAreaInsets }
+    }
+
+    private func moved(_ scrollView: UIScrollView) {
+        let y = scrollView.contentOffset.y
+        defer { last = y }
+        // The top always shows the controls. Pages without much to scroll keep them.
+        let top = -scrollView.adjustedContentInset.top
+        let end = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
+        guard y > top + 12, end - top > 160 else {
+            travel = 0
+            scrolled?(false)
+            return
+        }
+        // Only the user's own scrolling, and not the bounce at the end.
+        guard scrollView.isTracking || scrollView.isDecelerating, y < end else { return }
+        let step = y - last
+        travel = (step < 0) == (travel < 0) ? travel + step : step
+        if travel > 30 { scrolled?(true) } else if travel < -30 { scrolled?(false) }
     }
 }
 
@@ -300,7 +257,7 @@ private struct ToolbarPanel: View {
     }
 }
 
-/// The 「腳本」 menu (plan section 14, 油猴腳本的相容): the script plugins this browser lets run that
+/// The 「使用者腳本」 part of the browser's menu (plan section 14, 油猴腳本的相容): the script plugins this browser lets run that
 /// fit the page, each with a tick. Loading by itself (`auto`) starts ticked; the user's choice is kept
 /// per browser.
 struct ScriptsMenu: View {
@@ -312,7 +269,6 @@ struct ScriptsMenu: View {
         let all = browser.attachableScripts
         let url = browser.active?.pageURL
         let here = url.map { u in all.filter { $0.applies(to: u) } } ?? []
-        let running = here.filter { browser.isOn($0) }.count
         Menu {
             if here.isEmpty {
                 Text(all.isEmpty ? "沒有安裝這個瀏覽器開放的腳本" : "這一頁沒有可用的腳本")
@@ -359,21 +315,16 @@ struct ScriptsMenu: View {
                 Text("另有 \(all.count - here.count) 個腳本不適用這一頁")
             }
         } label: {
-            Image(systemName: "curlybraces.square")
-                .overlay(alignment: .topTrailing) {
-                    if running > 0 {
-                        Text("\(running)").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                            .padding(.horizontal, 4).padding(.vertical, 1)
-                            .background(Capsule().fill(.blue)).offset(x: 10, y: -8)
-                    }
-                }
+            Label("使用者腳本", systemImage: "curlybraces")
         }
         .menuOrder(.fixed)
-        // A new menu when a choice changes: an open-again menu kept a row's old icon otherwise
-        // (seen for a `context-menu` script, whose toggle reloads nothing).
-        .id(browser.scriptsVersion)
-        .accessibilityLabel("腳本")
-        .accessibilityValue("\(running) 個執行中")
+    }
+
+    /// How many scripts run on the page now.
+    static func running(in browser: RichBrowser) -> Int {
+        let _ = browser.scriptsVersion
+        guard let url = browser.active?.pageURL else { return 0 }
+        return browser.attachableScripts.filter { $0.applies(to: url) && browser.isOn($0) }.count
     }
 
     private func note(_ script: AttachableScript) -> String {

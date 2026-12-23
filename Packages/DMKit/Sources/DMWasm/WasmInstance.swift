@@ -110,6 +110,7 @@ final class WasmInstance: @unchecked Sendable {
             lines.flush()
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        EngineFolder.removeLinks(in: folder)
         let wasi = try WASIBridgeToHost(args: arguments, environment: [:], preopens: ["/task": folder.path],
                                         stdin: null, stdout: out, stderr: out)
         let engine = Engine()
@@ -118,6 +119,13 @@ final class WasmInstance: @unchecked Sendable {
         store.resourceLimiter = limiter
         var imports = Imports()
         wasi.link(to: &imports, store: store)
+        // No symbolic links: the module itself could not leave `/task` through one, but the app, which
+        // writes and moves files there for it, could be led out.
+        for (name, functions) in wasi.wasiHostModules where functions.functions["path_symlink"] != nil {
+            imports.define(module: name, name: "path_symlink", Function(store: store, parameters: Array(repeating: .i32, count: 5), results: [.i32]) { _, _ in
+                [.i32(63)] // EPERM
+            })
+        }
         defineIndium(&imports, store: store, limiter: limiter)
         let instance = try module.instantiate(store: store, imports: imports)
         defer {

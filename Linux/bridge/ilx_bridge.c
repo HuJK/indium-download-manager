@@ -50,7 +50,8 @@ static int booted;
 static struct task *first_task;
 static ilx_exit_fn exit_fn;
 static void *exit_context;
-static int drop_mdns = 1;
+static int (*firewall)(int outbound, int protocol, const struct sockaddr *peer, int fd);
+static int name_server; // whether the app's name server answers port 53
 
 // A container's network flags, and its first process (0 when none is running).
 static struct {
@@ -120,36 +121,43 @@ static int create_fakefs(const char *fs_dir) {
     return 0;
 }
 
-static int policy_hook(enum sock_policy_op op, int type, const struct sockaddr *addr, socklen_t len) {
+static int policy_hook(enum sock_policy_op op, int type, const struct sockaddr *addr, socklen_t len, int host_fd) {
     int container = current != NULL ? current->container : 0;
     if (container <= 0 || container > ILX_MAX_CONTAINERS)
         return 0;
     unsigned net = __atomic_load_n(&containers[container].net, __ATOMIC_RELAXED);
     unsigned port = 0;
-    int loopback = 0, any = 0;
+    int loopback = 0;
     if (addr->sa_family == AF_INET && len >= sizeof(struct sockaddr_in)) {
         const struct sockaddr_in *in = (const void *) addr;
-        uint32_t ip = ntohl(in->sin_addr.s_addr);
         port = ntohs(in->sin_port);
-        loopback = (ip >> 24) == 127;
-        any = ip == 0;
+        loopback = (ntohl(in->sin_addr.s_addr) >> 24) == 127;
     } else if (addr->sa_family == AF_INET6 && len >= sizeof(struct sockaddr_in6)) {
         const struct sockaddr_in6 *in6 = (const void *) addr;
         port = ntohs(in6->sin6_port);
         loopback = IN6_IS_ADDR_LOOPBACK(&in6->sin6_addr) ||
             (IN6_IS_ADDR_V4MAPPED(&in6->sin6_addr) && in6->sin6_addr.s6_addr[12] == 127);
-        any = IN6_IS_ADDR_UNSPECIFIED(&in6->sin6_addr);
     } else {
         return _EPERM;
     }
-    (void) any;
-    if (op == SOCK_POLICY_BIND) {
+    int (*allows)(int, int, const struct sockaddr *, int) = __atomic_load_n(&firewall, __ATOMIC_ACQUIRE);
+    int protocol = type == SOCK_STREAM_ ? 6 : 17;
+    switch (op) {
+    case SOCK_POLICY_BIND:
         // A port the system picks (an outgoing socket) or loopback: always.
         if (port == 0 || loopback)
             return 0;
         return (net & ILX_NET_LISTEN) ? 0 : _EPERM;
+    case SOCK_POLICY_ACCEPT:
+    case SOCK_POLICY_RECEIVE:
+        return allows == NULL || allows(0, protocol, addr, host_fd) ? 0 : _EPERM;
+    case SOCK_POLICY_CONNECT:
+    case SOCK_POLICY_SEND:
+        break;
     }
-    if (port == 5353 && __atomic_load_n(&drop_mdns, __ATOMIC_RELAXED))
+    // The app's name server answers port 53 (and checks the names): those packets never leave.
+    int answered_here = port == 53 && !loopback && __atomic_load_n(&name_server, __ATOMIC_RELAXED);
+    if (!answered_here && allows != NULL && !allows(1, protocol, addr, host_fd))
         return _EPERM;
     if (loopback)
         return 0;
@@ -236,8 +244,14 @@ out:
     return err;
 }
 
-void ilx_set_global_rules(int drop) {
-    __atomic_store_n(&drop_mdns, drop ? 1 : 0, __ATOMIC_RELAXED);
+void ilx_set_firewall(ilx_firewall_fn check) {
+    __atomic_store_n(&firewall, check, __ATOMIC_RELEASE);
+}
+
+void ilx_set_name_server(uint16_t udp4, uint16_t udp6, uint16_t tcp4, uint16_t tcp6) {
+    struct sock_dns_relay relay = {.udp4 = udp4, .udp6 = udp6, .tcp4 = tcp4, .tcp6 = tcp6};
+    sock_set_dns_relay(relay);
+    __atomic_store_n(&name_server, udp4 != 0, __ATOMIC_RELEASE);
 }
 
 // MARK: Files
@@ -455,6 +469,21 @@ int ilx_remove_tree(const char *guest_dir) {
     return err;
 }
 
+// The app's folders shown to a container: the app writes and moves files there too, by paths the
+// container's program names. A symbolic link would be a real one and lead the app out of the folder,
+// so none can be made; nor fifos and devices, which would keep the app waiting.
+static int shared_symlink(struct mount *UNUSED(mount), const char *UNUSED(target), const char *UNUSED(link)) {
+    return _EPERM;
+}
+
+static int shared_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ dev) {
+    if ((mode & S_IFMT) != 0 && !S_ISREG(mode))
+        return _EPERM;
+    return realfs.mknod(mount, path, mode, dev);
+}
+
+static struct fs_ops shared_folder; // `realfs` without these
+
 int ilx_mount(const char *host_dir, const char *guest_dir) {
     if (!booted)
         return _ENODEV;
@@ -463,10 +492,41 @@ int ilx_mount(const char *host_dir, const char *guest_dir) {
         err = mkdirs_locked(guest_dir);
         if (err == 0) {
             lock(&mounts_lock);
-            err = mounted_at(guest_dir) ? _EBUSY : do_mount(&realfs, host_dir, guest_dir, "", 0);
+            if (shared_folder.name == NULL) {
+                shared_folder = realfs;
+                shared_folder.symlink = shared_symlink;
+                shared_folder.mknod = shared_mknod;
+            }
+            err = mounted_at(guest_dir) ? _EBUSY : do_mount(&shared_folder, host_dir, guest_dir, "", 0);
             unlock(&mounts_lock);
         }
     });
+    return err;
+}
+
+int ilx_mount_moved(const char *host_dir, const char *guest_dir) {
+    if (!booted)
+        return _ENODEV;
+    // As realfs_mount names it: the path that descriptors in it are found under.
+    char *source = realpath(host_dir, NULL);
+    if (source == NULL)
+        return errno_map();
+    int err = _ENOENT;
+    AS_KERNEL({
+        lock(&mounts_lock);
+        struct mount *mount;
+        list_for_each_entry(&mounts, mount, mounts) {
+            if (strcmp(mount->point, guest_dir) == 0 && mount->fs == &shared_folder) {
+                // The old name is left: a path may be made from it right now.
+                mount->source = source;
+                source = NULL;
+                err = 0;
+                break;
+            }
+        }
+        unlock(&mounts_lock);
+    });
+    free(source);
     return err;
 }
 
@@ -948,6 +1008,9 @@ int ilx_prepare_root(const char *root) {
         return _ENODEV;
     char resolv[1024];
     host_resolv_conf(resolv, sizeof(resolv));
+    // Without one, resolvers ask 127.0.0.1, which is the container's own. An address for documentation.
+    if (resolv[0] == '\0' && __atomic_load_n(&name_server, __ATOMIC_ACQUIRE))
+        strcpy(resolv, "nameserver 192.0.2.53\n");
     int err;
     AS_KERNEL({
         char path[MAX_PATH];

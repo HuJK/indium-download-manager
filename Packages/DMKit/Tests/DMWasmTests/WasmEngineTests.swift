@@ -130,6 +130,82 @@ final class WasmEngineTests: XCTestCase {
         XCTAssertEqual(store.task(id)?.entries.first?.state, .paused)
     }
 
+    /// The folder is named while the module runs: `/task` is still the same one for it.
+    func testAModuleNamesItsFolder() async throws {
+        let name = #"{"op":"setFileName","name":"named"}"#
+        let id = try await run(module: """
+        (module
+          (import "wasi_snapshot_preview1" "path_open" (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+          (import "indium" "next" (func $next (param i32 i32) (result i32)))
+          (import "indium" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "\(Self.wat(name))")
+          (data (i32.const 1024) "\(Self.wat(Self.completed))")
+          (data (i32.const 2000) "before.txt")
+          (data (i32.const 2100) "after.txt")
+          (func $make (param $path i32) (param $len i32)
+            (if (call $open (i32.const 3) (i32.const 0) (local.get $path) (local.get $len) (i32.const 1) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 3000))
+              (then unreachable)))
+          (func (export "_start")
+            (drop (call $next (i32.const 4096) (i32.const 8192)))
+            (call $make (i32.const 2000) (i32.const 10))
+            (drop (call $call (i32.const 0) (i32.const \(name.utf8.count)) (i32.const 4096) (i32.const 8192)))
+            ;; the app says something (an option changed) once the folder has moved
+            (drop (call $next (i32.const 4096) (i32.const 8192)))
+            (call $make (i32.const 2100) (i32.const 9))
+            (drop (call $call (i32.const 1024) (i32.const \(Self.completed.utf8.count)) (i32.const 4096) (i32.const 8192)))))
+        """) { task in
+            task.kind = .folder
+            task.folderName = nil
+        }
+        let folder = layout.downloadsRoot.appendingPathComponent("named")
+        try await waitUntil("named") { FileManager.default.fileExists(atPath: folder.appendingPathComponent("before.txt").path) }
+        coordinator.update(id, .options(["go": .bool(true)]))
+        let task = try await finished(id)
+        XCTAssertNil(task.entries.first?.error)
+        XCTAssertEqual(task.folderName, "named")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), ["after.txt", "before.txt"])
+    }
+
+    /// A module cannot leave a link in its folder that leads the app out of it: neither the file the app
+    /// fetches for it nor the one it says it made may be somewhere else.
+    func testNoLinkLeadsTheAppOutOfTheTasksFolder() async throws {
+        let others = layout.supportRoot.appendingPathComponent("Others")
+        try FileManager.default.createDirectory(at: others, withIntermediateDirectories: true)
+        try Data("not yours".utf8).write(to: others.appendingPathComponent("secret.txt"))
+        let transfer = #"{"op":"transfer","request":{"url":"\#(server.baseURL)/data.bin"},"file":"out/planted.bin"}"#
+        let files = #"{"op":"files","files":[{"path":"out/secret.txt","size":9,"received":9}]}"#
+        let target = "../../../Others" // from Staging/tasks/<id>
+        let id = try await run(module: """
+        (module
+          (import "wasi_snapshot_preview1" "path_symlink" (func $symlink (param i32 i32 i32 i32 i32) (result i32)))
+          (import "indium" "next" (func $next (param i32 i32) (result i32)))
+          (import "indium" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "\(Self.wat(transfer))")
+          (data (i32.const 512) "\(Self.wat(files))")
+          (data (i32.const 1024) "\(Self.wat(Self.completed))")
+          (data (i32.const 2000) "\(target)")
+          (data (i32.const 3000) "out")
+          (func (export "_start")
+            (if (i32.ne (call $symlink (i32.const 2000) (i32.const \(target.utf8.count)) (i32.const 3) (i32.const 3000) (i32.const 3)) (i32.const 63))
+              (then unreachable))
+            (drop (call $next (i32.const 4096) (i32.const 8192)))
+            (drop (call $call (i32.const 0) (i32.const \(transfer.utf8.count)) (i32.const 4096) (i32.const 8192)))
+            (block $done
+              (loop $wait
+                (drop (call $next (i32.const 4096) (i32.const 8192)))
+                (br_if $done (i32.eq (i32.load8_u (i32.const 4106)) (i32.const 102)))
+                (br $wait)))
+            (drop (call $call (i32.const 512) (i32.const \(files.utf8.count)) (i32.const 4096) (i32.const 8192)))
+            (drop (call $call (i32.const 1024) (i32.const \(Self.completed.utf8.count)) (i32.const 4096) (i32.const 8192)))))
+        """, transfers: true)
+        let task = try await finished(id)
+        XCTAssertNil(task.entries.first?.error)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: others.path), ["secret.txt"])
+        XCTAssertFalse(((try? FileManager.default.subpathsOfDirectory(atPath: layout.downloadsRoot.path)) ?? []).contains { $0.contains("secret") })
+    }
+
     // MARK: The sample plugin (Go, GOOS=wasip1)
 
     func testTheUnpackSampleExtractsATarGz() async throws {
@@ -154,7 +230,9 @@ final class WasmEngineTests: XCTestCase {
         let id = try await add(plugin, url: "\(server.baseURL)/bundle.tar.gz")
         let task = try await finished(id, seconds: 60)
         XCTAssertTrue(task.entries.allSatisfy { $0.state == .completed }, task.entries.compactMap(\.error).joined())
-        XCTAssertEqual(Set(task.entries.map { $0.path.isEmpty ? $0.name : "\($0.path)/\($0.name)" }), ["bundle/a.txt", "bundle/docs/b.txt"])
+        XCTAssertEqual(Set(task.entries.map { $0.path.isEmpty ? $0.name : "\($0.path)/\($0.name)" }), ["a.txt", "docs/b.txt"])
+        XCTAssertEqual(task.kind, .folder, "several files came out")
+        XCTAssertEqual([task.folderName, task.title], ["bundle", "bundle"], "the archive's own folder, not one more around it")
         XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("bundle/a.txt"), encoding: .utf8), "first file\n")
         XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("bundle/docs/b.txt"), encoding: .utf8),
                        String(repeating: "second ", count: 1000))
@@ -199,7 +277,7 @@ final class WasmEngineTests: XCTestCase {
     }
 
     /// Installs a plugin whose engine is this module and adds a task for /data.bin.
-    private func run(module wat: String, transfers: Bool = false) async throws -> UUID {
+    private func run(module wat: String, transfers: Bool = false, _ change: (inout DownloadTask) -> Void = { _ in }) async throws -> UUID {
         let dir = root.appendingPathComponent("src/wat-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data("""
@@ -209,10 +287,10 @@ final class WasmEngineTests: XCTestCase {
         """.utf8).write(to: dir.appendingPathComponent("plugin.json"))
         try Data(try wat2wasm(wat)).write(to: dir.appendingPathComponent("engine.wasm"))
         let plugin = try registry.install(from: dir, namespace: "local")
-        return try await add(plugin, url: "\(server.baseURL)/data.bin")
+        return try await add(plugin, url: "\(server.baseURL)/data.bin", change)
     }
 
-    private func add(_ plugin: InstalledPlugin, url: String) async throws -> UUID {
+    private func add(_ plugin: InstalledPlugin, url: String, _ change: (inout DownloadTask) -> Void = { _ in }) async throws -> UUID {
         let engine = WasmEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { [unowned self] in
             PluginScriptContext(plugin: plugin, settings: [:], storage: self.registry.storage(for: plugin.id),
                                 logger: { [logs] level, message in logs.append("\(level.rawValue): \(message)") })
@@ -223,8 +301,9 @@ final class WasmEngineTests: XCTestCase {
         let request = TaskRequest(url: URL(string: url)!)
         let resolved = try await operations.resolve(request, using: plugin)
         let resolution = try XCTUnwrap(resolved)
-        let batch = try TaskBatch.from(resolution.resource, source: TaskSource(pluginID: plugin.id, originURL: request.url),
+        var batch = try TaskBatch.from(resolution.resource, source: TaskSource(pluginID: plugin.id, originURL: request.url),
                                        fallbackTitle: "x") { _ in plugin.engineRef! }
+        change(&batch.tasks[0])
         coordinator.add(batch)
         return try XCTUnwrap(batch.tasks.first?.id)
     }

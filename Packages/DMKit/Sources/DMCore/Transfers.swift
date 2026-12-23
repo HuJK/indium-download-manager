@@ -255,6 +255,10 @@ public enum TransferFiles {
         let fm = FileManager.default
         // Check before touching the destination, so a missing file never costs the one already there.
         guard fm.fileExists(atPath: staged.path) else { throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: staged.path]) }
+        // `job.file` is the engine's: no link in its folder may lead somewhere else.
+        var folder = destination
+        for _ in job.file.split(whereSeparator: { $0 == "/" || $0 == "\\" }) { folder.deleteLastPathComponent() }
+        _ = try EngineFolder.url(job.file, in: folder)
         try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
         try fm.moveItem(at: staged, to: destination)

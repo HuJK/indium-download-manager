@@ -140,7 +140,22 @@ public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendab
             }
             return
         }
-        startEntry(task: task, entry: entry)
+        // The system connects, and follows redirects, by itself: the firewall is asked once, here.
+        // Queued while a name is looked up, so that pausing and removing work as before.
+        var looking = false
+        Firewall.shared.beforeStart(entry.request.url, go: { [weak self] in
+            guard let self else { return }
+            guard looking else { return self.startEntry(task: task, entry: entry) }
+            guard self.owns(task.id), let now = self.store.task(task.id),
+                  let waiting = now.entries.first(where: { $0.id == entry.id }), waiting.state == .queued else { return }
+            self.startEntry(task: now, entry: waiting)
+        }, wait: {
+            looking = true
+            store.updateEntry(task: task.id, entry: entry.id) {
+                $0.state = .queued
+                $0.error = nil
+            }
+        }, refuse: { [weak self] in self?.fail((task.id, entry.id), $0) })
     }
 
     /// False once the task moved to another engine; late callbacks for it are ignored.

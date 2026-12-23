@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 /// Why a page did not load. WebKit keeps the page that was there, so the browser says it in a strip
-/// under the address bar.
+/// above its controls.
 struct PageFailure: Equatable {
     let url: URL
     let message: String
@@ -55,8 +55,7 @@ struct PageFailureStrip: View {
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("關閉")
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(Color(.secondarySystemBackground))
+        .padding(.horizontal, 16).padding(.vertical, 10)
         .accessibilityElement(children: .contain)
     }
 }

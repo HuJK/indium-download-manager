@@ -114,7 +114,7 @@ public final class DaemonEngine: ForegroundOnlyEngine {
         host?.engine(message.taskID, state: .running)
         if active[message.taskID] == nil { active[message.taskID] = waiting.removeValue(forKey: message.taskID) ?? [] }
         folders.set(message.taskID, message.folder)
-        let payload: JSHostValue = [
+        let payload: [String: JSHostValue] = [
             "task": .string(message.taskID.uuidString),
             "descriptor": EngineOps.json(message.descriptor),
             "saved": message.savedState.flatMap(JSHostValue.init(json:)) ?? .null,
@@ -122,7 +122,7 @@ public final class DaemonEngine: ForegroundOnlyEngine {
             "options": .object(message.pendingOptions.compactMapValues { JSHostValue(json: $0) }),
             "files": EngineOps.files(of: store.task(message.taskID)),
         ]
-        dispatch(message.taskID, "start", payload)
+        dispatch(message.taskID, "start", .object(payload.merging(EngineOps.naming(of: store.task(message.taskID))) { $1 }))
     }
 
     public func start(_ taskID: UUID) {
@@ -165,7 +165,7 @@ public final class DaemonEngine: ForegroundOnlyEngine {
         case .pause: setEntries(taskID, .paused)
         case .background: setEntries(taskID, .needsForeground)
         case .cancel(let deleteFiles):
-            if let task = store.task(taskID), let coordinator, deleteFiles || task.kind == .file {
+            if let task = store.task(taskID), let coordinator, deleteFiles || task.worksApart {
                 try? FileManager.default.removeItem(at: coordinator.folder(for: task))
                 if deleteFiles, let root = coordinator.layout?.downloadsRoot {
                     for case let saved? in task.entries.map(\.savedPath) {
@@ -302,12 +302,10 @@ public final class DaemonEngine: ForegroundOnlyEngine {
                 throw JSHostError.typeError("use indium.task(id) for a task's reports")
             }
             return id
-        }, folder: { args in
-            guard let task = args["task"]?.stringValue else { return data }
-            guard let id = UUID(uuidString: task), let folder = folders.get(id) else {
-                throw JSHostError.typeError("task \(task) is not running here")
-            }
-            return folder
+        }, folder: { args, work in
+            guard let task = args["task"]?.stringValue else { return try work(data) }
+            guard let id = UUID(uuidString: task) else { throw JSHostError.typeError("task \(task) is not running here") }
+            return try folders.use(id, work)
         })
         operations?.registerTasks(host, plugin: plugin, allowed: area.permissions.tasks)
         operations?.idleAgain[plugin.id] = { [weak self] in self?.scheduleIdle() }
@@ -390,12 +388,5 @@ extension DaemonEngine: ScriptTaskOwner {
     }
     package func transferStarted(_ taskID: UUID, _ id: UUID) { active[taskID]?.insert(id) }
     package func transferCancelled(_ taskID: UUID, _ id: UUID) { active[taskID]?.remove(id) }
-}
-
-/// Task id → folder, shared with the JS thread.
-private final class FolderTable: @unchecked Sendable {
-    private let lock = NSLock()
-    private var folders: [UUID: URL] = [:]
-    func set(_ id: UUID, _ folder: URL?) { lock.withLock { folders[id] = folder } }
-    func get(_ id: UUID) -> URL? { lock.withLock { folders[id] } }
+    package func moveFolder(_ taskID: UUID, _ move: () -> URL?) { folders.move(taskID, move) }
 }

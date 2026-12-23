@@ -16,7 +16,8 @@
 //       or a plain value (sent as JSON with status 200). Nothing registered: 404.
 //     indium.tasks.create({ name?, files: [...as in onResolve, or { ref }...], folder?, engine?, origin?, request? })
 //       Opens the new-task window filled in; the user may change it, agrees or cancels. -> null when cancelled,
-//       else { id, managed }. One task: a folder task for several files (folder defaults to that), else one file.
+//       else { id, managed }. One task: a folder task for several files (folder defaults to that); one
+//       file otherwise, and with folder: false its engine must make one, too.
 //       engine: "self" or an engine id; left out, the app picks (the user can choose for a single file).
 //       A daemon gets a handle (managed: true): add(files), info(), pause(), resume() without asking again.
 //       Refused while the app is in the background. Needs operation.permissions.tasks.
@@ -34,21 +35,27 @@
 //       sniff { ref, media: "hls" | "dash" | "video" | "audio", url, response, tab } (permissions.web.sniff):
 //         tasks.create({ files: [{ ref }] }) downloads it with the page's headers and the plugin's cookies.
 //     indium.browser (operation.browser declared): tabs(), open({ url, active }), present(),
-//       setBadge(button, text), openPanel(button), closePanel(). A tab: { id, url, title, loading, active }
+//       setBadge(button, text), openPanel(button), closePanel(), record("mse", on) (web.sniff "mse": a page that
+//       plays through a media source is offered as a task that records it). A tab: { id, url, title, loading, active }
 //       plus navigate(url), reload(), back(), forward(), stop(), activate(), close(), state(), requests() (sniffed),
 //       evaluate(fn | body, arg) (a function is called with arg; a string is a function body that sees `arg`;
 //       runs in the plugin's script world).
 //
 //   Engine area (engine.entry), one runtime per task, ended at any time and started again:
 //     indium.engine.onStart(async (start) => ...)      start: { task, descriptor, saved, transfers, options,
-//                                                              files: [{ name, path, size }] (where each goes) }
+//                                                              files: [{ name, path, size }] (where each goes),
+//                                                              kind: "file" | "folder" | "unknown", name }
+//       kind: a file task keeps one of the files it reports; an unknown one becomes a file task when there is one in
+//       the end, else a folder task. Only reported files are kept. A folder task keeps all in its folder.
+//       name: what the user called it; null: indium.setFileName(name) may name it (a folder once), until the end.
 //     indium.engine.onUpdate(async (update) => ...)    update: { options } or { descriptor }
 //     indium.engine.onStop(async (stop) => ...)        stop: { reason: "pause" | "background" | "cancel" }
 //     indium.engine.onTransfer(async (event) => ...)   event: { type: "progress" | "finished" | "failed", id, file, ... }
 //     Reports: indium.progress({ received, expected, phase, info }), indium.files([{ path, size, received }]),
 //              indium.state("running" | "seeding" | "completed" | { failed: msg } | { needsUser: msg }
 //                           | { needsLogin: account | true, message? }),  (the sign-in expired: resumed after login)
-//              indium.save(value), await indium.transfer({ request, file }) -> id, indium.cancelTransfer(id)
+//              indium.save(value), await indium.transfer({ request, file }) -> id, indium.cancelTransfer(id),
+//              indium.setFileName(name)
 //     Task folder: indium.fs.writeText(path, text), appendText, readText(path), writeBase64, appendBase64,
 //                  readBase64(path, offset?, length?) (a piece: at most 16 MB), size(path), exists(path),
 //                  move(from, to), remove(path), list()
@@ -62,7 +69,7 @@
 //     indium.engine.onStart / onUpdate / onStop / onTransfer as above, each payload with its `task` id.
 //       Return quickly: work started there keeps running in the runtime.
 //     indium.operation.onRequest: its pages' /api/… requests (the pages are runtime.pages).
-//     indium.task(id): { id, progress, files, state, save, transfer, cancelTransfer, fs } of one task.
+//     indium.task(id): { id, progress, files, state, save, transfer, cancelTransfer, setFileName, fs } of one task.
 //     indium.fs: the plugin's own data folder, shared by its tasks.
 //
 //   Both: indium.settings (values), indium.storage.get/set/remove/keys, indium.log(...)
@@ -200,6 +207,8 @@
     setBadge: (button, text) => browserCall('setBadge', { button: String(button), text: text == null ? '' : String(text) }),
     openPanel: (button) => browserCall('openPanel', { button: String(button) }),
     closePanel: () => browserCall('closePanel'),
+    // MSE recording on or off for this browser; without `on` it only tells which.
+    record: (kind, on) => browserCall('record', { kind: String(kind), on: typeof on === 'boolean' ? on : null }),
     // The next navigation goes to the background session (plan section 10): once, within `timeout` seconds.
     backgroundRoute: (opts) => browserCall('backgroundRoute', {
       on: !(opts === false || (opts && opts.on === false)),
@@ -223,6 +232,7 @@
         return host.start('indium.transfer', with_({ request, file: o.file })).promise;
       },
       cancelTransfer: (id) => { call('cancelTransfer', with_({ id: String(id) })); },
+      setFileName: (name) => { call('setFileName', with_({ name: String(name) })); },
     };
     if (task != null) r.fs = makeFs((args) => call('fs', with_(args)));
     return task == null ? r : Object.freeze(r);

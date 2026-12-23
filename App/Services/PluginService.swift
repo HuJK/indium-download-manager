@@ -31,10 +31,8 @@ final class PluginService {
     /// The Linux environment: one for the app, made when the first Linux plugin is turned on.
     private let linuxFolder: URL
     private var linux: LinuxEnvironment?
-    /// The mDNS rule of the Linux environment's firewall (see `BuildFlavor.canLiftMDNSRule`).
-    var linuxDropsMDNS = true {
-        didSet { linux?.dropMDNS = linuxDropsMDNS }
-    }
+    /// What plugins fetch, behind the firewall.
+    private let transport = FirewallTransport(URLSessionTransport.shared, byAddress: FirewallTunnelTransport())
     /// The plugin's login data (its website data's cookies); set by the app model.
     var cookieJar: ((String) -> CookieJar?)?
 
@@ -118,6 +116,9 @@ final class PluginService {
         }
     }
 
+    /// The app is in front again (see `LinuxEnvironment.resume`).
+    func resumeLinux() { linux?.resume() }
+
     private func makeLinuxEngine(_ plugin: InstalledPlugin, ref: EngineRef) -> DownloadEngine? {
         guard LinuxBackend.isAvailable else { return nil }
         let environment: LinuxEnvironment
@@ -125,7 +126,6 @@ final class PluginService {
             environment = linux
         } else {
             environment = LinuxEnvironment(folder: linuxFolder)
-            environment.dropMDNS = linuxDropsMDNS
             linux = environment
         }
         let engine = LinuxDaemonEngine(plugin: plugin, ref: ref, store: store, environment: environment,
@@ -183,7 +183,7 @@ final class PluginService {
 
     func context(_ plugin: InstalledPlugin) -> PluginScriptContext {
         PluginScriptContext(plugin: plugin, settings: registry.settingValues(for: plugin.id),
-                            storage: registry.storage(for: plugin.id), logger: logger(plugin),
+                            storage: registry.storage(for: plugin.id), transport: transport, logger: logger(plugin),
                             cookieJar: cookieJar?(plugin.id),
                             cookieSnapshots: CookieSnapshots(directory: registry.stateFile("jar", for: plugin.id)))
     }
@@ -198,6 +198,7 @@ final class PluginService {
             network: plugin.networkPolicy,
             logger: logger(plugin),
             hostVersion: BuildFlavor.appVersion,
+            transport: transport,
             blobs: blobs,
             muxer: AVFoundationMuxer(),
             webViews: webPages,

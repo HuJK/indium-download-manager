@@ -255,7 +255,7 @@ public final class HTTPDownloadEngine: DownloadEngine {
 
     private func removeFiles(of task: DownloadTask) {
         if task.kind == .folder, let folder = task.folderName {
-            try? FileManager.default.removeItem(at: layout.downloadsRoot.appendingPathComponent(folder))
+            try? FileManager.default.removeItem(at: layout.directory(task.directory).appendingPathComponent(folder))
         } else {
             for case let saved? in task.entries.map(\.savedPath) {
                 try? FileManager.default.removeItem(at: layout.downloadsRoot.appendingPathComponent(saved))

@@ -167,12 +167,17 @@ extension RichBrowser {
         case "tabs":
             return .array(tabs.map(info))
         case "requests":
-            // `tab.requests()`: what the proxy sniffed in the tab, newest last.
-            return .array((sniffed[try tab().id] ?? []).map(\.value))
+            // `tab.requests()`: what the proxy found on the tab's page, newest last.
+            return .array(sniffedHere(try tab()).map(\.value))
         case "open":
             guard !isSingle else { throw JSHostError("MessageError", "this plugin's screen is one website: it has no tabs to open") }
             let url = try args["url"].flatMap { $0.isNull ? nil : $0 }.map { try webURL($0) }
             return info(open(url, activate: args["active"]?.boolValue ?? true, reason: .plugin))
+        case "record":
+            guard args["kind"]?.stringValue == "mse" else { throw JSHostError.typeError("indium.browser.record: \"mse\" is the only kind") }
+            guard web.sniffs("mse") else { throw JSHostError.typeError("this plugin did not declare web.sniff \"mse\"") }
+            if let on = args["on"]?.boolValue { setRecordsMedia(on) }
+            return .bool(recordsMedia)
         case "present":
             guard model?.runningPlugin?.id == plugin.id else { throw JSHostError("MessageError", "the plugin's screen is not open") }
             panel = nil

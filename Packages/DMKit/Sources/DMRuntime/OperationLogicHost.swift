@@ -78,11 +78,15 @@ public struct PluginRequestRef: Sendable {
     public var request: TaskRequest
     public var name: String?
     public var size: Int64?
+    /// The engine it is for, when the address does not tell (a playlist under any name); used unless the
+    /// plugin chose one.
+    public var engine: String?
 
-    public init(request: TaskRequest, name: String? = nil, size: Int64? = nil) {
+    public init(request: TaskRequest, name: String? = nil, size: Int64? = nil, engine: String? = nil) {
         self.request = request
         self.name = name
         self.size = size
+        self.engine = engine
     }
 }
 
@@ -381,7 +385,12 @@ public final class OperationLogicHost {
                 resolution.resource.files[i].request = found.request
                 if resolution.resource.files[i].name.isEmpty { resolution.resource.files[i].name = found.name ?? "" }
                 if resolution.resource.files[i].size == nil { resolution.resource.files[i].size = found.size }
+                if engine == nil, let known = found.engine, resolution.engine(for: i) == nil {
+                    while resolution.engines.count <= i { resolution.engines.append(nil) }
+                    resolution.engines[i] = known
+                }
             }
+            if args["folder"]?.boolValue == false { resolution.resource.oneFile = true }
             let proposal = PluginTaskProposal(plugin: plugin, resolution: resolution, engine: engine, folder: folder, origin: origin)
             return try await waitForUser(plugin, { try await create(proposal) })
         case "handle", "add", "info", "pause", "resume":

@@ -26,6 +26,7 @@ let package = Package(
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
         .library(name: "DMCore", targets: ["DMCore"]),
+        .library(name: "CFirewall", targets: ["CFirewall"]),
         .library(name: "DMRuntime", targets: ["DMRuntime"]),
         .library(name: "DMMarket", targets: ["DMMarket"]),
         .library(name: "DMWasm", targets: ["DMWasm"]),
@@ -42,7 +43,9 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-system.git", "1.5.0"..<"1.6.0"),
     ],
     targets: [
-        .target(name: "DMCore"),
+        // The L3 firewall's rule table, asked from C by the Linux environment and libtorrent.
+        .target(name: "CFirewall"),
+        .target(name: "DMCore", dependencies: ["CFirewall"]),
         .target(
             name: "CQuickJS",
             path: "Sources/CQuickJS",
@@ -69,7 +72,7 @@ let package = Package(
         ]),
         .binaryTarget(name: "CIndiumLinux", path: "Binaries/IndiumLinux.xcframework"),
         .target(name: "DMLinux", dependencies: [
-            "DMCore", "DMRuntime", crypto,
+            "CFirewall", "DMCore", "DMRuntime", crypto,
             .target(name: "CIndiumLinux", condition: .when(platforms: [.iOS, .macOS])),
         ]),
         .executableTarget(name: "market-tool", dependencies: ["DMMarket", "DMCore", crypto]),
@@ -77,7 +80,7 @@ let package = Package(
         .testTarget(name: "DMCoreTests", dependencies: ["DMCore", "DMTestSupport"]),
         .testTarget(name: "DMRuntimeTests", dependencies: ["DMRuntime", "DMCore", crypto], exclude: ["Fixtures"]),
         .testTarget(name: "DMMarketTests", dependencies: ["DMMarket", "DMCore"]),
-        .testTarget(name: "DMLinuxTests", dependencies: ["DMLinux", "DMRuntime", "DMCore", "DMTestSupport", crypto]),
+        .testTarget(name: "DMLinuxTests", dependencies: ["DMLinux", "DMRuntime", "DMCore", "DMTestSupport", crypto], exclude: ["jail"]),
         .testTarget(name: "DMWasmTests", dependencies: [
             "DMWasm", "DMCore", "DMRuntime", "DMTestSupport", .product(name: "WAT", package: "WasmKit"),
         ]),

@@ -70,6 +70,60 @@ final class WebProxyTests: XCTestCase {
         for _ in 0..<300 where !sink.done { try? await Task.sleep(nanoseconds: 10_000_000) }
     }
 
+    /// The first bytes of a passed response reach the application, decoded, and the page still gets it whole.
+    func testTheApplicationSeesHowABodyBegins() async throws {
+        final class Looking: WebProxyHandler, @unchecked Sendable {
+            let lock = NSLock()
+            var seen: [String: Data] = [:]
+            func answer(_ request: WebProxyRequest) async -> WebProxyAnswer? { nil }
+            func proceed(_ request: WebProxyRequest, certificate: Data, error: Int) async -> Bool { false }
+            func wantsBeginning(_ request: WebProxyRequest, status: Int, fields: [WebProxyHead.Field]) -> Bool { !request.url.hasSuffix("/skip") }
+            func began(_ request: WebProxyRequest, fields: [WebProxyHead.Field], with bytes: Data) {
+                lock.withLock { seen[URL(string: request.url)!.path] = bytes }
+            }
+        }
+        let list = Data(("#EXTM3U\n" + String(repeating: "#EXTINF:4,\nsegment.ts\n", count: 4000)).utf8)
+        let zipped = try XCTUnwrap(try? (list as NSData).compressed(using: .zlib) as Data)
+        // A gzip file around the raw deflate stream.
+        var crc = UInt32(0xffff_ffff)
+        for byte in list { crc ^= UInt32(byte); for _ in 0..<8 { crc = crc & 1 == 1 ? (crc >> 1) ^ 0xedb8_8320 : crc >> 1 } }
+        let tail = [~crc, UInt32(list.count)].flatMap { v in (0..<4).map { UInt8((v >> (8 * $0)) & 0xff) } }
+        let gzip = Data([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3]) + zipped + Data(tail)
+        let files = try TestHTTPServer { request in
+            switch request.path {
+            case "/plain", "/skip": return .init(headers: [("Content-Type", "text/plain")], body: list)
+            case "/short": return .init(headers: [("Content-Type", "text/plain")], body: Data("#EXTM3U".utf8))
+            default: return .init(headers: [("Content-Type", "text/plain"), ("Content-Encoding", "gzip")], body: gzip)
+            }
+        }
+        defer { files.stop() }
+        let looking = Looking()
+        let proxy = WebProxyServer(key: try WebProxyKey(), credential: WebProxyCredential(), handler: looking)
+        proxy.addresses["files.test"] = "127.0.0.1"
+        try await proxy.start()
+        defer { proxy.stop() }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.proxyConfigurations = [proxy.configuration(uid: 1)]
+        let session = URLSession(configuration: configuration)
+        for (path, whole) in [("/plain", list), ("/short", Data("#EXTM3U".utf8)), ("/gzip", list), ("/skip", list)] {
+            let (data, _) = try await session.data(from: URL(string: "http://files.test:\(files.port)\(path)")!)
+            XCTAssertEqual(data, whole, path)
+        }
+        let seen = looking.lock.withLock { looking.seen }
+        XCTAssertEqual(seen["/plain"], list.prefix(512))
+        XCTAssertEqual(seen["/short"], Data("#EXTM3U".utf8))
+        XCTAssertEqual(seen["/gzip"], list.prefix(512))
+        XCTAssertNil(seen["/skip"])
+    }
+
+    func testItKnowsWhetherItStillListens() async throws {
+        var listening = await proxy.isListening()
+        XCTAssertTrue(listening)
+        proxy.stop()
+        listening = await proxy.isListening()
+        XCTAssertFalse(listening)
+    }
+
     func testNavigationsAreKnownWithAndWithoutFetchMetadata() {
         func request(_ fields: [(String, String)]) -> WebProxyRequest {
             WebProxyRequest(uid: 1, url: "http://a.test/f", method: "GET", fields: fields.map { .init($0.0, $0.1) })

@@ -37,9 +37,9 @@ enum BuildFlavor: String {
     /// Both builds keep the WASM and Linux environments (user, 2026-12-20).
     var supportedEnvs: Set<String> { ["js", "wasm", "linux"] }
 
-    /// The Linux environment's mDNS rule (`dstport 5353 drop`) is fixed in the App Store build; the
-    /// full build's global firewall may lift it (user decision, plan section 13).
-    var canLiftMDNSRule: Bool { self == .full }
+    /// The firewall rules that come first and cannot be removed: one in the App Store build (nothing
+    /// goes to ports 5353 and 49152), none in the full build (user decision 2026-12-22).
+    var fixedFirewallRules: [FirewallRules.Packet] { self == .store ? [.appStore] : [] }
 
     static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"

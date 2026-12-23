@@ -2,6 +2,7 @@
 // Every entry point catches exceptions: nothing may unwind into C or Swift.
 
 #include "ltbridge.h"
+#include "indium_socket.h"
 
 #include <libtorrent/add_torrent_params.hpp>
 #include <libtorrent/announce_entry.hpp>
@@ -24,7 +25,12 @@
 
 #include <openssl/crypto.h>
 
+#include <netinet/in.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -194,7 +200,87 @@ void rate_limit_everyone(lt::session &ses) {
     ses.set_peer_class_filter(f);
 }
 
+std::atomic<ltb_firewall> firewall{nullptr};
+
 } // namespace
+
+// The socket calls Asio makes (indium_socket.h).
+extern "C" {
+
+void ltb_set_firewall(ltb_firewall check) { firewall.store(check, std::memory_order_release); }
+
+int indium_connect(int fd, sockaddr const *address, socklen_t length) {
+    if (auto allows = firewall.load(std::memory_order_acquire)) {
+        int type = SOCK_STREAM;
+        socklen_t size = sizeof(type);
+        getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size);
+        if (!allows(1, type == SOCK_DGRAM ? IPPROTO_UDP : IPPROTO_TCP, address, fd)) {
+            errno = EPERM;
+            return -1;
+        }
+    }
+    return ::connect(fd, address, length);
+}
+
+int indium_accept(int fd, sockaddr *address, socklen_t *length) {
+    socklen_t const room = length ? *length : 0;
+    for (;;) {
+        int const client = ::accept(fd, address, length);
+        auto allows = firewall.load(std::memory_order_acquire);
+        if (client < 0 || !allows) return client;
+        sockaddr_storage peer;
+        socklen_t size = sizeof(peer);
+        if (getpeername(client, reinterpret_cast<sockaddr *>(&peer), &size) != 0
+            || allows(0, IPPROTO_TCP, reinterpret_cast<sockaddr *>(&peer), fd)) return client;
+        // Refused: reset, and on to the next one waiting.
+        linger const reset{1, 0};
+        setsockopt(client, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset));
+        ::close(client);
+        if (length) *length = room;
+    }
+}
+
+// A refused datagram counts as sent: that is what being dropped on the way looks like.
+ssize_t indium_sendmsg(int fd, msghdr const *message, int flags) {
+    auto allows = firewall.load(std::memory_order_acquire);
+    if (allows && message->msg_name
+        && !allows(1, IPPROTO_UDP, static_cast<sockaddr const *>(message->msg_name), fd)) {
+        ssize_t size = 0;
+        for (int i = 0; i < int(message->msg_iovlen); ++i) size += ssize_t(message->msg_iov[i].iov_len);
+        return size;
+    }
+    return ::sendmsg(fd, message, flags);
+}
+
+ssize_t indium_sendto(int fd, void const *data, size_t size, int flags, sockaddr const *address, socklen_t length) {
+    auto allows = firewall.load(std::memory_order_acquire);
+    if (allows && address && !allows(1, IPPROTO_UDP, address, fd)) return ssize_t(size);
+    return ::sendto(fd, data, size, flags, address, length);
+}
+
+ssize_t indium_recvmsg(int fd, msghdr *message, int flags) {
+    socklen_t const room = message->msg_namelen;
+    for (;;) {
+        ssize_t const got = ::recvmsg(fd, message, flags);
+        auto allows = firewall.load(std::memory_order_acquire);
+        if (got < 0 || !allows || !message->msg_name || message->msg_namelen == 0
+            || allows(0, IPPROTO_UDP, static_cast<sockaddr const *>(message->msg_name), fd)) return got;
+        message->msg_namelen = room;
+    }
+}
+
+ssize_t indium_recvfrom(int fd, void *data, size_t size, int flags, sockaddr *address, socklen_t *length) {
+    socklen_t const room = length ? *length : 0;
+    for (;;) {
+        ssize_t const got = ::recvfrom(fd, data, size, flags, address, length);
+        auto allows = firewall.load(std::memory_order_acquire);
+        if (got < 0 || !allows || !address || !length || *length == 0
+            || allows(0, IPPROTO_UDP, address, fd)) return got;
+        *length = room;
+    }
+}
+
+} // extern "C"
 
 extern "C" {
 

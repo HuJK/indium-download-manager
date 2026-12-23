@@ -21,6 +21,10 @@ public protocol PluginWebPagePresenter: AnyObject {
 @MainActor
 public final class PluginWebPages {
     public weak var presenter: PluginWebPagePresenter?
+    /// Called with a plugin's data store before a page uses it: the app puts it behind its proxy.
+    public var prepare: ((_ profile: UUID, WKWebsiteDataStore) -> Void)?
+    /// The app's answer to a certificate its proxy made; nil for every other challenge.
+    public var trust: ((URLAuthenticationChallenge) -> URLCredential?)?
     private var counter = 0
     private var open: [ObjectIdentifier: (profile: UUID, page: PluginWebPage)] = [:]
 
@@ -28,8 +32,10 @@ public final class PluginWebPages {
 
     public func open(profile: UUID, network: NetworkPolicy, options: PluginWebPageOptions) -> PluginWebPage {
         counter += 1
-        let page = PluginWebPage(id: "page-\(counter)", store: WKWebsiteDataStore(forIdentifier: profile),
-                           network: network, options: options)
+        let store = WKWebsiteDataStore(forIdentifier: profile)
+        prepare?(profile, store)
+        let page = PluginWebPage(id: "page-\(counter)", store: store, network: network, options: options)
+        page.trust = { [weak self] in self?.trust?($0) }
         open[ObjectIdentifier(page)] = (profile, page)
         page.onClosed = { [weak self] page in
             self?.open[ObjectIdentifier(page)] = nil
@@ -62,6 +68,7 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
     public var currentURL: URL? { webView.url }
     public private(set) var isClosed = false
     var onClosed: ((PluginWebPage) -> Void)?
+    var trust: ((URLAuthenticationChallenge) -> URLCredential?)?
 
     private let network: NetworkPolicy
     /// Our own scripts run here, out of the page's reach.
@@ -295,6 +302,11 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
 }
 
 extension PluginWebPage: WKNavigationDelegate, WKUIDelegate {
+    public func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        if let credential = trust?(challenge) { return (.useCredential, credential) }
+        return (.performDefaultHandling, nil)
+    }
+
     public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard action.targetFrame?.isMainFrame ?? true, let url = action.request.url else { return .allow }
         switch url.scheme?.lowercased() {
