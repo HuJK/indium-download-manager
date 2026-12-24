@@ -1,0 +1,70 @@
+{
+  "summary": "トレントとマグネットリンクをダウンロード",
+  "settings": {
+    "downloadLimit": {
+      "title": "ダウンロード速度の上限（KB/s）",
+      "description": "0 = 無制限。"
+    },
+    "uploadLimit": {
+      "title": "アップロード速度の上限（KB/s）",
+      "description": "0 = 無制限。"
+    },
+    "seeding": {
+      "title": "ダウンロード後にシードする",
+      "description": "アプリを開いている間だけシードします。"
+    },
+    "shareRatio": {
+      "title": "シードを停止する共有比",
+      "description": "アップロード量÷ファイルサイズ。0 = 停止しない。"
+    },
+    "activeDownloads": {
+      "title": "同時にダウンロードするトレント数",
+      "description": "0 = libtorrentのデフォルト（3）、-1 = 無制限。"
+    },
+    "activeSeeds": {
+      "title": "同時にシードするトレント数",
+      "description": "0 = libtorrentのデフォルト（5）、-1 = 無制限。"
+    },
+    "maxConnections": {
+      "title": "最大接続数",
+      "description": "0 = libtorrentのデフォルト（200）。"
+    },
+    "port": {
+      "title": "待ち受けポート",
+      "description": "0 = ランダム。"
+    },
+    "dht": {
+      "title": "DHT",
+      "description": "マグネットリンクには通常必要です。"
+    },
+    "natpmp": {
+      "title": "ルーターにポートの開放を要求（NAT-PMP）"
+    }
+  },
+  "taskOptions": {
+    "downloadLimit": {
+      "title": "このタスクのダウンロード速度の上限（KB/s）",
+      "description": "0または空欄 = 全体の上限だけが適用されます。"
+    },
+    "uploadLimit": {
+      "title": "このタスクのアップロード速度の上限（KB/s）",
+      "description": "0または空欄 = 全体の上限だけが適用されます。"
+    },
+    "sequential": {
+      "title": "先頭から順にダウンロード（ダウンロードしながら再生）",
+      "description": "通常より遅くなります。"
+    },
+    "seeding": {
+      "title": "完了したとき",
+      "options": {
+        "default": "設定に従う",
+        "on": "シードを続ける",
+        "off": "シードを停止"
+      }
+    },
+    "trackers": {
+      "title": "トラッカーを追加",
+      "description": "http、https、またはudpのURLを、スペース、カンマ、または改行で区切って入力します。"
+    }
+  }
+}

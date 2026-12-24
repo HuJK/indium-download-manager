@@ -1,0 +1,29 @@
+{
+  "name": "Пример плагина",
+  "summary": "Показывает, как устроен плагин",
+  "pages": {
+    "main": "Пример плагина"
+  },
+  "settings": {
+    "folder": {
+      "title": "Имя папки"
+    }
+  },
+  "texts": {
+    "Sample Plug-in": "Пример плагина",
+    "This page can't connect by itself; it asks the operation logic to connect and to make download tasks.": "Эта страница не может подключаться сама: она просит логику операций подключиться и создать задачи загрузки.",
+    "One file": "Один файл",
+    "https://httpbin.org/bytes/1048576 (1 MB of random data)": "https://httpbin.org/bytes/1048576 (1 МБ случайных данных)",
+    "Download": "Загрузить",
+    "Folder task (two files)": "Задача-папка (два файла)",
+    "JSON and PNG from httpbin.org, in a folder named as in the settings": "JSON и PNG с httpbin.org в папке с именем из настроек",
+    "Download Folder": "Загрузить папку",
+    "Permission check": "Проверка разрешений",
+    "Asks the operation logic to connect to example.com, which isn't declared; it should be refused": "Просит логику операций подключиться к example.com, который не объявлен; в подключении должно быть отказано",
+    "Test": "Проверить",
+    "Error: ": "Ошибка: ",
+    "Task made: ": "Задача создана: ",
+    "Canceled": "Отменено",
+    "Not refused (this shouldn't happen)": "Отказа не было (так быть не должно)"
+  }
+}

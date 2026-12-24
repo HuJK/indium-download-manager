@@ -1,5 +1,6 @@
 import DMCore
 @testable import DMApple
+import DMTestSupport
 import XCTest
 
 /// Serves canned responses for the engine test.
@@ -35,10 +36,7 @@ final class URLSessionEngineTests: XCTestCase {
         }
         let ok = TaskRequest(url: URL(string: "https://stub.test/a.txt")!)
         let bad = TaskRequest(url: URL(string: "https://stub.test/missing")!)
-        let task = DownloadTask.from(
-            ResolvedResource(name: "Pack", files: [ResolvedFile(name: "a.txt", path: "sub", request: ok),
-                                                   ResolvedFile(name: "b.txt", request: bad)]),
-            engine: .http, source: TaskSource(), fallbackTitle: "x")
+        let task = DownloadTask.made(of: [ResolvedFile(name: "a.txt", path: "sub", request: ok), ResolvedFile(name: "b.txt", request: bad)], named: "Pack")
         store.add(task)
         engine.start(task.id)
 
@@ -55,8 +53,35 @@ final class URLSessionEngineTests: XCTestCase {
         XCTAssertEqual(done.state, .failed)
     }
 
-    /// Downloads started before an update name the task they had then. When the saved tasks are
-    /// converted (a folder task split into a group), they must still land in the new tasks.
+    /// The files over the limit wait in the app, except the one that plays; when the app goes, the system gets them all.
+    @MainActor
+    func testLimitsTheFilesOfATask() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try TestHTTPServer { _ in .init(body: Data("0123456789".utf8), stallAfter: 1, stallSeconds: 3) }
+        defer { server.stop() }
+        let layout = StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support"))
+        let store = TaskStore(fileURL: layout.tasksFile)
+        let engine = URLSessionEngine(store: store, layout: layout, identifier: "test-limit", background: false) { $0.httpMaximumConnectionsPerHost = 20 }
+        engine.limit(files: 2)
+        let task = DownloadTask.made(of: (0..<6).map { ResolvedFile(name: "\($0).txt", request: TaskRequest(url: URL(string: "\(server.baseURL)/\($0)")!)) }, named: "Pack")
+        store.add(task)
+        func asked(_ count: Int) async throws -> Set<String> {
+            for _ in 0..<100 where server.requests.count < count { try await Task.sleep(nanoseconds: 10_000_000) }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            return Set(server.requests.map(\.path))
+        }
+        engine.start(task.id)
+        var paths = try await asked(2)
+        XCTAssertEqual(paths, ["/0", "/1"])
+        engine.priority(task.id, [WantedFile(entry: task.entries[4].id, path: "4.txt", rank: 1)])
+        paths = try await asked(3)
+        XCTAssertEqual(paths, ["/0", "/1", "/4"])
+        engine.limit(files: 0)
+        paths = try await asked(6)
+        XCTAssertEqual(paths.count, 6)
+        engine.cancel(task.id, deleteFiles: true)
+    }
 }
 
 /// onStart swaps a placeholder for a link that has expired; onError renews it and continues.

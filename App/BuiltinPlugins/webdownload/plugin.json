@@ -1,23 +1,31 @@
 {
   "id": "webdownload",
-  "name": "網頁下載",
-  "version": "0.3.0",
+  "name": "Web Downloads",
+  "version": "0.4.0",
   "author": "built-in",
-  "summary": "逛網頁時直接下載，登入過的網站也可以。",
+  "language": "en",
+  "summary": "Download files from web pages",
   "type": "task",
+  "settings": [
+    { "name": "attachments", "title": "Download files marked as attachments", "type": "boolean", "value": true },
+    { "name": "unshowable", "title": "Download files the browser can't show", "type": "boolean", "value": true },
+    { "name": "largerThan", "title": "Download files larger than (MB)", "description": "0 = off.", "type": "number", "value": 0 },
+    { "name": "extensions", "title": "Download files with these extensions", "description": "For example zip, iso, pdf", "type": "string", "value": "" }
+  ],
   "operation": {
-    "env": "web",
-    "browser": { "title": "瀏覽器", "home": "https://www.google.com", "attach": { "manual": "*" } },
+    "env": "js",
+    "entry": "operation.js",
+    "browser": { "title": "Browser", "home": "https://www.google.com", "attach": { "manual": "*" } },
     "permissions": {
       "cookies": "read",
       "cookiesAdjustable": true,
       "web": {
         "navigate": ["*"],
-        "downloads": { "page": "on", "user": "on" },
+        "downloads": { "page": "event", "user": "event" },
         "linkMenu": ["download"]
       },
       "tasks": true,
-      "engines": ["builtin/http", "builtin/webkit"]
+      "engines": ["builtin/http", "builtin/webobj"]
     }
   }
 }

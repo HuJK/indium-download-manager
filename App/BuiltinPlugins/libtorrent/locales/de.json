@@ -1,0 +1,70 @@
+{
+  "summary": "Torrents und Magnet-Links laden",
+  "settings": {
+    "downloadLimit": {
+      "title": "Downloadlimit (KB/s)",
+      "description": "0 = unbegrenzt."
+    },
+    "uploadLimit": {
+      "title": "Uploadlimit (KB/s)",
+      "description": "0 = unbegrenzt."
+    },
+    "seeding": {
+      "title": "Seeding nach dem Download",
+      "description": "Seeding läuft nur, solange die App geöffnet ist."
+    },
+    "shareRatio": {
+      "title": "Seeding stoppen bei Share-Ratio",
+      "description": "Hochgeladen ÷ Dateigröße. 0 = nie stoppen."
+    },
+    "activeDownloads": {
+      "title": "Gleichzeitige Torrent-Downloads",
+      "description": "0 = Standard von libtorrent (3), -1 = unbegrenzt."
+    },
+    "activeSeeds": {
+      "title": "Gleichzeitig geseedete Torrents",
+      "description": "0 = Standard von libtorrent (5), -1 = unbegrenzt."
+    },
+    "maxConnections": {
+      "title": "Maximale Verbindungen",
+      "description": "0 = Standard von libtorrent (200)."
+    },
+    "port": {
+      "title": "Port für eingehende Verbindungen",
+      "description": "0 = zufällig."
+    },
+    "dht": {
+      "title": "DHT",
+      "description": "Magnet-Links brauchen es meistens."
+    },
+    "natpmp": {
+      "title": "Port vom Router öffnen lassen (NAT-PMP)"
+    }
+  },
+  "taskOptions": {
+    "downloadLimit": {
+      "title": "Downloadlimit für diese Aufgabe (KB/s)",
+      "description": "0 oder leer = nur das Gesamtlimit gilt."
+    },
+    "uploadLimit": {
+      "title": "Uploadlimit für diese Aufgabe (KB/s)",
+      "description": "0 oder leer = nur das Gesamtlimit gilt."
+    },
+    "sequential": {
+      "title": "Der Reihe nach laden (schon beim Laden ansehen)",
+      "description": "Langsamer als die übliche Reihenfolge."
+    },
+    "seeding": {
+      "title": "Nach Abschluss",
+      "options": {
+        "default": "Wie in den Einstellungen",
+        "on": "Seeding fortsetzen",
+        "off": "Seeding stoppen"
+      }
+    },
+    "trackers": {
+      "title": "Tracker hinzufügen",
+      "description": "http-, https- oder udp-Adressen, getrennt durch Leerzeichen, Kommas oder Zeilenumbrüche."
+    }
+  }
+}

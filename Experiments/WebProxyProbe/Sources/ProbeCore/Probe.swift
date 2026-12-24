@@ -139,7 +139,7 @@ public final class Probe: NSObject, WKNavigationDelegate {
         var results: [CaseResult] = []
         for item in items {
             for proxied in [false, true] {
-                progress("\(item.name) – \(proxied ? "through the proxy" : "direct")")
+                progress("\(item.name) - \(proxied ? "through the proxy" : "direct")")
                 results.append(await run(item, proxied: proxied, seconds: proxied ? seconds : min(seconds, 10)))
             }
         }
@@ -253,7 +253,7 @@ public func describe(_ results: [CaseResult]) -> String {
             groups[".\(ext) | dest=\(request.destination ?? "-") | \(agent)", default: 0] += 1
         }
         for (group, count) in groups.sorted(by: { $0.key < $1.key }) {
-            lines.append("     \(count) × \(group)")
+            lines.append("     \(count) x \(group)")
         }
         for request in result.requests.prefix(8) {
             let name = request.url.split(separator: "/").suffix(2).joined(separator: "/")
@@ -265,7 +265,7 @@ public func describe(_ results: [CaseResult]) -> String {
         lines.append("   connections to the proxy: \(result.tunnels.count)")
         for tunnel in result.tunnels {
             let end = tunnel.closed.map { "closed \($0)s by \(tunnel.closedBy ?? "?")" } ?? "open"
-            lines.append("     \(tunnel.opened)s \(tunnel.authority) 407×\(tunnel.refusals) "
+            lines.append("     \(tunnel.opened)s \(tunnel.authority) 407x\(tunnel.refusals) "
                 + "\(tunnel.established ? "tunnel" : "no tunnel") up=\(tunnel.up) down=\(tunnel.down) \(end)")
         }
     }

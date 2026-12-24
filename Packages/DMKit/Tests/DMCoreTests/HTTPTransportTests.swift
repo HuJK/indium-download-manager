@@ -74,7 +74,7 @@ final class HTTPRedirectRulesTests: XCTestCase {
                          body: .data(Data())).suggestedFilename
         }
         XCTAssertEqual(name(#"attachment; filename="a b.txt""#), "a b.txt")
-        XCTAssertEqual(name(#"attachment; filename="a.txt"; filename*=UTF-8''%E4%B8%AD.txt"#), "中.txt")
+        XCTAssertEqual(name(#"attachment; filename="a.txt"; filename*=UTF-8''%E4%B8%AD.txt"#), "\u{4E2D}.txt")
         XCTAssertEqual(name(nil), "file.bin")
         XCTAssertNil(name(nil, "https://a.test/"))
     }

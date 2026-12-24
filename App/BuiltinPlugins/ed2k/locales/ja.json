@@ -1,0 +1,24 @@
+{
+  "summary": "ed2kリンクをダウンロード",
+  "settings": {
+    "downloadLimit": {
+      "title": "ダウンロード速度の上限（KB/s）",
+      "description": "0 = 無制限。"
+    },
+    "uploadLimit": {
+      "title": "アップロード速度の上限（KB/s）",
+      "description": "0 = 無制限。低くするとダウンロードも遅くなります。"
+    },
+    "maxConnections": {
+      "title": "最大接続数"
+    },
+    "port": {
+      "title": "待ち受けポート",
+      "description": "0 = エンジンが選択。"
+    },
+    "kad": {
+      "title": "Kad",
+      "description": "サーバを使わずにソースを見つけます。変更は次回エンジンが起動したときに適用されます。"
+    }
+  }
+}

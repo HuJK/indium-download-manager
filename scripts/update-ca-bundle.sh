@@ -19,6 +19,8 @@ if [[ "$want" != "$got" ]]; then
     echo "error: sha256 mismatch for $URL (expected $want, got $got)" >&2
     exit 1
 fi
+# The names above the certificates are only for readers; the repository is ASCII.
+perl -CSD -MUnicode::Normalize -pi -e '$_ = NFD($_); s/[^\x00-\x7f]//g' "$TMP/cacert.pem"
 if cmp -s "$TMP/cacert.pem" "$DEST"; then
     echo "already up to date: $(grep -m1 'Certificate data from Mozilla' "$DEST" | sed 's/^## //')"
     exit 0

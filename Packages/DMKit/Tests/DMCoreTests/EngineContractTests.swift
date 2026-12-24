@@ -37,6 +37,8 @@ final class ContractEngine: DownloadEngine {
         }
     }
     func transferEvent(_ taskID: UUID, _ event: TransferEvent) { events.append(event) }
+    var children: [SubtaskEvent] = []
+    func subtaskEvent(_ taskID: UUID, _ event: SubtaskEvent) { children.append(event) }
 }
 
 private func task(_ name: String, engine: EngineRef = .http) -> DownloadTask {
@@ -53,11 +55,10 @@ private func settle() async {
 
 @MainActor
 final class TaskDescriptorTests: XCTestCase {
-    func testABatchGivesEachTaskADescriptor() {
+    func testANewTaskHasADescriptor() {
         let file = ResolvedFile(name: "a.mp4", request: TaskRequest(url: URL(string: "https://cdn.test/a.mp4")!,
                                                                     rawURL: URL(string: "https://site.test/watch/1")))
-        let batch = TaskBatch.from(ResolvedResource(files: [file]), source: TaskSource(), fallbackTitle: "x") { _ in .http }
-        let descriptor = try! XCTUnwrap(batch.tasks[0].descriptor)
+        let descriptor = try! XCTUnwrap(DownloadTask.made(of: [file]).descriptor)
         XCTAssertEqual(descriptor.engine, "builtin/http")
         XCTAssertEqual(descriptor.input, "https://site.test/watch/1")
         XCTAssertEqual(descriptor.name, "a.mp4")
@@ -79,7 +80,7 @@ final class TaskDescriptorTests: XCTestCase {
         {
           "engine": "self",
           "input": "https://example.com/watch/123",
-          "name": "第 1 集.mp4",
+          "name": "Episode 1.mp4",
           "requests": [ { "url": "https://cdn.example.com/1.m3u8", "headers": { "Referer": "https://example.com/" } },
                         { "ref": "r42" } ],
           "cookies": "jar",
@@ -161,13 +162,10 @@ final class EngineContractTests: XCTestCase {
                        "a file task works in a folder of its own")
     }
 
-    func testAFolderTaskWorksInItsOwnFolderInsideItsGroup() {
-        let group = TaskGroup(title: "G", folderName: "G")
+    func testAFolderTaskWorksInItsOwnFolder() {
         var t = task("x")
-        t.kind = .folder
-        t.folderName = "Season 1"
-        t.groupID = group.id
-        coordinator.add(TaskBatch(group: group, tasks: [t]))
+        (t.kind, t.folderName, t.directory) = (.folder, "Season 1", "G")
+        coordinator.add(t)
         XCTAssertEqual(engine.starts.first?.folder.path, layout.downloadsRoot.appendingPathComponent("G/Season 1").path)
     }
 
@@ -208,9 +206,9 @@ final class EngineContractTests: XCTestCase {
         let t = task("")
         coordinator.add(t)
         let folder = engine.starts[0].folder
-        coordinator.engine(t.id, progress: EngineProgress(receivedBytes: 5, expectedBytes: 10, downloadRate: 100, phase: "下載中"))
+        coordinator.engine(t.id, progress: EngineProgress(receivedBytes: 5, expectedBytes: 10, downloadRate: 100, phase: "Downloading"))
         XCTAssertEqual(store.task(t.id)?.receivedBytes, 5)
-        XCTAssertEqual(store.liveProgress[t.id]?.phase, "下載中")
+        XCTAssertEqual(store.liveProgress[t.id]?.phase, "Downloading")
         coordinator.engine(t.id, save: .string("resume-token"))
         XCTAssertEqual(store.task(t.id)?.engineState, .string("resume-token"))
 
@@ -312,40 +310,40 @@ final class EngineContractTests: XCTestCase {
     }
 
     func testTheUsersNameStaysWhateverTheEngineSays() throws {
-        let one = add("watch", .unknown, chosen: "我的影片")
+        let one = add("watch", .unknown, chosen: "My film")
         _ = coordinator.engine(one.id, fileName: "engine.mp4")
         try make(["x9f3.mp4"], for: one)
         coordinator.engine(one.id, state: .completed)
-        XCTAssertEqual(documents, ["我的影片.mp4"], "with the ending of the file")
-        XCTAssertEqual(store.task(one.id)?.title, "我的影片")
+        XCTAssertEqual(documents, ["My film.mp4"], "with the ending of the file")
+        XCTAssertEqual(store.task(one.id)?.title, "My film")
 
-        let several = add("watch", .unknown, chosen: "旅行.mp4", title: "暑假")
+        let several = add("watch", .unknown, chosen: "Trip.mp4", title: "Summer")
         try make(["1.mp4", "2.mp4"], for: several)
         coordinator.engine(several.id, state: .completed)
-        XCTAssertEqual(documents, ["我的影片.mp4", "旅行/1.mp4", "旅行/2.mp4"])
-        XCTAssertEqual(store.task(several.id)?.title, "暑假")
+        XCTAssertEqual(documents, ["My film.mp4", "Trip/1.mp4", "Trip/2.mp4"])
+        XCTAssertEqual(store.task(several.id)?.title, "Summer")
     }
 
     func testTheEngineNamesWhatTheUserDidNot() throws {
         let t = add("watch", .unknown)
-        XCTAssertNil(coordinator.engine(t.id, fileName: "../第一集.mp4"))
-        XCTAssertEqual(store.task(t.id)?.title, "_第一集.mp4")
-        _ = coordinator.engine(t.id, fileName: "第一集.mp4")
+        XCTAssertNil(coordinator.engine(t.id, fileName: "../Episode one.mp4"))
+        XCTAssertEqual(store.task(t.id)?.title, "_Episode one.mp4")
+        _ = coordinator.engine(t.id, fileName: "Episode one.mp4")
         try make(["x9f3.part"], for: t)
         coordinator.engine(t.id, state: .completed)
-        XCTAssertEqual(documents, ["第一集.mp4"])
-        XCTAssertEqual(store.task(t.id)?.entries.map(\.name), ["第一集.mp4"])
+        XCTAssertEqual(documents, ["Episode one.mp4"])
+        XCTAssertEqual(store.task(t.id)?.entries.map(\.name), ["Episode one.mp4"])
         // Later it is too late, and the title the user gave stays.
-        _ = coordinator.engine(t.id, fileName: "別的.mp4")
-        XCTAssertEqual(store.task(t.id)?.entries.map(\.savedPath), ["第一集.mp4"])
-        let titled = add("watch", .unknown, title: "我的標題")
+        _ = coordinator.engine(t.id, fileName: "Other.mp4")
+        XCTAssertEqual(store.task(t.id)?.entries.map(\.savedPath), ["Episode one.mp4"])
+        let titled = add("watch", .unknown, title: "My title")
         _ = coordinator.engine(titled.id, fileName: "b.mp4")
-        XCTAssertEqual(store.task(titled.id)?.title, "我的標題")
+        XCTAssertEqual(store.task(titled.id)?.title, "My title")
         // A new name on the task's page, while its engine writes another file: that is still found.
         try make(["x.part"], for: titled)
-        try coordinator.edit(titled.id, TaskPlacement(name: "改名"))
+        try coordinator.edit(titled.id, TaskPlacement(name: "Renamed"))
         coordinator.engine(titled.id, state: .completed)
-        XCTAssertEqual(documents, ["改名.part", "第一集.mp4"])
+        XCTAssertEqual(documents, ["Episode one.mp4", "Renamed.part"])
     }
 
     func testAFolderTaskIsNamedOnceAndMovesWithItsFiles() throws {
@@ -367,24 +365,8 @@ final class EngineContractTests: XCTestCase {
         XCTAssertEqual(documents, ["Season 1 (1)/1.mp4", "Season 1 (1)/2.mp4", "other/a.txt"])
     }
 
-    func testAnUnknownTaskOfAGroupStaysInItsFolder() throws {
-        let ref = EngineRef(id: "local/maker", displayName: "Maker", backgroundCapable: false)
-        coordinator.register(ContractEngine(ref, store: store))
-        let request = TaskRequest(url: URL(string: "https://a.test/x")!)
-        coordinator.add(TaskBatch.from(ResolvedResource(name: "Album", files: [
-            ResolvedFile(name: "one.jpg", path: "d1", request: request), ResolvedFile(name: "two", request: request),
-        ]), source: TaskSource(), fallbackTitle: "x") { _ in ref })
-        let one = try XCTUnwrap(store.tasks.first { $0.title == "one.jpg" }), two = try XCTUnwrap(store.tasks.first { $0.title == "two" })
-        XCTAssertEqual([one.kind, two.kind], [.unknown, .unknown])
-        try make(["d1/one.jpg"], for: one)
-        try make(["a.txt", "b.txt"], for: two)
-        coordinator.engine(one.id, state: .completed)
-        coordinator.engine(two.id, state: .completed)
-        XCTAssertEqual(documents, ["Album/d1/one.jpg", "Album/two/a.txt", "Album/two/b.txt"])
-    }
-
     func testNamesWithoutTheirEnding() {
-        for (name, stem) in [("a.mp4", "a"), ("a.tar.gz", "a"), ("Mr. Fox", "Mr. Fox"), ("Film 2.0", "Film 2.0"), (".hidden", ".hidden"), ("第 1 集.mkv", "第 1 集")] {
+        for (name, stem) in [("a.mp4", "a"), ("a.tar.gz", "a"), ("Mr. Fox", "Mr. Fox"), ("Film 2.0", "Film 2.0"), (".hidden", ".hidden"), ("Episode 1.mkv", "Episode 1")] {
             XCTAssertEqual(FileNames.stem(name), stem)
         }
     }
@@ -395,12 +377,12 @@ final class EngineContractTests: XCTestCase {
         coordinator.add(t)
         coordinator.engine(t.id, files: [EngineFileInfo(path: "a/1.ts", size: 3), EngineFileInfo(path: "a/2.ts", size: 3)])
         XCTAssertEqual(store.task(t.id)?.entries.map { "\($0.path)/\($0.name)" }, ["a/1.ts", "a/2.ts"])
-        coordinator.engine(t.id, state: .needsUser("請重新登入"))
+        coordinator.engine(t.id, state: .needsUser("Please sign in again"))
         XCTAssertEqual(store.task(t.id)?.state, .needsUser)
-        XCTAssertEqual(store.task(t.id)?.entries.first?.error, "請重新登入")
+        XCTAssertEqual(store.task(t.id)?.entries.first?.error, "Please sign in again")
         coordinator.engine(t.id, state: .running)
         XCTAssertEqual(store.task(t.id)?.state, .downloading)
-        coordinator.engine(t.id, state: .failed("壞了"))
+        coordinator.engine(t.id, state: .failed("It broke"))
         XCTAssertEqual(store.task(t.id)?.state, .failed)
         coordinator.engine(t.id, state: .seeding)
         XCTAssertEqual(store.task(t.id)?.state, .seeding)
@@ -416,10 +398,10 @@ final class EngineContractTests: XCTestCase {
         coordinator.add(other)
         XCTAssertEqual(site.starts.count, 1)
 
-        coordinator.engine(t.id, state: .needsLogin(account: "member", message: "登入已過期"))
+        coordinator.engine(t.id, state: .needsLogin(account: "member", message: "The login has expired"))
         XCTAssertEqual(store.task(t.id)?.state, .needsUser)
         XCTAssertEqual(store.task(t.id)?.needsLogin, "member")
-        XCTAssertEqual(store.task(t.id)?.entries.first?.error, "登入已過期")
+        XCTAssertEqual(store.task(t.id)?.entries.first?.error, "The login has expired")
 
         XCTAssertEqual(coordinator.resumeAfterLogin(pluginID: "local/site", account: "another"), 0, "a different account")
         XCTAssertEqual(coordinator.resumeAfterLogin(pluginID: "local/other", account: nil), 0, "another plugin")
@@ -431,9 +413,9 @@ final class EngineContractTests: XCTestCase {
     }
 
     func testBuiltInEnginesTakeTheMessagesThroughTheDefaults() {
-        let fake = FakeEngine(.webKit, store: store)
+        let fake = FakeEngine(.webObject, store: store)
         coordinator.register(fake)
-        let t = task("w", engine: .webKit)
+        let t = task("w", engine: .webObject)
         coordinator.add(t)
         coordinator.pause(t.id)
         coordinator.delete(t.id, deleteFiles: false)
@@ -707,6 +689,18 @@ final class BackgroundPermitTests: XCTestCase {
         XCTAssertEqual(coordinator.foregroundOnlyWork.map(\.title), ["t"])
     }
 
+    /// The system's progress is the only one shown while a permit is held: it is about every download, until the last.
+    func testThePermitIsHeldForEveryDownloadGoingOn() {
+        coordinator.maxConcurrent = 2
+        for made in [task("f"), task("t", engine: .libtorrent), task("waits")] { coordinator.add(made) }
+        XCTAssertEqual(Set(coordinator.permitWork.map(\.title)), ["f", "t"])
+        coordinator.engine(store.tasks.first { $0.title == "t" }!.id, state: .completed)
+        XCTAssertTrue(coordinator.foregroundOnlyWork.isEmpty)
+        XCTAssertTrue(coordinator.permitWork.map(\.title).contains("f"))
+        for task in store.tasks { coordinator.delete(task.id, deleteFiles: false) }
+        XCTAssertTrue(coordinator.permitWork.isEmpty)
+    }
+
     func testWithAPermitEnginesKeepRunningUntilItEnds() {
         coordinator.add(task("t", engine: .libtorrent))
         coordinator.appDidEnterBackground()
@@ -729,6 +723,44 @@ final class BackgroundPermitTests: XCTestCase {
         XCTAssertFalse(torrents.calls.contains("background"))
     }
 
+    /// Two things can keep the app running (iOS 26's permit, the Picture in Picture window): the engines stop when
+    /// the last one ends.
+    func testAPermitEndingWhileSomethingElseKeepsTheAppRunningStopsNothing() {
+        coordinator.add(task("t", engine: .libtorrent))
+        coordinator.appDidEnterBackground()
+        coordinator.backgroundPermitEnded()
+        XCTAssertFalse(torrents.calls.contains("background"))
+        permits.isActive = false
+        coordinator.backgroundPermitEnded()
+        XCTAssertEqual(torrents.calls.last, "background")
+    }
+
+    func testAPermitThatComesAfterTheAppLeftStartsWhatStopped() {
+        coordinator.add(task("t", engine: .libtorrent))
+        permits.isActive = false
+        coordinator.appDidEnterBackground()
+        coordinator.backgroundPermitBegan()
+        XCTAssertEqual(torrents.calls.last, "background", "none came")
+        permits.isActive = true
+        coordinator.backgroundPermitBegan()
+        XCTAssertEqual(torrents.calls.last, "foreground")
+    }
+
+    func testQueuedForegroundOnlyWorkStartsInTheBackgroundOnlyWithAPermit() async {
+        coordinator.maxConcurrent = 1
+        coordinator.add(task("f"))
+        coordinator.add(task("t", engine: .libtorrent))
+        let queued = store.tasks.first { $0.title == "t" }!.id
+        coordinator.appDidEnterBackground()
+        coordinator.engine(store.tasks.first { $0.title == "f" }!.id, state: .completed)
+        await settle()
+        XCTAssertTrue(store.task(queued)!.isWaitingInQueue, "without a permit it waits for the app")
+        permits.isActive = true
+        coordinator.backgroundPermitBegan()
+        await settle()
+        XCTAssertFalse(store.task(queued)!.isWaitingInQueue)
+    }
+
     func testNoPermitIsAskedForFromTheBackground() async {
         coordinator.maxConcurrent = 1
         coordinator.add(task("f"))
@@ -739,39 +771,4 @@ final class BackgroundPermitTests: XCTestCase {
         await settle()
         XCTAssertEqual(permits.requests, 0)
     }
-}
-
-@MainActor
-final class AdoptTests: XCTestCase {
-    func testATaskAnEngineStartedItselfJoinsTheQueueAndAsksForAPermit() {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("adopt-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let store = TaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
-        let coordinator = TaskCoordinator(store: store, maxConcurrent: 1)
-        let torrents = FakeForegroundEngine(.libtorrent, store: store)
-        coordinator.register(torrents)
-        let permits = FakePermitsForAdopt()
-        coordinator.backgroundPermits = permits
-
-        var first = task("t1", engine: .libtorrent)
-        first.entries[0].state = .downloading
-        store.add(first)
-        coordinator.adopt(first.id)
-        XCTAssertEqual(permits.requests, 1)
-        XCTAssertFalse(store.task(first.id)!.isWaitingInQueue)
-
-        var second = task("t2", engine: .libtorrent)
-        second.entries[0].state = .downloading
-        store.add(second)
-        coordinator.adopt(second.id)
-        XCTAssertEqual(torrents.calls.last, "pause", "over the limit it is stopped")
-        XCTAssertTrue(store.task(second.id)!.isWaitingInQueue)
-    }
-}
-
-@MainActor
-private final class FakePermitsForAdopt: BackgroundPermitProvider {
-    var isActive = false
-    var requests = 0
-    func requestPermit() { requests += 1 }
 }

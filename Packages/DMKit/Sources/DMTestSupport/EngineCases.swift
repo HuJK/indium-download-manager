@@ -21,10 +21,8 @@ public struct EngineCases {
     public func downloadsFilesAndReportsHTTPErrors() async throws {
         let f = try Fixture(transport: transport)
         defer { f.close() }
-        let task = DownloadTask.from(
-            ResolvedResource(name: "Pack", files: [ResolvedFile(name: "a.bin", path: "sub", request: f.request("/file")),
-                                                   ResolvedFile(name: "b.txt", request: f.request("/missing"))]),
-            engine: .http, source: TaskSource(), fallbackTitle: "x")
+        let task = DownloadTask.made(of: [ResolvedFile(name: "a.bin", path: "sub", request: f.request("/file")),
+                                          ResolvedFile(name: "b.txt", request: f.request("/missing"))], named: "Pack")
         f.store.add(task)
         f.engine.start(task.id)
         try await f.waitUntil("both entries end") { $0.task(task.id)?.entries.allSatisfy { $0.state != .downloading } == true }
@@ -44,8 +42,7 @@ public struct EngineCases {
         defer { f.close() }
         let coordinator = TaskCoordinator(store: f.store, layout: f.layout)
         coordinator.register(f.engine)
-        let task = DownloadTask.from(ResolvedResource(name: "Feed", files: [ResolvedFile(name: "1.bin", request: f.request("/file"))]),
-                                     engine: .http, source: TaskSource(), fallbackTitle: "x")
+        let task = DownloadTask.made(of: [ResolvedFile(name: "1.bin", request: f.request("/file"))], named: "Feed")
         coordinator.add(task)
         try await f.waitUntil("the first file ends") { $0.task(task.id)?.state == .completed }
         let added = try coordinator.addFiles([ResolvedFile(name: "2.bin", path: "../../new", request: f.request("/file"))], to: task.id)
@@ -101,6 +98,137 @@ public struct EngineCases {
         try expectEqual(last.headers["range"], "bytes=\(Self.stallAfter)-")
         try expectEqual(last.headers["if-range"], "\"v1\"")
         try expectEqual(FileManager.default.fileExists(atPath: f.layout.resumeDataFile(for: entryID).path), false)
+    }
+
+    /// The app leaves and comes back: the download goes on where it was.
+    public func stopsWithTheApp() async throws {
+        let f = try Fixture(transport: transport, stopsWithTheApp: true)
+        defer { f.close() }
+        f.files.stallFirst = true
+        let task = try await f.startStalled()
+        let engine = f.engine as? ForegroundHTTPEngine
+        engine?.enterBackground()
+        try expectEqual(try f.task(task.id).entries[0].state, .needsForeground)
+        try await f.waitUntil("the stopped download closes its file") { _ in f.partialSize(task.entries[0].id) == Int64(Self.stallAfter) }
+        engine?.enterForeground()
+        try await f.waitUntil("the entry ends") { $0.task(task.id)?.state != .downloading }
+        try expectEqual(try f.task(task.id).state, .completed)
+        try expectEqual(f.server.requests.last?.headers["range"], "bytes=\(Self.stallAfter)-")
+    }
+
+    /// Somebody plays a file while it downloads.
+    public func readsWhatIsPlayed() async throws {
+        let f = try Fixture(transport: transport)
+        defer { f.close() }
+        let coordinator = TaskCoordinator(store: f.store, layout: f.layout)
+        coordinator.register(f.engine)
+        f.files.stallFirst = true
+        let task = try await f.startStalled()
+        let file = ArrivingFile(coordinator, task: task.id, entry: task.entries[0].id)
+        coordinator.want([(task.id, task.entries[0].id)])
+        try await f.waitUntil("the first bytes are written") { _ in f.partialSize(task.entries[0].id) == Int64(Self.stallAfter) }
+        let size = try await file.size(), begun = Date()
+        try expectEqual(size, Int64(Self.payload.count))
+        for start in [0, 350_000] {
+            let reader = file.reader(from: Int64(start)), wanted = start == 0 ? Self.stallAfter : Self.payload.count
+            var got = Data()
+            while got.count < wanted - start, let more = try await reader.next() { got += more }
+            try expectEqual(got.prefix(wanted - start) == Self.payload[start..<wanted], true, "from \(start)")
+            reader.close()
+        }
+        try expectEqual(f.server.requests.last?.headers["range"], "bytes=350000-")
+        try expectEqual(try f.task(task.id).entries[0].receivedBytes, Int64(Self.stallAfter), "the download itself goes on as it was")
+        try expectEqual(try f.task(task.id).state, .downloading, "stuck, not given up")
+        try expectEqual(Date().timeIntervalSince(begun) < 8, true, "it does not wait for a download that is stuck")
+    }
+
+    /// The connection brings nothing more when somebody wants another place: it is given up for one that does.
+    public func leavesAConnectionThatIsStuck() async throws {
+        let f = try Fixture(transport: transport)
+        defer { f.close() }
+        f.files.isFast = true
+        f.files.stallFirst = true
+        let coordinator = TaskCoordinator(store: f.store, layout: f.layout)
+        coordinator.register(f.engine)
+        let (task, entry) = try await f.startFilm(), begun = Date()
+        coordinator.want([(task, entry)])
+        let reader = ArrivingFile(coordinator, task: task, entry: entry).reader(from: 5 << 20)
+        var got = Data()
+        while got.count < 1 << 20, let more = try await reader.next() { got += more }
+        reader.close()
+        try expectEqual(got == Files.film[(5 << 20)...], true)
+        try expectEqual(Date().timeIntervalSince(begun) < 5, true)
+        try await f.waitUntil("all is there") { $0.task(task)?.state != .downloading }
+        try expectEqual(try f.task(task).state, .completed, try f.task(task).entries[0].error ?? "")
+        try expectEqual(try Data(contentsOf: f.layout.downloadsRoot.appendingPathComponent("film.bin")) == Files.film, true)
+        try expectEqual(f.server.requests.count, 3, "there, and back for the rest: nobody asked a second time for the same")
+    }
+
+    /// The user drags to a place far ahead, and then to one before that: each comes first, everything comes in the end, and
+    /// nothing twice.
+    public func fetchesWhatIsWantedFirst() async throws {
+        let f = try Fixture(transport: transport)
+        defer { f.close() }
+        let (task, entry) = try await f.startFilm()
+        func want(_ from: Int) { f.engine.priority(task, [WantedFile(entry: entry, path: "film.bin", rank: 1, ranges: [Int64(from)..<Int64(from + 1 << 20)])]) }
+        func here(_ at: Int) -> Int64 { f.engine.readable(task, entry, from: Int64(at))?.bytes ?? 0 }
+        want(4 << 20)
+        try await f.waitUntil("the far place is there") { _ in here(4 << 20) > 300_000 }
+        try expectEqual(here(3 << 20), 0, "what lies before it is left out")
+        let part = f.engine.readable(task, entry, from: 4 << 20)!
+        let handle = try FileHandle(forReadingFrom: part.file)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: 4 << 20)
+        try expectEqual(try handle.read(upToCount: 300_000) == Files.film[(4 << 20)..<(4 << 20 + 300_000)], true)
+        want(2 << 20)
+        try await f.waitUntil("the other place is there") { _ in here(2 << 20) > 300_000 }
+        let received = try f.task(task).entries[0].receivedBytes
+        try expectEqual(received < 3 << 20, true, "it counts what is here, not how far it is")
+        try await f.waitUntil("all is there", seconds: 20) { $0.task(task)?.state != .downloading }
+        try expectEqual(try f.task(task).state, .completed, try f.task(task).entries[0].error ?? "")
+        try expectEqual(try Data(contentsOf: f.layout.downloadsRoot.appendingPathComponent("film.bin")) == Files.film, true)
+        let ranges = f.server.requests.map { $0.headers["range"] ?? "-" }
+        try expectEqual(ranges.prefix(2), ["-", "bytes=\(4 << 20)-"], "\(ranges)")
+        try expectEqual(ranges[2], "bytes=\(2 << 20)-\(4 << 20 - 1)")
+        try expectEqual(ranges.count, 5, "the rest at the end, and what was left out at the beginning: \(ranges)")
+        try expectEqual(f.server.bytesSent < Files.film.count + 2 << 20, true, "\(f.server.bytesSent)")
+    }
+
+    /// The app ends with parts left out: the next start fetches those and no others.
+    public func resumesWithPartsLeftOut() async throws {
+        let f = try Fixture(transport: transport)
+        defer { f.close() }
+        let (task, entry) = try await f.startFilm()
+        f.engine.priority(task, [WantedFile(entry: entry, path: "film.bin", rank: 1, ranges: [4 << 20..<5 << 20])])
+        try await f.waitUntil("the far place is there") { _ in f.engine.readable(task, entry, from: 4 << 20)?.bytes ?? 0 > 300_000 }
+        f.engine.pause(task)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let engine = HTTPDownloadEngine(store: f.store, layout: f.layout, transport: transport), before = f.server.bytesSent, count = f.server.requests.count
+        try expectEqual(engine.readable(task, entry, from: 4 << 20)?.bytes ?? 0 > 300_000, true, "it plays before it goes on")
+        try expectNil(engine.readable(task, entry, from: 3 << 20))
+        let received = try f.task(task).entries[0].receivedBytes
+        f.files.isFast = true
+        engine.start(task)
+        try await f.waitUntil("all is there", seconds: 20) { $0.task(task)?.state != .downloading }
+        try expectEqual(try f.task(task).state, .completed, try f.task(task).entries[0].error ?? "")
+        try expectEqual(try Data(contentsOf: f.layout.downloadsRoot.appendingPathComponent("film.bin")) == Files.film, true)
+        try expectEqual(f.server.requests.dropFirst(count).allSatisfy { $0.headers["range"] != nil && $0.headers["if-range"] == "\"film\"" }, true)
+        try expectEqual(f.server.bytesSent - before < Files.film.count - Int(received) + 700_000, true, "\(f.server.bytesSent - before)")
+    }
+
+    /// A server that does not say it gives parts, and one that says it and then does not: the file comes in its order.
+    public func keepsTheOrderWhereTheServerDoes() async throws {
+        for says in [false, true] {
+            let f = try Fixture(transport: transport)
+            defer { f.close() }
+            (f.files.saysRanges, f.files.givesRanges) = (says, false)
+            let (task, entry) = try await f.startFilm()
+            f.engine.priority(task, [WantedFile(entry: entry, path: "film.bin", rank: 1, ranges: [4 << 20..<5 << 20])])
+            try await f.waitUntil("all is there", seconds: 20) { $0.task(task)?.state != .downloading }
+            try expectEqual(try f.task(task).state, .completed, try f.task(task).entries[0].error ?? "")
+            try expectEqual(try Data(contentsOf: f.layout.downloadsRoot.appendingPathComponent("film.bin")) == Files.film, true)
+            try expectEqual(f.server.requests.count, says ? 2 : 1, "the first connection is kept until there is another")
+        }
     }
 
     public func changedFileStartsOver() async throws {
@@ -178,8 +306,7 @@ public struct EngineCases {
         let f = try Fixture(transport: transport, maxConnectionsPerHost: 2)
         defer { f.close() }
         let files = (0..<5).map { ResolvedFile(name: "s\($0).txt", request: f.request("/slow?n=\($0)")) }
-        let task = DownloadTask.from(ResolvedResource(name: "Slow", files: files), engine: .http,
-                                     source: TaskSource(), fallbackTitle: "x")
+        let task = DownloadTask.made(of: files, named: "Slow")
         f.store.add(task)
         f.engine.start(task.id)
         try expectEqual(try f.task(task.id).entries.map(\.state), Array(repeating: .downloading, count: 5))
@@ -189,6 +316,37 @@ public struct EngineCases {
         try await f.waitUntil("all entries end", seconds: 15) { $0.task(task.id)?.state != .downloading }
         try expectEqual(try f.task(task.id).state, .completed)
         try expectEqual(f.server.requests.count, 5)
+    }
+
+    /// So many files of one task at once: the others follow, the one that plays does not wait, and another task has as many.
+    public func limitsTheFilesOfATask() async throws {
+        let f = try Fixture(transport: transport, maxConnectionsPerHost: 20)
+        defer { f.close() }
+        f.engine.limit(files: 2)
+        func task(_ name: String) -> DownloadTask {
+            .made(of: (0..<5).map { ResolvedFile(name: "\($0).txt", request: f.request("/slow?n=\(name)\($0)")) }, named: name)
+        }
+        func asked(_ name: String) -> [String] { f.server.requests.compactMap { $0.path.contains("n=\(name)") ? String($0.path.suffix(1)) : nil } }
+        let one = task("a"), two = task("b")
+        /// The most of a task that were on their way at once, as far as anybody saw.
+        var most = ["a": 0, "b": 0]
+        func look(_ store: TaskStore) {
+            for (name, id) in [("a", one.id), ("b", two.id)] {
+                most[name] = max(most[name]!, asked(name).count - (store.task(id)?.entries.filter { $0.state == .completed }.count ?? 0))
+            }
+        }
+        for task in [one, two] {
+            f.store.add(task)
+            f.engine.start(task.id)
+        }
+        try await f.waitUntil("two of each arrive") { store in look(store); return asked("a").count >= 2 && asked("b").count >= 2 }
+        try expectEqual(most, ["a": 2, "b": 2])
+        f.engine.priority(one.id, [WantedFile(entry: one.entries[4].id, path: "4.txt", rank: 1)])
+        try await f.waitUntil("all of them end", seconds: 15) { store in look(store); return [one, two].allSatisfy { store.task($0.id)?.state == .completed } }
+        try expectEqual(most, ["a": 3, "b": 2], f.server.requests.map { "\($0.path) \($0.headers["range"] ?? "")" }.joined(separator: ", "))
+        try expectEqual(Set(asked("a").prefix(3)), ["0", "1", "4"])
+        try expectEqual(Set(asked("b").prefix(2)), ["0", "1"])
+        try expectEqual([asked("a").count, asked("b").count], [5, 5], f.server.requests.map { "\($0.path) \($0.headers["range"] ?? "")" }.joined(separator: ", "))
     }
 
     /// A `blob:` URL is made by a plugin runtime (its own engine produces the file); the HTTP engine
@@ -245,6 +403,25 @@ final class Files: @unchecked Sendable {
     private var _etag = "\"v1\""
     private var _validator = true
     private var _stallFirst = false
+    private var _isFast = false
+    private var _saysRanges = true
+    private var _givesRanges = true
+
+    static let film = Data((0..<(6 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 12) })
+    /// `/film` comes at 2 MB/s, or at once.
+    var isFast: Bool {
+        get { lock.withLock { _isFast } }
+        set { lock.withLock { _isFast = newValue } }
+    }
+    /// Of `/film`.
+    var saysRanges: Bool {
+        get { lock.withLock { _saysRanges } }
+        set { lock.withLock { _saysRanges = newValue } }
+    }
+    var givesRanges: Bool {
+        get { lock.withLock { _givesRanges } }
+        set { lock.withLock { _givesRanges = newValue } }
+    }
 
     var etag: String {
         get { lock.withLock { _etag } }
@@ -268,6 +445,12 @@ final class Files: @unchecked Sendable {
         }
     }
 
+    private static func part(_ range: String, of size: Int) -> (Int, Int)? {
+        let ends = range.dropFirst(6).split(separator: "-").compactMap { Int($0) }
+        guard let start = ends.first, start < size else { return nil }
+        return (start, ends.count > 1 ? min(size, ends[1] + 1) : size)
+    }
+
     func reply(_ request: TestHTTPServer.Request) -> TestHTTPServer.Reply {
         let path = request.path.split(separator: "?").first.map(String.init) ?? request.path
         switch path {
@@ -276,15 +459,26 @@ final class Files: @unchecked Sendable {
             let etag = self.etag
             var headers: [(String, String)] = [("Accept-Ranges", "bytes")]
             if validator { headers.append(("ETag", etag)) }
-            if let range = request.headers["range"], range.hasPrefix("bytes="), request.headers["if-range"] == etag,
-               let start = Int(range.dropFirst(6).split(separator: "-").first ?? ""), start < payload.count {
-                headers.append(("Content-Range", "bytes \(start)-\(payload.count - 1)/\(payload.count)"))
-                return .init(status: 206, headers: headers, body: payload.subdata(in: start..<payload.count))
+            if let range = request.headers["range"], range.hasPrefix("bytes="), request.headers["if-range"].map({ $0 == etag }) ?? true,
+               let (start, end) = Self.part(range, of: payload.count) {
+                headers.append(("Content-Range", "bytes \(start)-\(end - 1)/\(payload.count)"))
+                return .init(status: 206, headers: headers, body: payload.subdata(in: start..<end))
             }
             if request.headers["range"] == nil, takeStall() {
                 return .init(headers: headers, body: payload, stallAfter: EngineCases.stallAfter, stallSeconds: 30)
             }
             return .init(headers: headers, body: payload)
+        case "/film":
+            var headers = [("ETag", "\"film\"")]
+            if saysRanges { headers.append(("Accept-Ranges", "bytes")) }
+            let rate = isFast ? nil : 2 << 20
+            guard givesRanges || request.headers["range"] == nil else { return .init(status: 503) }
+            if let range = request.headers["range"], let (start, end) = Self.part(range, of: Self.film.count) {
+                headers.append(("Content-Range", "bytes \(start)-\(end - 1)/\(Self.film.count)"))
+                return .init(status: 206, headers: headers, body: Self.film.subdata(in: start..<end), rate: rate)
+            }
+            if takeStall() { return .init(headers: headers, body: Self.film, stallAfter: 300_000, stallSeconds: 30) }
+            return .init(headers: headers, body: Self.film, rate: rate)
         case "/member":
             if request.headers["cookie"] == "sid=ok" { return .init(body: Data("member file".utf8)) }
             return .init(status: 403, body: Data("forbidden".utf8))
@@ -311,10 +505,12 @@ final class Fixture {
     let server: TestHTTPServer
     let transport: any HTTPTransport
     let maxConnectionsPerHost: Int
-    lazy var engine = HTTPDownloadEngine(store: store, layout: layout, transport: transport,
-                                         maxConnectionsPerHost: maxConnectionsPerHost, timeout: 10)
+    let stopsWithTheApp: Bool
+    lazy var engine = (stopsWithTheApp ? ForegroundHTTPEngine.self : HTTPDownloadEngine.self)
+        .init(store: store, layout: layout, transport: transport, maxConnectionsPerHost: maxConnectionsPerHost, timeout: 10)
 
-    init(transport: any HTTPTransport, maxConnectionsPerHost: Int = 4, startEngine: Bool = true) throws {
+    init(transport: any HTTPTransport, maxConnectionsPerHost: Int = 4, startEngine: Bool = true, stopsWithTheApp: Bool = false) throws {
+        self.stopsWithTheApp = stopsWithTheApp
         root = FileManager.default.temporaryDirectory.appendingPathComponent("engine-\(UUID().uuidString)")
         layout = StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support"))
         store = TaskStore(fileURL: layout.tasksFile)
@@ -354,6 +550,15 @@ final class Fixture {
             $0.task(task.id)?.entries[0].receivedBytes == Int64(EngineCases.stallAfter)
         }
         return task
+    }
+
+    /// Starts a one-file task on `/film` and waits for its first bytes.
+    func startFilm() async throws -> (task: UUID, entry: UUID) {
+        let task = DownloadTask(title: "film.bin", kind: .file, engine: .http, entries: [TaskEntry(name: "film.bin", request: request("/film"))])
+        store.add(task)
+        engine.start(task.id)
+        try await waitUntil("the first part arrives") { $0.task(task.id)?.entries[0].receivedBytes ?? 0 > 200_000 }
+        return (task.id, task.entries[0].id)
     }
 
     func waitUntil(_ what: String, seconds: Double = 8, file: StaticString = #filePath, line: UInt = #line,

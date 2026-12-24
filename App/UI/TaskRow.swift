@@ -17,7 +17,7 @@ struct TaskRow: View {
                         .font(.body)
                         .lineLimit(2)
                     Spacer(minLength: 8)
-                    EngineBadge(engine: task.engine, state: task.state)
+                    EngineBadge(engine: task.engine)
                 }
                 // No size, no bar: an empty one looks like 0%.
                 if task.state != .completed, let fraction = task.fractionCompleted {
@@ -25,24 +25,30 @@ struct TaskRow: View {
                 }
                 HStack(spacing: 6) {
                     Text(task.state.label).foregroundStyle(task.state.color)
-                    Text("·").foregroundStyle(.tertiary)
-                    Text(sizeText)
+                    Text("\u{00B7}").foregroundStyle(.tertiary)
+                    Text(phase ?? sizeText)
                     if task.kind == .folder {
-                        Text("·").foregroundStyle(.tertiary)
-                        Text("\(task.entries.count) 個檔案")
+                        Text("\u{00B7}").foregroundStyle(.tertiary)
+                        Text("\(task.entries.count) files")
                     }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                if let rate = model.rateText([task]) {
+                if phase == nil, let rate = model.rateText([task]) {
                     Text(rate).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                if let error = task.entries.first(where: { $0.error != nil })?.error, task.state == .failed {
-                    Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
+                if let trouble = task.trouble, [.failed, .needsUser].contains(task.state) {
+                    Text(trouble).font(.caption).foregroundStyle(task.state.color).lineLimit(2)
                 }
             }
         }
         .padding(.vertical, 4)
+    }
+
+    /// What the engine is at before there is a size, such as getting the list of files.
+    private var phase: String? {
+        guard task.state == .downloading, task.receivedBytes == 0, task.expectedBytes == nil else { return nil }
+        return model.store.liveProgress[task.id]?.phase.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     private var sizeText: String {
@@ -53,47 +59,30 @@ struct TaskRow: View {
     }
 }
 
-/// Shows which engine runs the task; tapping it explains whether it keeps going in the background.
+/// Which engine runs the task: a moon for one that goes on in the background, a sun for one that needs the app open.
 struct EngineBadge: View {
     let engine: EngineRef
-    let state: TaskState
-    @State private var showing = false
 
     var body: some View {
-        Button { showing = true } label: {
-            HStack(spacing: 3) {
-                Image(systemName: engine.backgroundCapable ? "moon.zzz.fill" : "sun.max.fill")
-                Text(engine.displayName)
-            }
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 7).padding(.vertical, 3)
-            .foregroundStyle(engine.backgroundCapable ? Color.blue : Color.orange)
-            .background((engine.backgroundCapable ? Color.blue : Color.orange).opacity(0.12), in: Capsule())
+        HStack(spacing: 3) {
+            Image(systemName: engine.backgroundCapable ? "moon.zzz.fill" : "sun.max.fill")
+            Text(engine.displayName)
         }
-        .buttonStyle(.borderless)
-        .accessibilityLabel("引擎：\(engine.displayName)")
-        .popover(isPresented: $showing) {
-            Text(message)
-                .font(.callout)
-                .padding()
-                .presentationCompactAdaptation(.popover)
-        }
-    }
-
-    private var message: String {
-        if state == .completed { return "已使用 \(engine.displayName) 下載完成" }
-        return engine.backgroundCapable
-            ? "正在使用 \(engine.displayName) 下載，可背景下載"
-            : "正在使用 \(engine.displayName) 下載，請保持前景"
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 7).padding(.vertical, 3)
+        .foregroundStyle(engine.backgroundCapable ? Color.blue : Color.orange)
+        .background((engine.backgroundCapable ? Color.blue : Color.orange).opacity(0.12), in: Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Engine: \(engine.displayName)")
     }
 }
 
 extension TaskKind {
     var label: String {
         switch self {
-        case .file: return "檔案"
-        case .folder: return "資料夾"
-        case .unknown: return "完成時決定"
+        case .file: return L("File")
+        case .folder: return L("Folder")
+        case .unknown: return L("Decided when done")
         }
     }
 }
@@ -101,14 +90,14 @@ extension TaskKind {
 extension TaskState {
     var label: String {
         switch self {
-        case .queued: return "排隊中"
-        case .downloading: return "下載中"
-        case .paused: return "已暫停"
-        case .needsForeground: return "已暫停・需要前景"
-        case .seeding: return "做種中"
-        case .completed: return "完成"
-        case .failed: return "失敗"
-        case .needsUser: return "需要處理"
+        case .queued: return L("Queued")
+        case .downloading: return L("Downloading")
+        case .paused: return L("Paused")
+        case .needsForeground: return L("Paused - Needs the App Open")
+        case .seeding: return L("Seeding")
+        case .completed: return L("Done")
+        case .failed: return L("Failed")
+        case .needsUser: return L("Needs You")
         }
     }
 

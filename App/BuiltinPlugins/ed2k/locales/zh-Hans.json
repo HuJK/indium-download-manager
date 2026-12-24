@@ -1,0 +1,24 @@
+{
+  "summary": "下载 ed2k 链接",
+  "settings": {
+    "downloadLimit": {
+      "title": "下载速度上限（KB/s）",
+      "description": "0 = 不限。"
+    },
+    "uploadLimit": {
+      "title": "上传速度上限（KB/s）",
+      "description": "0 = 不限。设得太低，下载也会变慢。"
+    },
+    "maxConnections": {
+      "title": "连接数上限"
+    },
+    "port": {
+      "title": "监听端口",
+      "description": "0 = 由引擎选择。"
+    },
+    "kad": {
+      "title": "Kad",
+      "description": "不依靠服务器查找来源。下次启动引擎时生效。"
+    }
+  }
+}

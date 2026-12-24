@@ -1,0 +1,70 @@
+{
+  "summary": "下載種子和磁力連結",
+  "settings": {
+    "downloadLimit": {
+      "title": "下載速度上限（KB/s）",
+      "description": "0 = 不限。"
+    },
+    "uploadLimit": {
+      "title": "上傳速度上限（KB/s）",
+      "description": "0 = 不限。"
+    },
+    "seeding": {
+      "title": "下載完繼續做種",
+      "description": "只有 app 開著時才會做種。"
+    },
+    "shareRatio": {
+      "title": "分享率到達後停止做種",
+      "description": "上傳量 ÷ 檔案大小。0 = 不停。"
+    },
+    "activeDownloads": {
+      "title": "同時下載的種子數",
+      "description": "0 = libtorrent 預設（3），-1 = 不限。"
+    },
+    "activeSeeds": {
+      "title": "同時做種的種子數",
+      "description": "0 = libtorrent 預設（5），-1 = 不限。"
+    },
+    "maxConnections": {
+      "title": "連線數上限",
+      "description": "0 = libtorrent 預設（200）。"
+    },
+    "port": {
+      "title": "監聽連接埠",
+      "description": "0 = 隨機。"
+    },
+    "dht": {
+      "title": "DHT",
+      "description": "磁力連結通常需要它。"
+    },
+    "natpmp": {
+      "title": "請路由器開連接埠（NAT-PMP）"
+    }
+  },
+  "taskOptions": {
+    "downloadLimit": {
+      "title": "這個任務的下載上限（KB/s）",
+      "description": "0 或空白 = 只受全域上限限制。"
+    },
+    "uploadLimit": {
+      "title": "這個任務的上傳上限（KB/s）",
+      "description": "0 或空白 = 只受全域上限限制。"
+    },
+    "sequential": {
+      "title": "依序下載（邊下邊看）",
+      "description": "會比較慢。"
+    },
+    "seeding": {
+      "title": "下載完",
+      "options": {
+        "default": "跟隨設定",
+        "on": "繼續做種",
+        "off": "停止做種"
+      }
+    },
+    "trackers": {
+      "title": "追加 tracker",
+      "description": "http、https 或 udp 的網址，用空白、逗號或換行分隔。"
+    }
+  }
+}

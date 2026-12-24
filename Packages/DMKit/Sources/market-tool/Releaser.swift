@@ -108,7 +108,9 @@ struct Releaser {
             return (manifest.name, existing?.port?.name ?? manifest.title ?? manifest.name, version)
         }
         guard let json = file("plugin.json") else { throw Failure("the bundle has no plugin.json at its top") }
-        let manifest = try JSONDecoder().decode(PluginManifest.self, from: json)
+        var manifest = try JSONDecoder().decode(PluginManifest.self, from: json)
+        manifest.locales = try PluginTexts.read(files: files.filter { $0.kind == .file }.map { ($0.path, $0.data) }) ?? manifest.locales
+        for unused in manifest.unusedTexts { printError("warning: \(unused) is not in plugin.json") }
         return (manifest.id, manifest.name, manifest.version)
     }
 
@@ -137,7 +139,7 @@ struct Releaser {
             text = "https://\(host)\(url.path)"
         }
         if text.hasSuffix(".git") { text = String(text.dropLast(4)) }
-        guard text.hasPrefix("https://") else { throw Failure("the remote \(remote) has no https address: pass --repo https://…") }
+        guard text.hasPrefix("https://") else { throw Failure("the remote \(remote) has no https address: pass --repo https://...") }
         return text
     }
 }

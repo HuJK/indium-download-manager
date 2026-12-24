@@ -16,6 +16,16 @@ public struct EngineRef: Codable, Hashable, Sendable {
         self.backgroundCapable = backgroundCapable
     }
 
+    /// A built-in engine is what it is now, not as an older version, or the app in another language, wrote it down.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(String.self, forKey: .id)
+        self = try Self.builtins.first { $0.id == id }
+            ?? EngineRef(id: id, displayName: c.decode(String.self, forKey: .displayName), backgroundCapable: c.decode(Bool.self, forKey: .backgroundCapable))
+    }
+
+    static let builtins = [http, webObject, hls, webMSE, libcurl, libtorrent, ed2k, gopeed]
+
     /// HTTP(S) downloads: a background URLSession on Apple platforms (`URLSessionEngine`), libcurl
     /// elsewhere (`HTTPDownloadEngine`).
     public static let http = EngineRef(id: "builtin/http", displayName: httpDisplayName, backgroundCapable: true)
@@ -26,14 +36,20 @@ public struct EngineRef: Codable, Hashable, Sendable {
     private static let httpDisplayName = "HTTP"
     #endif
     /// WKDownload, used for downloads URLSession cannot replay (blob:, POST forms). Foreground only.
-    public static let webKit = EngineRef(id: "builtin/webkit", displayName: "WebKit", backgroundCapable: false)
+    public static let webObject = EngineRef(id: "builtin/webobj", displayName: L("Page File"), backgroundCapable: false)
     /// HLS and DASH streams (plan section 11): segments are delegated transfers, so they keep
     /// downloading in the background; decrypting and joining them needs the app.
     public static let hls = EngineRef(id: "builtin/hls", displayName: "HLS / DASH", backgroundCapable: true)
-    /// MSE 錄製: a web page moved into the task; what its player loads is recorded while it plays.
-    public static let recorder = EngineRef(id: "builtin/recorder", displayName: "MSE 錄製", backgroundCapable: false)
+    /// MSE recording: a web page moved into the task; what its player loads is recorded while it plays.
+    public static let webMSE = EngineRef(id: "builtin/webmse", displayName: L("MSE Recording"), backgroundCapable: false)
+    /// HTTP through libcurl (DMCurl), with a proxy, a browser's fingerprint or any certificate. Foreground only on iOS.
+    public static let libcurl = EngineRef(id: "builtin/libcurl", displayName: "libcurl", backgroundCapable: false)
     /// BitTorrent (libtorrent, in TorrentKit). Foreground only on iOS.
     public static let libtorrent = EngineRef(id: "builtin/libtorrent", displayName: "libtorrent", backgroundCapable: false)
+    /// The ed2k and Kad networks (njMule, in Ed2kKit). Foreground only on iOS; the full edition has it.
+    public static let ed2k = EngineRef(id: "builtin/ed2k", displayName: "ed2k", backgroundCapable: false)
+    /// The Task every Gopeed extension shares: it runs their event scripts and downloads with subtasks.
+    public static let gopeed = EngineRef(id: "builtin/gopeed", displayName: "Gopeed", backgroundCapable: false)
 }
 
 public enum TaskKind: String, Codable, Sendable {
@@ -48,7 +64,7 @@ public enum TaskKind: String, Codable, Sendable {
 
 extension EngineRef {
     /// What a task for one address is on this engine, unless something says more.
-    public var taskKind: TaskKind { id.hasPrefix("builtin/") && id != Self.recorder.id ? .file : .unknown }
+    public var taskKind: TaskKind { id.hasPrefix("builtin/") && ![Self.webMSE.id, Self.gopeed.id].contains(id) ? .file : .unknown }
 }
 
 public enum TaskState: String, Codable, Sendable {
@@ -64,17 +80,17 @@ public enum TaskState: String, Codable, Sendable {
     /// The engine needs the user to do something first (sign in again, answer a prompt).
     case needsUser
 
-    /// The state shown for several files or tasks together: anything still moving wins, then
-    /// anything that needs the user. Nothing at all counts as completed.
+    /// The state shown for several files or tasks together: anything still moving wins, then what waits (for the
+    /// user first); failed is only what has nothing left to do. Nothing at all counts as completed.
     public static func combined<S: Sequence>(_ states: S) -> TaskState where S.Element == TaskState {
         let states = Set(states)
         if states.isEmpty { return .completed }
         if states.contains(.downloading) { return .downloading }
-        if states.contains(.failed) { return .failed }
         if states.contains(.needsUser) { return .needsUser }
         if states.contains(.needsForeground) { return .needsForeground }
         if states.contains(.paused) { return .paused }
         if states.contains(.queued) { return .queued }
+        if states.contains(.failed) { return .failed }
         if states.contains(.seeding) { return .seeding }
         return .completed
     }
@@ -91,6 +107,8 @@ public struct TaskEntry: Codable, Identifiable, Hashable, Sendable {
     public var path: String
     public var request: TaskRequest
     public var expectedBytes: Int64?
+    /// `expectedBytes` is a guess: nobody knows yet how long the file becomes.
+    public var isEstimate: Bool?
     public var receivedBytes: Int64
     public var state: TaskState
     public var error: String?
@@ -107,6 +125,9 @@ public struct TaskEntry: Codable, Identifiable, Hashable, Sendable {
         self.receivedBytes = 0
         self.state = .queued
     }
+
+    /// The file's size, unless it is unknown or a guess.
+    public var knownBytes: Int64? { isEstimate == true ? nil : expectedBytes.flatMap { $0 > 0 ? $0 : nil } }
 }
 
 /// Where a task came from, for display and for routing plugin hooks.
@@ -122,33 +143,8 @@ public struct TaskSource: Codable, Hashable, Sendable {
     }
 }
 
-/// Tasks that came from one input, such as a link a plugin resolved into several files. The list
-/// shows them as one row; their files share the group's folder.
-public struct TaskGroup: Codable, Identifiable, Hashable, Sendable {
-    public var id: UUID
-    public var title: String
-    /// Folder under the downloads root that every task of the group writes into. Fixed when the
-    /// group is created.
-    public var folderName: String
-    /// The folder the user picked for it in the new-task window, relative to the downloads root
-    /// (`folderName` goes inside); nil: the downloads root.
-    public var directory: String?
-    public var source: TaskSource
-    public var createdAt: Date
-
-    public init(id: UUID = UUID(), title: String, folderName: String, source: TaskSource = TaskSource(),
-                createdAt: Date = Date()) {
-        self.id = id
-        self.title = title
-        self.folderName = folderName
-        self.source = source
-        self.createdAt = createdAt
-    }
-}
-
-/// A download task: one engine and the files it writes. Usually one file; a BitTorrent torrent
-/// has a folder of them. A link resolved into several files becomes a group of tasks instead
-/// (`TaskBatch`), one task per file.
+/// A download task: one engine and the files it writes, one or a folder of them (a torrent, an album, a list of
+/// addresses pasted together). It is what the user counts: what one new-task window made of one thing.
 public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var title: String
@@ -157,9 +153,9 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     public var source: TaskSource
     public var createdAt: Date
     public var completedAt: Date?
-    /// Folder name for the task's own files (folder tasks only): under the group's folder when the
-    /// task is in a group, otherwise under the downloads root. Fixed once there is one; until then (a
-    /// plugin's engine names it later, `setFileName`) the engine works in a folder apart.
+    /// Folder name for the task's own files (folder tasks only), under the downloads root or the folder picked there.
+    /// Fixed once there is one; until then (a plugin's engine names it later, `setFileName`) the engine works in a
+    /// folder apart.
     public var folderName: String?
     /// The name the user gave its file or folder: no engine changes it.
     public var chosenName: String?
@@ -167,28 +163,19 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     public var engineName: String?
     /// The user named the task itself.
     public var titleChosen: Bool?
-    /// The group the task belongs to, if any.
-    public var groupID: UUID?
+    /// The request brought the title: it does not follow the file's name when the engine names that.
+    public var titleGiven: Bool?
     /// The folder the user picked in the new-task window, relative to the downloads root: the task's
-    /// own folder or file goes inside (a task in a group goes by its group's). Nil: the downloads root.
+    /// own folder or file goes inside. Nil: the downloads root.
     public var directory: String?
     /// The daemon plugin that holds this task's handle (plan section 7): it may add files, pause and
     /// resume without asking again. Nil once the user took it back, or the plugin was turned off.
     public var managedBy: String?
 
-    /// One folder task for all these files (`indium.tasks.create`), every file on one engine.
-    public static func folder(named name: String, files: [ResolvedFile], engine: EngineRef, source: TaskSource) -> DownloadTask {
-        let folder = FileNames.sanitize(name, fallback: "download")
-        let entries = files.map { file in
-            let name = file.name.isEmpty ? (FileNames.name(from: file.request.url) ?? "download") : file.name
-            return TaskEntry(name: FileNames.sanitize(name, fallback: "download"), path: FileNames.sanitizePath(file.path),
-                             request: file.request, expectedBytes: file.size)
-        }
-        return DownloadTask(title: folder, kind: .folder, engine: engine, source: source, folderName: folder, entries: entries,
-                            descriptor: TaskDescriptor(engine: engine.id, input: source.originURL?.absoluteString, name: folder,
-                                                       requests: entries.map { .request($0.request) }))
-    }
-    /// The task's files. (Called entries in the code; "檔案" in the plan.)
+    /// Set for a subtask: the task it works for has it, and the list does not show it.
+    public var subtask: Subtask?
+
+    /// The task's files. (Called entries in the code; "files" in the plan.)
     public var entries: [TaskEntry]
     /// What the task downloads (plan section 3). Nil for tasks saved before descriptors existed;
     /// `effectiveDescriptor` makes one from the files then.
@@ -200,9 +187,31 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     /// Set while the task waits for the user to sign in again (its engine reported `needsLogin`): the
     /// account id, empty for the plugin's first one. Signing in resumes it.
     public var needsLogin: String?
+    /// What its program asks the user and has no answer to yet, in the order it asked.
+    public var prompts: [TaskPrompt]?
+    /// The order the user gave the list of files (`TaskFiles`); the engine does not know it.
+    public var fileOrder: [String]?
+    /// Files the user took out of the task, by their paths: an engine that goes on may still report them.
+    public var leftOut: [String]?
+
+    /// Its engine has not listed its files yet: that comes first (`TaskCoordinator.list`).
+    public var openOffer: OpenOffer?
+    /// The user wants to choose from the files, and nobody could show them when the task was made: its engine asks
+    /// (`start.choose`).
+    public var choose: Bool?
+    /// What they chose then, by the files' paths: an engine that asks again hears it at once.
+    public var chosenFiles: [String]?
+    /// Its engine has no program for it: the app gets each file with a subtask.
+    public var bySubtasks: Bool?
+    /// Whether its engine has it: the files are known, and the engine has a program for them.
+    public var runsOnEngine: Bool { openOffer == nil && bySubtasks != true }
+    /// It is made of a file the user picked, which the app keeps for it (`PickedFile`).
+    public var madeOfFile: Bool?
+    /// The user signed in again for it: when the site still refuses, that is an error.
+    public var signedInAgain: Bool?
 
     public init(id: UUID = UUID(), title: String, kind: TaskKind, engine: EngineRef,
-                source: TaskSource = TaskSource(), folderName: String? = nil, groupID: UUID? = nil,
+                source: TaskSource = TaskSource(), folderName: String? = nil,
                 entries: [TaskEntry], descriptor: TaskDescriptor? = nil) {
         self.id = id
         self.title = title
@@ -211,19 +220,24 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
         self.source = source
         self.createdAt = Date()
         self.folderName = folderName
-        self.groupID = groupID
         self.entries = entries
         self.descriptor = descriptor
     }
 
-    /// Whether its file's name and folder can still change: a one-file task outside a group whose
-    /// file was not placed yet (a folder task's engine writes straight into its folder).
+    /// The rules made for this task (`firewall`): its engine asks them besides the plugin's.
+    public var policy: NetworkPolicy { NetworkPolicy(layers: descriptor?.firewall ?? []) }
+
+    /// Whether its file's name and folder can still change: a one-file task whose file was not placed
+    /// yet (a folder task's engine writes straight into its folder).
     public var canMove: Bool {
-        (kind == .unknown || kind == .file && entries.count == 1) && groupID == nil && entries.allSatisfy { $0.savedPath == nil }
+        (kind == .unknown || kind == .file && entries.count == 1) && entries.allSatisfy { $0.savedPath == nil }
     }
 
     /// Its engine works in a folder apart (`Staging/tasks/<id>`), and the app takes out what is to stay.
     public var worksApart: Bool { kind != .folder || folderName == nil }
+
+    /// The user's title, or the request's: the file's name does not change it.
+    public var hasOwnTitle: Bool { titleChosen == true || titleGiven == true }
 
     /// What its one file is called in the end: the user's name, else the engine's, else the file's own.
     public var finalName: String { chosenName ?? engineName ?? entries.first?.name ?? "" }
@@ -232,10 +246,10 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     func placedName(of entry: TaskEntry) -> String {
         guard kind != .folder, entries.count == 1, let name = chosenName ?? engineName else { return entry.name }
         let ending = (entry.name as NSString).pathExtension
-        return FileNames.stem(name) == name && !ending.isEmpty && engine.taskKind != .file ? name + "." + ending : name
+        return FileNames.stem(name) == name && !ending.isEmpty ? name + "." + ending : name
     }
 
-    /// Waiting in the coordinator's queue (shown as 排隊中), not started yet.
+    /// Waiting in the coordinator's queue (shown as "Queued"), not started yet.
     public var isWaitingInQueue: Bool { queuedAt != nil }
 
     public var receivedBytes: Int64 { entries.reduce(0) { $0 + $1.receivedBytes } }
@@ -261,17 +275,21 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     public var state: TaskState { .combined(entries.map(\.state)) }
 
     public var isActive: Bool { state.isActive }
+
+    /// What went wrong, in one line: the one file's trouble, or how many files have some.
+    public var trouble: String? {
+        let bad = entries.filter { $0.state == .failed }
+        guard entries.count > 1, !bad.isEmpty, Set(entries.map(\.error)).count > 1 else { return entries.lazy.compactMap(\.error).first }
+        return L("\(bad.count) of \(entries.count) files couldn't be downloaded")
+    }
 }
 
-/// Totals over several tasks, for a group's row.
+/// Totals over several tasks, for what is shown of all of them together.
 public struct TaskTotals: Hashable, Sendable {
     public var state: TaskState
     public var receivedBytes: Int64
     /// Nil while any task's size is unknown.
     public var expectedBytes: Int64?
-    public var taskCount: Int
-    /// The engine every task uses, or nil when they use different ones.
-    public var commonEngine: EngineRef?
 
     public init(_ tasks: [DownloadTask]) {
         state = .combined(tasks.map(\.state))
@@ -282,9 +300,6 @@ public struct TaskTotals: Hashable, Sendable {
             total = sum + size
         }
         expectedBytes = total
-        taskCount = tasks.count
-        let engines = Set(tasks.map(\.engine.id))
-        commonEngine = engines.count == 1 ? tasks.first?.engine : nil
     }
 
     /// 0...1, or nil when the total size is unknown.
@@ -309,88 +324,29 @@ public struct TaskTotals: Hashable, Sendable {
     }
 }
 
-/// What one input adds: a single task, or a group with one task per file.
-public struct TaskBatch: Sendable {
-    public var group: TaskGroup?
-    public var tasks: [DownloadTask]
-
-    public init(group: TaskGroup? = nil, tasks: [DownloadTask]) {
-        self.group = group
-        self.tasks = tasks
-    }
-
-    /// What the list shows for it.
-    public var title: String { group?.title ?? tasks.first?.title ?? "" }
-
-    /// The new-task window's two fixed fields: the name and title go to the group, or to the one
-    /// task; the folder goes to everything.
-    public mutating func place(_ placement: TaskPlacement) {
-        let directory = placement.cleanDirectory
-        if var group {
-            if let name = placement.cleanName { group.folderName = name }
-            if let title = placement.cleanTitle ?? placement.cleanName { group.title = title }
-            group.directory = directory
-            self.group = group
-            for i in tasks.indices { tasks[i].directory = directory }
-            return
-        }
-        for i in tasks.indices {
-            tasks[i].directory = directory
-            guard tasks.count == 1 else { continue }
-            tasks[i].place(name: placement.cleanName, title: placement.cleanTitle)
-        }
-    }
-
-    /// One file, with no name for the whole result and no sub-folder, becomes one task. Anything
-    /// else becomes a group: the result's name is the folder, and each file is a task of its own on
-    /// the engine `engine` picks for it (as Gopeed sends each file to the protocol its URL calls for).
-    public static func from(_ resource: ResolvedResource, source: TaskSource, fallbackTitle: String,
-                            engine: (ResolvedFile) throws -> EngineRef) rethrows -> TaskBatch {
-        let single = resource.files.count == 1 && (resource.name ?? "").isEmpty && resource.files[0].path.isEmpty
-        if single {
-            let file = resource.files[0]
-            let ref = try engine(file)
-            let task = DownloadTask(title: file.name.isEmpty ? fallbackTitle : file.name, kind: resource.oneFile == true ? .file : ref.taskKind,
-                                    engine: ref, source: source, entries: [Self.entry(file)],
-                                    descriptor: Self.descriptor(file, engine: ref, source: source))
-            return TaskBatch(tasks: [task])
-        }
-        let folder = FileNames.sanitize(resource.name ?? fallbackTitle, fallback: "download")
-        let group = TaskGroup(title: folder, folderName: folder, source: source)
-        let tasks = try resource.files.map { file in
-            let title = file.name.isEmpty ? (FileNames.name(from: file.request.url) ?? folder) : file.name
-            let ref = try engine(file)
-            return DownloadTask(title: title, kind: ref.taskKind, engine: ref, source: source,
-                                groupID: group.id, entries: [Self.entry(file)],
-                                descriptor: Self.descriptor(file, engine: ref, source: source))
-        }
-        return TaskBatch(group: group, tasks: tasks)
-    }
-
-    private static func descriptor(_ file: ResolvedFile, engine: EngineRef, source: TaskSource) -> TaskDescriptor {
-        TaskDescriptor(engine: engine.id, input: (file.request.rawURL ?? source.originURL)?.absoluteString,
-                       name: file.name.isEmpty ? nil : file.name, requests: [.request(file.request)])
-    }
-
-    private static func entry(_ file: ResolvedFile) -> TaskEntry {
-        TaskEntry(name: file.name, path: file.path, request: file.request, expectedBytes: file.size)
-    }
-}
-
-/// What the user set in the new-task window's two fixed fields (plan section 7, 新任務一律經過使用者):
+/// What the user set in the new-task window's two fixed fields (plan section 7, new tasks always go through the user):
 /// the task's name, and where it goes under the downloads root. Nil or blank fields keep the defaults.
-public struct TaskPlacement: Codable, Hashable, Sendable {
+/// Only what the user changed counts as theirs: a name that was filled in and left alone is the
+/// request's, and the engine may know a better one (`setFileName`).
+public struct TaskPlacement: Hashable, Sendable {
     /// What the list calls the task; nil: its file (or folder) name.
     public var title: String?
-    /// The file's name (a one-file task) or the folder's (a folder task, a group).
+    /// The file's name (a one-file task) or the folder's (a folder task).
     public var name: String?
     /// A folder under the downloads root (`Movies/2026`); nil: the root.
     public var directory: String?
+    /// What the request called them.
+    public var defaults: TaskNames
+    /// The task's own firewall; nil or empty: it is held to the app's and its plugin's only.
+    public var firewall: FirewallRules?
 
-    public init(title: String? = nil, name: String? = nil, directory: String? = nil) {
+    public init(title: String? = nil, name: String? = nil, directory: String? = nil, defaults: TaskNames = TaskNames(),
+                firewall: FirewallRules? = nil) {
+        self.firewall = firewall
         self.title = title
         self.name = name
         self.directory = directory
+        self.defaults = defaults
     }
 
     public var cleanTitle: String? {
@@ -411,6 +367,30 @@ public struct TaskPlacement: Codable, Hashable, Sendable {
 }
 
 extension DownloadTask {
+    /// Everything the new-task window said.
+    public mutating func place(_ placement: TaskPlacement) {
+        directory = placement.cleanDirectory
+        hold(to: placement.firewall)
+        if let name = placement.defaults.file.map({ FileNames.sanitize($0, fallback: "") }), !name.isEmpty, kind != .folder, entries.count == 1 {
+            entries[0].name = name
+            descriptor?.name = name
+            title = name
+        }
+        place(name: placement.cleanName, title: placement.cleanTitle)
+        if titleChosen != true, let name = TaskPlacement(title: placement.defaults.title).cleanTitle {
+            title = name
+            titleGiven = true
+        }
+    }
+
+    /// Rules of its own, kept with what the engine is given.
+    public mutating func hold(to rules: FirewallRules?) {
+        guard let rules, !rules.isEmpty else { return }
+        var descriptor = effectiveDescriptor
+        descriptor.firewall = [rules]
+        self.descriptor = descriptor
+    }
+
     /// The name and title from the new-task window: the name is the file's (a file task) or the
     /// folder's (a folder task); the title follows the name unless it was set too.
     ///
@@ -427,24 +407,5 @@ extension DownloadTask {
         }
         if title != nil { titleChosen = true }
         if let title = title ?? name { self.title = title }
-    }
-
-    /// One task holding every file of a resolver result: a file task for one file, otherwise a
-    /// folder task. The engines handle such tasks (a torrent is one); the app adds resolver results
-    /// as a `TaskBatch` instead, one task per file.
-    public static func from(_ resource: ResolvedResource, engine: EngineRef, source: TaskSource,
-                            fallbackTitle: String) -> DownloadTask {
-        let entries = resource.files.map {
-            TaskEntry(name: $0.name, path: $0.path, request: $0.request, expectedBytes: $0.size)
-        }
-        if resource.files.count == 1, resource.name == nil || resource.name?.isEmpty == true,
-           resource.files[0].path.isEmpty {
-            let name = resource.files[0].name
-            return DownloadTask(title: name.isEmpty ? fallbackTitle : name, kind: .file,
-                                engine: engine, source: source, entries: entries)
-        }
-        let folder = FileNames.sanitize(resource.name ?? fallbackTitle, fallback: "download")
-        return DownloadTask(title: folder, kind: .folder, engine: engine, source: source,
-                            folderName: folder, entries: entries)
     }
 }

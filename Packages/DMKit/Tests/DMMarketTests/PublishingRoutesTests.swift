@@ -2,7 +2,7 @@ import DMCore
 @testable import DMMarket
 import XCTest
 
-/// The two ways a plugin gets into a store (plan section 15, 上架的兩條路).
+/// The two ways a plugin gets into a store (plan section 15, the two ways to publish).
 final class PublishingRoutesTests: XCTestCase {
     private var root: URL!
     private let author = TestAuthor()
@@ -10,9 +10,14 @@ final class PublishingRoutesTests: XCTestCase {
 
     override func setUpWithError() throws { root = try makeTemporaryDirectory() }
 
-    private func bundle(_ content: String, version: String = "1.0.0", network: [String] = ["example.com"], env: String = "js") throws -> Data {
-        let manifest: [String: Any] = ["id": "demo", "name": "Demo", "version": version, "type": "task",
+    private func bundle(_ content: String, version: String = "1.0.0", network: [String] = ["example.com"], env: String = "js", daemon: Bool = false) throws -> Data {
+        var manifest: [String: Any] = ["id": "demo", "name": "Demo", "version": version, "type": "task",
                                        "operation": ["env": env, "entry": "a.js", "permissions": ["network": network]] as [String: Any]]
+        if daemon {
+            manifest["type"] = "daemon"
+            manifest["runtime"] = ["env": env, "entry": "a.js", "parameters": ["firewall"], "permissions": ["network": network]] as [String: Any]
+            manifest["operation"] = nil
+        }
         return try TarArchive.write([.file("a.js", Data(content.utf8)), .file("plugin.json", try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys))])
     }
 
@@ -70,6 +75,30 @@ final class PublishingRoutesTests: XCTestCase {
         XCTAssertThrowsError(try MarketIndex(market: MarketInfo(id: "m", name: "M"), serial: 1, generatedAt: Date(), expiresAt: Date(), plugins: [swapped]).validate())
     }
 
+    /// The names in every language are in the signed list: people see and find them before installing.
+    func testTheListHasThePluginsLanguages() throws {
+        func bundle(_ texts: [String: String], _ more: [String: Any] = [:]) throws -> Data {
+            let manifest = ["id": "demo", "name": "\u{793A}\u{7BC4}", "summary": "\u{4E00}\u{884C}", "version": "1.0.0", "language": "zh-Hant", "type": "task",
+                            "operation": ["env": "js", "entry": "a.js", "permissions": [:]] as [String: Any]].merging(more) { _, new in new }
+            return try TarArchive.write([.file("a.js", Data()), .file("plugin.json", try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys))]
+                + texts.sorted { $0.key < $1.key }.map { .file("locales/\($0.key)", Data($0.value.utf8)) })
+        }
+        let data = try bundle(["en.json": #"{ "name": "Demo", "summary": "One line", "description": "Long", "settings": {} }"#, "ja.json": #"{ "name": "\#u{30C7}\#u{30E2}" }"#],
+                              ["defaultLanguage": "en"])
+        let listed = try publish(data, try entry(data))
+        XCTAssertEqual([listed.name, listed.language, listed.defaultLanguage], ["\u{793A}\u{7BC4}", "zh-Hant", "en"])
+        XCTAssertEqual(listed.locales, ["en": .init(name: "Demo", summary: "One line", description: "Long"), "ja": .init(name: "\u{30C7}\u{30E2}")])
+        let japanese = listed.localized(for: ["ja-JP"]), french = listed.localized(for: ["fr"]), chinese = listed.localized(for: ["zh-Hant-TW"])
+        XCTAssertEqual([japanese.name, japanese.summary, french.name, french.description, chinese.name, chinese.summary], ["\u{30C7}\u{30E2}", "\u{4E00}\u{884C}", "Demo", "Long", "\u{793A}\u{7BC4}", "\u{4E00}\u{884C}"])
+        XCTAssertTrue(Set(chinese.allNames).isSuperset(of: ["\u{793A}\u{7BC4}", "Demo", "\u{30C7}\u{30E2}"]))
+        XCTAssertEqual(try japanese.verifiedAuthorKey(), author.key, "still the same plugin")
+
+        let bad = try bundle(["en.json": "["]), unknown = try bundle([:], ["defaultLanguage": "ko"])
+        assertRefused("locales/en.json") { try publish(bad, try entry(bad)) }
+        assertRefused("defaultLanguage") { try publish(unknown, try entry(unknown)) }
+        XCTAssertNil(try publish(try self.bundle("one"), try entry(try self.bundle("one"))).locales)
+    }
+
     func testPrebuiltAndClosedSourceAreForListsThatTakeThem() throws {
         let data = try bundle("one"), open = try entry(data, prebuilt), closed = try entry(data) { prebuilt(&$0); $0.closedSource = true }
         assertRefused("only takes plugins it can build from source") { try publish(data, open) }
@@ -124,6 +153,15 @@ final class PublishingRoutesTests: XCTestCase {
                        ["it was built from source and is prebuilt now"])
         XCTAssertEqual(UpdateCheck.reasons(old: old.0, new: after.0, published: nil, candidate: try publish(next, after, policy: both)),
                        ["the plugin is not published yet"])
+    }
+
+    /// Whether a daemon keeps to each task's firewall can only be read in its code.
+    func testADaemonsUpdateIsAlwaysLookedAt() throws {
+        let data = try bundle("one", daemon: true), old = try entry(data, prebuilt), published = try publish(data, old, policy: both)
+        XCTAssertEqual(published.type, "daemon")
+        let next = try bundle("two", version: "1.1.0", daemon: true), new = try entry(next, prebuilt)
+        XCTAssertEqual(UpdateCheck.reasons(old: old.0, new: new.0, published: published, candidate: try publish(next, new, policy: both)).count, 1)
+        XCTAssertNil(try publish(try bundle("task"), try entry(try bundle("task"), prebuilt), policy: both).type)
     }
 
     func testAnIndexThatDoesNotSayCountsAsTheWeakerClaim() throws {

@@ -13,11 +13,12 @@
 
 ## 開發中（還沒發佈）
 
+- **多語言**：App 有英文、繁體中文、簡體中文、日文、韓文、西班牙文、法文、德文、義大利文、葡萄牙文（巴西）和俄文，跟著系統的語言，也可以在 iOS 的「設定 → Indium → 語言」單獨改。插件可以附任意語言的翻譯。
 - **改名成 Indium**：見上面。改了 Bundle ID，所以模擬器或手機上會是另一個 app，舊版的任務和插件不會帶過來。
 - **授權**：整個專案改用 GPLv3，加上允許經由 App Store 發佈的附加許可。設定的「開放原始碼授權」第一項是本 app。
 - **App Store 版不含 BitTorrent**：BT 只在完整版。兩個版本是兩個 target，App Store 版的執行檔不連結 libtorrent；
   在 App Store 版貼磁力連結或 .torrent 網址，會提示改用完整版。
-- **完整版**：預計試著上歐盟的 AltStore PAL。比 App Store 版多了可以自己管理的更新源、官方的延伸清單（`full.json`）、BitTorrent、從資料夾安裝插件。
+- **完整版**：預計試著上歐盟的 AltStore PAL。比 App Store 版多了可以自己管理的更新源、官方的延伸清單（`full.json`）、BitTorrent、ed2k、從資料夾安裝插件。
 - **資料夾任務**：一個連結解析出多個檔案時是一個任務，點進去看裡面的檔案，每個檔案各自選引擎。
   可以全部暫停、全部繼續、移除（保留檔案，或連檔案一起刪）。同一個連結解析兩次，會放在不同的資料夾。
 - **下載路徑**：可以選子資料夾當分類，每個引擎記住上次的選擇；現有任務的資料夾不能選，免得刪除那個任務時一起刪掉。
@@ -29,28 +30,36 @@
 - **背景許可**（iOS 26 起）：開始 BT 任務時，向系統要求在背景繼續執行；系統會顯示進度，可以從那裡取消。
   BT 都下載完（只剩做種）就結束。iOS 17、18 和以前一樣，App 進背景時 BT 暫停，回前景自動繼續。
 - **即時動態**：鎖定畫面和動態島顯示下載中的任務數、最新的任務和合計進度。設定 → 下載可以關掉。
-- **插件格式第二版**：插件分成操作區（解析連結、介面網頁）和引擎區，各區自己宣告權限。
-- **Gopeed 擴充匯入時轉換**：Gopeed 擴充不用改，安裝時轉成第二版的任務型插件（解析 + 自己的引擎），原檔不動。
+  拿到背景許可時系統會顯示自己的進度，這個就不顯示。
+- **媒體播放器**：任務裡的影片和聲音可以直接播，不用等下載完；正在播的檔案最優先下載，下一個要播的第二。mkv、webm 這些系統不認得的格式也能播，可以選音軌和文字字幕。
+- **子母畫面**：播放中的影片，或下載中的任務、進度和速度，可以浮在別的 App 上面。下載資訊的那個由下載頁右上角的按鈕打開；設定裡開了「子母畫面」，離開 App 時會自動打開。
+- **插件格式第二版**：插件分成操作區（介面、瀏覽器）和引擎區（解析連結和檔案、下載），各區自己宣告權限。
+- **Gopeed 擴充匯入時轉換**：Gopeed 擴充不用改，安裝時轉成第二版的任務型插件，原檔不動。
   官方 YouTube 擴充 2.0.1 經轉換後照常下載（模擬器實測）。
-- **插件自己的引擎**：Gopeed 擴充的 `onStart` / `onError` / `onDone` 改由擴充自己的引擎執行，下載交給 app 的背景傳輸；
-  等傳輸的時候 App 進背景也照常下載，只有跑插件程式時需要前景。原本的「插件串流」引擎和 URLSession 轉交的特例拿掉了。
+- **子任務**：插件的引擎可以請 App 的內建引擎替它下載，不會多一列任務，也不再問一次；App 進背景時照常下載，只有跑插件程式時需要前景。
+  Gopeed 擴充的 `onStart` / `onError` / `onDone` 由共用的 `builtin/gopeed` 依安裝順序執行，下載就是它的子任務；`onResolve` 也和 Gopeed 一樣一個接一個。
+- **插件的任務能開網頁、能問使用者**：引擎可以自己開看不到的網頁、接手插件瀏覽器的分頁，網頁裡找到的檔案直接交給子任務；
+  中途也能跳出表單、網站或自己的頁面問使用者，拿到答案再繼續。沒在看那個任務時顯示「需要處理」並通知一次。
+- **ed2k**（完整版）：貼上 `ed2k://` 的檔案連結就能下載，用 [njMule](https://github.com/njMule/njMule) 的引擎，支援伺服器和 Kad。只能在前景下載。
+- **FFmpeg**：插件的引擎可以直接用 `ffmpeg` 和 `ffprobe`（`indium.ffmpeg`），合併、換容器、轉檔；H.264 和 HEVC 用系統的硬體編碼。Gopeed 擴充的 `merge` 能輸出 mkv、webm，也有 `convert`。
+- **代理、偽裝成瀏覽器、不檢查憑證**：新增下載的「填其他參數」裡可以填，由 `builtin/libcurl` 下載（只能在前景）。插件和 Gopeed 擴充也能用（`__gopeed_setFingerprint`、`req.proxy`、`req.skipVerifyCert`）。
 - **插件設定頁**：插件清單的設定按鈕打開 app 畫的設定頁：可以停用插件、填設定（密碼類的值存在 Keychain）、看插件要的權限和插件的紀錄。
   必填的設定沒填時，插件清單顯示「需要設定」。下載中的任務如果引擎有宣告選項或動作，顯示在任務詳細頁。
 - **新建任務視窗**：
-  - 一行一個連結，可以一次貼很多行；不是連結的行會標出來。
-  - 「引擎」預設「自動」：每一行各自選，先給吃得下它的插件解析，沒有結果再用內建引擎。
-    也可以指定一個插件或內建引擎，清單只列出吃得下每一行的；選了插件就顯示它的新建任務欄位。
-  - 「預覽」先解析，列出檔案讓你勾選要哪些。加入失敗的行留在視窗裡，附上錯誤。
-  - BT 種子（完整版）：預覽時先取得種子資訊再列出檔案，沒勾的檔案不下載。
-    還沒取得資訊就按「下載」也可以，之後在任務詳細頁選檔案再開始。
-  - 從別的 App 打開磁力連結或 `indium://add`，會打開這個視窗、填好連結，由你按下載。
+  - 一行一個連結，可以一次貼很多行；不是連結的行會標出來。同一個引擎的好幾行可以合併成一個任務，下載到同一個資料夾。
+  - 「引擎」預設「自動」：每一行各自問認得它的引擎，插件和內建的一樣。也可以指定一個，清單只列出吃得下每一行的；選了插件就顯示它的新建任務欄位。
+  - 引擎回了檔案清單的（相簿、BT 種子），列出來勾選要哪些。清單還沒出來也可以按「下載」，出來後再選。加入失敗的行留在視窗裡，附上錯誤。
+  - 「打開檔案」：選一個檔案，照副檔名交給認得的引擎（完整版內建 `.torrent`、`.emulecollection`）。沒有引擎收檔案時不顯示。
+  - 從別的 App 打開磁力連結、檔案或 `indium://add`，會打開這個視窗、填好內容，由你按下載。
+- **一次建立是一個任務**：一個相簿、一堆合併的網址都是一列。每個任務同時下載的檔案有上限（設定 → 下載，預設 16）；有幾個檔案失敗時，重試只抓失敗的。
 - **插件下架**：清單裡的每個插件可以設 `minimumVersion`，比它舊的版本不能再裝，設成 `inf` 就是下架。已經裝好的照常能用，App 會提醒並列出目錄寫的原因（`revocationReason`）。
   app 會記住每次拉到的清單，打開「插件管理」時重新拉，打開「插件」分頁時幾小時重新拉一次。上架過的插件不能從清單刪掉（範本的 CI 會擋）。
-- **贊助**（App Store 版）：設定 →「贊助開發」，用 App 內購買，不解鎖任何功能。
-- **插件的瀏覽器和登入**：插件可以宣告一個有分頁的瀏覽器（內建的「網頁下載」現在只有宣告）；登入視窗用插件自己的網站資料，
+- **上限和解鎖**（只有 App Store 版）：免費時同時下載 3 個、還沒下載完的任務最多 3 個；App 內購買三檔，一次付費永久解鎖（初階：下載數:5 任務數:10；進階：下載數:10 任務數:不限；無限：兩個都不限）。
+  完整版完全免費，沒有上限。
+- **插件的瀏覽器和登入**：插件可以宣告一個有分頁的瀏覽器（內建的「網頁下載」和「網頁媒體」）；登入視窗用插件自己的網站資料，
   解析時需要登入會自動打開，登入完自動重試。
 - **嗅探和 HLS／DASH**：插件的瀏覽器可以掛本機代理，找出網頁裡的影片和音訊；HLS（含 AES-128）和 DASH 下載後存成 MP4。
-  範例「媒體嗅探瀏覽器」（`Samples/indium-plugin-web-media`）。
+  內建插件「網頁媒體」（WebMedia，`App/BuiltinPlugins/web-media`）就是這個，任務預設用網頁標題命名。
 - **MSE 錄製**：網頁自己拼分段播放、找不到清單的影片，可以在「這一頁的媒體」打開錄製，存成 MP4（不重新編碼）。
   不支援有 DRM 的影片；中斷後不能續傳。在 iPhone 背景錄製要靠 iOS 26 的背景許可，還沒實測。
 - **任務類型**：檔案、資料夾，或「完成時決定」：下載完只有一個檔案就只留那個檔案，兩個以上放進同名的資料夾。
@@ -61,7 +70,7 @@
   範例「IPFS（示範）」（`Samples/indium-plugin-ipfs`）：從閘道下載 CAR，逐塊驗證後組回檔案。
 - **Linux 環境**：守護進程型插件可以是一個 Linux 程式，在自己的容器裡跑（ish-arm64 的分支；Alpine 3.22.8，加上插件的 `overlay.zip`）。
   程式經過宣告的本機通訊埠和 App 溝通，介面也可以由它自己回。範例「多連線下載（Linux 示範）」（`Samples/indium-plugin-linux-fetch`，Go）。
-- **防火牆**：設定裡可以加規則。L3 比對解析後的 IP 和埠（連出去、連進來），L4 比對網域；套用到插件、插件的網頁、下載和 BT。
+- **防火牆**：L3 比對解析後的 IP 和埠（連出去、連進來），L4 比對網域。App、每個插件、每個任務各有一份，格式一樣，每一份都放行才連得出去；BT 和 ed2k 也算。
   App Store 版固定擋 5353 和 49152。細節和管不到的地方見 [docs/architecture.md](docs/architecture.md) 的「防火牆」。
 - **插件從哪裡來**：插件目錄裡標明每個插件是從原始碼編譯、作者自己編譯（未核對原始碼），還是未公開原始碼。
   每一版都有作者簽章；App 記住第一次安裝時的作者，不是同一位作者簽的更新不會裝。
@@ -113,23 +122,25 @@
 
 - **下載列表**：
   - 每個任務顯示進度，可以暫停、繼續、刪除、分享。
-  - 有引擎標籤，點下去會說明能不能在背景下載。
+  - 有引擎標籤，圖示表示能不能在背景下載。
+  - 任務頁列出檔案：點資料夾進去，點檔案分享，長按可以在「檔案」App 裡顯示、重新命名、刪除；順序可以拖動。
 - **任務類型**：
   - 一個任務是一個檔案，或一個資料夾（裡面多個檔案）。
   - 下載完的檔案存在 Documents，在「檔案」App 裡看得到。
 - **新增下載**：
   - 貼上連結就能下載。
-  - 有相符的解析器插件時，會先由它解析。
+  - 有認得這個連結的插件時，先問它。
   - 也可以用 `indium://add?url=...` 從別的 App 叫進來（0.4 起會打開新建任務視窗，見上面）。
 - **插件**：
   - 介面是網頁（WKWebView），每個插件的網頁資料互相隔離。
   - 插件的網頁經過操作邏輯連網和建立任務，都要先在 manifest 宣告權限（0.4 以前是 `window.host`）。
   - 設定表單由 App 依 manifest 自動產生。
 - **內建插件**：
-  - 「網頁下載」：有分頁的瀏覽器（只有宣告的插件，瀏覽器由 App 畫）。一般的下載交給背景 URLSession；`blob:` 和 POST 表單只能用前景的 WebKit 下載。
-    插件設定頁可以打開「每次下載前都先確認」，或清除網站資料與登入。
+  - 「網頁下載」：有分頁的瀏覽器（瀏覽器由 App 畫）。網頁的哪些回應算下載由插件判斷，規則在插件的設定頁：標成附件、瀏覽器顯示不了、大於多少 MB、副檔名。
+    下載前都會先打開新增下載視窗，取消就交回網頁。設定頁也可以清除網站資料與登入。
+  - 「網頁媒體」：同樣的瀏覽器，另外找出網頁裡的影片和音訊。
   - 「範例插件」：示範如何寫前端插件。
-- **Gopeed 相容**：Gopeed 擴充只要包裝成解析器，就能處理 `onResolve`。JS 執行環境是 QuickJS-ng。
+- **Gopeed 相容**：四種事件都支援。JS 執行環境是 QuickJS-ng。
 - **插件目錄**：
   - 索引用 Ed25519 簽章，插件包用 sha256 驗證。
   - 索引的序號只能往上加，可以防止被換回舊版。
@@ -145,13 +156,35 @@
 
 ## 建置
 
-需要 Xcode 26 以上、[XcodeGen](https://github.com/yonaskolb/XcodeGen)，以及 cmake 和 ninja（`brew install cmake ninja`，編 libtorrent 用）。
+需要 Xcode 26 以上、[XcodeGen](https://github.com/yonaskolb/XcodeGen)，以及 cmake 和 ninja（`brew install cmake ninja`，編 libtorrent 和 libcurl 用）。完整版另外要 Rust（編 ed2k 引擎，要有 `aarch64-apple-ios` 和 `aarch64-apple-darwin` 這兩個 target）。
 
-先編 libtorrent 和 OpenSSL（第一次大約 5 分鐘，之後沒有變更就直接跳過）：
+先編第三方的函式庫。來源的版本和 sha256 都寫死在腳本裡，沒有變更就直接跳過。
+
+libcurl（兩個版本都要）：
+
+```bash
+scripts/build-curl.sh
+```
+
+FFmpeg 和它的編碼器（兩個版本都要，第一次大約 6 分鐘；另外要 `brew install pkgconf`）：
+
+```bash
+scripts/build-ffmpeg.sh
+```
+
+libtorrent 和 OpenSSL（只有完整版要，第一次大約 5 分鐘）：
 
 ```bash
 scripts/build-libtorrent.sh
 ```
+
+ed2k 引擎（只有完整版要）：
+
+```bash
+scripts/build-ed2k.sh
+```
+
+再產生 Xcode 專案：
 
 ```bash
 xcodegen generate
@@ -163,10 +196,8 @@ open Indium.xcodeproj
 
 | Scheme（target） | 版本類型 | 編譯條件 |
 |---|---|---|
-| `Indium-Full` | 完整版，含 BitTorrent | `FULL_BUILD`、`HAS_BITTORRENT` |
-| `Indium-Store` | App Store 版，不含 BitTorrent | `STORE_BUILD` |
-
-App Store 版不連結 TorrentKit，只建 App Store 版時不用先跑 `scripts/build-libtorrent.sh`。
+| `Indium-Full` | 完整版，含 BitTorrent 和 ed2k | `FULL_BUILD`、`HAS_BITTORRENT`、`HAS_ED2K` |
+| `Indium-Store` | App Store 版，兩個都不含 | `STORE_BUILD` |
 
 在命令列建置：
 
@@ -190,7 +221,7 @@ cd Packages/DMKit && COPYFILE_DISABLE=1 tar --no-xattrs --exclude .build -cf - .
 
 - 經過網路的測試連到測試自己開的本機伺服器（`DMTestSupport`），Linux 上也會跑。只有一個略過：Linux 的 URLSession 沒有閒置逾時，那個案例改由 libcurl 測。
 
-`DMCurl` 是 HTTP 用戶端接口的 libcurl 實作，給 Android、Windows、Linux 用。它和 DMKit 跑同一套接口和下載引擎的測試，Mac 上也能跑：
+`DMCurl` 是 HTTP 用戶端接口的 libcurl 實作：iOS 上給帶代理、指紋的請求用，其他平台是主要的 HTTP 用戶端。它和 DMKit 跑同一套接口和下載引擎的測試（Mac 上要先跑 `scripts/build-curl.sh`）：
 
 ```bash
 cd Packages/DMCurl && swift test
@@ -202,7 +233,13 @@ cd Packages/DMCurl && swift test
 cd Packages && COPYFILE_DISABLE=1 tar --no-xattrs --exclude .build -cf - DMKit DMCurl | docker run --rm -i swift:6.4-noble bash -c 'mkdir /src && tar -C /src -xf - && cd /src/DMCurl && swift test --scratch-path /build'
 ```
 
-`DMApple` 是 Apple 轉接層（URLSession 引擎、WKWebView、AVFoundation），只能在 Mac 上測試：
+`DMMedia` 是媒體核心，測試用真的 FFmpeg（先跑 `scripts/build-ffmpeg.sh`）；`Ed2kKit` 也一樣（`scripts/build-ed2k.sh`）：
+
+```bash
+cd Packages/DMMedia && swift test
+```
+
+`DMApple` 是 Apple 轉接層（URLSession 引擎、WKWebView），只能在 Mac 上測試：
 
 ```bash
 cd Packages/DMApple && swift test
@@ -234,6 +271,14 @@ BitTorrent 引擎的測試在本機開兩個 libtorrent session 互傳，不需�
 ```bash
 cd Packages/TorrentKit && swift test
 ```
+
+App Store 版的購買用 Apple 的本機測試商店測，在模擬器上跑：
+
+```bash
+xcodebuild test -project Indium.xcodeproj -scheme Indium-Store -destination 'platform=iOS Simulator,name=iPhone Air' CODE_SIGN_IDENTITY=-
+```
+
+- App 剛裝進那台模擬器後的第一次一定失敗（紀錄有 `missingCertificate`）：測試商店還沒準備好憑證。再跑一次就好。
 
 ### 在模擬器上手動測試
 
@@ -270,6 +315,25 @@ cd Packages/TorrentKit && swift run bt-seed ~/Movies/test.mp4 --port 6881
 - 要測 HTTPS web seed：加上 `--web-seed <https 網址>`，網址的內容要和做種的檔案相同。詳見 [TorrentKit/README.md](Packages/TorrentKit/README.md)。
 - 已知狀況：曾經遇過 App 重新啟動後，同一個 bt-seed 不再接受 App 的連線，原因還沒查到。重開 bt-seed 就好。
 
+### 檢查翻譯
+
+兩個版本都編譯過之後跑，漏翻的、多餘的、代換的值對不上的都會列出來：
+
+```bash
+python3 -I scripts/check-localization.py --derived Vendor/scratch/dd-Indium-Full-sim --derived Vendor/scratch/dd-Indium-Store-sim
+```
+
+- `--derived` 是 `xcodebuild -derivedDataPath` 的資料夾。`--missing` 把漏翻的和它在哪裡印成 JSON，`--write` 把新的句子加進翻譯表，翻譯留給你填。
+- 要多一種語言：`Translations/App/Localizable.xcstrings`、`Translations/App/InfoPlist.xcstrings`、`Translations/Widgets/Localizable.xcstrings` 各加一種，
+  `project.yml` 的 `CFBundleLocalizations` 加上代碼，內建插件各加一個 `locales/<語言>.json`。
+- 程式裡怎麼寫，見 [docs/architecture.md](docs/architecture.md)「多語言」。
+
+翻譯資料夾以外的程式碼只能有 ASCII 字元，這個腳本檢查：
+
+```bash
+python3 -I scripts/check-ascii.py
+```
+
 ### 從其他 App 叫進來
 
 | 連結 | 作用 |
@@ -283,20 +347,18 @@ cd Packages/TorrentKit && swift run bt-seed ~/Movies/test.mp4 --port 6881
 ## 尚未完成
 
 - **Gopeed 相容層**：
-  - `ffmpeg.merge` 只能輸出 MP4，`args` 只認 `-shortest` 和 `-metadata`。
   - `fetch` 會先把整個回應下載完（上限 64 MB），`response.body` 不是邊下載邊讀。
   - 插件產生的檔案（blob 網址）在 App 重開後失效，要靠插件在 `onStart` 重新建立。
-  - 有多個擴充比對到同一個網址時，`onResolve` 只用第一個有結果的；Gopeed 會依序全部執行。工作事件（`onStart` 等）則是相符的擴充全部執行。
   - 從插件目錄安裝的插件包要自帶 `plugin.json`，裡面的 id 要等於插件目錄上的 id。從資料夾安裝（完整版）可以只有 `manifest.json`。
 - **執行環境**：JS（QuickJS）、WASM（WASI preview 1，直譯，沒有 socket 和執行緒）、Linux（只有守護進程型）。沒有 Python。
   第一版插件格式的 `backend`、`engine` 只定義了格式，要執行程式請用第二版。
 - **Linux 環境**：
   - 映像檔只有 Alpine 3.22.8；白名單寫在 App 裡，還沒放進插件目錄索引。
-  - 插件自己宣告的權限只認 `*` 和 `tcp`／`udp`／`listen`，還不能限 IP、通訊埠或網域。要限制得靠使用者的防火牆規則。
   - 實機上沒有多播的 entitlement，iOS 本身會擋多播，防火牆放行 5353 也送不出去。
   - 容器沒有記憶體、CPU 上限。容器看不到別的容器的程式，也不能掛載資料夾；但所有容器在同一個行程裡，模擬器本身的漏洞仍可能突破隔離。
   - 解除安裝的插件，它的根目錄和映像檔不會自動清掉。
-  - 用的 ish-arm64 分支（GPLv3）公開在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/30a9d9ae2de0f9ccd22bf0dd681fedb31ab01f87) 的 `indium/platform-linux`，改了分支要一起更新這個連結。
+  - 用的 ish-arm64 分支（GPLv3）公開在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/d672cc82a2b42d44c25cf32ab329e868a8e0ecc6) 的 `indium/platform-linux`，改了分支要一起更新這個連結。
+- **ed2k**：只能在前景下載；只收檔案連結，不收伺服器連結和搜尋。
 - **BitTorrent**：
   - 只能在前景下載和做種。
   - HTTPS 只信任內附的 Mozilla 根憑證清單，使用者自己安裝的根憑證不算。SSL 種子還沒有介面。
@@ -304,11 +366,10 @@ cd Packages/TorrentKit && swift run bt-seed ~/Movies/test.mp4 --port 6881
   - App 內含 OpenSSL：送審時的加密出口問題要照實回答。OpenSSL 和 CA 清單都要定期更新（`scripts/build-libtorrent.sh`、`scripts/update-ca-bundle.sh`）。
 - **上傳**：還沒做。
 - **插件目錄**：
-  - 官方插件目錄 2026-12-22 上線，目前只有「媒體嗅探瀏覽器」。
+  - 官方插件目錄 2026-12-22 上線，目前只有「媒體嗅探瀏覽器」（`web-media` 0.1.0）；它現在是內建的「網頁媒體」。
   - 安裝連結用的是 `indium://`；規劃中的通用連結（`https://indium-app.github.io/install/…`）要等插件目錄的網站上線。
   - 被撤銷或下架的插件只是不能再裝，已安裝的照常執行並提醒。撤銷清單在打開「插件管理」或「插件」分頁時更新，App 啟動時不主動拉。
   - 詳見 [docs/market.md](docs/market.md) 的「用戶端檢查」。
-- **插件權限**：`engines` 只定義了格式，還沒有地方檢查。
 - **瀏覽器**：
   - 沒有經過本機代理的網頁（例如 localhost），下載會請求兩次：WebView 一次，App 再一次。經過代理的只有一次。
   - WebKit 引擎的下載（`blob:`、`data:`）不能暫停或續傳，中斷後要回到網頁重新下載。
@@ -317,17 +378,21 @@ cd Packages/TorrentKit && swift run bt-seed ~/Movies/test.mp4 --port 6881
 
 ```
 App/                 iOS App（SwiftUI）
-  BuiltinPlugins/    內建插件（網頁下載、範例插件）
+  BuiltinPlugins/    內建插件（網頁下載、網頁媒體、BitTorrent、ed2k、範例插件）
   Licenses/          第三方授權文字
   Plugins/           插件執行：ext:// 檔案服務、WKWebView
   Browser/           插件的瀏覽器（分頁、注入腳本、下載攔截）
-  WebDownload/       下載判斷（DownloadCapture）、WebKit 引擎
-  Services/          解析器、插件目錄
+  WebDownload/       WebKit 引擎
+  Services/          新建任務、插件、插件目錄
   UI/                畫面
 Packages/TorrentKit/ BitTorrent 引擎（libtorrent + C bridge）、bt-seed 測試工具
-scripts/             build-libtorrent.sh（libtorrent + OpenSSL）、update-ca-bundle.sh
+Packages/Ed2kKit/    ed2k 引擎（njMule 的 Rust 引擎 + C bridge）
+Packages/DMCurl/     libcurl 實作的 HTTP 用戶端
+Packages/DMMedia/    媒體核心：FFmpeg 的 ffmpeg 和 ffprobe
+Packages/NativeGate/ 自己開檔、自己連線的函式庫要過的關卡
+scripts/             編第三方函式庫的腳本、check-localization.py、update-ca-bundle.sh
 Linux/               Linux 環境的橋接層（C）和 build.sh（編 ish-arm64 分支，產生 xcframework）
-Vendor/              編好的 LibTorrent.xcframework 和下載快取（不進 git）
+Vendor/              編好的 xcframework 和下載快取（不進 git）
 Packages/DMKit/      跨平台的 core（macOS、Linux 都能測試）
   Sources/DMCore     任務、插件 manifest、權限、傳輸引擎的接口
   Sources/CQuickJS   quickjs-ng（MIT）
@@ -337,8 +402,9 @@ Packages/DMKit/      跨平台的 core（macOS、Linux 都能測試）
   Binaries/          Linux/build.sh 產生的 IndiumLinux.xcframework
   Sources/DMMarket   插件目錄索引、簽章、插件包
   Sources/market-tool  插件目錄工具（作者的 publish；商店的檢查、建索引、簽章）
-Packages/DMApple/    Apple 轉接層：URLSession 背景引擎、WKWebView 頁面、AVFoundation 合併
+Packages/DMApple/    Apple 轉接層：URLSession 背景引擎、WKWebView 頁面
 market-template/     插件目錄 repo 範本（含 CI、上架說明、架設說明）
+Translations/        App 和小工具的翻譯（插件的在各自的 locales/）
 Samples/             範例插件、開發用伺服器（dev-server）
 docs/                設計文件：architecture（現況）、market（插件目錄的格式）、gopeed-extension-api
 Experiments/         規劃用的小實驗，不屬於 App
@@ -352,7 +418,8 @@ Experiments/         規劃用的小實驗，不屬於 App
 ```json
 {
   "id": "hello",
-  "name": "範例插件",
+  "name": "Sample Plug-in",
+  "language": "en",
   "version": "0.2.0",
   "type": "task",
   "operation": {
@@ -361,10 +428,11 @@ Experiments/         規劃用的小實驗，不屬於 App
     "pages": [{ "id": "main", "entry": "index.html" }],
     "permissions": { "network": ["*.example.com"], "tasks": true }
   },
-  "settings": [{ "name": "folder", "title": "資料夾名稱", "type": "string", "value": "下載" }]
+  "settings": [{ "name": "folder", "title": "Folder name", "type": "string", "value": "Downloads" }]
 }
 ```
 
+- 其他語言的文字放 `locales/<語言>.json`，例如 `locales/zh-Hant.json`。
 - 主畫面有三種：自己的網頁（`pages` 寫 `entry`）、一個網站（`pages` 寫 `url`）、有分頁的瀏覽器（`browser`）。
 - 完整的格式（操作區、引擎區、守護進程、附加腳本）見 [docs/architecture.md](docs/architecture.md)「插件」。
 - 完整版可以直接安裝一個只有 `manifest.json` 的 Gopeed 擴充資料夾。這種情況下 App 每次載入時照 `manifest.json` 推出插件資訊（不寫檔）：id 是 `作者.名稱`，網路權限全開，可以建立任務，並標示為「本機・未審核」。
@@ -374,6 +442,9 @@ Experiments/         規劃用的小實驗，不屬於 App
 - 本專案以 [GNU GPL 第 3 版](LICENSE) 授權，另外附加允許經由 App Store 這類商店發佈的許可（[LICENSE.APPSTORE.md](LICENSE.APPSTORE.md)），以及插件可以用任何授權、包括閉源的許可（[LICENSE.PLUGINS.md](LICENSE.PLUGINS.md)）。附加許可只涵蓋本專案自己的程式碼；第三方元件照各自的授權。
 - `Packages/DMKit/Sources/CQuickJS` 是 quickjs-ng，採用 MIT 授權，授權條款見該資料夾。
 - BitTorrent 引擎使用 libtorrent（BSD 3-Clause）、Boost 標頭（Boost Software License 1.0）和 OpenSSL（Apache License 2.0），並附上 Mozilla 的根憑證清單（MPL 2.0）。發佈 App 時必須附上它們的授權文字，App 的「設定 → 開放原始碼授權」裡已經有（`App/Licenses/`）。
-- Linux 環境用 iSH 的 ish-arm64 分支（GPLv3，另附 `LICENSE.IOS` 允許經由 App Store 發佈）；分支的原始碼在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/30a9d9ae2de0f9ccd22bf0dd681fedb31ab01f87)，repo 裡的 `Packages/DMKit/Binaries` 就是從那個 commit 編出來的（`Linux/build.sh`，用 `ISH_SRC` 指定位置）。
+- FFmpeg 9.1 用 LGPL 2.1 的組合，做成獨立的動態 framework，和 libvpx（BSD）、Opus（BSD）、LAME（LGPL 2）一起；改了哪些地方、怎麼編，都在 `Packages/DMMedia/Bridge` 和 `scripts/build-ffmpeg.sh`。
+- libcurl 是 curl-impersonate（MIT）改過的 curl，加上 BoringSSL（Apache License 2.0）、nghttp2（MIT）、Brotli（MIT）、Zstandard（BSD）。
+- ed2k 引擎是 njMule（GPL 第 3 版或更新的版本），只有完整版有；改動在 `Packages/Ed2kKit/patch`。
+- Linux 環境用 iSH 的 ish-arm64 分支（GPLv3，另附 `LICENSE.IOS` 允許經由 App Store 發佈）；分支的原始碼在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/d672cc82a2b42d44c25cf32ab329e868a8e0ecc6)，repo 裡的 `Packages/DMKit/Binaries` 就是從那個 commit 編出來的（`Linux/build.sh`，用 `ISH_SRC` 指定位置）。
   WASM 環境用 WasmKit（MIT）和 Swift System（Apache License 2.0）。
 - Gopeed 擴充的程式碼不在本 repo 裡。相容層是依照 Gopeed 公開的 API 自己實作的，沒有使用 Gopeed 的程式碼（Gopeed 採 GPLv3）。

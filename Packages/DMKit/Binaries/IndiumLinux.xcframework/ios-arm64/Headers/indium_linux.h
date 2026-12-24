@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// The Linux environment interface, v0 (plan section 13, 「Linux 環境的拆法」): what the app asks of
+// The Linux environment interface, v0 (plan section 13, "how the Linux environment is split"): what the app asks of
 // a Linux backend. This one is the ish-arm64 fork, linked into the app's process; the bridge in
 // ../bridge implements it on the fork's kernel. Every path named "guest" is inside the backend's
 // own filesystem, which keeps owners, modes and links (the fork's fakefs).
@@ -28,7 +28,7 @@ extern "C" {
 /// The highest container number.
 #define ILX_MAX_CONTAINERS 63
 
-/// A container's network flags (the plugin's permissions, plan section 13 防火牆).
+/// A container's network flags (the plugin's permissions, plan section 13 firewall).
 enum {
     /// TCP to addresses other than loopback.
     ILX_NET_TCP = 1 << 0,
@@ -50,10 +50,16 @@ int ilx_boot(const char *fs_dir, const char *tmp_dir, ilx_exit_fn on_exit, void 
 
 /// The app's firewall, above every container's flags: asked before a connect or a send (`outbound` 1,
 /// `peer` is where to), and about a connection or datagram that came in (`outbound` 0, `peer` is
-/// where from, `fd` the listening socket on the host). `protocol` is 6 (TCP) or 17 (UDP). 0
-/// refuses. Questions to a name server are not asked about while `ilx_set_name_server` is on.
-typedef int (*ilx_firewall_fn)(int outbound, int protocol, const struct sockaddr *peer, int fd);
+/// where from, `fd` the listening socket on the host). `container` made the socket, and `mark` is what it
+/// set with SO_MARK, 0 without. `protocol` is 6 (TCP) or 17 (UDP). 0 refuses. Loopback is the
+/// container's own (`container` is negated then: only the app's rules matter). Questions to a name
+/// server are not asked about while `ilx_set_name_server` is on.
+typedef int (*ilx_firewall_fn)(int container, uint32_t mark, int outbound, int protocol, const struct sockaddr *peer, int fd);
 void ilx_set_firewall(ilx_firewall_fn check);
+
+/// Which container a question to the app's name server came from: `port` is the asking socket's, in host
+/// order, over TCP or UDP. `mark` gets its SO_MARK. 0 when unknown.
+int ilx_name_client(int tcp, uint16_t port, uint32_t *mark);
 
 /// The app's name server on loopback: what containers send to port 53 of any address but loopback
 /// goes there. Ports in host order, over IPv4 and IPv6; all 0 turns it off.
@@ -92,6 +98,12 @@ int ilx_start(int container, unsigned net_flags, const char *root, const char *w
 int ilx_signal(int container, int signal);
 /// How many processes the container has.
 int ilx_count(int container);
+
+/// The app was suspended, and iOS may have taken the guests' sockets back (TN2277). The sockets that listen, and the
+/// datagram sockets bound to a port and not connected, are replaced under the same numbers by new ones set up the same
+/// way; the guests' waits on them begin again. Connections are left alone. Returns how many were replaced; `failed`,
+/// if not NULL, gets how many could not be. Any thread.
+int ilx_sockets_resume(int *failed);
 
 #ifdef __cplusplus
 }

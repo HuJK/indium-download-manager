@@ -47,6 +47,7 @@ type job struct {
 	total       int64
 	connections int
 	state       string
+	client      *http.Client
 }
 
 func send(v any) {
@@ -80,6 +81,19 @@ func main() {
 	}
 }
 
+// The app's hello: its language and texts are those of locales/<language>.json, by the English in the code.
+var greeting atomic.Value
+
+// t is a text in the user's language.
+func t(english string) string {
+	if hello, ok := greeting.Load().(object); ok {
+		if texts, ok := hello["texts"].(map[string]any); ok && str(texts[english]) != "" {
+			return str(texts[english])
+		}
+	}
+	return english
+}
+
 // One connection from the app at a time; nothing is answered before its hello.
 func serve(conn net.Conn, token string) {
 	defer conn.Close()
@@ -93,6 +107,7 @@ func serve(conn net.Conn, token string) {
 		fmt.Fprintln(os.Stderr, "a connection without the token was refused")
 		return
 	}
+	greeting.Store(hello)
 	outMu.Lock()
 	out = json.NewEncoder(conn)
 	outMu.Unlock()
@@ -151,7 +166,8 @@ func call(method string, params any) (any, error) {
 	p, _ := params.(object)
 	switch method {
 	case "add":
-		return add(str(p["input"]))
+		request, _ := p["request"].(object)
+		return add(str(request["url"]))
 	case "request":
 		return request(p), nil
 	}
@@ -163,11 +179,32 @@ func str(v any) string {
 	return s
 }
 
-var client = &http.Client{Timeout: 0, Transport: &http.Transport{
-	DialContext:           (&net.Dialer{Timeout: 20 * time.Second}).DialContext,
-	ResponseHeaderTimeout: 30 * time.Second,
-	MaxIdleConnsPerHost:   16,
-}}
+// newClient connects for one task: `mark` is the number the app gave with its `start`. The app holds the sockets
+// that carry it (SO_MARK) to the task's own firewall, besides the plug-in's. Every daemon has to do this: from
+// outside, one program's connections all look alike. The name server is asked with it too, so that the app knows
+// for which task an address was looked up. 0: for no task.
+func newClient(mark int) *http.Client {
+	control := func(_, _ string, c syscall.RawConn) error {
+		if mark == 0 {
+			return nil
+		}
+		var failed error
+		if err := c.Control(func(fd uintptr) {
+			failed = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, mark)
+		}); err != nil {
+			return err
+		}
+		return failed
+	}
+	lookup := &net.Dialer{Timeout: 10 * time.Second, Control: control}
+	dialer := &net.Dialer{Timeout: 20 * time.Second, Control: control,
+		Resolver: &net.Resolver{PreferGo: true, Dial: lookup.DialContext}}
+	return &http.Client{Transport: &http.Transport{
+		DialContext:           dialer.DialContext,
+		ResponseHeaderTimeout: 30 * time.Second,
+		MaxIdleConnsPerHost:   16,
+	}}
+}
 
 func target(input string) (string, error) {
 	u, err := url.Parse(input)
@@ -192,7 +229,7 @@ type head struct {
 	name   string
 }
 
-func probe(ctx context.Context, link string) (head, error) {
+func probe(ctx context.Context, client *http.Client, link string) (head, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", link, nil)
 	req.Header.Set("Range", "bytes=0-0")
 	res, err := client.Do(req)
@@ -231,15 +268,15 @@ func add(input string) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	h, err := probe(ctx, link)
+	h, err := probe(ctx, newClient(0), link)
 	if err != nil {
-		return nil, fmt.Errorf("連不上 %s：%v", link, err)
+		return nil, fmt.Errorf(t("Couldn't connect to %s: %v"), link, err)
 	}
-	file := object{"name": h.name, "request": object{"url": link}, "engine": "self"}
+	file := object{"name": h.name, "request": object{"url": link}}
 	if h.size >= 0 {
 		file["size"] = h.size
 	}
-	return object{"name": nil, "tasks": []any{file}}, nil
+	return object{"files": []any{file}}, nil
 }
 
 func start(p object) {
@@ -249,7 +286,7 @@ func start(p object) {
 	files, _ := p["files"].([]any)
 	requests, _ := descriptor["requests"].([]any)
 	if id == "" || len(files) == 0 || len(requests) == 0 {
-		report("state", object{"task": id, "failed": "沒有要下載的檔案"})
+		report("state", object{"task": id, "failed": t("There is no file to download")})
 		return
 	}
 	first, _ := files[0].(object)
@@ -264,8 +301,9 @@ func start(p object) {
 			connections = int(n)
 		}
 	}
+	mark, _ := p["mark"].(float64)
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &job{id: id, name: rel, cancel: cancel, connections: connections, state: "running"}
+	j := &job{id: id, name: rel, cancel: cancel, connections: connections, state: "running", client: newClient(int(mark))}
 	mu.Lock()
 	if old := jobs[id]; old != nil {
 		old.cancel()
@@ -291,7 +329,7 @@ func start(p object) {
 }
 
 func run(ctx context.Context, j *job, link, file string) error {
-	h, err := probe(ctx, link)
+	h, err := probe(ctx, j.client, link)
 	if err != nil {
 		return err
 	}
@@ -363,7 +401,7 @@ func segment(ctx context.Context, j *job, link string, f *os.File, from, to int6
 		if ranged {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, to))
 		}
-		res, err := client.Do(req)
+		res, err := j.client.Do(req)
 		if err != nil {
 			last = err
 			if ctx.Err() != nil {
@@ -429,12 +467,15 @@ func progress(j *job, done <-chan struct{}) {
 	}
 }
 
-// MARK: Pages (ui.serve: runtime — every path of the plugin's page comes here)
+// MARK: Pages (ui.serve: runtime - every path of the plugin's page comes here)
 
 func request(p object) any {
 	reqPath := str(p["path"])
 	query, _ := url.ParseQuery(str(p["query"]))
 	switch {
+	case reqPath == "/api/texts":
+		hello, _ := greeting.Load().(object)
+		return reply(200, "application/json", object{"language": hello["language"], "texts": hello["texts"]})
 	case reqPath == "/api/status":
 		return reply(200, "application/json", status())
 	case reqPath == "/api/probe":
@@ -491,23 +532,26 @@ func probeNetwork(proto, host, port string) any {
 	return object{"ok": true, "address": address, "proto": proto}
 }
 
-const page = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>多連線下載</title>
+const page = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Multi-Connection Download</title>
 <style>body{font:16px -apple-system,sans-serif;margin:16px;color:#222}h1{font-size:20px}
 .card{border:1px solid #ddd;border-radius:10px;padding:10px 12px;margin:8px 0}
 .bar{height:6px;background:#eee;border-radius:3px;overflow:hidden}.bar>i{display:block;height:100%;background:#0a84ff}
 small{color:#666}button{font-size:15px;margin:4px 4px 0 0}pre{white-space:pre-wrap;word-break:break-all}</style></head><body>
-<h1>多連線下載（Linux 示範）</h1><div id="env"><small>讀取中…</small></div><div id="jobs"></div>
-<h2 style="font-size:17px">防火牆測試</h2>
+<h1>Multi-Connection Download (Linux Sample)</h1><div id="env"><small>Loading...</small></div><div id="jobs"></div>
+<h2 style="font-size:17px">Firewall Test</h2>
 <button onclick="probe('udp','224.0.0.251','5353')">mDNS 5353</button>
 <button onclick="probe('tcp','1.1.1.1','80')">TCP 1.1.1.1:80</button>
 <pre id="probe"></pre>
 <script>
+let texts={};const t=(s,...v)=>(texts[s]||s).replace(/\{(\d)\}/g,(_,i)=>v[i]);
+async function translate(){const g=await (await fetch('/api/texts')).json();texts=g.texts||{};document.documentElement.lang=g.language||'en';
+document.title=t(document.title);for(const e of document.querySelectorAll('h1,h2,#env small'))e.textContent=t(e.textContent);}
 const fmt=(n)=>n<0?'?':n>1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(0)+' KB';
 async function load(){const s=await (await fetch('/api/status')).json();
-document.getElementById('env').innerHTML='<small>Alpine '+s.alpine+'・核心 '+s.kernel+'・'+s.go+'・啟動時已有的任務 '+s.known+'</small>';
-document.getElementById('jobs').innerHTML=s.jobs.map(j=>'<div class="card"><b>'+j.name+'</b> <small>'+j.state+'・'+j.connections+' 條連線</small><div class="bar"><i style="width:'+(j.total>0?100*j.received/j.total:0)+'%"></i></div><small>'+fmt(j.received)+' / '+fmt(j.total)+'</small></div>').join('')||'<small>沒有任務</small>';}
+document.getElementById('env').innerHTML='<small>Alpine '+s.alpine+' &middot; '+t('kernel {0}',s.kernel)+' &middot; '+s.go+' &middot; '+t('tasks at start: {0}',s.known)+'</small>';
+document.getElementById('jobs').innerHTML=s.jobs.map(j=>'<div class="card"><b>'+j.name+'</b> <small>'+j.state+' &middot; '+t('connections: {0}',j.connections)+'</small><div class="bar"><i style="width:'+(j.total>0?100*j.received/j.total:0)+'%"></i></div><small>'+fmt(j.received)+' / '+fmt(j.total)+'</small></div>').join('')||'<small>'+t('No tasks')+'</small>';}
 async function probe(p,h,port){const r=await (await fetch('/api/probe?proto='+p+'&host='+h+'&port='+port)).json();
 document.getElementById('probe').textContent=JSON.stringify(r,null,1);}
-load();setInterval(load,1000);
+translate().finally(load);setInterval(load,1000);
 </script></body></html>`

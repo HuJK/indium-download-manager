@@ -1,0 +1,70 @@
+{
+  "summary": "Scarica torrent e link magnet",
+  "settings": {
+    "downloadLimit": {
+      "title": "Limite di download (KB/s)",
+      "description": "0 = nessun limite."
+    },
+    "uploadLimit": {
+      "title": "Limite di upload (KB/s)",
+      "description": "0 = nessun limite."
+    },
+    "seeding": {
+      "title": "Seeding dopo il download",
+      "description": "Il seeding avviene solo mentre l’app è aperta."
+    },
+    "shareRatio": {
+      "title": "Rapporto di condivisione massimo",
+      "description": "Dati inviati / dimensioni del file. 0 = non si interrompe mai."
+    },
+    "activeDownloads": {
+      "title": "Torrent simultanei in download",
+      "description": "0 = valore predefinito di libtorrent (3), -1 = nessun limite."
+    },
+    "activeSeeds": {
+      "title": "Torrent simultanei in seeding",
+      "description": "0 = valore predefinito di libtorrent (5), -1 = nessun limite."
+    },
+    "maxConnections": {
+      "title": "Numero massimo di connessioni",
+      "description": "0 = valore predefinito di libtorrent (200)."
+    },
+    "port": {
+      "title": "Porta di ascolto",
+      "description": "0 = casuale."
+    },
+    "dht": {
+      "title": "DHT",
+      "description": "Di solito i link magnet ne hanno bisogno."
+    },
+    "natpmp": {
+      "title": "Chiedi al router di aprire la porta (NAT-PMP)"
+    }
+  },
+  "taskOptions": {
+    "downloadLimit": {
+      "title": "Limite di download per questa attività (KB/s)",
+      "description": "0 o vuoto = vale solo il limite generale."
+    },
+    "uploadLimit": {
+      "title": "Limite di upload per questa attività (KB/s)",
+      "description": "0 o vuoto = vale solo il limite generale."
+    },
+    "sequential": {
+      "title": "Scarica in ordine (guarda durante il download)",
+      "description": "Più lento dell’ordine abituale."
+    },
+    "seeding": {
+      "title": "Al termine",
+      "options": {
+        "default": "Come nelle impostazioni",
+        "on": "Continua il seeding",
+        "off": "Interrompi il seeding"
+      }
+    },
+    "trackers": {
+      "title": "Aggiungi tracker",
+      "description": "Indirizzi http, https o udp, separati da spazi, virgole o ritorni a capo."
+    }
+  }
+}

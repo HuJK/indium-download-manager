@@ -1,0 +1,70 @@
+{
+  "summary": "Télécharger des torrents et des liens magnet",
+  "settings": {
+    "downloadLimit": {
+      "title": "Limite de téléchargement (ko/s)",
+      "description": "0 = illimité."
+    },
+    "uploadLimit": {
+      "title": "Limite d’envoi (ko/s)",
+      "description": "0 = illimité."
+    },
+    "seeding": {
+      "title": "Partager après le téléchargement",
+      "description": "Le partage n’a lieu que lorsque l’app est ouverte."
+    },
+    "shareRatio": {
+      "title": "Arrêter le partage au ratio de",
+      "description": "Envoyé / taille du fichier. 0 = ne jamais arrêter."
+    },
+    "activeDownloads": {
+      "title": "Torrents téléchargés en même temps",
+      "description": "0 = valeur par défaut de libtorrent (3), -1 = illimité."
+    },
+    "activeSeeds": {
+      "title": "Torrents partagés en même temps",
+      "description": "0 = valeur par défaut de libtorrent (5), -1 = illimité."
+    },
+    "maxConnections": {
+      "title": "Nombre maximal de connexions",
+      "description": "0 = valeur par défaut de libtorrent (200)."
+    },
+    "port": {
+      "title": "Port d’écoute",
+      "description": "0 = aléatoire."
+    },
+    "dht": {
+      "title": "DHT",
+      "description": "Les liens magnet en ont généralement besoin."
+    },
+    "natpmp": {
+      "title": "Demander au routeur d’ouvrir le port (NAT-PMP)"
+    }
+  },
+  "taskOptions": {
+    "downloadLimit": {
+      "title": "Limite de téléchargement de cette tâche (ko/s)",
+      "description": "0 ou vide = seule la limite globale s’applique."
+    },
+    "uploadLimit": {
+      "title": "Limite d’envoi de cette tâche (ko/s)",
+      "description": "0 ou vide = seule la limite globale s’applique."
+    },
+    "sequential": {
+      "title": "Télécharger dans l’ordre (regarder pendant le téléchargement)",
+      "description": "Plus lent que l’ordre habituel."
+    },
+    "seeding": {
+      "title": "Une fois terminé",
+      "options": {
+        "default": "Suivre les réglages",
+        "on": "Continuer le partage",
+        "off": "Arrêter le partage"
+      }
+    },
+    "trackers": {
+      "title": "Ajouter des trackers",
+      "description": "Adresses http, https ou udp, séparées par des espaces, des virgules ou des retours à la ligne."
+    }
+  }
+}

@@ -51,7 +51,7 @@ public struct WebProxyAnswer: Sendable {
     }
 }
 
-/// Where a taken-over response's body goes (Indium: plan section 10, 代理接手).
+/// Where a taken-over response's body goes (Indium: plan section 10, takeover by the proxy).
 public protocol WebProxySink: AnyObject, Sendable {
     /// Called first, with what stops the transfer (the app pauses or drops the download).
     func begin(cancel: @escaping @Sendable () -> Void)
@@ -770,7 +770,7 @@ final class WebProxyUpstream: @unchecked Sendable {
             parameters = .tcp
         }
         let stream = try await WebProxyDial.open(server.address(of: authority.host), port: UInt16(authority.port), parameters: parameters,
-                                                 gate: server.gate, name: authority.host, queue: server.handlerQueue,
+                                                 gate: server.gate, uid: request.uid, name: authority.host, queue: server.handlerQueue,
                                                  track: server.tracked)
         return WebProxyUpstream(stream, authority: authority, secure: secure)
     }

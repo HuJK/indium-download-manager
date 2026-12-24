@@ -5,58 +5,133 @@
   ],
   "products" : [
     {
-      "displayPrice" : "30",
+      "displayPrice" : "9.99",
       "familyShareable" : false,
-      "internalID" : "6740000001",
+      "internalID" : "6740000011",
       "localizations" : [
         {
-          "description" : "請開發者喝杯飲料",
-          "displayName" : "小額贊助",
+          "description" : "\u4e0b\u8f09\u6578:5 \u4efb\u52d9\u6578:10",
+          "displayName" : "\u521d\u968e",
           "locale" : "zh_TW"
+        },
+        {
+          "description" : "Downloads: 5, Tasks: 10",
+          "displayName" : "Basic",
+          "locale" : "en_US"
         }
       ],
-      "productID" : "org.hujk.indium.tip.small",
-      "referenceName" : "Tip small",
-      "type" : "Consumable"
+      "productID" : "org.hujk.indium.unlock.tier1",
+      "referenceName" : "Unlock Basic",
+      "type" : "NonConsumable"
     },
     {
-      "displayPrice" : "90",
+      "displayPrice" : "19.99",
       "familyShareable" : false,
-      "internalID" : "6740000002",
+      "internalID" : "6740000012",
       "localizations" : [
         {
-          "description" : "請開發者吃頓飯",
-          "displayName" : "中額贊助",
+          "description" : "\u4e0b\u8f09\u6578:10 \u4efb\u52d9\u6578:\u4e0d\u9650",
+          "displayName" : "\u9032\u968e",
           "locale" : "zh_TW"
+        },
+        {
+          "description" : "Downloads: 10, Tasks: Unlimited",
+          "displayName" : "Advanced",
+          "locale" : "en_US"
         }
       ],
-      "productID" : "org.hujk.indium.tip.medium",
-      "referenceName" : "Tip medium",
-      "type" : "Consumable"
+      "productID" : "org.hujk.indium.unlock.tier2",
+      "referenceName" : "Unlock Advanced",
+      "type" : "NonConsumable"
     },
     {
-      "displayPrice" : "290",
+      "displayPrice" : "29.99",
       "familyShareable" : false,
-      "internalID" : "6740000003",
+      "internalID" : "6740000013",
       "localizations" : [
         {
-          "description" : "支持插件市場和伺服器的開銷",
-          "displayName" : "大額贊助",
+          "description" : "\u4e0b\u8f09\u6578:\u4e0d\u9650 \u4efb\u52d9\u6578:\u4e0d\u9650",
+          "displayName" : "\u7121\u9650",
           "locale" : "zh_TW"
+        },
+        {
+          "description" : "Downloads: Unlimited, Tasks: Unlimited",
+          "displayName" : "Unlimited",
+          "locale" : "en_US"
         }
       ],
-      "productID" : "org.hujk.indium.tip.large",
-      "referenceName" : "Tip large",
-      "type" : "Consumable"
+      "productID" : "org.hujk.indium.unlock.tier3",
+      "referenceName" : "Unlock Unlimited",
+      "type" : "NonConsumable"
+    },
+    {
+      "displayPrice" : "9.99",
+      "familyShareable" : false,
+      "internalID" : "6740000014",
+      "localizations" : [
+        {
+          "description" : "\u4e0b\u8f09\u6578:10 \u4efb\u52d9\u6578:\u4e0d\u9650",
+          "displayName" : "\u5347\u7d1a\uff1a\u521d\u968e\u5230\u9032\u968e",
+          "locale" : "zh_TW"
+        },
+        {
+          "description" : "Downloads: 10, Tasks: Unlimited",
+          "displayName" : "Upgrade: Basic to Advanced",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "org.hujk.indium.unlock.tier1to2",
+      "referenceName" : "Upgrade Basic to Advanced",
+      "type" : "NonConsumable"
+    },
+    {
+      "displayPrice" : "19.99",
+      "familyShareable" : false,
+      "internalID" : "6740000015",
+      "localizations" : [
+        {
+          "description" : "\u4e0b\u8f09\u6578:\u4e0d\u9650 \u4efb\u52d9\u6578:\u4e0d\u9650",
+          "displayName" : "\u5347\u7d1a\uff1a\u521d\u968e\u5230\u7121\u9650",
+          "locale" : "zh_TW"
+        },
+        {
+          "description" : "Downloads: Unlimited, Tasks: Unlimited",
+          "displayName" : "Upgrade: Basic to Unlimited",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "org.hujk.indium.unlock.tier1to3",
+      "referenceName" : "Upgrade Basic to Unlimited",
+      "type" : "NonConsumable"
+    },
+    {
+      "displayPrice" : "9.99",
+      "familyShareable" : false,
+      "internalID" : "6740000016",
+      "localizations" : [
+        {
+          "description" : "\u4e0b\u8f09\u6578:\u4e0d\u9650 \u4efb\u52d9\u6578:\u4e0d\u9650",
+          "displayName" : "\u5347\u7d1a\uff1a\u9032\u968e\u5230\u7121\u9650",
+          "locale" : "zh_TW"
+        },
+        {
+          "description" : "Downloads: Unlimited, Tasks: Unlimited",
+          "displayName" : "Upgrade: Advanced to Unlimited",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "org.hujk.indium.unlock.tier2to3",
+      "referenceName" : "Upgrade Advanced to Unlimited",
+      "type" : "NonConsumable"
     }
   ],
   "settings" : {
     "_failTransactionsEnabled" : false,
     "_locale" : "zh_TW",
-    "_storefront" : "TWN",
+    "_storefront" : "USA",
     "_storeKitErrors" : [
 
-    ]
+  ]
   },
   "subscriptionGroups" : [
 

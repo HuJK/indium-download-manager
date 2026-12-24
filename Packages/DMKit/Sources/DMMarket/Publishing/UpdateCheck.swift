@@ -26,6 +26,7 @@ public enum UpdateCheck {
         } catch {
             out.append("its permissions cannot be compared")
         }
+        if candidate.type == "daemon" { out.append("a daemon: whether it keeps to each task's firewall can only be read in its code") }
         let envs = Set(candidate.envs).subtracting(published.envs)
         if !envs.isEmpty { out.append("new environments: " + envs.sorted().joined(separator: ", ")) }
         return out

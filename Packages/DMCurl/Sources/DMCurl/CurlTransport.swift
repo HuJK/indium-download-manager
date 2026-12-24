@@ -1,12 +1,19 @@
 import CCurl
 import DMCore
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Android)
+import Android
+#endif
 
-/// `HTTPTransport` on libcurl: the implementation for Android, Windows and Linux.
+/// `HTTPTransport` on libcurl: the HTTP client of Android, Windows and Linux, and on Apple platforms the one for
+/// requests with `ConnectionOptions`.
 ///
-/// One thread drives a curl multi handle for every request of this transport. Requests never follow
-/// redirects and never use a cookie engine; responses are decompressed (`Accept-Encoding` is set by
-/// curl). Proxies come from the usual environment variables unless `Options.proxy` is set.
+/// One thread drives a curl multi handle for the requests of this transport, another for those with some browser's
+/// fingerprint: connections made as one browser are never used as another. Requests never follow redirects and never
+/// use a cookie engine; responses are decompressed (`Accept-Encoding` is set by curl). Every connection is asked about
+/// with its address before it is made (`Options.connects`).
 public final class CurlTransport: HTTPTransport, @unchecked Sendable {
     public struct Options: Sendable {
         /// Parallel connections to one host; more requests wait in curl's queue.
@@ -18,15 +25,25 @@ public final class CurlTransport: HTTPTransport, @unchecked Sendable {
         /// CA bundle file. nil uses libcurl's built-in default (the distribution's bundle on Linux).
         /// Android passes a file exported from the system store; Windows builds use the native store.
         public var caBundle: String?
-        /// Proxy URL. nil lets libcurl read http_proxy / https_proxy / no_proxy.
-        public var proxy: String?
+        /// The system's proxy for an address, for requests that name none; "" is none. Nil, or an answer of nil, lets
+        /// libcurl read http_proxy / https_proxy / no_proxy.
+        public var systemProxy: (@Sendable (URL) -> String?)?
+        /// Whether a connection to this address may be made, for this name, under the request's rules.
+        public var connects: @Sendable (IPAddress, UInt16, String, NetworkPolicy?) -> Bool
+        /// Uses connections again. Without it each request makes its own, so each is asked about its address.
+        public var reusesConnections: Bool
 
         public init(maxConnectionsPerHost: Int = 6, userAgent: String? = CurlTransport.defaultUserAgent,
-                    caBundle: String? = nil, proxy: String? = nil) {
+                    caBundle: String? = nil, systemProxy: (@Sendable (URL) -> String?)? = nil, reusesConnections: Bool = true,
+                    connects: @escaping @Sendable (IPAddress, UInt16, String, NetworkPolicy?) -> Bool = {
+                        Firewall.shared.allows($0, port: $1, name: $2, within: $3)
+                    }) {
             self.maxConnectionsPerHost = maxConnectionsPerHost
             self.userAgent = userAgent
             self.caBundle = caBundle
-            self.proxy = proxy
+            self.systemProxy = systemProxy
+            self.reusesConnections = reusesConnections
+            self.connects = connects
         }
     }
 
@@ -37,19 +54,69 @@ public final class CurlTransport: HTTPTransport, @unchecked Sendable {
         return first.map { "Indium (\($0))" } ?? "Indium"
     }()
 
-    private let loop: CurlLoop
+    private let options: Options
+    private let lock = NSLock()
+    /// By fingerprint; "" is none.
+    private var loops: [String: CurlLoop] = [:]
+    /// `suspensions` when `loops` were made.
+    private var made: Int
+
+    /// How often the app came back from a suspension (`forgetConnections`).
+    nonisolated(unsafe) private static var suspensions = 0
+    private static let suspensionsLock = NSLock()
 
     public init(options: Options = Options()) {
-        loop = CurlLoop(options: options)
+        self.options = options
+        made = Self.suspensionsLock.withLock { Self.suspensions }
     }
 
-    deinit { loop.stop() }
+    /// The app was suspended, and iOS may have taken back the connections kept for reuse. What every transport sends
+    /// from now on goes through loops of its own, with new connections; the old loops end once their transfers are
+    /// done, and close what they kept. Nothing running is cut.
+    public static func forgetConnections() {
+        suspensionsLock.withLock { suspensions += 1 }
+    }
+
+    /// Answers that are still read come to their end.
+    deinit { loops.values.forEach { $0.retire() } }
+
+    /// For `builtin/libcurl` and `fetch`: behind the firewall. While rules look at addresses, connections are made
+    /// straight, one per request, to addresses they allow.
+    public static func guarded(_ options: Options = Options()) -> FirewallTransport {
+        var alone = options
+        alone.systemProxy = { _ in "" }
+        alone.reusesConnections = false
+        return FirewallTransport(CurlTransport(options: options), byAddress: CurlTransport(options: alone))
+    }
+
+    /// The newest version this libcurl knows of each browser; anything else is a version by its own name.
+    static func target(of fingerprint: String) -> String {
+        ["chrome": "chrome154", "safari": "safari270", "firefox": "firefox160", "edge": "edge101"][fingerprint.lowercased()] ?? fingerprint.lowercased()
+    }
+
+    /// Entered: the caller hands it a transfer, or not, and leaves.
+    private func loop(for fingerprint: String?) -> CurlLoop {
+        lock.withLock {
+            let now = Self.suspensionsLock.withLock { Self.suspensions }
+            if now != made {
+                made = now
+                loops.values.forEach { $0.retire() }
+                loops = [:]
+            }
+            let key = fingerprint.map(Self.target(of:)) ?? ""
+            let loop = loops[key] ?? CurlLoop(options: options)
+            loops[key] = loop
+            loop.enter()
+            return loop
+        }
+    }
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-        let transfer = CurlTransfer(request: request)
-        let loop = self.loop
+        let transfer = CurlTransfer(request: request, connects: options.connects)
+        let loop = loop(for: request.connection?.fingerprint)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
+                defer { loop.leave() }
                 guard transfer.setHead(continuation) else {
                     continuation.resume(throwing: CancellationError())
                     return
@@ -86,13 +153,39 @@ final class CurlTransfer: @unchecked Sendable {
     var connected = false
     var lastActivity: UInt64 = 0
 
-    init(request: HTTPRequest) {
+    /// Set when the firewall refused an address; what the request fails with if no other address worked.
+    var refused: FirewallError?
+
+    private let connects: @Sendable (IPAddress, UInt16, String, NetworkPolicy?) -> Bool
+
+    init(request: HTTPRequest, connects: @escaping @Sendable (IPAddress, UInt16, String, NetworkPolicy?) -> Bool) {
+        self.connects = connects
         self.request = request
         (bodyStream, body) = AsyncThrowingStream<Data, Error>.makeStream()
         errorBuffer.initialize(repeating: 0, count: Int(CURL_ERROR_SIZE) + 1)
     }
 
     deinit { errorBuffer.deallocate() }
+
+    /// A socket for this address, unless the firewall refuses it. A proxy is asked about by its own name.
+    func open(_ address: UnsafePointer<curl_sockaddr>) -> curl_socket_t {
+        let family = address.pointee.family
+        // Read where it is: the address goes on past the field's type.
+        let start = UnsafeRawPointer(address) + MemoryLayout<curl_sockaddr>.offset(of: \.addr)!
+        let place: (IPAddress, UInt16)? = switch family {
+        case AF_INET: start.loadUnaligned(as: sockaddr_in.self).place
+        case AF_INET6: start.loadUnaligned(as: sockaddr_in6.self).place
+        default: nil
+        }
+        // No local sockets: a name is all they have.
+        guard let place else { return -1 }
+        let name = request.connection?.proxyEndpoint?.host ?? request.url.host ?? ""
+        guard connects(place.0, place.1, name, request.policy) else {
+            refused = FirewallError(layer: 3, target: "\(name):\(place.1)")
+            return -1
+        }
+        return socket(family, address.pointee.socktype, address.pointee.protocol)
+    }
 
     var cancelled: Bool { lock.withLock { cancelledFlag } }
 
@@ -146,6 +239,14 @@ final class CurlTransfer: @unchecked Sendable {
     }
 }
 
+private extension sockaddr_in {
+    var place: (IPAddress, UInt16)? { IPAddress(bytes: withUnsafeBytes(of: sin_addr) { Array($0) }).map { ($0, UInt16(bigEndian: sin_port)) } }
+}
+
+private extension sockaddr_in6 {
+    var place: (IPAddress, UInt16)? { IPAddress(bytes: withUnsafeBytes(of: sin6_addr) { Array($0) }).map { ($0, UInt16(bigEndian: sin6_port)) } }
+}
+
 /// The thread that runs curl's multi interface.
 final class CurlLoop: @unchecked Sendable {
     private static let globalInit: Void = { _ = dm_curl_global_init() }()
@@ -155,7 +256,12 @@ final class CurlLoop: @unchecked Sendable {
     private let lock = NSLock()
     private var pendingAdds: [CurlTransfer] = []
     private var pendingCancels: [CurlTransfer] = []
-    private var stopping = false
+    /// Sends that took this loop and have not handed it their transfer yet.
+    private var users = 0
+    /// No new sends come: the loop ends once it runs nothing, and closes the connections it kept.
+    private var retiring = false
+    /// `multi` is gone.
+    private var closed = false
     /// Running transfers by easy handle. Loop thread only.
     private var active: [UnsafeMutableRawPointer: CurlTransfer] = [:]
 
@@ -170,33 +276,53 @@ final class CurlLoop: @unchecked Sendable {
     }
 
     func add(_ transfer: CurlTransfer) {
-        lock.withLock { pendingAdds.append(transfer) }
-        curl_multi_wakeup(multi)
+        lock.withLock {
+            pendingAdds.append(transfer)
+            wake()
+        }
     }
 
     func cancel(_ transfer: CurlTransfer) {
         guard transfer.markCancelled() else { return }
-        lock.withLock { pendingCancels.append(transfer) }
-        curl_multi_wakeup(multi)
+        // A closed loop ran everything it was given to the end.
+        lock.withLock {
+            pendingCancels.append(transfer)
+            wake()
+        }
     }
 
-    func stop() {
-        lock.withLock { stopping = true }
-        curl_multi_wakeup(multi)
+    func enter() { lock.withLock { users += 1 } }
+
+    func leave() {
+        lock.withLock {
+            users -= 1
+            wake()
+        }
+    }
+
+    func retire() {
+        lock.withLock {
+            retiring = true
+            wake()
+        }
+    }
+
+    /// Under `lock`.
+    private func wake() {
+        if !closed { curl_multi_wakeup(multi) }
     }
 
     // MARK: Loop thread
 
     private func run() {
         while true {
-            let (adds, cancels, stop) = lock.withLock { () -> ([CurlTransfer], [CurlTransfer], Bool) in
+            let (adds, cancels) = lock.withLock { () -> ([CurlTransfer], [CurlTransfer]) in
                 defer {
                     pendingAdds.removeAll()
                     pendingCancels.removeAll()
                 }
-                return (pendingAdds, pendingCancels, stopping)
+                return (pendingAdds, pendingCancels)
             }
-            if stop { break }
             for transfer in adds { start(transfer) }
             for transfer in cancels {
                 // Not started yet (it is in `adds` of a later round) or already done: `complete`
@@ -214,10 +340,15 @@ final class CurlLoop: @unchecked Sendable {
                 complete(transfer, error: code == CURLE_OK ? nil : error(code, transfer))
             }
             checkIdle()
+            // Nothing can come any more: users only take a loop before it retires.
+            let idle = active.isEmpty
+            if lock.withLock({ idle && retiring && users == 0 && pendingAdds.isEmpty }) { break }
             curl_multi_poll(multi, nil, 0, 250, nil)
         }
-        for transfer in Array(active.values) { complete(transfer, error: CancellationError()) }
-        curl_multi_cleanup(multi)
+        lock.withLock {
+            closed = true
+            curl_multi_cleanup(multi)
+        }
     }
 
     private func checkIdle() {
@@ -239,6 +370,14 @@ final class CurlLoop: @unchecked Sendable {
         guard let easy = curl_easy_init() else {
             transfer.finish(HTTPTransportError(.other, "curl_easy_init failed"))
             return
+        }
+        if let fingerprint = transfer.request.connection?.fingerprint {
+            let code = dm_curl_impersonate(easy, CurlTransport.target(of: fingerprint))
+            guard code == CURLE_OK else {
+                curl_easy_cleanup(easy)
+                transfer.finish(HTTPTransportError(.other, code == CURLE_NOT_BUILT_IN ? L("This version can't pose as a browser") : L("There is no fingerprint \"\(fingerprint)\"")))
+                return
+            }
         }
         transfer.easy = easy
         configure(easy, for: transfer)
@@ -277,13 +416,27 @@ final class CurlLoop: @unchecked Sendable {
         set(CURLOPT_NOSIGNAL, 1)
         set(CURLOPT_FOLLOWLOCATION, 0)
         set(CURLOPT_SUPPRESS_CONNECT_HEADERS, 1)
+        // A browser's own list, which its fingerprint brings, is what is sent then; this has the answers unpacked.
         set(CURLOPT_ACCEPT_ENCODING, "")
         // An idle timeout like URLRequest.timeoutInterval: curl limits connecting, and the loop
         // fails a connected transfer that receives nothing for `timeout` seconds (`checkIdle`).
         set(CURLOPT_CONNECTTIMEOUT, max(1, Int(request.timeout.rounded(.up))))
         _ = dm_curl_setopt_ptr(easy, CURLOPT_ERRORBUFFER, transfer.errorBuffer)
-        if let caBundle = options.caBundle { set(CURLOPT_CAINFO, caBundle) }
-        if let proxy = options.proxy { set(CURLOPT_PROXY, proxy) }
+        if let caBundle = options.caBundle { set(CURLOPT_CAINFO, caBundle) } else { _ = dm_curl_use_system_trust(easy) }
+        let connection = request.connection ?? ConnectionOptions()
+        switch connection.proxy {
+        case ConnectionOptions.noProxy?: set(CURLOPT_PROXY, "")
+        case let proxy?: set(CURLOPT_PROXY, proxy)
+        case nil: if let proxy = options.systemProxy?(request.url) { set(CURLOPT_PROXY, proxy) }
+        }
+        if connection.skipVerify {
+            set(CURLOPT_SSL_VERIFYPEER, 0)
+            set(CURLOPT_SSL_VERIFYHOST, 0)
+        }
+        if !options.reusesConnections {
+            set(CURLOPT_FRESH_CONNECT, 1)
+            set(CURLOPT_FORBID_REUSE, 1)
+        }
 
         let method = request.method.uppercased()
         switch (method, request.body) {
@@ -311,7 +464,7 @@ final class CurlLoop: @unchecked Sendable {
             list = curl_slist_append(list, line)
         }
         if request.value(forHeader: "Expect") == nil { list = curl_slist_append(list, "Expect:") }
-        if request.value(forHeader: "User-Agent") == nil, let userAgent = options.userAgent {
+        if request.value(forHeader: "User-Agent") == nil, request.connection?.fingerprint == nil, let userAgent = options.userAgent {
             set(CURLOPT_USERAGENT, userAgent)
         }
         transfer.headerList = list
@@ -320,6 +473,10 @@ final class CurlLoop: @unchecked Sendable {
         let context = Unmanaged.passRetained(transfer).toOpaque()
         _ = dm_curl_setopt_ptr(easy, CURLOPT_WRITEDATA, context)
         _ = dm_curl_setopt_ptr(easy, CURLOPT_HEADERDATA, context)
+        _ = dm_curl_setopt_opensocket(easy, { context, _, address in
+            guard let context, let address else { return -1 }
+            return Unmanaged<CurlTransfer>.fromOpaque(context).takeUnretainedValue().open(address)
+        }, context)
         let cancel = cancelAction(transfer)
         transfer.cancelHandle = cancel
         // The reader's task was cancelled, or the response was dropped: stop the transfer.
@@ -371,6 +528,7 @@ final class CurlLoop: @unchecked Sendable {
 
     private func error(_ code: CURLcode, _ transfer: CurlTransfer) -> Error {
         if transfer.cancelled { return CancellationError() }
+        if code == CURLE_COULDNT_CONNECT, let refused = transfer.refused { return refused }
         let detail = String(cString: transfer.errorBuffer)
         let message = detail.isEmpty ? String(cString: curl_easy_strerror(code)) : detail
         let kind: HTTPTransportError.Kind

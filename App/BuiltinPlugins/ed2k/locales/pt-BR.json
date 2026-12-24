@@ -1,0 +1,24 @@
+{
+  "summary": "Baixa links ed2k",
+  "settings": {
+    "downloadLimit": {
+      "title": "Limite de download (KB/s)",
+      "description": "0 = sem limite."
+    },
+    "uploadLimit": {
+      "title": "Limite de upload (KB/s)",
+      "description": "0 = sem limite. Um limite baixo também deixa os downloads mais lentos."
+    },
+    "maxConnections": {
+      "title": "Máximo de conexões"
+    },
+    "port": {
+      "title": "Porta de escuta",
+      "description": "0 = o motor escolhe."
+    },
+    "kad": {
+      "title": "Kad",
+      "description": "Encontra fontes sem um servidor. A alteração vale a partir da próxima vez que o motor for iniciado."
+    }
+  }
+}

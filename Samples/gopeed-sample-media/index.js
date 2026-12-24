@@ -1,7 +1,7 @@
 // Sample Gopeed extension for the local dev server (Samples/dev-server).
 //   onResolve  http://localhost:<port>/show/<name> -> a folder with two files:
-//              1. 影片.mp4: video + audio merged by gopeed.runtime.ffmpeg behind a blob URL
-//              2. 附件.bin: a placeholder link; the real (signed) link is fetched in onStart
+//              1. video.mp4: video + audio merged by gopeed.runtime.ffmpeg behind a blob URL
+//              2. attachment.bin: a placeholder link; the real (signed) link is fetched in onStart
 //              http://localhost:<port>/clip/<name> -> one <name>.mp4 that stays the page URL until
 //              onStart creates its blob URL, like the YouTube extension. The app adds it on URLSession
 //              and moves it to the plugin stream engine when onStart returns the blob URL.
@@ -27,7 +27,7 @@ function mergedURL(base, name) {
 
 gopeed.events.onResolve(async (ctx) => {
   if (typeof gopeed.runtime?.ffmpeg?.merge !== 'function' || typeof gopeed.runtime?.blob?.createObjectURL !== 'function') {
-    throw new MessageError('這個 App 不支援影音合併');
+    throw new MessageError('This app can\'t merge video and audio');
   }
   const page = new URL(ctx.req.url);
   const base = page.origin;
@@ -49,12 +49,12 @@ gopeed.events.onResolve(async (ctx) => {
     range: false,
     files: [
       {
-        name: '影片.mp4',
+        name: 'video.mp4',
         size: 0,
         req: { url: await mergedURL(base, name), rawUrl: ctx.req.url, labels: { [identity]: '1', type: 'merged', show: name, base } },
       },
       {
-        name: '附件.bin',
+        name: 'attachment.bin',
         req: { url: `${base}/placeholder/b.bin`, rawUrl: ctx.req.url, labels: { [identity]: '1', type: 'signed', file: 'b.bin', base } },
       },
     ],

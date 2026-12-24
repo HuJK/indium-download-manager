@@ -1,3 +1,4 @@
+import DMCore
 import Foundation
 import SwiftUI
 
@@ -20,18 +21,18 @@ struct PageFailure: Equatable {
 
     static func reason(_ code: URLError.Code) -> String? {
         switch code {
-        case .cannotFindHost, .dnsLookupFailed: return "找不到這個網站"
-        case .cannotConnectToHost: return "連不上這個網站"
-        case .timedOut: return "網站太久沒有回應"
-        case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff: return "沒有網路連線"
-        case .networkConnectionLost: return "連線中斷了"
-        case .httpTooManyRedirects, .redirectToNonExistentLocation: return "網站的轉址有問題"
-        case .badServerResponse, .cannotParseResponse, .zeroByteResource: return "網站的回應無效"
-        case .appTransportSecurityRequiresSecureConnection: return "這個網站沒有使用安全連線"
+        case .cannotFindHost, .dnsLookupFailed: return L("Site not found")
+        case .cannotConnectToHost: return L("Couldn't connect to this site")
+        case .timedOut: return L("The site took too long to respond")
+        case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff: return L("No internet connection")
+        case .networkConnectionLost: return L("The connection was lost")
+        case .httpTooManyRedirects, .redirectToNonExistentLocation: return L("The site's redirects don't work")
+        case .badServerResponse, .cannotParseResponse, .zeroByteResource: return L("The site's response is invalid")
+        case .appTransportSecurityRequiresSecureConnection: return L("This site doesn't use a secure connection")
         case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
              .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
-            return "沒辦法建立安全連線：網站的憑證無效或不受信任"
-        case .clientCertificateRequired, .clientCertificateRejected: return "網站要求用戶端憑證"
+            return L("Couldn't make a secure connection: the site's certificate is invalid or not trusted")
+        case .clientCertificateRequired, .clientCertificateRejected: return L("The site asks for a client certificate")
         default: return nil
         }
     }
@@ -46,14 +47,14 @@ struct PageFailureStrip: View {
         HStack(spacing: 10) {
             Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 1) {
-                Text("打不開 \(failure.url.host ?? failure.url.absoluteString)").font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text("Couldn't open \(failure.url.host ?? failure.url.absoluteString)").font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text(failure.message).font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            if failure.canRetry { Button("重試", action: retry).font(.subheadline) }
+            if failure.canRetry { Button("Try Again", action: retry).font(.subheadline) }
             Button(action: close) { Image(systemName: "xmark").font(.footnote) }
                 .foregroundStyle(.secondary)
-                .accessibilityLabel("關閉")
+                .accessibilityLabel("Close")
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
         .accessibilityElement(children: .contain)

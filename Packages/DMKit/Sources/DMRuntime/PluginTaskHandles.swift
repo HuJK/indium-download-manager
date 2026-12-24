@@ -1,7 +1,7 @@
 import DMCore
 import Foundation
 
-/// A daemon's task handles (plan section 7, 新任務一律經過使用者): after the user agreed to a task in
+/// A daemon's task handles (plan section 7, new tasks always go through the user): after the user agreed to a task in
 /// the new-task window, the daemon that created it may add files to it (a folder task only), read
 /// it, pause and resume it, without asking again. Only that daemon, only while it is on and the
 /// user has not taken the handle back (`DownloadTask.managedBy`). Adding works with the app in the
@@ -33,7 +33,7 @@ public struct PluginTaskHandles {
             return valid ? .object(["id": .string(id.uuidString), "managed": .bool(true)]) : .null
         }
         guard valid, let task = coordinator.store.task(id) else {
-            throw JSHostError("MessageError", "這個任務不歸「\(plugin.manifest.name)」管（使用者收回了、任務刪了，或插件停用了）")
+            throw JSHostError("MessageError", L("This task isn't managed by \"\(plugin.manifest.name)\" (you took back control, the task was deleted, or the plug-in is disabled)"))
         }
         switch action {
         case "info":
@@ -46,15 +46,12 @@ public struct PluginTaskHandles {
             coordinator.resume(id)
             return .bool(true)
         case "add":
-            let base = TaskRequest(url: task.source.originURL ?? URL(string: "about:blank")!)
-            guard let resolution = try PluginOperations.resolution(from: args["draft"] ?? .null, plugin: plugin, base: base) else {
-                return .array([])
-            }
-            if resolution.resource.files.contains(where: { $0.request.url.scheme == OperationLogicHost.refScheme }) {
+            let files = try OperationLogicHost.files(args["draft"] ?? .null, from: task.source.originURL)
+            if files.contains(where: { $0.request.ref != nil }) {
                 throw JSHostError.typeError("a handle's add takes urls, not refs")
             }
             do {
-                return .array(try coordinator.addFiles(resolution.resource.files, to: id).map { .string($0.uuidString) })
+                return .array(try coordinator.addFiles(files, to: id).map { .string($0.uuidString) })
             } catch let error as TaskUpdateError {
                 throw JSHostError("MessageError", error.localizedDescription)
             }

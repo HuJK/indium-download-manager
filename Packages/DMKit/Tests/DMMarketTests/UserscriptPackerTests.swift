@@ -8,7 +8,7 @@ final class UserscriptPackerTests: XCTestCase {
     let lib2 = Data("window.lib2 = 2;\n".utf8)
     let css = Data("body { color: red }\n".utf8)
 
-    /// A fake network: URL (no fragment) → body. Records what was asked for.
+    /// A fake network: URL (no fragment) -> body. Records what was asked for.
     final class Net {
         var files: [String: Data] = [:]
         var asked: [String] = []
@@ -71,11 +71,11 @@ final class UserscriptPackerTests: XCTestCase {
         // The report.
         XCTAssertTrue(result.report.hasPrefix("<!-- userscript-warnings: \(result.warnings.count) -->"))
         XCTAssertEqual(result.warnings.count, 1, result.warnings.joined(separator: "\n"))
-        XCTAssertTrue(result.warnings[0].contains("`cdn.other.org` 不在登錄檔"))
-        XCTAssertTrue(result.report.contains("`@license`：`MIT`"))
-        XCTAssertTrue(result.report.contains("網址裡的雜湊"))
-        XCTAssertTrue(result.report.contains("登錄檔的 `pins`"))
-        XCTAssertTrue(result.report.contains("- 轉換後能連：`*.api.example.com`、目前網頁的網站"))
+        XCTAssertTrue(result.warnings[0].contains("`cdn.other.org` is not in the entry"))
+        XCTAssertTrue(result.report.contains("`@license`: `MIT`"))
+        XCTAssertTrue(result.report.contains("the hash in the address"))
+        XCTAssertTrue(result.report.contains("the entry's `pins`"))
+        XCTAssertTrue(result.report.contains("- Can reach: `*.api.example.com`, the current page's site"))
     }
 
     func testUnpinnedFilesFailPublishButAreListedForReview() throws {
@@ -100,7 +100,7 @@ final class UserscriptPackerTests: XCTestCase {
                                                options: .init(allowUnpinned: true), fetch: net.fetch)
         XCTAssertEqual(review.files.first?.pin, UserscriptPacker.Pin.none)
         XCTAssertTrue(review.report.contains("\"pins\": {\n  \"https://cdn.example/lib.js\": \"\(Digest.sha256Hex(lib))\"\n}"))
-        XCTAssertTrue(review.warnings.contains { $0.contains("沒有固定雜湊") })
+        XCTAssertTrue(review.warnings.contains { $0.contains("without a pinned hash") })
         // Pinned in the registry, it passes.
         let pinned = try makeEntry(network: [], pins: ["https://cdn.example/lib.js": Digest.sha256Hex(lib)])
         XCTAssertEqual(try UserscriptPacker.pack(stage: try makeStage(script), entry: pinned, fetch: net.fetch).files.first?.pin, .registry)
@@ -165,12 +165,12 @@ final class UserscriptPackerTests: XCTestCase {
         """)
         let result = try UserscriptPacker.pack(stage: stage, entry: try makeEntry(network: ["*"]), fetch: Net().fetch)
         let all = result.warnings.joined(separator: "\n")
-        for phrase in ["沒寫 `@license`", "套用到所有網站（`@match` `*://*/*`）", "`@include` 用正規表示式", "`GM_cookie`",
-                       "跑在網頁的 world，又用 app 的功能", "沒寫 `@connect`", "有 `*`", "_0x", "`eval(` 1 處", "`atob(` 1 處"] {
+        for phrase in ["No `@license`", "Runs on every site (`@match` `*://*/*`)", "`@include` is a regular expression", "`GM_cookie`",
+                       "Runs in the page's world and uses functions of the app", "without `@connect`", "has `*`", "_0x", "`eval(` 1 times", "`atob(` 1 times"] {
             XCTAssertTrue(all.contains(phrase), "missing: \(phrase)\n\(all)")
         }
         // Text from the script never leaves its code span.
-        XCTAssertTrue(result.report.contains("#### 使用者腳本 `Evil 'name'`"))
+        XCTAssertTrue(result.report.contains("#### Userscript `Evil 'name'`"))
         XCTAssertEqual(result.manifest.operation?.permissions.web?.script, "page")
     }
 
@@ -224,7 +224,7 @@ final class UserscriptPackerTests: XCTestCase {
         let icon = UserscriptConversion.resourceFile(for: "https://cdn.example.com/icon.png")
         XCTAssertEqual(fetched.manifest.icon, icon, "the market's copy is the app's icon")
         XCTAssertEqual(fetched.files.first?.kind, "@icon")
-        XCTAssertTrue(fetched.warnings.contains { $0.contains("`@antifeature` `tracking Counts visits`") }, "\(fetched.warnings)")
+        XCTAssertTrue(fetched.warnings.contains { $0.contains("`@antifeature` itself: `tracking Counts visits`") }, "\(fetched.warnings)")
         XCTAssertFalse(fetched.report.contains("pins"), "an icon needs no pin")
 
         let inline = "data:image/png;base64," + png.base64EncodedString()
@@ -251,7 +251,7 @@ final class UserscriptPackerTests: XCTestCase {
         // ==/UserScript==
         """), entry: try makeEntry(), fetch: Net().fetch)
         XCTAssertNil(missing.manifest.icon)
-        XCTAssertTrue(missing.warnings.contains { $0.contains("`@icon` 抓不到") })
+        XCTAssertTrue(missing.warnings.contains { $0.contains("`@icon` could not be fetched") })
     }
 
     func testSideloadFetchesFilesOnceAndListsWhatAnUpdateAdds() throws {

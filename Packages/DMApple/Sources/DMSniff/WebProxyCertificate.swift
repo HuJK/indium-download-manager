@@ -13,7 +13,7 @@ import Security
 /// anyone else, never passes.
 public final class WebProxyKey: @unchecked Sendable {
     private let privateKey: SecKey
-    /// The public key in X9.63 form (04 ‖ X ‖ Y).
+    /// The public key in X9.63 form (04 || X || Y).
     public let publicKey: Data
     private let lock = NSLock()
     private var leaves: [String: SecIdentity] = [:]

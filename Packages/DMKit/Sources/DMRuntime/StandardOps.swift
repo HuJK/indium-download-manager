@@ -86,14 +86,35 @@ extension JSEngine {
     }
 
     private func installFetch(_ configuration: JSRuntimeConfiguration, bodies: BodyStore) {
+        // Both ops run on the JS thread.
+        var fingerprint = configuration.connection.fingerprint
+        syncOps["fetch.fingerprint"] = { args in
+            fingerprint = args["name"]?.stringValue.flatMap { ["", "none"].contains($0) ? nil : $0 }
+            return .null
+        }
         asyncOps["fetch"] = { args, completion in
-            let request: HTTPRequest
+            var request: HTTPRequest
             let mode: HTTPFetch.RedirectMode
             do {
                 (request, mode) = try Self.makeRequest(args, defaultTimeout: configuration.defaultTimeout)
+                let connection = try ConnectionOptions(readingProxy: args["proxy"]?.stringValue ?? configuration.connection.proxy,
+                                                       fingerprint: args["fingerprint"]?.stringValue ?? fingerprint,
+                                                       skipVerify: args["skipVerify"]?.boolValue ?? configuration.connection.skipVerify)
+                if !connection.isEmpty { request.connection = connection }
+            } catch let error as UserFacingError {
+                completion(.failure(JSHostError.typeError(error.message)))
+                return nil
             } catch {
                 completion(.failure(error))
                 return nil
+            }
+            var policy = configuration.network
+            if let task = args["task"]?.stringValue {
+                guard let rules = configuration.rulesOfTask?(task) else {
+                    completion(.failure(JSHostError.typeError("task \(task) is not running here")))
+                    return nil
+                }
+                policy = policy.adding(rules)
             }
             var jar: CookieJar?
             if args["credentials"]?.stringValue == "jar" {
@@ -108,7 +129,7 @@ extension JSEngine {
                 jar = cookieJar
             }
             let fetch = HTTPFetch(request: request, redirectMode: mode, transport: configuration.transport,
-                                  policy: configuration.network, maxResponseSize: configuration.maxResponseSize,
+                                  policy: policy, maxResponseSize: configuration.maxResponseSize,
                                   cookieJar: jar) { result in
                 completion(result.map { response in
                     [

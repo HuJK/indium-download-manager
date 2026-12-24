@@ -1,18 +1,18 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>B 彈出視窗</title><link rel="icon" href="/favicon.png">
+<title>Popup B</title><link rel="icon" href="/favicon.png">
 <style>body { font: 16px -apple-system; padding: 14px; background: #eef6ff; } button { font-size: 16px; padding: 10px; width: 100%; }</style>
 </head><body>
-<h3>B 彈出視窗（b.test）</h3>
+<h3>Popup B (b.test)</h3>
 <p>via: <b id="via"></b></p>
 <p>window.opener: <b id="opener"></b></p>
-<p>收到 opener 的回覆: <b id="reply">—</b></p>
+<p>Reply from the opener: <b id="reply">-</b></p>
 <button id="close" onclick="window.close()">window.close()</button>
 <script>
 const via = new URLSearchParams(location.search).get('via');
 document.getElementById('via').textContent = via;
 window.__hasOpener = !!window.opener;
-document.getElementById('opener').textContent = window.opener ? '有' : '沒有';
+document.getElementById('opener').textContent = window.opener ? 'yes' : 'no';
 window.__replies = [];
 addEventListener('message', (e) => { window.__replies.push(e.data); document.getElementById('reply').textContent = JSON.stringify(e.data); });
 if (window.opener) window.opener.postMessage({ hello: 'from popup', via, t: Date.now() }, '*');

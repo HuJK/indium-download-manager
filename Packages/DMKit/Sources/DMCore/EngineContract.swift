@@ -21,8 +21,10 @@ public struct EngineStart: Sendable {
     public var descriptor: TaskDescriptor
     /// What the engine last saved with `save`.
     public var savedState: JSONValue?
-    /// The delegated transfers this task has, and how far each got.
+    /// The background downloads a built-in engine asked for (`EngineHost`), and how far each got.
     public var transfers: [TransferStatus]
+    /// The task's subtasks, and how far each got: what one finished is in the folder already.
+    public var subtasks: [SubtaskStatus] = []
     /// The task's folder: the only place the engine may write.
     public var folder: URL
     /// Task options changed while the engine was not running.
@@ -30,6 +32,17 @@ public struct EngineStart: Sendable {
     /// `Cookie` headers for the files whose request says `cookies: "jar"` (by entry id), read from
     /// the plugin's login data just now. Never stored with the task.
     public var cookieHeaders: [UUID: String] = [:]
+    /// Files somebody plays (`priority`).
+    public var wanted: [WantedFile] = []
+    /// What the request could not write down, on the first start only. The engine takes it before
+    /// `start` returns, or it is released.
+    public var handle: (any TaskHandle)?
+    /// The same for its files' requests, by entry.
+    public var handles: [UUID: any TaskHandle] = [:]
+    /// The file the task is made of.
+    public var file: PickedFile?
+    /// The user wants to choose from the files, and has not seen the list: the engine asks once it has it.
+    public var choose = false
 
     public init(taskID: UUID, descriptor: TaskDescriptor, savedState: JSONValue? = nil, transfers: [TransferStatus] = [],
                 folder: URL, pendingOptions: [String: JSONValue] = [:]) {
@@ -50,22 +63,38 @@ public enum EngineUpdate: Hashable, Sendable {
     case descriptor(TaskDescriptor)
 }
 
+/// The third of a plugin's worlds: values its interface and its engine both read. A side that is running
+/// and asked to hear about it is told when the user saved them; the others read them when they start.
+public struct SettingsChange: Hashable, Sendable {
+    public var settings: [String: JSONValue]
+    /// Names of the fields whose value is another one now.
+    public var changed: [String]
+
+    public init(settings: [String: JSONValue], changed: [String]) {
+        self.settings = settings
+        self.changed = changed
+    }
+}
+
 /// `progress`.
 public struct EngineProgress: Hashable, Sendable {
     public var receivedBytes: Int64
     public var expectedBytes: Int64?
+    /// `expectedBytes` is a guess (pieces times their average): whoever plays the file does not go by it.
+    public var isEstimate: Bool
     /// Bytes per second.
     public var downloadRate: Int64?
     public var uploadRate: Int64?
-    /// What the engine is doing ("下載中", "合併中"), in its own words.
+    /// What the engine is doing ("Downloading", "Merging"), in its own words.
     public var phase: String?
     /// Values for the plugin's `taskInfo` fields.
     public var info: [String: JSONValue]
 
-    public init(receivedBytes: Int64, expectedBytes: Int64? = nil, downloadRate: Int64? = nil, uploadRate: Int64? = nil,
+    public init(receivedBytes: Int64, expectedBytes: Int64? = nil, isEstimate: Bool = false, downloadRate: Int64? = nil, uploadRate: Int64? = nil,
                 phase: String? = nil, info: [String: JSONValue] = [:]) {
         self.receivedBytes = receivedBytes
         self.expectedBytes = expectedBytes
+        self.isEstimate = isEstimate
         self.downloadRate = downloadRate
         self.uploadRate = uploadRate
         self.phase = phase
@@ -75,14 +104,33 @@ public struct EngineProgress: Hashable, Sendable {
 
 /// One file in a `files` report: a path inside the task folder.
 public struct EngineFileInfo: Hashable, Sendable, Codable {
+    /// As programs write and read it (`indium.files`, a subtask's `files`).
+    private enum CodingKeys: String, CodingKey { case path, size, receivedBytes = "received" }
+
     public var path: String
     public var size: Int64?
     public var receivedBytes: Int64
+    /// What of it can be read in the task's folder already: it plays while it downloads. Nil: when it is finished.
+    public var ready: [Range<Int64>]?
+    /// What it is in seconds, where the engine knows: a film that is played before it is whole.
+    public var film: FilmTimes?
 
-    public init(path: String, size: Int64? = nil, receivedBytes: Int64 = 0) {
+    public init(path: String, size: Int64? = nil, receivedBytes: Int64 = 0, ready: [Range<Int64>]? = nil, film: FilmTimes? = nil) {
         self.path = path
         self.size = size
         self.receivedBytes = receivedBytes
+        self.ready = ready
+        self.film = film
+    }
+
+    /// As programs write it: so many bytes from the start, or `[[from, to], ...]`.
+    public static func ready(_ value: JSONValue?) -> [Range<Int64>]? {
+        func bytes(_ value: JSONValue?) -> Int64? { value?.numberValue.flatMap { Int64(exactly: $0.rounded(.down)) }.flatMap { $0 >= 0 ? $0 : nil } }
+        if let count = bytes(value) { return [0..<count] }
+        return value?.arrayValue?.compactMap { part in
+            guard let ends = part.arrayValue, ends.count == 2, let from = bytes(ends[0]), let to = bytes(ends[1]), from < to else { return nil }
+            return from..<to
+        }
     }
 }
 
@@ -111,12 +159,20 @@ public protocol EngineHost: AnyObject {
     func engine(_ taskID: UUID, state: EngineReportedState)
     /// `save`: kept with the task and handed back on the next `start`.
     func engine(_ taskID: UUID, save: JSONValue)
-    /// `transfer`: asks the app to fetch a request into a file of the task folder. Returns its id.
+    /// `create`: a subtask. `handle`: what the order cannot write down. Returns its id.
+    @discardableResult
+    func engine(_ taskID: UUID, create: SubtaskOrder, handle: (any TaskHandle)?) throws -> UUID
+    func engine(_ taskID: UUID, subtask: UUID, _ action: SubtaskAction) throws
+    /// Whether the task's work goes on without its engine and without the app in front.
+    func subtasksGoOn(_ taskID: UUID) -> Bool
+    func waitsForSubtasks(_ taskID: UUID) -> Bool
+    /// For built-in engines: a request fetched into a file of the task folder, in the background and in its
+    /// hundreds (the segments of a stream). Not a task, unlike what a plugin asks for (`create`). Returns its id.
     func engine(_ taskID: UUID, transfer: TransferOrder) throws -> UUID
     func engine(_ taskID: UUID, cancelTransfer id: UUID)
 }
 
-/// A delegated transfer an engine asks for: fetch this request into this file of its task folder.
+/// A background download a built-in engine asks for: fetch this request into this file of its task folder.
 public struct TransferOrder: Hashable, Sendable {
     public var request: DescriptorRequest
     /// Path inside the task folder, "/"-separated.
@@ -137,15 +193,20 @@ public enum EngineContractError: Error, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .unknownTask: return "沒有這個任務"
-        case .pathOutsideTaskFolder(let p): return "檔案路徑不在任務資料夾裡：\(p)"
-        case .requestReferenceUnavailable(let r): return "這個請求代號已經失效：\(r)"
-        case .noTransferService: return "這個平台沒有委託傳輸"
+        case .unknownTask: return L("There is no such task")
+        case .pathOutsideTaskFolder(let p): return L("The file path isn't inside the task's folder: \(p)")
+        case .requestReferenceUnavailable(let r): return L("This request id is no longer valid: \(r)")
+        case .noTransferService: return L("This platform has no delegated transfers")
         }
     }
 }
 
 extension DownloadEngine {
+    /// Takes every offer as it is.
+    @MainActor public func add(_ offer: EngineOffer) async throws -> EngineAnswer? { EngineAnswer() }
+
+    @MainActor public func limit(files: Int) {}
+
     // Built-in engines that predate the contract take its messages through these defaults; an
     // engine overrides the ones it handles itself.
 
@@ -162,4 +223,24 @@ extension DownloadEngine {
     }
 
     @MainActor public func transferEvent(_ taskID: UUID, _ event: TransferEvent) {}
+
+    @MainActor public func subtaskEvent(_ taskID: UUID, _ event: SubtaskEvent) {}
+
+    @MainActor public func settingsChanged(_ change: SettingsChange) {}
+
+    @MainActor public func priority(_ taskID: UUID, _ files: [WantedFile]) {}
+
+    @MainActor public var playsUnfinished: Bool { false }
+
+    @MainActor public func readable(_ taskID: UUID, _ entryID: UUID, from offset: Int64) -> ReadablePart? { nil }
+
+    @MainActor public func origin(_ taskID: UUID, _ entryID: UUID) -> FileOrigin? { nil }
+
+    @MainActor public func film(_ taskID: UUID, _ entryID: UUID) -> FilmTimes? { nil }
+
+    @MainActor public var changesUnfinished: Bool { false }
+
+    @MainActor public func rename(_ taskID: UUID, _ entryID: UUID, to path: String) -> FileChange { .refused }
+
+    @MainActor public func leaveOut(_ taskID: UUID, _ entryIDs: Set<UUID>) -> FileChange { .refused }
 }

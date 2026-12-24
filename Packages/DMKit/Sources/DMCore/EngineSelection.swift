@@ -43,31 +43,48 @@ public struct EngineDeclaration: Hashable, Sendable {
     public var ref: EngineRef
     public var accepts: [EngineAcceptRule]
     public var capabilities: EngineCapabilities
-    /// A restricted engine only starts from something the app hands it (a web download in
-    /// progress), never from a typed URL: automatic choice and the "ask" list leave it out.
-    public var restricted: Bool
+    /// The ways to fill it in; a request uses one of them.
+    public var forms: [EngineForm]
     /// URL match patterns (a plugin engine's `accepts.urls`); a match beats any scheme or extension rule.
     public var patterns: [String]
+    /// Patterns of requests it only has a part in, whoever downloads them (a Gopeed extension that sets a proxy).
+    public var joins: [String] = []
     /// Requests the engine takes only when it is named: a plugin engine takes the tasks its own
     /// operation logic resolved, whatever their URLs, but is never picked for them automatically.
     public var namedOnly: [EngineAcceptRule]
 
     public init(ref: EngineRef, accepts: [EngineAcceptRule], capabilities: EngineCapabilities,
-                restricted: Bool = false, patterns: [String] = [], namedOnly: [EngineAcceptRule] = []) {
+                forms: [EngineForm] = [.request], patterns: [String] = [], namedOnly: [EngineAcceptRule] = []) {
         self.ref = ref
         self.accepts = accepts
         self.capabilities = capabilities
-        self.restricted = restricted
+        self.forms = forms
         self.patterns = patterns
         self.namedOnly = namedOnly
     }
 
+    /// Whether there is a way to fill it in without a handle. Without one only an interface can make its
+    /// tasks: automatic choice, the "ask" list and the new-task window's menu leave the engine out.
+    public var madeByHand: Bool { forms.contains { $0.handle == nil } }
+    /// Whether several addresses can be one task.
+    public var takesSeveral: Bool { form(with: nil)?.takesSeveral == true }
+    /// The endings of the files it takes.
+    public var extensions: [String] { form(with: .file)?.extensions ?? [] }
+
+    /// The way that goes with this handle, or with none.
+    public func form(with handle: TaskHandleKind?) -> EngineForm? { forms.first { $0.handle == handle } }
+
     /// 0 when the engine cannot take the request, otherwise how specifically it matches
-    /// (3 = by a URL pattern).
+    /// (4 = by a URL pattern).
     public func match(_ request: TaskRequest, named: Bool = false) -> Int {
         if request.body != nil, !capabilities.requestBody { return 0 }
+        if !request.connection.isEmpty {
+            let form = form(with: nil)?.parameters ?? []
+            guard [EngineParameter.proxy, .fingerprint, .skipVerify].allSatisfy({ !request.fills($0) || form.contains($0) }) else { return 0 }
+        }
         let url = request.rawURL ?? request.url
-        if patterns.contains(where: { MatchPattern($0)?.matches(url) ?? false }) { return 3 }
+        if patterns.contains(where: { MatchPattern($0)?.matches(url) ?? false }) { return 4 }
+        if joins.contains(where: { MatchPattern($0)?.matches(url) ?? false }), url.pathExtension.lowercased() != "torrent" { return 3 }
         let score = accepts.map { $0.match(request) }.max() ?? 0
         if score == 0, named { return namedOnly.map { $0.match(request) }.max() ?? 0 }
         return score
@@ -75,16 +92,9 @@ public struct EngineDeclaration: Hashable, Sendable {
 
     /// A plugin's engine area (plan section 5). Its `accepts` (URL patterns, schemes, extensions) are
     /// what automatic choice may give it; any http(s) or `blob:` request (plus its schemes) when named.
-    /// A daemon's are its plugin's `accepts`.
     public static func plugin(_ plugin: InstalledPlugin) -> EngineDeclaration? {
         guard let ref = plugin.engineRef else { return nil }
-        let accepts: PluginAccepts
-        if plugin.manifest.type == .daemon {
-            accepts = plugin.manifest.accepts ?? PluginAccepts()
-        } else {
-            guard let area = plugin.manifest.engine else { return nil }
-            accepts = area.accepts ?? PluginAccepts()
-        }
+        let accepts = plugin.manifest.accepts ?? PluginAccepts(), forms = plugin.engineForms
         var rules: [EngineAcceptRule] = []
         if let schemes = accepts.schemes, !schemes.isEmpty {
             rules.append(EngineAcceptRule(schemes: Set(schemes)))
@@ -94,39 +104,77 @@ public struct EngineDeclaration: Hashable, Sendable {
         }
         return EngineDeclaration(
             ref: ref, accepts: rules,
-            capabilities: EngineCapabilities(background: false, resume: false, requestBody: true),
-            patterns: accepts.urls ?? [],
+            capabilities: EngineCapabilities(background: false, resume: false, requestBody: forms.contains { $0.parameters.contains(.body) }),
+            forms: forms, patterns: accepts.urls ?? [],
             namedOnly: [EngineAcceptRule(schemes: Set(["http", "https", "blob"] + (accepts.schemes ?? [])))])
     }
+}
+
+extension InstalledPlugin {
+    /// What its engine is given of a request.
+    public var engineForm: EngineForm { engineForms[0] }
+    public var engineForms: [EngineForm] { manifest.taskArea?.forms ?? [.request] }
 }
 
 extension EngineDeclaration {
     public static let http = EngineDeclaration(
         ref: .http, accepts: [EngineAcceptRule(schemes: ["http", "https"])],
-        capabilities: EngineCapabilities(background: true, resume: true, requestBody: true))
+        capabilities: EngineCapabilities(background: true, resume: true, requestBody: true),
+        forms: [.request.several, .handle(.response, "download", L("Current download"))])
+
+    /// For what the system's client cannot do: a proxy of its own, a browser's fingerprint, any certificate.
+    /// Automatic choice comes to it only then, because it stops with the app.
+    public static let libcurl = EngineDeclaration(
+        ref: .libcurl, accepts: [EngineAcceptRule(schemes: ["http", "https"])],
+        capabilities: EngineCapabilities(background: false, resume: true, requestBody: true), forms: [.connection.several])
 
     public static let libtorrent = EngineDeclaration(
         ref: .libtorrent,
         accepts: [EngineAcceptRule(schemes: ["magnet"]),
                   EngineAcceptRule(schemes: ["http", "https"], extensions: ["torrent"])],
-        capabilities: EngineCapabilities(background: false, resume: true, requestBody: false))
+        capabilities: EngineCapabilities(background: false, resume: true, requestBody: false),
+        forms: [.get, .file(["torrent"])])
 
+    /// Links to files; the name and the size are in them.
+    public static let ed2k = EngineDeclaration(
+        ref: .ed2k, accepts: [EngineAcceptRule(schemes: [Ed2kLink.scheme])],
+        capabilities: EngineCapabilities(background: false, resume: true, requestBody: false),
+        forms: [.link.several, .file(["emulecollection"])])
 
     /// WKDownload: only takes downloads a web view already started.
-    public static let webKit = EngineDeclaration(
-        ref: .webKit, accepts: [EngineAcceptRule(schemes: ["blob", "data", "http", "https"])],
+    public static let webObject = EngineDeclaration(
+        ref: .webObject, accepts: [EngineAcceptRule(schemes: ["blob", "data", "http", "https"])],
         capabilities: EngineCapabilities(background: false, resume: false, requestBody: true),
-        restricted: true)
+        forms: [.handle(.pageDownload, "download", L("The page's file")), .handle(.content, "content", L("Content made by the plug-in"))])
+
+    /// The Task of every Gopeed extension: whatever an extension's result may be, it goes to a subtask.
+    public static let gopeed = gopeed([])
+
+    /// What it takes is what the extensions that are turned on say.
+    public static func gopeed(_ extensions: [InstalledPlugin]) -> EngineDeclaration {
+        func urls(_ events: Set<String>) -> [String] { extensions.flatMap { $0.manifest.gopeed?.scripts ?? [] }.filter { events.contains($0.event) }.flatMap(\.urls) }
+        var made = EngineDeclaration(ref: .gopeed, accepts: [], capabilities: EngineCapabilities(background: false, resume: true, requestBody: true),
+                                     forms: [.connection, .handle(.content, "content", L("Content made by the plug-in"))],
+                                     patterns: urls([GopeedCompat.resolveEvent]),
+                                     namedOnly: [EngineAcceptRule(schemes: ["http", "https", "blob", "magnet", "ed2k"])])
+        made.joins = urls(GopeedCompat.taskEvents)
+        return made
+    }
+
+    /// MSE recording: takes the page itself.
+    public static let webMSE = EngineDeclaration(
+        ref: .webMSE, accepts: [], capabilities: EngineCapabilities(background: false, resume: false, requestBody: false),
+        forms: [.handle(.mediaSource, "page", L("Page"))])
 
     /// HLS playlists and DASH manifests by their extension; a sniffed stream names the engine, whatever
     /// its address looks like.
     public static let hls = EngineDeclaration(
         ref: .hls, accepts: [EngineAcceptRule(schemes: ["http", "https"], extensions: ["m3u8", "mpd"])],
         capabilities: EngineCapabilities(background: true, resume: true, requestBody: false),
-        namedOnly: [EngineAcceptRule(schemes: ["http", "https"])])
+        forms: [.get], namedOnly: [EngineAcceptRule(schemes: ["http", "https"])])
 
     /// The built-in engines, in the order used to break ties.
-    public static let builtins: [EngineDeclaration] = [.http, .hls, .libtorrent, .webKit]
+    public static let builtins: [EngineDeclaration] = [.http, .libcurl, .hls, .libtorrent, .ed2k, .webObject, .webMSE, .gopeed]
 }
 
 /// How the engine for new work is chosen (the `engine` field of a task draft).
@@ -145,7 +193,7 @@ public enum EngineSelection: Hashable, Sendable {
     case ask([EngineRef])
 }
 
-/// One set of rules for the new-task window, plugin drafts and (later) delegated transfers.
+/// One set of rules for the new-task window, plugin drafts and subtasks.
 public struct EngineSelector: Sendable {
     public var declarations: [EngineDeclaration]
 
@@ -158,11 +206,12 @@ public struct EngineSelector: Sendable {
     }
 
     /// Engines that take every request, best first: the most specific match, then engines that run
-    /// in the background, then declaration order. Restricted engines are left out.
+    /// in the background, then declaration order. Engines that only take a handle are left out, and for several requests
+    /// those that take one address.
     public func candidates(for requests: [TaskRequest]) -> [EngineDeclaration] {
         guard !requests.isEmpty else { return [] }
         let scored: [(offset: Int, decl: EngineDeclaration, score: Int)] = declarations.enumerated().compactMap {
-            guard !$0.element.restricted else { return nil }
+            guard $0.element.madeByHand, requests.count == 1 || $0.element.takesSeveral else { return nil }
             let decl = $0.element
             let scores = requests.map { decl.match($0) }
             guard let worst = scores.min(), worst > 0 else { return nil }
@@ -177,7 +226,14 @@ public struct EngineSelector: Sendable {
         }.map(\.decl)
     }
 
-    public func select(_ choice: EngineChoice, for requests: [TaskRequest]) throws -> EngineSelection {
+    /// Engines that take a file with this ending, in declaration order.
+    public func candidates(forFile name: String) -> [EngineDeclaration] {
+        let ending = (name as NSString).pathExtension.lowercased()
+        return declarations.filter { $0.extensions.contains(ending) }
+    }
+
+    /// `handle`: what comes with the request. An engine that needs one is only had by name and with it.
+    public func select(_ choice: EngineChoice, for requests: [TaskRequest], handle: TaskHandleKind? = nil) throws -> EngineSelection {
         switch choice {
         case .auto:
             guard let best = candidates(for: requests).first else { throw EngineSelectionError.noEngine }
@@ -188,7 +244,14 @@ public struct EngineSelector: Sendable {
             return .ask(list.map(\.ref))
         case .named(let id):
             guard let decl = declaration(for: id) else { throw EngineSelectionError.unknownEngine(id) }
-            guard !decl.restricted, !requests.isEmpty, requests.allSatisfy({ decl.match($0, named: true) > 0 }) else {
+            // With a handle there is no address to look at, and an engine that has no use for it is refused.
+            if let handle {
+                guard decl.form(with: handle) != nil else { throw EngineSelectionError.engineRejects(decl.ref.displayName) }
+                return .chosen(decl.ref)
+            }
+            guard decl.form(with: nil) != nil else { throw EngineSelectionError.needsHandle(decl.ref.displayName) }
+            guard requests.count < 2 || decl.takesSeveral else { throw EngineSelectionError.oneAddress(decl.ref.displayName) }
+            guard !requests.isEmpty, requests.allSatisfy({ decl.match($0, named: true) > 0 }) else {
                 throw EngineSelectionError.engineRejects(decl.ref.displayName)
             }
             return .chosen(decl.ref)
@@ -200,12 +263,18 @@ public enum EngineSelectionError: Error, Equatable, LocalizedError {
     case noEngine
     case unknownEngine(String)
     case engineRejects(String)
+    /// It takes nothing but what a page can give (`EngineDeclaration.madeByHand`).
+    case needsHandle(String)
+    /// It makes a task of one address (`url`, not `url[]`).
+    case oneAddress(String)
 
     public var errorDescription: String? {
         switch self {
-        case .noEngine: return "沒有引擎能下載這個網址"
-        case .unknownEngine(let id): return "找不到引擎「\(id)」"
-        case .engineRejects(let name): return "「\(name)」不能下載這個請求"
+        case .noEngine: return L("No engine can download this address")
+        case .unknownEngine(let id): return L("Engine \"\(id)\" not found")
+        case .engineRejects(let name): return L("\"\(name)\" can't download this request")
+        case .needsHandle(let name): return L("\"\(name)\" can't be started by hand, only from a page")
+        case .oneAddress(let name): return L("\"\(name)\" takes one address per task")
         }
     }
 }

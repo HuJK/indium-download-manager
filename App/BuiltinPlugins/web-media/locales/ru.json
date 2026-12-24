@@ -1,0 +1,36 @@
+{
+  "name": "Веб-медиа",
+  "summary": "Загрузка медиа с веб-страниц",
+  "settings": {
+    "attachments": {
+      "title": "Загружать файлы, помеченные как вложения"
+    },
+    "unshowable": {
+      "title": "Загружать файлы, которые браузер не показывает"
+    },
+    "largerThan": {
+      "title": "Загружать файлы больше (МБ)",
+      "description": "0 = выключено."
+    },
+    "extensions": {
+      "title": "Загружать файлы с этими расширениями",
+      "description": "Например, zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "Веб-медиа",
+    "toolbar": {
+      "media": "Медиа на странице"
+    }
+  },
+  "texts": {
+    "Media on This Page": "Медиа на странице",
+    "Refresh": "Обновить",
+    "Nothing found yet. Play it first.": "Пока ничего не найдено. Сначала начните воспроизведение.",
+    "MSE Recording": "Запись MSE",
+    "Switching this reloads the page.": "При переключении страница перезагружается.",
+    "Added": "Добавлено",
+    "Download": "Загрузить",
+    "Something went wrong: ": "Что-то пошло не так: "
+  }
+}

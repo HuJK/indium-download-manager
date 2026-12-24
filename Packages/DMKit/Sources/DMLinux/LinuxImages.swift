@@ -10,7 +10,7 @@ import FoundationNetworking
 #endif
 
 /// A base image the Linux environment may use: one arm64 root filesystem, pinned by its hash
-/// (plan section 13 Linux 環境).
+/// (plan section 13 Linux environment).
 public struct LinuxImage: Codable, Hashable, Sendable {
     /// "alpine:3.22.8": the name a manifest's `runtime.image` gives.
     public var name: String
@@ -51,19 +51,19 @@ public struct LinuxImageCatalog: Sendable {
     public func image(for reference: String) throws -> LinuxImage {
         let parts = reference.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2, !parts[1].isEmpty else {
-            throw UserFacingError("Linux 映像「\(reference)」沒有版本號")
+            throw UserFacingError(L("The Linux image \"\(reference)\" has no version number"))
         }
         guard parts[1] != "latest" else {
-            throw UserFacingError("Linux 映像不能用 latest：同一個名字裡的內容會變")
+            throw UserFacingError(L("A Linux image can't be \"latest\": what that name means changes"))
         }
         guard Self.distributions.contains(parts[0]) else {
-            throw UserFacingError("Linux 映像只收 Alpine、Debian、Ubuntu，沒有「\(parts[0])」")
+            throw UserFacingError(L("Linux images can only be Alpine, Debian or Ubuntu, not \"\(parts[0])\""))
         }
         guard let image = images[reference] else {
-            throw UserFacingError("沒有 Linux 映像「\(reference)」")
+            throw UserFacingError(L("There is no Linux image \"\(reference)\""))
         }
         guard image.size <= Self.maxSize else {
-            throw UserFacingError("Linux 映像「\(reference)」太大")
+            throw UserFacingError(L("The Linux image \"\(reference)\" is too large"))
         }
         return image
     }
@@ -95,14 +95,14 @@ public final class LinuxImageStore: @unchecked Sendable {
             let (temporary, response) = try await session.download(from: image.url)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 try? FileManager.default.removeItem(at: temporary)
-                throw UserFacingError("下載 Linux 映像失敗（HTTP \(http.statusCode)）")
+                throw UserFacingError(L("Couldn't download the Linux image (HTTP \(http.statusCode))"))
             }
             downloaded = temporary
         }
         defer { if !image.url.isFileURL { try? FileManager.default.removeItem(at: downloaded) } }
         let (size, hash) = try Self.digest(downloaded)
         guard size == image.size, hash == image.sha256 else {
-            throw UserFacingError("Linux 映像「\(image.name)」的內容和雜湊對不上")
+            throw UserFacingError(L("The Linux image \"\(image.name)\" doesn't match its hash"))
         }
         let partial = target.appendingPathExtension("part")
         try? FileManager.default.removeItem(at: partial)

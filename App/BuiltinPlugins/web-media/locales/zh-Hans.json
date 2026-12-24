@@ -1,0 +1,36 @@
+{
+  "name": "网页媒体",
+  "summary": "下载网页媒体",
+  "settings": {
+    "attachments": {
+      "title": "下载标记为附件的文件"
+    },
+    "unshowable": {
+      "title": "下载浏览器无法显示的文件"
+    },
+    "largerThan": {
+      "title": "下载大于多少的文件（MB）",
+      "description": "0 = 关闭。"
+    },
+    "extensions": {
+      "title": "下载这些扩展名的文件",
+      "description": "例如 zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "网页媒体",
+    "toolbar": {
+      "media": "此网页的媒体"
+    }
+  },
+  "texts": {
+    "Media on This Page": "此网页的媒体",
+    "Refresh": "刷新",
+    "Nothing found yet. Play it first.": "还没有找到，请先播放。",
+    "MSE Recording": "MSE 录制",
+    "Switching this reloads the page.": "切换时会重新载入此网页。",
+    "Added": "已添加",
+    "Download": "下载",
+    "Something went wrong: ": "出错了："
+  }
+}

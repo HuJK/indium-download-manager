@@ -12,7 +12,7 @@ public struct InstalledPlugin: Identifiable, Hashable, Sendable {
     /// (`cookiesAdjustable`); nil: `manifest` has the declared mode.
     public var declaredCookies: CookieAccess? = nil
 
-    /// Whether the app keeps the plugin's login out of its code and pages (plan section 9, 託管):
+    /// Whether the app keeps the plugin's login out of its code and pages (plan section 9, custody):
     /// `cookies` is `none` or `managed`.
     public var cookieCustody: Bool { manifest.permissions.cookies != .read }
     /// The plugin lets the user choose custody in its settings.
@@ -20,9 +20,25 @@ public struct InstalledPlugin: Identifiable, Hashable, Sendable {
         [manifest.operation, manifest.engine, manifest.runtime].contains { $0?.permissions.cookiesAdjustable == true }
     }
 
-    public var networkPolicy: NetworkPolicy { manifest.permissions.networkPolicy }
-    /// The engine area's network policy (a converted Gopeed extension's task scripts, a protocol plugin).
-    public var engineNetworkPolicy: NetworkPolicy { (manifest.engine?.permissions ?? manifest.permissions).networkPolicy }
+    /// When it was first installed; an update does not change it.
+    public var installedAt = Date.distantPast
+
+    /// What the user reads, best first (BCP 47); `manifest.textLanguage` is what the plugin's texts are in.
+    public var languages: [String] = Locale.preferredLanguages
+
+    /// The user's own rules for this plugin (its settings page), asked before what it declared.
+    public var userFirewall = FirewallRules()
+    /// The plugin's firewall, one for all its areas: the user's rules, then what the manifest declares, and
+    /// nothing else goes through.
+    public var firewall: FirewallRules { declaredFirewall.after(userFirewall) }
+    /// A built-in engine's settings have no code of their own that would declare anything: its tasks say where to.
+    public var declaredFirewall: FirewallRules {
+        manifest.operation == nil && manifest.engine == nil && manifest.runtime == nil ? FirewallRules() : manifest.allPermissions.rules
+    }
+    public var networkPolicy: NetworkPolicy { NetworkPolicy(layers: [firewall]) }
+    /// For what its web pages load by themselves: the user's rules only. Pages bring pictures and scripts from
+    /// anywhere; which sites open at all is `web.navigate`'s to say.
+    public var pagePolicy: NetworkPolicy { NetworkPolicy(layers: userFirewall.isEmpty ? [] : [userFirewall]) }
     /// The engine this plugin provides, if it has an engine area or is a daemon. Its id is the plugin id.
     public var engineRef: EngineRef? {
         guard manifest.engine != nil || (manifest.type == .daemon && manifest.runtime != nil) else { return nil }
@@ -44,9 +60,9 @@ public enum PluginRegistryError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidID(let id): return "插件 ID 不合法：\(id)"
-        case .builtinCannotBeRemoved: return "內建插件不能刪除"
-        case .notFound(let id): return "找不到插件：\(id)"
+        case .invalidID(let id): return L("Bad plug-in ID: \(id)")
+        case .builtinCannotBeRemoved: return L("Built-in plug-ins can't be deleted")
+        case .notFound(let id): return L("Plug-in not found: \(id)")
         }
     }
 }
@@ -64,7 +80,10 @@ public final class PluginRegistry {
     @ObservationIgnored public var onChange: (() -> Void)?
     /// Called after the user changed one of a plugin's settings (its id), e.g. so the engine
     /// behind a built-in plugin picks the new values up.
-    @ObservationIgnored public var onSettingChange: ((String) -> Void)?
+    @ObservationIgnored public var onSettingChange: ((String, SettingsChange) -> Void)?
+    /// Called after the user changed a plugin's firewall (its id).
+    @ObservationIgnored public var onFirewallChange: ((String) -> Void)?
+    @ObservationIgnored private var policies: [String: LivePolicy] = [:]
     /// Built-in plugins this build leaves out (their manifest ids).
     @ObservationIgnored private let excludedBuiltins: Set<String>
     /// Plugins the user turned off: they resolve nothing and their engines take no new tasks.
@@ -83,8 +102,12 @@ public final class PluginRegistry {
     public private(set) var logs: [String: [String]] = [:]
     public static let logLimit = 300
 
+    /// What the user reads, best first. iOS starts the app again when it changes.
+    @ObservationIgnored public let languages: [String]
+
     public init(layout: StorageLayout, builtinDirectory: URL?, secrets: SecretStore? = nil,
-                excludedBuiltins: Set<String> = []) {
+                excludedBuiltins: Set<String> = [], languages: [String] = Locale.preferredLanguages) {
+        self.languages = languages
         self.layout = layout
         self.builtinDirectory = builtinDirectory
         self.excludedBuiltins = excludedBuiltins
@@ -107,6 +130,7 @@ public final class PluginRegistry {
             }
         }
         plugins = found
+        for (id, live) in policies { live.current = plugin(id)?.networkPolicy ?? .denyAll }
         disabled = Set(found.map(\.id).filter { FileManager.default.fileExists(atPath: stateDir($0).appendingPathComponent("disabled").path) })
         onChange?()
     }
@@ -208,10 +232,20 @@ public final class PluginRegistry {
             guard var manifest = loadManifest(item, id: { "\(namespace)/\($0)" }) else { return nil }
             if !builtin, let reviewed = reviewed("\(namespace)/\(manifest.id)") { manifest.limit(to: reviewed) }
             var plugin = InstalledPlugin(id: "\(namespace)/\(manifest.id)", namespace: namespace,
-                                         manifest: manifest, directory: item, builtin: builtin)
+                                         manifest: manifest.localized(for: languages), directory: item, builtin: builtin)
+            plugin.languages = languages
             applyCookieChoice(&plugin)
+            plugin.userFirewall = savedFirewall(plugin.id)
+            plugin.installedAt = (try? Data(contentsOf: installedFile(plugin.id))).flatMap { try? JSONDecoder().decode(Date.self, from: $0) } ?? .distantPast
             return plugin
         }
+    }
+
+    private func installedFile(_ id: String) -> URL { stateDir(id).appendingPathComponent("installed.json") }
+
+    /// The Gopeed extensions that are turned on, in the order they were installed: the order they are asked in.
+    public var gopeedExtensions: [InstalledPlugin] {
+        enabledPlugins.filter(\.manifest.isGopeedCompat).sorted { ($0.installedAt, $0.id) < ($1.installedAt, $1.id) }
     }
 
     // MARK: Reviewed permissions
@@ -262,6 +296,11 @@ public final class PluginRegistry {
         if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
         try setReviewed("\(namespace)/\(manifest.id)", reviewed)
         try fm.copyItem(at: source, to: target)
+        let first = installedFile("\(namespace)/\(manifest.id)")
+        if !fm.fileExists(atPath: first.path) {
+            try? fm.createDirectory(at: first.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder().encode(Date()).write(to: first, options: .atomic)
+        }
         reload()
         guard let installed = plugin("\(namespace)/\(manifest.id)") else {
             throw PluginRegistryError.notFound(manifest.id)
@@ -352,7 +391,7 @@ public final class PluginRegistry {
         return values
     }
 
-    /// Required fields without a value (plan section 6: the plugin then 「需要設定」). Accounts are
+    /// Required fields without a value (plan section 6: the plugin then "Setup Needed"). Accounts are
     /// checked by the login window (stage 5).
     public func missingSettings(for id: String) -> [PluginField] {
         let values = settingValues(for: id)
@@ -365,18 +404,61 @@ public final class PluginRegistry {
 
     private func secretKey(_ id: String, _ name: String) -> String { "plugin:\(id):\(name)" }
 
-    public func setSetting(_ name: String, value: JSONValue, for id: String) {
-        if let secrets, plugin(id)?.manifest.settings?.first(where: { $0.name == name })?.kind == .secret {
-            secrets.setSecret(secretKey(id, name), value.stringValue.flatMap { $0.isEmpty ? nil : $0 })
-            onSettingChange?(id)
-            return
-        }
+    /// Saves what the user changed on the settings page, together: whoever listens hears of it once.
+    public func saveSettings(_ values: [String: JSONValue], for id: String) {
+        let before = settingValues(for: id)
+        let secret = Set(plugin(id)?.manifest.settings?.filter { $0.kind == .secret }.map(\.name) ?? [])
         let file = stateDir(id).appendingPathComponent("settings.json")
         var saved = (try? JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: file))) ?? [:]
-        saved[name] = value
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(saved).write(to: file, options: .atomic)
-        onSettingChange?(id)
+        for (name, value) in values {
+            if let secrets, secret.contains(name) {
+                secrets.setSecret(secretKey(id, name), value.stringValue.flatMap { $0.isEmpty ? nil : $0 })
+            } else {
+                saved[name] = value
+            }
+        }
+        if values.keys.contains(where: { secrets == nil || !secret.contains($0) }) {
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder().encode(saved).write(to: file, options: .atomic)
+        }
+        let after = settingValues(for: id)
+        let changed = Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }.sorted()
+        if !changed.isEmpty { onSettingChange?(id, SettingsChange(settings: after, changed: changed)) }
+    }
+
+    public func setSetting(_ name: String, value: JSONValue, for id: String) { saveSettings([name: value], for: id) }
+
+    // MARK: The plugin's firewall
+
+    /// What a plugin may reach, as it is now: its programs hold on to this while they run.
+    public func policy(of id: String) -> LivePolicy {
+        if let live = policies[id] { return live }
+        let live = LivePolicy(plugin(id)?.networkPolicy ?? .denyAll)
+        policies[id] = live
+        return live
+    }
+
+    private func firewallFile(_ id: String) -> URL { stateDir(id).appendingPathComponent("firewall.json") }
+
+    private func savedFirewall(_ id: String) -> FirewallRules {
+        guard let data = try? Data(contentsOf: firewallFile(id)) else { return FirewallRules() }
+        do { return try JSONDecoder().decode(FirewallRules.self, from: data) } catch {
+            NSLog("[firewall] the rules of \(id) cannot be read: \(error)")
+            return FirewallRules()
+        }
+    }
+
+    /// The user's rules for a plugin; they stay when it is updated. What it declared comes after them.
+    public func saveFirewall(_ rules: FirewallRules, for id: String) {
+        guard let i = plugins.firstIndex(where: { $0.id == id }), plugins[i].userFirewall != rules else { return }
+        plugins[i].userFirewall = rules
+        policy(of: id).current = plugins[i].networkPolicy
+        let file = firewallFile(id)
+        if rules.isEmpty { try? FileManager.default.removeItem(at: file) } else {
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder().encode(rules).write(to: file, options: .atomic)
+        }
+        onFirewallChange?(id)
     }
 
     /// The user's custody choice (`cookieCustodyKey`) for a plugin that allows one: what its areas

@@ -17,11 +17,11 @@ public struct TorrentStats: Sendable, Equatable {
 
 /// BitTorrent engine on libtorrent. One torrent is one task: a `.folder` task for multi-file
 /// torrents (files under `Documents/<folderName>/`), a `.file` task for single-file torrents.
+/// What a torrent consists of is known before it starts: `add` finds out, and the user chooses from it.
 ///
 /// The app calls, all on the main actor:
 /// - `restore()` once after launch, to re-add unfinished and seeding torrents from the store;
-/// - `add(magnet:)` / `add(torrentFile:)` to create and start tasks;
-/// - `start` / `pause` / `cancel` (DownloadEngine), `stopSeeding` for seeding tasks;
+/// - `add` / `start` / `pause` / `cancel` (DownloadEngine), `stopSeeding` for seeding tasks;
 /// - `enterBackground()` when the scene goes to the background and `enterForeground()` when it is
 ///   active again (iOS suspends the app, so BitTorrent only runs in the foreground);
 /// - `shutdown()` when the engine is no longer needed (optional; saves resume data first).
@@ -51,15 +51,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         }
     }
 
-    /// Shown as the only entry of a magnet task until the metadata arrives.
-    public static let placeholderName = "正在取得種子資訊…"
-    /// What a task added with `selectFiles` says once its file list is known.
-    public static let selectFilesMessage = "選擇要下載的檔案"
-    /// `engineState` key of a task that waits for `selectFiles(_:indices:)`.
-    static let selectKey = "bt.selectFiles"
-    /// `engineState` keys of what the user named the task before its file list was known.
-    static let nameKey = "bt.name"
-    static let titleKey = "bt.title"
+    /// `engineState`: how many files the torrent has, with those the user did not take.
+    private static let countKey = "files"
 
     public nonisolated let ref = EngineRef.libtorrent
 
@@ -83,6 +76,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     @ObservationIgnored private var awaitingResumeData: [TorrentID: UUID] = [:]
     /// Torrents to remove from the session once their final resume data is saved (stopSeeding).
     @ObservationIgnored private var removeAfterResumeData: Set<TorrentID> = []
+    /// What of a task's files is played (`priority`).
+    @ObservationIgnored private var wanted: [UUID: [WantedFile]] = [:]
     /// Finished torrents on their way out of the session (stopSeeding): task -> torrent, until REMOVED.
     @ObservationIgnored private var leaving: [UUID: TorrentID] = [:]
     /// Tasks to seed again as soon as their old torrent has left the session.
@@ -91,6 +86,13 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     @ObservationIgnored private var lastResumeSweep = Date()
     @ObservationIgnored private var isShutDown = false
     @ObservationIgnored private let pump = AlertPump()
+    /// Torrents that are only asked for their files, and what others consist of that no task has yet.
+    @ObservationIgnored private var lookups: [TorrentID: Lookup] = [:]
+    @ObservationIgnored private var known: [Contents] = []
+    /// Tasks whose torrent is not known yet.
+    @ObservationIgnored private var listing: [UUID: Task<Void, Never>] = [:]
+    /// Fetches a .torrent file from its address, under the task's rules.
+    @ObservationIgnored public var fetchTorrent: ((TaskRequest, NetworkPolicy) async throws -> Data)?
 
     private struct Cleanup {
         var paths: [URL]
@@ -102,28 +104,21 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     private final class Running {
         let taskID: UUID
         let torrent: TorrentID
-        /// The files live under the downloads root (false while a magnet's data sits in Incoming/).
-        var placed: Bool
-        /// Moves asked of libtorrent and not answered yet: placed once the last one is done.
-        var moves = 0
         var userPaused: Bool
         /// The finish (seed or complete) has been handled.
         var finishHandled: Bool
         var lastDone: Int64 = -1
         var fileCount = 0
-        /// Set when the engine itself failed the task (e.g. its files could not be moved in place).
-        var failure: String?
-        /// Added with `selectFiles`: nothing is downloaded until the user picks the files.
-        var awaitingSelection = false
         /// The user asked to seed (`startSeeding`): it seeds whatever the settings say, until stopped.
         var forceSeed = false
         /// Trackers from the task options already handed to libtorrent.
         var addedTrackers: Set<String> = []
+        /// How often the first part of what is wanted was asked for again, since it is another one.
+        var hurries = 0
 
-        init(taskID: UUID, torrent: TorrentID, placed: Bool, userPaused: Bool, finishHandled: Bool) {
+        init(taskID: UUID, torrent: TorrentID, userPaused: Bool, finishHandled: Bool) {
             self.taskID = taskID
             self.torrent = torrent
-            self.placed = placed
             self.userPaused = userPaused
             self.finishHandled = finishHandled
         }
@@ -133,6 +128,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         self.store = store
         self.layout = layout
         self.options = options
+        for folder in [layout.downloadsRoot, layout.stagingDir, layout.supportRoot] { TorrentSession.allow(folder: folder) }
         session = try TorrentSession(settings: options.session)
         listenPort = session.listenPort
         let pump = self.pump
@@ -159,9 +155,87 @@ public final class TorrentEngine: ForegroundOnlyEngine {
 
     /// Changed task options: the coordinator keeps them in the descriptor first.
     public func update(_ taskID: UUID, _ message: EngineUpdate) {
-        guard case .options = message, let r = running[taskID] else { return }
+        guard let r = running[taskID] else { return }
+        if case .descriptor(let descriptor) = message { return session.setRules(r.torrent, descriptor.firewall ?? []) }
         applyTaskOptions(r)
         refresh(r)
+    }
+
+    // MARK: Playing, and the user's changes to the files
+
+    /// The file that plays before everything, the bytes it needs next first; then the one that plays after it.
+    public func priority(_ taskID: UUID, _ files: [WantedFile]) {
+        let before = ranks(taskID), known = wanted[taskID]?.first
+        wanted[taskID] = files.isEmpty ? nil : files
+        guard let r = running[taskID] else { return }
+        if before != ranks(taskID) { applyPriorities(r) }
+        if let first = files.first, let start = first.ranges.first?.lowerBound, known?.entry != first.entry || known?.ranges.contains(where: { $0.contains(start) }) != true { r.hurries = 0 }
+        hurry(r)
+    }
+
+    private func ranks(_ taskID: UUID) -> [UUID: Int] { Dictionary((wanted[taskID] ?? []).map { ($0.entry, $0.rank) }) { first, _ in first } }
+
+    private func hurry(_ r: Running, again: Bool = false) {
+        let parts = (wanted[r.taskID] ?? []).flatMap { file in
+            index(of: file.entry, in: r.taskID).map { index in file.ranges.map { (index: index, bytes: $0) } } ?? []
+        }
+        if again {
+            guard let first = parts.first, session.readyBytes(r.torrent, index: first.index, from: first.bytes.lowerBound) < Int64(first.bytes.count) else { return }
+            r.hurries += 1
+        }
+        session.hurry(r.torrent, parts, anew: again)
+    }
+
+    private func index(of entry: UUID, in taskID: UUID) -> Int? { store.task(taskID)?.entries.first { $0.id == entry }.flatMap { Self.fileIndex($0) } }
+
+    /// The task's files are wanted, those that are played more; the files that are not the task's are not.
+    private func priorities(of task: DownloadTask, count: Int) -> [UInt8] {
+        var priorities = [UInt8](repeating: 0, count: count)
+        let ranks = ranks(task.id)
+        for entry in task.entries {
+            guard let index = Self.fileIndex(entry), index < count else { continue }
+            priorities[index] = ranks[entry.id].map { $0 == 1 ? 7 : 6 } ?? 4
+        }
+        return priorities
+    }
+
+    private func applyPriorities(_ r: Running) {
+        guard let task = store.task(r.taskID), let count = session.files(r.torrent)?.count else { return }
+        session.prioritizeFiles(r.torrent, priorities(of: task, count: count))
+    }
+
+    public var playsUnfinished: Bool { true }
+
+    public func readable(_ taskID: UUID, _ entryID: UUID, from offset: Int64) -> ReadablePart? {
+        guard let r = running[taskID], let task = store.task(taskID), let entry = task.entries.first(where: { $0.id == entryID }),
+              let index = Self.fileIndex(entry) else { return nil }
+        let ready = session.readyBytes(r.torrent, index: index, from: offset)
+        return ready > 0 ? ReadablePart(file: root(of: task).appendingPathComponent(relativePath(of: entry, in: task)), bytes: ready) : nil
+    }
+
+    public var changesUnfinished: Bool { true }
+
+    /// libtorrent moves the file, and keeps on serving it.
+    public func rename(_ taskID: UUID, _ entryID: UUID, to path: String) -> FileChange {
+        guard let r = running[taskID], let task = store.task(taskID), let index = index(of: entryID, in: taskID) else { return .refused }
+        let inside = task.kind == .folder ? task.folderName.map { $0 + "/" + path } ?? path : path
+        guard session.renameFile(r.torrent, index: index, to: inside) else { return .refused }
+        requestResumeData(r.torrent)
+        return .done
+    }
+
+    public func leaveOut(_ taskID: UUID, _ entryIDs: Set<UUID>) -> FileChange {
+        guard let r = running[taskID], let task = store.task(taskID) else { return .refused }
+        let going = task.entries.filter { entryIDs.contains($0.id) }
+        guard var priorities = session.filePriorities(r.torrent) else { return .refused }
+        for case let index? in going.map({ Self.fileIndex($0) }) where index < priorities.count { priorities[index] = 0 }
+        session.prioritizeFiles(r.torrent, priorities)
+        for entry in going { try? FileManager.default.removeItem(at: root(of: task).appendingPathComponent(relativePath(of: entry, in: task))) }
+        // It believes it has them, and would fail on serving them.
+        if going.contains(where: { $0.receivedBytes > 0 }) { session.forceRecheck(r.torrent) }
+        r.lastDone = -1
+        requestResumeData(r.torrent)
+        return .done
     }
 
     private func applyTaskOptions(_ r: Running) {
@@ -185,199 +259,196 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         }
     }
 
-    // MARK: Adding
+    // MARK: What a torrent consists of
 
-    /// Adds a magnet link as a new task and starts it. Until the metadata arrives the task has a
-    /// single placeholder entry (`placeholderName`, `.downloading`).
-    /// With `selectFiles`, the torrent only fetches its file list: the task then shows every file,
-    /// waits as `.needsUser` (`selectFilesMessage`) and downloads nothing until `selectFiles(_:indices:)`.
-    @discardableResult
-    public func add(magnet: String, source: TaskSource = TaskSource(), selectFiles: Bool = false,
-                    placement: TaskPlacement = TaskPlacement()) throws -> UUID {
-        try checkOpen()
-        let link = magnet.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsed = try TorrentSession.parseMagnet(link)
-        let taskID = UUID()
-        let incoming = incomingDir(taskID)
-        try? FileManager.default.createDirectory(at: incoming, withIntermediateDirectories: true)
+    /// A torrent's files, and what libtorrent needs to begin with them at once.
+    private struct Contents {
+        var infoHash: String
+        var magnet: URL
+        var name: String
+        /// Without the padding between them.
+        var files: [TorrentFile]
+        /// With it.
+        var count: Int
+        /// The .torrent file, or resume data: what peers said, and who they are.
+        var data: Data
+        var isFile: Bool
+    }
+
+    /// A torrent that is in the session for its list of files: it belongs to no task, and downloads nothing.
+    private final class Lookup {
         let torrent: TorrentID
-        do {
-            torrent = try session.add(TorrentAddParams(magnet: link, savePath: incoming.path))
-        } catch {
-            try? FileManager.default.removeItem(at: incoming)
-            throw mapDuplicate(error)
+        let folder: URL
+        /// How many wait for it.
+        var askers = 1
+        var contents: Contents?
+        var error: String?
+        var isLeaving = false
+
+        init(_ torrent: TorrentID, _ folder: URL) {
+            self.torrent = torrent
+            self.folder = folder
         }
-        let url = URL(string: link) ?? URL(string: "magnet:?xt=urn:btih:\(parsed.infoHash)")!
-        let title = parsed.name.map { FileNames.sanitize($0, fallback: parsed.infoHash) } ?? parsed.infoHash
-        var task = DownloadTask(id: taskID, title: title, kind: .unknown, engine: ref, source: source,
-                                entries: [Self.placeholder(url: url, infoHash: parsed.infoHash)])
-        Self.prepare(&task, selectFiles: selectFiles, placement: placement)
-        store.add(task)
-        let r = register(taskID: taskID, torrent: torrent, placed: false, userPaused: false, finishHandled: false)
-        r.awaitingSelection = selectFiles
-        if let status = session.status(torrent), status.hasMetadata { applyMetadata(r) }
-        refresh(r)
-        return taskID
     }
 
-    /// Adds a .torrent file as a new task and starts it. The file's bytes are kept under
-    /// `supportRoot/Torrents/` so the task can be restored later.
-    @discardableResult
-    public func add(torrentFile data: Data, source: TaskSource = TaskSource(), selectFiles: Bool = false,
-                    placement: TaskPlacement = TaskPlacement()) throws -> UUID {
-        try checkOpen()
-        let taskID = UUID()
-        let incoming = incomingDir(taskID)
-        try? FileManager.default.createDirectory(at: incoming, withIntermediateDirectories: true)
-        let torrent: TorrentID
-        do {
-            // Paused until its files are renamed and moved to the downloads root.
-            torrent = try session.add(TorrentAddParams(torrentData: data, savePath: incoming.path, paused: true))
-        } catch {
-            try? FileManager.default.removeItem(at: incoming)
-            throw mapDuplicate(error)
-        }
-        try? FileManager.default.createDirectory(at: torrentsDir, withIntermediateDirectories: true)
-        try? data.write(to: torrentFileURL(taskID), options: .atomic)
-        let infoHash = session.infoHash(torrent) ?? ""
-        let url = session.magnetLink(torrent).flatMap { URL(string: $0) }
-            ?? URL(string: "magnet:?xt=urn:btih:\(infoHash)")!
-        let title = session.name(torrent).map { FileNames.sanitize($0) } ?? "torrent"
-        var task = DownloadTask(id: taskID, title: title, kind: .folder, engine: ref, source: source,
-                                entries: [Self.placeholder(url: url, infoHash: infoHash)])
-        Self.prepare(&task, selectFiles: selectFiles, placement: placement)
-        store.add(task)
-        let r = register(taskID: taskID, torrent: torrent, placed: false, userPaused: false, finishHandled: false)
-        r.awaitingSelection = selectFiles
-        applyMetadata(r) // skips every file first when selecting
-        session.resume(torrent) // the rename and move jobs are queued ahead of any write
-        refresh(r)
-        return taskID
+    /// A magnet link, the address of a .torrent file, or the file itself: the files in it.
+    public func add(_ offer: EngineOffer) async throws -> EngineAnswer? {
+        let contents = try await contents(of: offer.request, offer.file, rules: [], trackers: TorrentTaskOptions(offer.options).trackers)
+        known.removeAll { $0.infoHash == contents.infoHash }
+        known = known.suffix(15) + [contents]
+        return Self.answer(contents, offer.request)
     }
 
-    @discardableResult
-    public func add(torrentFile url: URL, source: TaskSource = TaskSource(), selectFiles: Bool = false) throws -> UUID {
-        let data: Data
-        do {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            data = try Data(contentsOf: url)
-        } catch {
-            throw TorrentError.invalidTorrent(error.localizedDescription)
-        }
-        return try add(torrentFile: data, source: source, selectFiles: selectFiles)
+    private static func answer(_ contents: Contents, _ request: TaskRequest) -> EngineAnswer {
+        let isOne = contents.files.count == 1 && !contents.files[0].path.contains("/")
+        return EngineAnswer(name: isOne ? nil : contents.name, files: contents.files.map { file in
+            var place = file.path.split(separator: "/").map(String.init)
+            if place.count > 1 { place.removeFirst() } // the torrent's own root folder
+            var request = request
+            request.labels[fileLabel] = String(file.index)
+            request.labels[infoHashLabel] = contents.infoHash
+            return ResolvedFile(name: FileNames.sanitize(place.popLast() ?? "", fallback: "file"), path: FileNames.sanitizePath(place.joined(separator: "/")),
+                                size: file.size, request: request)
+        })
     }
 
-    // MARK: Name and place
-
-    /// What the task needs to remember until its file list is known.
-    private static func prepare(_ task: inout DownloadTask, selectFiles: Bool, placement: TaskPlacement) {
-        var state: [String: JSONValue] = [:]
-        if selectFiles { state[selectKey] = .bool(true) }
-        if let name = placement.cleanName { state[nameKey] = .string(name) }
-        if let title = placement.cleanTitle { state[titleKey] = .string(title) }
-        task.engineState = state.isEmpty ? nil : .object(state)
-        task.directory = placement.cleanDirectory
-        if let title = placement.cleanTitle ?? placement.cleanName { task.title = title }
-    }
-
-    /// The new-task window's name and folder for a torrent that was added for its preview. Files that
-    /// are there already move along; false once a file is finished (or the task is gone).
-    @discardableResult
-    public func place(_ taskID: UUID, _ placement: TaskPlacement) -> Bool {
-        guard let task = store.task(taskID), task.entries.allSatisfy({ $0.savedPath == nil }) else { return false }
-        if task.entries.contains(where: Self.isPlaceholder) {
-            let waiting = Self.selectionPending(task)
-            store.update(taskID) { Self.prepare(&$0, selectFiles: waiting, placement: placement) }
-            return true
+    private func contents(of request: TaskRequest, _ file: PickedFile?, rules: [FirewallRules], trackers: [String]) async throws -> Contents {
+        if let hash = request.labels[Self.infoHashLabel], let contents = known.first(where: { $0.infoHash == hash }) { return contents }
+        // However many files there are, none is downloaded.
+        var params = TorrentAddParams(savePath: "", filePriorities: [UInt8](repeating: 0, count: 1 << 17))
+        params.rules = rules
+        if let file {
+            params.torrentData = try file.read(0, Int(min(file.size, Int64(PickedFile.largestPiece))))
+        } else if request.url.scheme?.lowercased() == "magnet" {
+            params.magnet = request.url.absoluteString
+        } else {
+            guard let fetchTorrent else { throw TorrentError.invalidTorrent(L("Couldn't download the torrent file")) }
+            params.torrentData = try await fetchTorrent(request, NetworkPolicy(layers: rules))
         }
-        guard let r = running[taskID] else { return false }
-        let from = root(of: task)
-        var moved = task
-        moved.directory = placement.cleanDirectory
-        let isFolder = task.kind == .folder
-        let current = (isFolder ? task.folderName : task.entries.first?.name) ?? task.title
-        let base = placement.cleanName ?? current
-        let to = root(of: moved)
-        let name = base == current && to.standardizedFileURL == from.standardizedFileURL
-            ? current : uniqueTopLevelName(base, isFolder: isFolder, in: moved.directory, excluding: taskID)
-        moved.place(name: name == current ? nil : name, title: placement.cleanTitle ?? placement.cleanName)
-        if name != current {
-            for entry in moved.entries {
-                guard let index = Self.fileIndex(entry) else { continue }
-                session.renameFile(r.torrent, index: index, to: relativePath(of: entry, in: moved))
+        params.paused = params.torrentData != nil
+        var mine: Lookup?
+        defer {
+            if let mine, lookups[mine.torrent] === mine {
+                mine.askers -= 1
+                if mine.askers == 0 { drop(mine) }
             }
         }
-        if to.standardizedFileURL != from.standardizedFileURL { move(r, to: to) }
-        store.update(taskID) { $0 = moved }
-        requestResumeData(r.torrent)
-        refresh(r)
-        return true
+        // It has left the session once this returns: the task can add it.
+        while true {
+            try Task.checkCancellation()
+            try checkOpen()
+            if let lookup = mine, lookups[lookup.torrent] !== lookup {
+                if let contents = lookup.contents { return contents }
+                mine = nil // somebody who has the .torrent file took its place
+            }
+            if mine == nil { mine = try look(params, trackers) }
+            if let error = mine?.error { throw TorrentError.invalidTorrent(error) }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
+    /// Nil: another one of the same torrent is about to leave the session.
+    private func look(_ params: TorrentAddParams, _ trackers: [String]) throws -> Lookup? {
+        let folder = incomingDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var params = params
+        params.savePath = folder.path
+        do {
+            let lookup = Lookup(try session.add(params), folder)
+            lookups[lookup.torrent] = lookup
+            if !trackers.isEmpty { session.addTrackers(lookup.torrent, trackers) }
+            if let data = params.torrentData { found(lookup, data, isFile: true) }
+            return lookup
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            guard case TorrentError.duplicate(let torrent) = error else { throw error }
+            if let other = lookups[torrent], !other.isLeaving {
+                if params.torrentData == nil {
+                    other.askers += 1
+                    return other
+                }
+                drop(other)
+            } else if let taskID = taskByTorrent[torrent] {
+                // The link may know peers: useful when no tracker or DHT finds them again.
+                for case let peer? in params.magnet.flatMap({ URLComponents(string: $0)?.queryItems })?.filter({ $0.name == "x.pe" }).map(\.value) ?? [] {
+                    guard let colon = peer.lastIndex(of: ":"), let port = Int(peer[peer.index(after: colon)...]) else { continue }
+                    connectPeer(taskID, host: peer[..<colon].trimmingCharacters(in: CharacterSet(charactersIn: "[]")), port: port)
+                }
+                throw UserFacingError(L("This torrent is already in the download list: \(store.task(taskID)?.title ?? "")"))
+            }
+            return nil
+        }
+    }
+
+    private func found(_ lookup: Lookup, _ data: Data, isFile: Bool) {
+        if let files = session.files(lookup.torrent), let hash = session.infoHash(lookup.torrent) {
+            lookup.contents = Contents(infoHash: hash, magnet: session.magnetLink(lookup.torrent).flatMap { URL(string: $0) } ?? URL(string: "magnet:?xt=urn:btih:\(hash)")!,
+                                       name: FileNames.sanitize(session.name(lookup.torrent) ?? "", fallback: "torrent"),
+                                       files: files.filter { !$0.isPad }, count: files.count, data: data, isFile: isFile)
+        }
+        drop(lookup)
+    }
+
+    private func drop(_ lookup: Lookup) {
+        guard !lookup.isLeaving else { return }
+        lookup.isLeaving = true
+        pendingCleanup[lookup.torrent] = Cleanup(paths: [lookup.folder], afterDelete: false)
+        session.remove(lookup.torrent)
+    }
+
+    /// The torrent's files are the task's: what libtorrent needs is kept with it, and it begins.
+    private func fill(_ taskID: UUID, _ contents: Contents) {
+        guard var task = store.task(taskID), let first = task.entries.first else { return }
+        do {
+            try FileManager.default.createDirectory(at: torrentsDir, withIntermediateDirectories: true)
+            try contents.data.write(to: contents.isFile ? torrentFileURL(taskID) : resumeFileURL(taskID), options: .atomic)
+            if task.entries.contains(where: { Self.fileIndex($0) == nil }) {
+                // Made with a link only (a subtask): all files.
+                let made = try NewTask([(EnginePlan(ref, EngineOffer(first.request), Self.answer(contents, first.request)), nil)], source: task.source).task
+                (task.kind, task.entries) = (made.kind, made.entries)
+                if made.kind == .folder {
+                    task.folderName = freeName(first.name.isEmpty ? made.folderName ?? contents.name : first.name, isFolder: true, for: task)
+                    if !task.hasOwnTitle { task.title = task.folderName! }
+                } else if !first.name.isEmpty {
+                    task.entries[0].name = first.name
+                }
+            } else if first.request.labels[Self.infoHashLabel] != contents.infoHash {
+                throw UserFacingError(L("There is another torrent at this address now. Add it again"))
+            }
+        } catch { return markFailed(taskID, error.localizedDescription) }
+        if task.kind == .file, task.entries.count == 1 {
+            // It is written where it stays.
+            let name = freeName(task.entries[0].name, isFolder: false, for: task)
+            if !task.hasOwnTitle { task.title = name }
+            task.entries[0].name = name
+        }
+        for i in task.entries.indices {
+            task.entries[i].request = TaskRequest(url: contents.magnet, labels: task.entries[i].request.labels)
+            task.entries[i].state = .downloading
+            task.entries[i].error = nil
+        }
+        task.engineState = .object([Self.countKey: .number(Double(contents.count))])
+        store.update(taskID) { $0 = task }
+        known.removeAll { $0.infoHash == contents.infoHash }
+        attachNow(task)
     }
 
     /// Where the task's folder (or file) goes: the downloads root, or the folder the user picked in it.
-    private func root(of task: DownloadTask) -> URL { layout.directory(task.directory) }
-
-    private func move(_ r: Running, to folder: URL) {
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        r.placed = false
-        r.moves += 1
-        session.moveStorage(r.torrent, to: folder.path)
-    }
-
-    // MARK: Choosing files
-
-    /// Whether the task waits for the user to pick its files.
-    public func isAwaitingSelection(_ taskID: UUID) -> Bool {
-        running[taskID]?.awaitingSelection ?? (Self.selectionPending(store.task(taskID)))
-    }
-
-    static func selectionPending(_ task: DownloadTask?) -> Bool {
-        if case .object(let state)? = task?.engineState, case .bool(true)? = state[selectKey] { return true }
-        return false
-    }
-
-    /// Downloads only the files with these libtorrent indices (`TaskEntry` label `bt.file`, see
-    /// `fileIndex(of:)`); the others are skipped and leave the task. Works while the task waits
-    /// for a selection; false if there is no file list yet or nothing was picked.
-    @discardableResult
-    public func selectFiles(_ taskID: UUID, indices: Set<Int>) -> Bool {
-        guard let r = running[taskID], !indices.isEmpty, let files = session.files(r.torrent),
-              let task = store.task(taskID), !task.entries.contains(where: Self.isPlaceholder) else { return false }
-        let priorities = files.map { indices.contains($0.index) ? UInt8(4) : 0 }
-        guard session.prioritizeFiles(r.torrent, priorities) else { return false }
-        r.awaitingSelection = false
-        r.lastDone = -1
-        store.update(taskID) { t in
-            t.entries.removeAll { entry in Self.fileIndex(entry).map { !indices.contains($0) } ?? false }
-            if case .object(var state)? = t.engineState {
-                state[Self.selectKey] = nil
-                t.engineState = state.isEmpty ? nil : .object(state)
-            }
-        }
-        if !r.userPaused { session.resume(r.torrent) }
-        requestResumeData(r.torrent) // the priorities are kept in the resume data
-        refresh(r)
-        return true
-    }
-
-    /// The libtorrent file index of a task entry (nil for the placeholder).
-    public static func fileIndex(of entry: TaskEntry) -> Int? { fileIndex(entry) }
+    private func root(of task: DownloadTask) -> URL { layout.directory(for: task) }
 
     /// Re-adds unfinished and seeding libtorrent tasks from the store. Call once after launch.
     public func restore() {
         guard !isShutDown else { return }
-        let ours = store.tasks.filter { $0.engine.id == ref.id }
-        for task in ours where running[task.id] == nil && task.state != .completed {
+        let ours = store.allTasks.filter { $0.engine.id == ref.id }
+        for task in ours where running[task.id] == nil && task.runsOnEngine && !task.isWaitingInQueue && task.state != .completed {
+            guard hasTorrent(task) else {
+                if [.queued, .downloading, .needsForeground].contains(task.state) { start(task.id) }
+                continue
+            }
             do {
                 try attach(task, paused: task.state == .paused)
             } catch {
-                store.update(task.id) { t in
-                    for i in t.entries.indices where t.entries[i].state != .completed {
-                        t.entries[i].state = .failed
-                        t.entries[i].error = error.localizedDescription
-                    }
-                }
+                markFailed(task.id, error.localizedDescription)
             }
         }
         removeOrphanedState(known: Set(ours.map(\.id)))
@@ -386,30 +457,67 @@ public final class TorrentEngine: ForegroundOnlyEngine {
 
     // MARK: DownloadEngine
 
-    /// Resumes a paused, failed or waiting task. A task that is not in the session (restore failed,
-    /// or it was never restored) is added again. Completed tasks are left alone: see `startSeeding`.
-    public func start(_ taskID: UUID) {
+    public func start(_ message: EngineStart) { start(message.taskID, message.file) }
+
+    public func start(_ taskID: UUID) { start(taskID, nil) }
+
+    /// Resumes a paused, failed or waiting task. A task that is not in the session (it is new, or restoring it failed) is
+    /// added. Completed tasks are left alone: see `startSeeding`.
+    private func start(_ taskID: UUID, _ file: PickedFile?) {
         if let r = running[taskID] {
             r.userPaused = false
-            if r.awaitingSelection { refresh(r); return }
-            if r.failure != nil, !r.placed {
-                r.failure = nil
-                if let task = store.task(taskID) { move(r, to: root(of: task)) }
-            }
-            r.failure = nil
             session.resume(r.torrent)
             refresh(r)
             return
         }
-        guard let task = store.task(taskID), task.engine.id == ref.id, task.state != .completed else { return }
+        guard listing[taskID] == nil, let task = store.task(taskID), task.engine.id == ref.id, task.state != .completed, let request = task.entries.first?.request else { return }
+        if hasTorrent(task) { return attachNow(task) }
+        if let hash = request.labels[Self.infoHashLabel], let contents = known.first(where: { $0.infoHash == hash }) { return fill(taskID, contents) }
+        store.update(taskID) { task in
+            for i in task.entries.indices where task.entries[i].state != .completed {
+                task.entries[i].state = isInBackground ? .needsForeground : .downloading
+                task.entries[i].error = nil
+            }
+        }
+        store.setLiveProgress(taskID, EngineProgress(receivedBytes: 0, phase: L("Getting torrent info...")))
+        let rules = task.descriptor?.firewall ?? [], trackers = taskOptions(taskID).trackers
+        listing[taskID] = Task { @MainActor [weak self] in
+            let result: Result<Contents, Error>
+            do {
+                guard let found = try await self?.contents(of: request, file, rules: rules, trackers: trackers) else { return }
+                result = .success(found)
+            } catch { result = .failure(error) }
+            guard let self, !Task.isCancelled else { return }
+            self.stopListing(taskID)
+            switch result {
+            case .success(let contents): self.fill(taskID, contents)
+            case .failure(let error): self.markFailed(taskID, error.localizedDescription)
+            }
+        }
+    }
+
+    private func stopListing(_ taskID: UUID) {
+        guard let work = listing.removeValue(forKey: taskID) else { return }
+        work.cancel()
+        store.setLiveProgress(taskID, nil)
+    }
+
+    /// Whether libtorrent's own data for the task is here.
+    private func hasTorrent(_ task: DownloadTask) -> Bool {
+        task.entries.allSatisfy { Self.fileIndex($0) != nil }
+            && [resumeFileURL(task.id), torrentFileURL(task.id)].contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    private func attachNow(_ task: DownloadTask) {
         do {
             try attach(task, paused: false)
         } catch {
-            markFailed(taskID, error.localizedDescription)
+            markFailed(task.id, error.localizedDescription)
         }
     }
 
     public func pause(_ taskID: UUID) {
+        stopListing(taskID)
         guard let r = running[taskID] else {
             store.update(taskID) { t in
                 for i in t.entries.indices where [.queued, .downloading, .needsForeground].contains(t.entries[i].state) {
@@ -427,8 +535,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     /// Removes the task. With `deleteFiles`, its folder (or file) is deleted from the downloads root.
     public func cancel(_ taskID: UUID, deleteFiles: Bool) {
         let task = store.task(taskID)
-        var cleanup = [incomingDir(taskID)]
-        if deleteFiles, let task { cleanup += downloadedItems(of: task) }
+        stopListing(taskID)
+        let cleanup = deleteFiles ? task.map(downloadedItems) ?? [] : []
         if let r = running[taskID] {
             unregister(r)
             removeAfterResumeData.remove(r.torrent)
@@ -442,17 +550,17 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         try? FileManager.default.removeItem(at: resumeFileURL(taskID))
         try? FileManager.default.removeItem(at: torrentFileURL(taskID))
         store.remove(taskID)
+        wanted[taskID] = nil
     }
 
     // MARK: Seeding
 
     /// Stops uploading a finished torrent: it leaves the session, the files stay, the task is `.completed`.
     public func stopSeeding(_ taskID: UUID) {
-        guard let r = running[taskID], let status = session.status(r.torrent), status.isFinished, r.placed else { return }
+        guard let r = running[taskID], let status = session.status(r.torrent), status.isFinished else { return }
         unregister(r)
-        markCompleted(taskID)
+        if store.task(taskID)?.subtask == nil { markCompleted(taskID) }
         leaving[taskID] = r.torrent
-        pendingCleanup[r.torrent] = Cleanup(paths: [incomingDir(taskID)], afterDelete: false)
         // Keep up-to-date resume data for startSeeding; the torrent leaves once it is written.
         if session.saveResumeData(r.torrent) {
             awaitingResumeData[r.torrent] = taskID
@@ -471,8 +579,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             if removeAfterResumeData.remove(torrent) != nil {
                 // Still waiting for its resume data: keep it in the session.
                 leaving[taskID] = nil
-                pendingCleanup[torrent] = nil
-                let r = register(taskID: taskID, torrent: torrent, placed: true, userPaused: false, finishHandled: true)
+                let r = register(taskID: taskID, torrent: torrent, userPaused: false, finishHandled: true)
                 r.forceSeed = true
                 applyTaskOptions(r)
                 refresh(r)
@@ -501,6 +608,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         session.pause()
         pumpAlerts(until: requested, upTo: 2)
         refreshAll()
+        setListing(from: .downloading, to: .needsForeground)
         stats = [:]
         store.saveNow()
     }
@@ -512,13 +620,23 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         session.resume()
         pumpAlerts()
         refreshAll()
+        setListing(from: .needsForeground, to: .downloading)
         startTicker()
+    }
+
+    private func setListing(from old: TaskState, to new: TaskState) {
+        for taskID in listing.keys {
+            store.update(taskID) { task in
+                for i in task.entries.indices where task.entries[i].state == old { task.entries[i].state = new }
+            }
+        }
     }
 
     /// Saves resume data and stops libtorrent. The engine cannot be used afterwards.
     public func shutdown() {
         guard !isShutDown else { return }
         stopTicker()
+        Array(listing.keys).forEach(stopListing)
         let requested = Set(running.values.compactMap { requestResumeData($0.torrent) ? $0.torrent : nil })
         pumpAlerts(until: requested, upTo: 3)
         store.saveNow()
@@ -527,7 +645,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         session.setAlertNotify(nil)
         session.shutdown()
         for cleanup in pendingCleanup.values { cleanup.paths.forEach { try? FileManager.default.removeItem(at: $0) } }
-        pendingCleanup = [:]
+        (pendingCleanup, lookups) = ([:], [:])
         removeAfterResumeData = []
         running = [:]
         taskByTorrent = [:]
@@ -541,6 +659,11 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     public func connectPeer(_ taskID: UUID, host: String, port: Int) -> Bool {
         guard let r = running[taskID] else { return false }
         return session.connectPeer(r.torrent, host: host, port: port)
+    }
+
+    /// The same for torrents that are only asked for their files.
+    func connectLookups(host: String, port: Int) {
+        for torrent in lookups.keys { session.connectPeer(torrent, host: host, port: port) }
     }
 
     /// True while the task's torrent is in the libtorrent session.
@@ -570,10 +693,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     }
 
     @discardableResult
-    private func register(taskID: UUID, torrent: TorrentID, placed: Bool, userPaused: Bool,
-                          finishHandled: Bool) -> Running {
-        let r = Running(taskID: taskID, torrent: torrent, placed: placed, userPaused: userPaused,
-                        finishHandled: finishHandled)
+    private func register(taskID: UUID, torrent: TorrentID, userPaused: Bool, finishHandled: Bool) -> Running {
+        let r = Running(taskID: taskID, torrent: torrent, userPaused: userPaused, finishHandled: finishHandled)
         running[taskID] = r
         taskByTorrent[torrent] = taskID
         return r
@@ -587,130 +708,44 @@ public final class TorrentEngine: ForegroundOnlyEngine {
 
     /// Adds a task that already exists in the store back into the session.
     private func attach(_ task: DownloadTask, paused: Bool, forceSeed: Bool = false) throws {
-        let fm = FileManager.default
-        let placeholder = task.entries.contains(where: Self.isPlaceholder)
-        let savePath = placeholder ? incomingDir(task.id) : root(of: task)
-        try? fm.createDirectory(at: savePath, withIntermediateDirectories: true)
-        let magnet = task.entries.lazy.map(\.request.url).first { $0.scheme?.lowercased() == "magnet" }?.absoluteString
+        let folder = root(of: task)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Pin every file to the path the task shows, and skip those it has not, whatever the resume data says.
         var renames: [Int: String] = [:]
-        if !placeholder {
-            // Pin every file to the path the task shows, whatever the resume data says.
-            for entry in task.entries {
-                guard let index = Self.fileIndex(entry) else { continue }
-                renames[index] = relativePath(of: entry, in: task)
-            }
+        for entry in task.entries {
+            if let index = Self.fileIndex(entry) { renames[index] = relativePath(of: entry, in: task) }
         }
-        let params = TorrentAddParams(magnet: magnet, torrentData: try? Data(contentsOf: torrentFileURL(task.id)),
+        let count = task.engineState?[Self.countKey]?.numberValue.map { Int($0) } ?? 0
+        var params = TorrentAddParams(magnet: task.entries.first?.request.url.absoluteString, torrentData: try? Data(contentsOf: torrentFileURL(task.id)),
                                       resumeData: try? Data(contentsOf: resumeFileURL(task.id)),
-                                      savePath: savePath.path, paused: paused, renamedFiles: renames)
+                                      savePath: folder.path, paused: paused, renamedFiles: renames, filePriorities: priorities(of: task, count: count))
+        params.rules = task.descriptor?.firewall ?? []
         let torrent: TorrentID
         do {
             torrent = try session.add(params)
         } catch {
             throw mapDuplicate(error)
         }
-        let finished = !placeholder && !task.entries.isEmpty
-            && task.entries.allSatisfy { [.seeding, .completed].contains($0.state) }
-        let r = register(taskID: task.id, torrent: torrent, placed: !placeholder, userPaused: paused,
-                         finishHandled: finished)
-        r.awaitingSelection = Self.selectionPending(task)
+        let finished = !task.entries.isEmpty && task.entries.allSatisfy { [.seeding, .completed].contains($0.state) }
+        let r = register(taskID: task.id, torrent: torrent, userPaused: paused, finishHandled: finished)
         r.forceSeed = forceSeed
         applyTaskOptions(r)
-        if r.awaitingSelection { session.pause(torrent) }
-        if placeholder, let status = session.status(torrent), status.hasMetadata { applyMetadata(r) }
         refresh(r)
+        requestResumeData(torrent)
     }
 
-    // MARK: Metadata and file layout
+    // MARK: File layout
 
-    /// Turns the placeholder into real entries once the file list is known, picks a free folder
-    /// (or file) name in the downloads root, renames libtorrent's files to match and moves them
-    /// out of Incoming/. Until the move is confirmed nothing is reported as saved.
-    private func applyMetadata(_ r: Running) {
-        guard let task = store.task(r.taskID), task.entries.contains(where: Self.isPlaceholder),
-              let files = session.files(r.torrent) else { return }
-        let infoHash = session.infoHash(r.torrent) ?? ""
-        let url = session.magnetLink(r.torrent).flatMap { URL(string: $0) } ?? task.entries[0].request.url
-        let torrentName = session.name(r.torrent) ?? task.title
-        let real = files.filter { !$0.isPad }
-        var entries: [TaskEntry] = []
-        var renames: [(Int, String)] = []
-        let kind: TaskKind
-        let folderName: String?
-        let title: String
-        var state: [String: JSONValue] = [:]
-        if case .object(let saved)? = task.engineState { state = saved }
-        // What the user named it in the new-task window.
-        let wantedName = state.removeValue(forKey: Self.nameKey)?.stringValue
-        let wantedTitle = state.removeValue(forKey: Self.titleKey)?.stringValue
-
-        if real.count == 1, !real[0].path.contains("/") {
-            let file = real[0]
-            let name = uniqueTopLevelName(FileNames.sanitize(wantedName ?? file.path, fallback: "download"), isFolder: false,
-                                          in: task.directory, excluding: task.id)
-            if name != file.path { renames.append((file.index, name)) }
-            entries.append(Self.entry(name: name, path: "", file: file, url: url, infoHash: infoHash))
-            kind = .file
-            folderName = nil
-            title = wantedTitle ?? name
-        } else {
-            let base = FileNames.sanitize(wantedName ?? torrentName, fallback: "torrent")
-            let folder = uniqueTopLevelName(base, isFolder: true, in: task.directory, excluding: task.id)
-            var used = Set<String>()
-            for file in real {
-                var components = file.path.split(separator: "/").map(String.init)
-                if components.count > 1 { components.removeFirst() } // the torrent's own root folder
-                let leaf = FileNames.sanitize(components.removeLast(), fallback: "file")
-                let sub = FileNames.sanitizePath(components.joined(separator: "/"))
-                var name = leaf
-                var n = 1
-                while used.contains(Self.join(sub, name).lowercased()) {
-                    name = Self.numbered(leaf, n, isFolder: false)
-                    n += 1
-                }
-                used.insert(Self.join(sub, name).lowercased())
-                let target = folder + "/" + Self.join(sub, name)
-                if target != file.path { renames.append((file.index, target)) }
-                entries.append(Self.entry(name: name, path: sub, file: file, url: url, infoHash: infoHash))
-            }
-            kind = .folder
-            folderName = folder
-            title = wantedTitle ?? base
-        }
-
-        if r.awaitingSelection {
-            // Nothing is wanted until the user picks; stopped so no piece is even requested.
-            session.prioritizeFiles(r.torrent, [UInt8](repeating: 0, count: files.count))
-            session.pause(r.torrent)
-        }
-        for (index, path) in renames { session.renameFile(r.torrent, index: index, to: path) }
-        r.fileCount = files.count
-        let root = root(of: task)
-        if let current = session.savePath(r.torrent),
-           URL(fileURLWithPath: current).standardizedFileURL.path == root.standardizedFileURL.path {
-            r.placed = true
-        } else {
-            move(r, to: root)
-        }
-        store.update(task.id) {
-            $0.kind = kind
-            $0.folderName = folderName
-            $0.title = title
-            $0.entries = entries
-            $0.engineState = state.isEmpty ? nil : .object(state)
-        }
-        requestResumeData(r.torrent) // persists the metadata and the renames
-    }
-
-    /// A name that is free in `directory` (the downloads root for nil) and not claimed by another task.
-    private func uniqueTopLevelName(_ base: String, isFolder: Bool, in directory: String?, excluding taskID: UUID) -> String {
+    /// A name that is free where the task goes and not claimed by another task.
+    private func freeName(_ base: String, isFolder: Bool, for task: DownloadTask) -> String {
+        // A subtask works in a folder of its own.
+        if task.subtask != nil { return base }
         var taken = Set<String>()
-        let place = FileNames.sanitizePath(directory ?? "").lowercased()
-        for task in store.tasks where task.id != taskID
-            && FileNames.sanitizePath(task.directory ?? "").lowercased() == place {
-            if let folder = task.folderName { taken.insert(folder.lowercased()) }
-            if task.kind == .file {
-                for entry in task.entries {
+        let place = FileNames.sanitizePath(task.directory ?? "").lowercased()
+        for other in store.tasks where other.id != task.id && FileNames.sanitizePath(other.directory ?? "").lowercased() == place {
+            if let folder = other.folderName { taken.insert(folder.lowercased()) }
+            if other.kind == .file {
+                for entry in other.entries {
                     if let saved = entry.savedPath {
                         let inside = place.isEmpty ? saved[...] : saved.dropFirst(place.count + 1)
                         taken.insert(String(inside.split(separator: "/").first ?? "").lowercased())
@@ -720,11 +755,10 @@ public final class TorrentEngine: ForegroundOnlyEngine {
                 }
             }
         }
-        let fm = FileManager.default
         var candidate = base
         var n = 1
         while taken.contains(candidate.lowercased())
-            || fm.fileExists(atPath: layout.directory(directory).appendingPathComponent(candidate).path) {
+            || FileManager.default.fileExists(atPath: layout.directory(task.directory).appendingPathComponent(candidate).path) {
             candidate = Self.numbered(base, n, isFolder: isFolder)
             n += 1
         }
@@ -749,7 +783,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
 
     /// What `cancel(deleteFiles: true)` removes from the downloads root.
     private func downloadedItems(of task: DownloadTask) -> [URL] {
-        if task.entries.contains(where: Self.isPlaceholder) { return [] }
+        // What never began has written nothing; there may be a file of that name.
+        guard task.engineState?[Self.countKey] != nil else { return [] }
         if task.kind == .folder, let folder = task.folderName {
             return [root(of: task).appendingPathComponent(folder, isDirectory: true)]
         }
@@ -759,24 +794,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     // MARK: Entries
 
     private static let fileLabel = "bt.file"
-    private static let placeholderLabel = "bt.placeholder"
     private static let infoHashLabel = "bt.infohash"
-
-    private static func placeholder(url: URL, infoHash: String) -> TaskEntry {
-        var entry = TaskEntry(name: placeholderName, request: TaskRequest(
-            url: url, labels: [placeholderLabel: "1", infoHashLabel: infoHash]))
-        entry.state = .downloading
-        return entry
-    }
-
-    private static func entry(name: String, path: String, file: TorrentFile, url: URL, infoHash: String) -> TaskEntry {
-        var entry = TaskEntry(name: name, path: path, request: TaskRequest(
-            url: url, labels: [fileLabel: String(file.index), infoHashLabel: infoHash]), expectedBytes: file.size)
-        entry.state = .downloading
-        return entry
-    }
-
-    static func isPlaceholder(_ entry: TaskEntry) -> Bool { entry.request.labels[placeholderLabel] != nil }
 
     static func fileIndex(_ entry: TaskEntry) -> Int? { entry.request.labels[fileLabel].flatMap { Int($0) } }
 
@@ -813,6 +831,9 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         for status in session.statuses() {
             guard let taskID = taskByTorrent[status.torrent], let r = running[taskID] else { continue }
             refresh(r, status)
+            // A peer that has just come is asked for anything first, and what the player waits for would come after all that.
+            // Not for ever: maybe nobody has it.
+            if wanted[taskID] != nil, status.peers > 0, r.hurries < 5 { hurry(r, again: true) }
         }
     }
 
@@ -826,28 +847,22 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         guard let task = store.task(r.taskID) else {
             // The app dropped the task without cancel(): let go of the torrent, keep the files.
             unregister(r)
-            pendingCleanup[r.torrent] = Cleanup(paths: [incomingDir(r.taskID)], afterDelete: false)
             session.remove(r.torrent)
             return
         }
-        if st.hasMetadata, task.entries.contains(where: Self.isPlaceholder) {
-            applyMetadata(r)
-            return
-        }
         var progress: [Int64]?
-        if st.hasMetadata, r.placed, !st.isChecking, st.totalWantedDone != r.lastDone || r.lastDone < 0 {
+        if st.hasMetadata, !st.isChecking, st.totalWantedDone != r.lastDone || r.lastDone < 0 {
             progress = session.fileProgress(r.torrent, expectedCount: max(r.fileCount, 1))
             if let progress { r.lastDone = st.totalWantedDone; r.fileCount = progress.count }
         }
-        // With every file skipped libtorrent calls the torrent finished: not before a selection.
-        let finished = st.isFinished && st.hasMetadata && r.placed && !st.isChecking && !r.awaitingSelection
+        let finished = st.isFinished && st.hasMetadata && !st.isChecking
 
         var entries = task.entries
         for i in entries.indices {
             var e = entries[i]
             if let index = Self.fileIndex(e), let progress, index < progress.count { e.receivedBytes = progress[index] }
             if finished, let size = e.expectedBytes { e.receivedBytes = size }
-            let complete = !Self.isPlaceholder(e) && r.placed && (e.expectedBytes.map { e.receivedBytes >= $0 } ?? false)
+            let complete = (e.expectedBytes.map { e.receivedBytes >= $0 } ?? false)
             if complete, e.savedPath == nil {
                 e.savedPath = Self.join(FileNames.sanitizePath(task.directory ?? ""), relativePath(of: e, in: task))
             }
@@ -855,9 +870,10 @@ public final class TorrentEngine: ForegroundOnlyEngine {
                 // Keep what the entry showed before (e.g. seeding) while libtorrent re-checks.
             } else {
                 e.state = state(complete: complete, finished: finished, status: st, r)
+                // A subtask's files are taken away once it is done: not before libtorrent has let go of them.
+                if task.subtask != nil, [.completed, .seeding].contains(e.state) { e.state = .downloading }
             }
-            e.error = e.state == .failed ? (r.failure ?? st.error ?? e.error)
-                : e.state == .needsUser && r.awaitingSelection ? Self.selectFilesMessage : nil
+            e.error = e.state == .failed ? st.error ?? e.error : nil
             entries[i] = e
         }
         if entries != task.entries { store.update(task.id) { $0.entries = entries } }
@@ -883,9 +899,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     }
 
     private func state(complete: Bool, finished: Bool, status st: TorrentStatus, _ r: Running) -> TaskState {
-        if r.awaitingSelection { return st.hasMetadata ? .needsUser : .downloading }
         if r.userPaused { return finished || !complete ? .paused : .completed }
-        if r.failure != nil || st.error != nil { return complete && !finished ? .completed : .failed }
+        if st.error != nil { return complete && !finished ? .completed : .failed }
         if isInBackground { return complete && !finished ? .completed : .needsForeground }
         if finished { return seeds(r) ? .seeding : .completed }
         if complete { return .completed }
@@ -937,32 +952,28 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         case .listenFailed:
             NSLog("TorrentEngine: listen failed on \(alert.path ?? "?"):\(alert.port): \(alert.error ?? "")")
         case .metadataReceived:
-            if let r { applyMetadata(r) }
-        case .storageMoved:
-            if let r {
-                r.moves = max(r.moves - 1, 0)
-                guard r.moves == 0 else { break }
-                r.placed = true
-                r.lastDone = -1
-                try? FileManager.default.removeItem(at: incomingDir(r.taskID))
-                refresh(r)
-            }
-        case .storageMoveFailed:
-            if let r {
-                r.moves = max(r.moves - 1, 0)
-                r.failure = "無法把檔案移到下載資料夾：\(alert.error ?? "")"
-                session.pause(r.torrent)
-                refresh(r)
-            }
+            if lookups[alert.torrent] != nil { session.saveResumeData(alert.torrent) }
         case .resumeData, .resumeDataFailed:
+            if let lookup = lookups[alert.torrent] {
+                // That nothing was wanted is only so for the question.
+                if let data = alert.data.flatMap({ Bencoded.dictionary($0, without: ["file_priority", "piece_priority"]) }) {
+                    found(lookup, data, isFile: false)
+                } else {
+                    lookup.error = alert.error ?? "resume data"
+                }
+                break
+            }
             let taskID = awaitingResumeData.removeValue(forKey: alert.torrent) ?? taskByTorrent[alert.torrent]
             if alert.kind == .resumeData, let taskID, store.task(taskID) != nil, let data = alert.data {
                 writeResumeData(data, for: taskID)
             }
             if removeAfterResumeData.remove(alert.torrent) != nil { session.remove(alert.torrent) }
+        case .filesPrioritized:
+            if let r, wanted[r.taskID] != nil { hurry(r) }
         case .finished, .fileCompleted, .checked, .stateChanged, .paused, .resumed, .torrentError, .fileError:
             if let r { refresh(r) }
         case .removed:
+            lookups[alert.torrent] = nil
             if !removeAfterResumeData.contains(alert.torrent) { awaitingResumeData[alert.torrent] = nil }
             // Without delete_files libtorrent is done with the torrent here.
             if let cleanup = pendingCleanup[alert.torrent], !cleanup.afterDelete {
@@ -971,6 +982,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             }
             if let taskID = leaving.first(where: { $0.value == alert.torrent })?.key {
                 leaving[taskID] = nil
+                if store.task(taskID)?.subtask != nil { markCompleted(taskID) }
                 if seedWhenGone.remove(taskID) != nil { startSeeding(taskID) }
             }
         case .deleted, .deleteFailed:
@@ -994,11 +1006,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     private var torrentsDir: URL { layout.supportRoot.appendingPathComponent("Torrents", isDirectory: true) }
     private func resumeFileURL(_ taskID: UUID) -> URL { torrentsDir.appendingPathComponent(taskID.uuidString + ".resume") }
     private func torrentFileURL(_ taskID: UUID) -> URL { torrentsDir.appendingPathComponent(taskID.uuidString + ".torrent") }
-    /// A magnet's save path until its file names are settled. Never holds more than a few blocks.
-    private func incomingDir(_ taskID: UUID) -> URL {
-        torrentsDir.appendingPathComponent("Incoming", isDirectory: true)
-            .appendingPathComponent(taskID.uuidString, isDirectory: true)
-    }
+    /// Where torrents would put their files that are only asked for them.
+    private var incomingDir: URL { torrentsDir.appendingPathComponent("Incoming", isDirectory: true) }
 
     private func writeResumeData(_ data: Data, for taskID: UUID) {
         do {
@@ -1009,7 +1018,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         }
     }
 
-    /// Deletes resume data, .torrent copies and Incoming/ folders of tasks that no longer exist.
+    /// Deletes resume data and .torrent copies of tasks that no longer exist, and what lookups left.
     private func removeOrphanedState(known: Set<UUID>) {
         let fm = FileManager.default
         if let items = try? fm.contentsOfDirectory(at: torrentsDir, includingPropertiesForKeys: nil) {
@@ -1019,13 +1028,9 @@ public final class TorrentEngine: ForegroundOnlyEngine {
                 }
             }
         }
-        let incoming = torrentsDir.appendingPathComponent("Incoming", isDirectory: true)
-        if let items = try? fm.contentsOfDirectory(at: incoming, includingPropertiesForKeys: nil) {
-            for item in items {
-                guard let id = UUID(uuidString: item.lastPathComponent) else { continue }
-                let stillNeeded = running[id].map { !$0.placed } ?? false
-                if !stillNeeded { try? fm.removeItem(at: item) }
-            }
+        let used = Set(lookups.values.map(\.folder.lastPathComponent))
+        for name in (try? fm.contentsOfDirectory(atPath: incomingDir.path)) ?? [] where !used.contains(name) {
+            try? fm.removeItem(at: incomingDir.appendingPathComponent(name))
         }
     }
 }

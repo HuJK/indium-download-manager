@@ -1,5 +1,6 @@
 import DMCore
 @testable import DMRuntime
+import DMTestSupport
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -26,8 +27,6 @@ final class PluginFormatTests: XCTestCase {
         layout = StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support"))
         store = TaskStore(fileURL: layout.tasksFile)
         coordinator = TaskCoordinator(store: store, layout: layout)
-        coordinator.transfers = HTTPTransferService(ledger: TransferLedger(fileURL: nil), transport: StubTransport(),
-                                                    stagingDir: layout.stagingDir)
         coordinator.register(HTTPDownloadEngine(store: store, layout: layout, transport: StubTransport()))
         registry = PluginRegistry(layout: layout, builtinDirectory: nil)
         blobs = GopeedBlobRegistry(directory: root.appendingPathComponent("blobs"))
@@ -44,12 +43,10 @@ final class PluginFormatTests: XCTestCase {
         XCTAssertEqual(manifest.id, "fixtures.task-events")
         XCTAssertEqual(manifest.type, .task)
         XCTAssertTrue(manifest.isGopeedCompat)
-        XCTAssertEqual(manifest.accepts?.urls, ["*://files.example.test/page/*"])
+        XCTAssertEqual(manifest.gopeed?.scripts.first?.urls, ["*://files.example.test/page/*"])
         XCTAssertEqual(manifest.operation?.modules, ["gopeed"])
-        XCTAssertEqual(manifest.engine?.modules, ["gopeed"])
-        XCTAssertEqual(manifest.engine?.permissions.transfers, true)
-        XCTAssertEqual(manifest.engine?.permissions.storage, true)
-        XCTAssertNil(manifest.engine?.accepts, "its task scripts match by label only")
+        XCTAssertNil(manifest.engine, "its task scripts are the shared Task's to run")
+        XCTAssertEqual(manifest.operation?.permissions.storage, true)
         XCTAssertEqual(manifest.gopeed?.identity, "fixtures@task-events")
         XCTAssertEqual(manifest.gopeed?.scripts.map(\.event), ["onResolve", "onStart", "onError", "onDone"])
         XCTAssertEqual(manifest.permissions.network, [HostPattern("*")], "no market record: full build only")
@@ -59,23 +56,23 @@ final class PluginFormatTests: XCTestCase {
         let dir = try copyFixture("settings-storage")
         let record = """
         { "id": "settings", "compat": "gopeed@2", "permissions": { "network": ["api.example.test"] },
-          "settings": [ { "name": "token", "type": "secret" } ], "unsupported": ["自己設代理"] }
+          "settings": [ { "name": "token", "type": "secret" } ], "unsupported": ["its own proxy"] }
         """
         try Data(record.utf8).write(to: dir.appendingPathComponent("plugin.json"))
         let manifest = try PluginManifest.load(from: dir)
         XCTAssertEqual(manifest.id, "settings")
         XCTAssertEqual(manifest.operation?.permissions.network, [HostPattern("api.example.test")])
         XCTAssertEqual(manifest.settings?.first { $0.name == "token" }?.kind, .secret)
-        XCTAssertEqual(manifest.unsupported, ["自己設代理"])
+        XCTAssertEqual(manifest.unsupported, ["its own proxy"])
     }
 
     func testDeclaredFieldKinds() throws {
         let json = """
         { "id": "f", "name": "f", "version": "1", "type": "task",
-          "settings": [ { "name": "q", "title": "畫質", "type": "string", "options": [ { "label": "高", "value": "hi" } ] },
-                        { "name": "k", "title": "金鑰", "type": "secret", "required": true },
-                        { "name": "a", "title": "帳號", "type": "account", "account": "site" } ],
-          "taskOptions": [ { "name": "stop", "title": "停止做種", "type": "action" } ],
+          "settings": [ { "name": "q", "title": "Quality", "type": "string", "options": [ { "label": "High", "value": "hi" } ] },
+                        { "name": "k", "title": "Key", "type": "secret", "required": true },
+                        { "name": "a", "title": "Account", "type": "account", "account": "site" } ],
+          "taskOptions": [ { "name": "stop", "title": "Stop seeding", "type": "action" } ],
           "accounts": [ { "id": "site", "type": "web", "start": "https://example.com/login", "doneWhenCookie": "sid" } ] }
         """
         let manifest = try JSONDecoder().decode(PluginManifest.self, from: Data(json.utf8))
@@ -98,6 +95,13 @@ final class PluginFormatTests: XCTestCase {
         registry.setSetting("token", value: .string("s3cret"), for: plugin.id)
         XCTAssertEqual(registry.settingValues(for: plugin.id)["token"], .string("s3cret"))
         XCTAssertTrue(registry.missingSettings(for: plugin.id).isEmpty)
+        // Saved together: whoever listens hears of it once, and of nothing when nothing changed.
+        var heard: [SettingsChange] = []
+        registry.onSettingChange = { id, change in XCTAssertEqual(id, plugin.id); heard.append(change) }
+        registry.saveSettings(["token": .string("s3cret")], for: plugin.id)
+        XCTAssertTrue(heard.isEmpty)
+        registry.saveSettings(["token": .string("new")], for: plugin.id)
+        XCTAssertEqual(heard, [SettingsChange(settings: ["token": .string("new")], changed: ["token"])])
         let file = layout.pluginStateDir.appendingPathComponent("local__needs/settings.json")
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "a secret is not written with the settings")
         registry.setEnabled(plugin.id, false)
@@ -107,34 +111,37 @@ final class PluginFormatTests: XCTestCase {
     }
 
     func testPluginEnginesInEngineSelection() throws {
-        let plugin = try registry.install(from: try copyFixture("task-events"), namespace: "local")
-        var declaration = try XCTUnwrap(EngineDeclaration.plugin(plugin))
-        declaration.patterns = ["*://files.example.test/direct/*"]
+        XCTAssertNil(EngineDeclaration.plugin(try registry.install(from: try copyFixture("task-events"), namespace: "local")), "a Gopeed extension has no engine of its own")
+        let dir = root.appendingPathComponent("src/own-engine")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(#"{ "id": "own-engine", "name": "O", "version": "1", "type": "task", "engine": { "env": "js", "entry": "a.js", "accepts": { "urls": ["*://files.example.test/direct/*"] } } }"#.utf8)
+            .write(to: dir.appendingPathComponent("plugin.json"))
+        let plugin = try registry.install(from: dir, namespace: "local")
+        let declaration = try XCTUnwrap(EngineDeclaration.plugin(plugin))
         let selector = EngineSelector(declarations: EngineDeclaration.builtins + [declaration])
         let page = TaskRequest(url: URL(string: "https://files.example.test/direct/1")!)
         let other = TaskRequest(url: URL(string: "https://elsewhere.test/a.bin")!)
         XCTAssertEqual(try selector.select(.auto, for: [page]), .chosen(plugin.engineRef!), "a pattern beats the scheme")
         XCTAssertEqual(try selector.select(.auto, for: [other]), .chosen(.http))
-        XCTAssertEqual(try selector.select(.ask, for: [other]), .ask([.http]), "not offered for any link")
+        XCTAssertEqual(try selector.select(.ask, for: [other]), .ask([.http, .libcurl]), "not offered for any link")
         XCTAssertEqual(try selector.select(.named(plugin.id), for: [other]), .chosen(plugin.engineRef!),
                        "its own resolved tasks can name it")
     }
 
     // MARK: Converted Gopeed extensions
 
-    func testGopeedTaskRunsOnStartTransferOnErrorContinueAndOnDone() async throws {
+    func testGopeedTaskRunsOnStartDownloadsOnErrorContinueAndOnDone() async throws {
         StubTransport.stubJSON("https://api.example.test/link?id=a", #"{"url":"https://cdn.example.test/a?sig=expired"}"#)
         StubTransport.stub("https://cdn.example.test/a?sig=expired", .init(status: 403, body: Data("no".utf8)))
         StubTransport.stub("https://cdn.example.test/a?sig=fresh", .init(body: Data("payload".utf8)))
         let plugin = try registry.install(from: try copyFixture("task-events"), namespace: "local")
-        let operations = setUpGopeed(plugin, hosts: ["api.example.test", "cdn.example.test"])
+        setUpGopeed(hosts: ["api.example.test", "cdn.example.test"])
 
-        let ids = try await add("https://files.example.test/page/1", operations)
-        let task = try await finished(ids[0])
-        XCTAssertEqual(task.engine.id, plugin.id)
+        let task = try await finished(try await coordinator.make("https://files.example.test/page/1"))
+        XCTAssertEqual(task.engine, .gopeed)
         XCTAssertEqual(task.entries[0].state, .completed, task.entries[0].error ?? "")
         XCTAssertEqual(task.entries[0].request.url.absoluteString, "https://cdn.example.test/a?sig=fresh", "onError renewed it")
-        XCTAssertEqual(task.entries[0].request.labels["started"], "1", "continue() transfers again without onStart")
+        XCTAssertEqual(task.entries[0].request.labels["started"], "2", "continue() begins with onStart again")
         let saved = layout.downloadsRoot.appendingPathComponent(try XCTUnwrap(task.entries[0].savedPath))
         XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "payload")
         try await waitUntil("onDone ran") { self.registry.storage(for: plugin.id).get("done") != nil }
@@ -144,146 +151,275 @@ final class PluginFormatTests: XCTestCase {
 
     func testGopeedBlobsAreProducedByTheTasksOwnEngine() async throws {
         try GopeedEventTests.stubMedia()
-        let plugin = try registry.install(from: try copyFixture("blob-merge"), namespace: "local")
-        let operations = setUpGopeed(plugin, hosts: ["media.example.test"])
+        try registry.install(from: try copyFixture("blob-merge"), namespace: "local")
+        setUpGopeed(hosts: ["media.example.test"])
 
-        let ids = try await add("https://media.example.test/watch/1", operations)
-        XCTAssertEqual(ids.count, 3)
-        var saved: [String] = []
-        for id in ids {
-            let task = try await finished(id)
-            XCTAssertEqual(task.engine.id, plugin.id)
-            XCTAssertEqual(task.entries[0].state, .completed, "\(task.title): \(task.entries[0].error ?? "")")
-            saved.append(task.entries[0].savedPath ?? "")
-        }
-        XCTAssertEqual(saved.sorted(), ["pack/factory.mp4", "pack/note.txt", "pack/video.mp4"])
+        let task = try await finished(try await coordinator.make("https://media.example.test/watch/1"))
+        XCTAssertEqual(task.engine, .gopeed)
+        XCTAssertEqual(task.entries.map(\.state), Array(repeating: .completed, count: 3), "\(task.entries.compactMap(\.error))")
+        XCTAssertEqual(task.entries.compactMap(\.savedPath).sorted(), ["pack/factory.mp4", "pack/note.txt", "pack/video.mp4"])
         XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("pack/note.txt"), encoding: .utf8),
                        "hello world")
-        XCTAssertEqual(store.tasks.first { $0.entries[0].savedPath == "pack/video.mp4" }?.entries[0].request.labels["refreshed"],
+        XCTAssertEqual(task.entries.first { $0.savedPath == "pack/video.mp4" }?.request.labels["refreshed"],
                        "1", "onStart made a fresh blob before the merge")
     }
 
-    func testWaitingForATransferNeedsNoForeground() async throws {
+    // MARK: Several Gopeed extensions
+
+    /// A Gopeed extension of a few lines, installed after the ones before it.
+    @discardableResult
+    private func extensionOf(_ name: String, _ scripts: [(event: String, match: String)], _ js: String) throws -> InstalledPlugin {
+        let dir = root.appendingPathComponent("src/\(name)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let list = scripts.map { #"{ "event": "\#($0.event)", "match": \#($0.match), "entry": "index.js" }"# }.joined(separator: ", ")
+        try Data(#"{ "name": "\#(name)", "author": "t", "version": "1.0.0", "scripts": [\#(list)] }"#.utf8).write(to: dir.appendingPathComponent("manifest.json"))
+        try Data(js.utf8).write(to: dir.appendingPathComponent("index.js"))
+        return try registry.install(from: dir, namespace: "local")
+    }
+
+    private static let site = #"{ "urls": ["*://site.example.test/*"] }"#
+    private static let marked = #"{ "labels": ["mark"] }"#
+
+    /// "every Gopeed extension that matches runs in install order on one shared request; the last result counts".
+    func testOnResolveIsARelay() async throws {
+        // Installed first, though its name comes last.
+        let first = try extensionOf("zz-first", [("onResolve", Self.site)], """
+        gopeed.events.onResolve((ctx) => {
+          ctx.req.labels.seen = 'first';
+          ctx.res = { name: 'one', files: [{ name: '1.bin', req: { url: 'https://cdn.example.test/1.bin' } }] };
+        });
+        """)
+        try extensionOf("broken", [("onResolve", Self.site)], "gopeed.events.onResolve(() => { throw new Error('oops'); });")
+        let last = try extensionOf("aa-last", [("onResolve", Self.site)], """
+        gopeed.events.onResolve((ctx) => {
+          ctx.req.labels.seen += '+last';
+          if (ctx.req.url.endsWith('/both')) ctx.res = { files: [{ name: ctx.req.labels.seen + '.bin', req: { url: 'https://cdn.example.test/2.bin' } }] };
+        });
+        """)
+        XCTAssertEqual(registry.gopeedExtensions.map(\.id), [first.id, "local/t.broken", last.id])
+        setUpGopeed(hosts: ["*"])
+        var made = try await resolve("https://site.example.test/both")
+        XCTAssertEqual(made.engine, .gopeed)
+        XCTAssertEqual(made.answer.plugin, last.id)
+        XCTAssertEqual(made.files.map(\.name), ["first+last.bin"], "the second saw what the first did")
+        made = try await resolve("https://site.example.test/one")
+        XCTAssertEqual(made.answer.plugin, first.id)
+        XCTAssertEqual(made.answer.name, "one")
+    }
+
+    func testAnExtensionThatOnlyChangesTheRequestStillResolves() async throws {
+        try extensionOf("rewrite", [("onResolve", Self.site)], """
+        gopeed.events.onResolve((ctx) => { ctx.req.url = 'https://cdn.example.test/real.bin'; ctx.req.extra = { header: { Referer: 'https://site.example.test/' } }; });
+        """)
+        setUpGopeed(hosts: ["*"])
+        let made = try await resolve("https://site.example.test/x")
+        XCTAssertEqual(made.files.map(\.request.url.absoluteString), ["https://cdn.example.test/real.bin"])
+        XCTAssertEqual(made.files.first?.request.headers["Referer"], "https://site.example.test/")
+        XCTAssertEqual(made.files.first?.request.rawURL?.absoluteString, "https://site.example.test/x")
+    }
+
+    /// Two extensions work on one task: each event goes through both, and any of them may say to go on.
+    func testATaskRunsThroughEveryExtensionItMatches() async throws {
+        StubTransport.stub("https://cdn.example.test/a?try=1", .init(status: 403))
+        StubTransport.stub("https://cdn.example.test/a?try=2", .init(body: Data("payload".utf8)))
+        let events = ["onStart", "onError", "onDone"].map { ($0, Self.marked) }
+        let one = try extensionOf("z-one", [("onResolve", Self.site)] + events, """
+        gopeed.events.onResolve((ctx) => { ctx.res = { files: [{ name: 'a.bin', req: { url: 'https://cdn.example.test/a', labels: { mark: '1', order: '' } } }] }; });
+        gopeed.events.onStart((ctx) => { const r = ctx.task.meta.req; r.labels.order += '1'; });
+        gopeed.events.onError((ctx) => { ctx.task.meta.req.labels.order += 'e'; });
+        gopeed.events.onDone((ctx) => { gopeed.storage.set('done', ctx.task.meta.req.labels.order); throw new Error('nobody minds'); });
+        """)
+        let two = try extensionOf("a-two", events, """
+        gopeed.events.onStart((ctx) => {
+          const r = ctx.task.meta.req, n = Number(r.labels.n || 0) + 1;
+          r.labels.order += '2'; r.labels.n = String(n); r.url = 'https://cdn.example.test/a?try=' + n;
+        });
+        gopeed.events.onError((ctx) => { ctx.task.continue(); });
+        gopeed.events.onDone((ctx) => { gopeed.storage.set('done', ctx.task.meta.req.labels.order); });
+        """)
+        setUpGopeed(hosts: ["*"])
+        let task = try await finished(try await coordinator.make("https://site.example.test/x"))
+        XCTAssertEqual(task.engine, .gopeed)
+        XCTAssertEqual(task.source.pluginID, one.id)
+        XCTAssertEqual(task.entries[0].state, .completed, task.entries[0].error ?? "")
+        for plugin in [one, two] { XCTAssertEqual(registry.storage(for: plugin.id).get("done"), "12e12", plugin.id) }
+    }
+
+    /// `MessageError` in onStart fails the task, and onError hears of it, as in Gopeed.
+    func testAMessageInOnStartGoesToOnError() async throws {
+        StubTransport.stub("https://cdn.example.test/a", .init(body: Data("payload".utf8)))
+        try extensionOf("login", [("onResolve", Self.site), ("onStart", Self.marked), ("onError", Self.marked)], """
+        gopeed.events.onResolve((ctx) => {
+          const n = ctx.req.url.endsWith('/fixable') ? 'fix' : 'no';
+          ctx.res = { files: [{ name: 'a.bin', req: { url: 'https://cdn.example.test/a', labels: { mark: n } } }] };
+        });
+        gopeed.events.onStart((ctx) => { if (ctx.task.meta.req.labels.mark !== 'ok') throw new MessageError('Sign in first'); });
+        gopeed.events.onError((ctx) => {
+          if (ctx.task.meta.req.labels.mark === 'fix' && ctx.error.message === 'Sign in first') { ctx.task.meta.req.labels.mark = 'ok'; ctx.task.continue(); }
+        });
+        """)
+        setUpGopeed(hosts: ["*"])
+        let bad = try await coordinator.make("https://site.example.test/x"), good = try await coordinator.make("https://site.example.test/fixable")
+        let failed = try await finished(bad), fine = try await finished(good)
+        XCTAssertEqual(failed.entries[0].error, "Sign in first")
+        XCTAssertEqual(fine.entries[0].state, .completed, fine.entries[0].error ?? "")
+    }
+
+    /// A blob of onResolve's is a handle: shown in words, and its runtime goes to the task, or ends.
+    func testABlobOfOnResolveIsAHandle() async throws {
+        try extensionOf("maker", [("onResolve", Self.site)], """
+        gopeed.events.onResolve(async (ctx) => {
+          const make = (text) => gopeed.runtime.blob.createObjectURL(() => new ReadableStream({ start(c) { c.enqueue(text); c.close(); } }), { contentType: 'text/plain', size: 5 });
+          ctx.res = { name: 'made', files: [{ name: 'one.txt', req: { url: await make('uno..') } }, { name: 'two', req: { url: await make('dos..') } }] };
+        });
+        """)
+        setUpGopeed(hosts: ["*"])
+        let url = "https://site.example.test/x", left = try await resolve(url)
+        XCTAssertTrue(left.answer.handles[0]?.stringify().hasPrefix("Content made by the plug-in\none.txt") == true, left.answer.handles[0]?.stringify() ?? "")
+        XCTAssertFalse(left.answer.handles[0]?.stringify().contains("blob:") == true)
+        XCTAssertEqual(blobs.liveRuntimeCount, 1)
+        left.release()
+        try await waitUntil("the user cancelled: its runtime ends") { self.blobs.liveRuntimeCount == 0 }
+        XCTAssertNotNil(left.answer.handles[0]?.gone)
+
+        let task = try await finished(try await coordinator.make(url))
+        XCTAssertEqual(task.entries.map(\.state), [.completed, .completed], task.entries.compactMap(\.error).joined())
+        XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("made/one.txt"), encoding: .utf8), "uno..")
+        XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("made/two.txt"), encoding: .utf8), "dos..", "the ending of its type")
+        try await waitUntil("the tasks have their files: its runtime ends") { self.blobs.liveRuntimeCount == 0 }
+    }
+
+    /// An extension for every task (tor's `*://*/*`) hears of a link nobody works out, but takes none from others.
+    func testAnExtensionForEveryTaskTakesPlainLinks() async throws {
+        StubTransport.stub("https://plain.example.test/a.bin", .init(body: Data("payload".utf8)))
+        let plugin = try extensionOf("every", [("onStart", #"{ "urls": ["*://*/*"] }"#)], """
+        gopeed.events.onStart((ctx) => { ctx.task.meta.req.extra = { header: { 'X-By': 'every' } }; });
+        """)
+        setUpGopeed(hosts: ["*"])
+        let made = try await resolve("https://plain.example.test/a.bin")
+        XCTAssertEqual(made.engine, .gopeed)
+        XCTAssertNil(made.answer.files)
+        let task = try await finished(try await coordinator.make("https://plain.example.test/a.bin"))
+        XCTAssertEqual(task.entries[0].state, .completed, task.entries[0].error ?? "")
+        XCTAssertEqual(StubTransport.requests.last { $0.url.host == "plain.example.test" }?.headers["x-by"], "every")
+        let torrent = try await resolve("https://plain.example.test/a.torrent")
+        XCTAssertNotEqual(torrent.engine, .gopeed, "a torrent's files are picked by the user")
+        registry.setEnabled(plugin.id, false)
+        coordinator.declare(.gopeed(registry.gopeedExtensions))
+        let off = try await resolve("https://plain.example.test/a.bin")
+        XCTAssertEqual(off.engine, .http)
+    }
+
+    /// What several extensions may reach together: any may allow, none may be overruled when it says no.
+    func testTheRulesOfSeveralExtensions() {
+        let site = FirewallRules(hosts: [HostPattern("site.test")]), every = FirewallRules(hosts: [HostPattern("*")])
+        let careful = every.after(FirewallRules(names: [.init(hosts: [HostPattern("ads.test")])]))
+        func allows(_ rules: [FirewallRules], _ host: String) -> Bool { NetworkPolicy(layers: [.shared(rules)]).allows(URL(string: "https://\(host)/")!) }
+        XCTAssertTrue(allows([site, every], "cdn.test"))
+        XCTAssertFalse(allows([site], "cdn.test"))
+        XCTAssertFalse(allows([careful, every], "ads.test"))
+        XCTAssertFalse(allows([], "cdn.test"))
+    }
+
+    func testWaitingForASubtaskNeedsNoForeground() async throws {
         StubTransport.stubJSON("https://api.example.test/link?id=a", #"{"url":"https://cdn.example.test/a?sig=fresh"}"#)
         StubTransport.stub("https://cdn.example.test/a?sig=fresh", .init(body: Data("payload".utf8), delay: 1))
-        let plugin = try registry.install(from: try copyFixture("task-events"), namespace: "local")
-        let operations = setUpGopeed(plugin, hosts: ["api.example.test", "cdn.example.test"])
-        let ids = try await add("https://files.example.test/page/1", operations)
-        try await waitUntil("transfer started") { self.store.task(ids[0])?.engineState?["transfer"] != nil }
-        XCTAssertTrue(coordinator.foregroundOnlyWork.isEmpty, "no permit is held for a transfer")
+        try registry.install(from: try copyFixture("task-events"), namespace: "local")
+        setUpGopeed(hosts: ["api.example.test", "cdn.example.test"])
+        let id = try await coordinator.make("https://files.example.test/page/1")
+        try await waitUntil("subtask started") { !self.store.subtasks(of: id).isEmpty }
+        XCTAssertTrue(coordinator.foregroundOnlyWork.isEmpty, "no permit is held for a subtask")
         coordinator.appDidEnterBackground()
-        XCTAssertEqual(store.task(ids[0])?.entries[0].state, .downloading)
-        let task = try await finished(ids[0])
+        XCTAssertEqual(store.task(id)?.entries[0].state, .downloading)
+        let task = try await finished(id)
         XCTAssertEqual(task.entries[0].state, .completed)
     }
 
     // MARK: Native plugins
 
-    func testNativePluginResolvesAndItsEngineTransfersAndWritesFiles() async throws {
+    func testAnEngineListsDownloadsAndWritesFiles() async throws {
         StubTransport.stub("https://files.example.test/data.bin", .init(body: Data("binary".utf8)))
         let dir = root.appendingPathComponent("src/native")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data("""
-        { "id": "native", "name": "原生", "version": "1.0.0", "type": "task",
-          "accepts": { "urls": ["*://native.example.test/*"] },
-          "operation": { "env": "js", "entry": "operation.js", "permissions": { "network": ["native.example.test"], "tasks": true } },
-          "engine": { "env": "js", "entry": "engine.js", "permissions": { "transfers": true, "storage": true } },
-          "settings": [ { "name": "greeting", "title": "問候", "type": "string", "value": "hi" } ] }
+        { "id": "native", "name": "Native", "version": "1.0.0", "type": "task",
+          "engine": { "env": "js", "entry": "engine.js", "accepts": { "urls": ["*://native.example.test/*"] },
+                      "permissions": { "network": ["files.example.test"], "storage": true } },
+          "settings": [ { "name": "greeting", "title": "Greeting", "type": "string", "value": "hi" } ] }
         """.utf8).write(to: dir.appendingPathComponent("plugin.json"))
         try Data("""
-        indium.operation.onResolve(async (input, options) => {
-          if (input.endsWith('/bad')) throw new MessageError('這個連結不行');
-          return { name: 'bundle', tasks: [
-            { name: 'data.bin', request: 'https://files.example.test/data.bin', engine: 'self' },
-            { name: 'note.txt', request: { url: 'https://files.example.test/data.bin' }, engine: 'self',
-              options: { text: indium.settings.greeting + ' ' + input } },
+        indium.engine.onAdd(async (request, options) => {
+          if (request.url.endsWith('/bad')) throw new MessageError('Not this link');
+          return { name: 'bundle', files: [
+            { name: 'data.bin', request: 'https://files.example.test/data.bin' },
+            { name: 'note.txt', request: { url: 'https://files.example.test/data.bin', labels: { text: indium.settings.greeting + ' ' + request.url } } },
           ] };
         });
-        """.utf8).write(to: dir.appendingPathComponent("operation.js"))
-        try Data("""
         indium.engine.onStart(async (start) => {
-          const req = start.descriptor.requests[0];
-          if (start.descriptor.name === 'note.txt') {
-            indium.fs.writeText('note.txt', start.descriptor.options.text);
-            indium.files([{ path: 'note.txt', size: 3, received: 3 }]);
-            indium.state('completed');
-            return;
-          }
-          const id = await indium.transfer({ request: req, file: 'data.bin' });
-          indium.save({ id });
-          indium.storage.set('started', id);
+          const [data, note] = start.descriptor.requests;
+          indium.fs.writeText('note.txt', note.labels.text);
+          indium.files([{ path: 'note.txt', size: 3, received: 3 }]);
+          const child = await indium.create({ files: [{ name: 'data.bin', request: data }] });
+          indium.save({ id: child.id });
+          indium.storage.set('started', child.id);
         });
-        indium.engine.onTransfer(async (event) => {
-          if (event.type === 'finished') indium.state('completed');
-          if (event.type === 'failed') indium.state({ failed: event.message });
+        indium.engine.onChild(async (event) => {
+          if (event.type === 'finished') { indium.files(event.child.files); indium.state('completed'); }
+          if (event.type === 'failed') indium.state({ failed: event.child.error });
         });
         """.utf8).write(to: dir.appendingPathComponent("engine.js"))
         let plugin = try registry.install(from: dir, namespace: "local")
-        let operations = PluginOperations(registry: registry, gopeedHost: { _ in nil }, context: { self.context($0) })
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
-        engine.coordinator = coordinator
-        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+        try run(plugin)
 
         do {
-            _ = try await add("https://native.example.test/bad", operations)
+            _ = try await coordinator.make("https://native.example.test/bad")
             XCTFail("expected the plugin's message")
         } catch let error as UserFacingError {
-            XCTAssertEqual(error.message, "這個連結不行")
+            XCTAssertEqual(error.message, "Not this link")
         }
 
-        let ids = try await add("https://native.example.test/page", operations)
-        XCTAssertEqual(ids.count, 2)
-        for id in ids {
-            let task = try await finished(id)
-            XCTAssertEqual(task.engine.id, plugin.id)
-            XCTAssertEqual(task.entries[0].state, .completed, task.entries[0].error ?? "")
-        }
+        let task = try await finished(try await coordinator.make("https://native.example.test/page"))
+        XCTAssertEqual(task.engine.id, plugin.id)
+        XCTAssertEqual(task.entries.map(\.state), [.completed, .completed], task.entries.compactMap(\.error).joined())
         XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("bundle/data.bin"), encoding: .utf8), "binary")
         XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("bundle/note.txt"), encoding: .utf8),
                        "hi https://native.example.test/page")
         XCTAssertNotNil(registry.storage(for: plugin.id).get("started"))
     }
 
-    func testResolveAsksForALoginAndAnEngineWaitsForOne() async throws {
+    func testAnEngineAsksForALoginBeforeAndAfter() async throws {
         let dir = root.appendingPathComponent("src/member")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data("""
-        { "id": "member", "name": "會員站", "version": "1.0.0", "type": "task",
-          "accepts": { "urls": ["*://member.example.test/*"] },
-          "operation": { "env": "js", "entry": "operation.js", "permissions": { "tasks": true } },
-          "engine": { "env": "js", "entry": "engine.js", "permissions": { "storage": true } },
-          "settings": [ { "name": "login", "title": "帳號", "type": "account", "account": "site", "required": true } ],
+        { "id": "member", "name": "Member site", "version": "1.0.0", "type": "task",
+          "engine": { "env": "js", "entry": "engine.js", "accepts": { "urls": ["*://member.example.test/*"] }, "permissions": { "storage": true } },
+          "settings": [ { "name": "login", "title": "Account", "type": "account", "account": "site", "required": true } ],
           "accounts": [ { "id": "site", "type": "web", "start": "https://member.example.test/login", "doneWhenCookie": "sid" } ] }
         """.utf8).write(to: dir.appendingPathComponent("plugin.json"))
         try Data("""
-        indium.operation.onResolve(async (input) => {
-          if (input.endsWith('/thrown')) throw indium.needsLogin('site');
-          if (input.endsWith('/settings')) return indium.needsSettings('先填好 API key');
-          if (input.endsWith('/login')) return indium.needsLogin();
-          return { tasks: [ { name: 'paid.txt', request: input, engine: 'self' } ] };
+        indium.engine.onAdd(async ({ url }) => {
+          if (url.endsWith('/thrown')) throw indium.needsLogin('site');
+          if (url.endsWith('/settings')) return indium.needsSettings('Fill in the API key first');
+          if (url.endsWith('/login')) return indium.needsLogin();
+          return { files: [ { name: 'paid.txt' } ] };
         });
-        """.utf8).write(to: dir.appendingPathComponent("operation.js"))
-        try Data("""
         indium.engine.onStart(async () => {
           const runs = Number(indium.storage.get('runs') || '0') + 1;
           indium.storage.set('runs', String(runs));
-          if (runs === 1) { indium.state({ needsLogin: 'site', message: '會員登入過期' }); return; }
+          if (runs === 1) { indium.state({ needsLogin: 'site', message: 'The member login has expired' }); return; }
           indium.fs.writeText('paid.txt', 'members only');
           indium.files([{ path: 'paid.txt', size: 12, received: 12 }]);
           indium.state('completed');
         });
         """.utf8).write(to: dir.appendingPathComponent("engine.js"))
         let plugin = try registry.install(from: dir, namespace: "local")
-        let operations = PluginOperations(registry: registry, gopeedHost: { _ in nil }, context: { self.context($0) })
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
-        engine.coordinator = coordinator
-        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+        try run(plugin)
 
         for (path, kind, message) in [("thrown", PluginNeedsUser.Kind.login("site"), nil),
                                       ("login", .login(nil), nil),
-                                      ("settings", .settings, "先填好 API key")] as [(String, PluginNeedsUser.Kind, String?)] {
+                                      ("settings", .settings, "Fill in the API key first")] as [(String, PluginNeedsUser.Kind, String?)] {
             do {
-                _ = try await operations.resolve(TaskRequest(url: URL(string: "https://member.example.test/\(path)")!))
+                _ = try await resolve("https://member.example.test/\(path)")
                 XCTFail("expected \(path) to need the user")
             } catch let error as PluginNeedsUser {
                 XCTAssertEqual(error.pluginID, plugin.id)
@@ -292,12 +428,11 @@ final class PluginFormatTests: XCTestCase {
             }
         }
 
-        let ids = try await add("https://member.example.test/post/1", operations)
-        let id = try XCTUnwrap(ids.first)
+        let id = try await coordinator.make("https://member.example.test/post/1")
         try await waitUntil("the engine asks for a login") { self.store.task(id)?.needsLogin != nil }
         XCTAssertEqual(store.task(id)?.needsLogin, "site")
         XCTAssertEqual(store.task(id)?.state, .needsUser)
-        XCTAssertEqual(store.task(id)?.entries.first?.error, "會員登入過期")
+        XCTAssertEqual(store.task(id)?.entries.first?.error, "The member login has expired")
 
         XCTAssertEqual(coordinator.resumeAfterLogin(pluginID: plugin.id, account: "site"), 1)
         let task = try await finished(id)
@@ -317,13 +452,12 @@ final class PluginFormatTests: XCTestCase {
         let dir = root.appendingPathComponent("src/member-jar")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data("""
-        { "id": "memberjar", "name": "會員站", "version": "1.0.0", "type": "task",
-          "accepts": { "urls": ["*://member.example.test/*"] },
-          "operation": { "env": "js", "entry": "operation.js",
-                         "permissions": { "tasks": true, "network": ["member.example.test"], "cookies": "managed" } } }
+        { "id": "memberjar", "name": "Member site", "version": "1.0.0", "type": "task",
+          "engine": { "env": "js", "entry": "engine.js", "accepts": { "urls": ["*://member.example.test/*"] },
+                      "permissions": { "network": ["member.example.test"], "cookies": "managed" } } }
         """.utf8).write(to: dir.appendingPathComponent("plugin.json"))
         try Data("""
-        indium.operation.onResolve(async (input) => {
+        indium.engine.onAdd(async () => {
           if (!(await indium.jar.has('member.example.test', 'sid'))) return indium.needsLogin();
           const r = await fetch('https://member.example.test/api/me', { credentials: 'jar' });
           const hidden = r.headers.get('set-cookie') === null;
@@ -337,16 +471,14 @@ final class PluginFormatTests: XCTestCase {
           await indium.jar.load('first');
           const back = await indium.jar.has('member.example.test', 'fresh');
           const names = (await indium.jar.list()).join(',');
-          return { tasks: [ { name: [hidden, refused, cleared, back, names].join('-') + '.bin',
+          return { files: [ { name: [hidden, refused, cleared, back, names].join('-') + '.bin',
                               request: { url: 'https://member.example.test/file.bin', cookies: 'jar' } } ] };
         });
-        """.utf8).write(to: dir.appendingPathComponent("operation.js"))
+        """.utf8).write(to: dir.appendingPathComponent("engine.js"))
         let plugin = try registry.install(from: dir, namespace: "local")
-        let operations = PluginOperations(registry: registry, gopeedHost: { _ in nil }, context: { self.context($0) })
+        try run(plugin)
 
-        let ids = try await add("https://member.example.test/post/1", operations)
-        let id = try XCTUnwrap(ids.first)
-        let task = try await finished(id)
+        let task = try await finished(try await coordinator.make("https://member.example.test/post/1"))
         XCTAssertEqual(task.entries.first?.state, .completed, task.entries.first?.error ?? "")
         XCTAssertEqual(task.entries.first?.request.cookies, "jar")
         XCTAssertNil(task.entries.first?.request.headers["Cookie"], "the task record holds no cookie")
@@ -359,29 +491,27 @@ final class PluginFormatTests: XCTestCase {
         let file = try XCTUnwrap(StubTransport.requests.last { $0.url.path == "/file.bin" })
         XCTAssertTrue(file.headers["cookie"]?.contains("sid=abc") == true, file.headers["cookie"] ?? "no cookie")
         XCTAssertTrue(file.headers["cookie"]?.contains("fresh=1") == true, "the cookie a response set was kept")
-        _ = plugin
 
         // A plugin without permissions.cookies gets neither the jar nor the cookies, even with a jar around.
         let other = root.appendingPathComponent("src/no-jar")
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
         try Data("""
-        { "id": "nojar", "name": "沒宣告", "version": "1.0.0", "type": "task",
-          "accepts": { "urls": ["*://other.example.test/*"] },
-          "operation": { "env": "js", "entry": "operation.js",
-                         "permissions": { "tasks": true, "network": ["member.example.test"] } } }
+        { "id": "nojar", "name": "Undeclared", "version": "1.0.0", "type": "task",
+          "engine": { "env": "js", "entry": "engine.js", "accepts": { "urls": ["*://other.example.test/*"] },
+                      "permissions": { "network": ["member.example.test"] } } }
         """.utf8).write(to: other.appendingPathComponent("plugin.json"))
         try Data("""
-        indium.operation.onResolve(async () => {
+        indium.engine.onAdd(async () => {
           const errors = [];
           try { await indium.jar.has('member.example.test', 'sid'); } catch (e) { errors.push('jar'); }
           try { await fetch('https://member.example.test/api/me', { credentials: 'jar' }); } catch (e) { errors.push('fetch'); }
           throw new MessageError(errors.join(','));
         });
-        """.utf8).write(to: other.appendingPathComponent("operation.js"))
-        _ = try registry.install(from: other, namespace: "local")
+        """.utf8).write(to: other.appendingPathComponent("engine.js"))
+        try run(try registry.install(from: other, namespace: "local"))
         let before = StubTransport.requests.count
         do {
-            _ = try await operations.resolve(TaskRequest(url: URL(string: "https://other.example.test/x")!))
+            _ = try await resolve("https://other.example.test/x")
             XCTFail("expected the plugin's message")
         } catch {
             XCTAssertEqual(error.localizedDescription, "jar,fetch")
@@ -411,40 +541,27 @@ final class PluginFormatTests: XCTestCase {
                                    storage: registry.storage(for: plugin.id),
                                    network: NetworkPolicy(allowedHosts: hosts.map { HostPattern($0) }),
                                    logger: logs.logger, hostVersion: "0.4.0-test", transport: StubTransport(),
-                                   blobs: blobs, muxer: RecordingMuxer())
+                                   blobs: blobs, media: RecordingMedia(), plugin: plugin)
     }
 
-    private func setUpGopeed(_ plugin: InstalledPlugin, hosts: [String]) -> PluginOperations {
-        let engine = GopeedEngine(ref: plugin.engineRef!, store: store, blobs: blobs) { [unowned self] in
-            self.gopeedHost(plugin, hosts: hosts)
+    /// The engine of a plugin, as the app registers it.
+    private func run(_ plugin: InstalledPlugin) throws {
+        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        engine.coordinator = coordinator
+        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+    }
+
+    private func resolve(_ address: String) async throws -> EnginePlan {
+        try await coordinator.workOut(EngineOffer(TaskRequest(url: URL(string: address)!)))
+    }
+
+    private func setUpGopeed(hosts: [String]) {
+        let engine = GopeedEngine(store: store, blobs: blobs) { [unowned self] in
+            self.registry.gopeedExtensions.compactMap { self.gopeedHost($0, hosts: hosts) }
         }
         engine.coordinator = coordinator
-        coordinator.register(engine, declaration: EngineDeclaration.plugin(plugin)!)
-        return PluginOperations(registry: registry, gopeedHost: { [unowned self] in self.gopeedHost($0, hosts: hosts) },
-                                context: { [unowned self] in self.context($0) })
-    }
-
-    /// As AppModel.addURL: resolve, then a task per file on the engine the plugin named (or the best one).
-    private func add(_ url: String, _ operations: PluginOperations) async throws -> [UUID] {
-        let request = TaskRequest(url: URL(string: url)!)
-        let resolved = try await operations.resolve(request)
-        let resolution = try XCTUnwrap(resolved)
-        let files = resolution.resource.files
-        let batch = try TaskBatch.from(resolution.resource, source: TaskSource(pluginID: resolution.plugin.id, originURL: request.url), fallbackTitle: "x") { file in
-            let index = files.firstIndex(of: file) ?? 0
-            let choice: EngineChoice = resolution.engine(for: index).map { .named($0) } ?? .auto
-            guard case .chosen(let ref) = try self.coordinator.select(choice, for: [file.request]) else {
-                throw EngineSelectionError.noEngine
-            }
-            return ref
-        }
-        var tasks = batch.tasks
-        for i in tasks.indices {
-            let index = files.firstIndex { $0.name == tasks[i].entries.first?.name } ?? i
-            if let options = resolution.options[index] { tasks[i].descriptor?.options = options }
-        }
-        coordinator.add(TaskBatch(group: batch.group, tasks: tasks))
-        return tasks.map(\.id)
+        coordinator.register(engine, declaration: .gopeed(registry.gopeedExtensions))
+        coordinator.register(ContentEngine(store: store, layout: layout))
     }
 
     private func finished(_ id: UUID) async throws -> DownloadTask {

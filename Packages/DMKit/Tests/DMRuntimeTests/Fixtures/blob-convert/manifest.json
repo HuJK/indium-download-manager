@@ -1,0 +1,5 @@
+{
+  "name": "blob-convert",
+  "version": "1.0.0",
+  "scripts": [{ "event": "onResolve", "match": { "urls": ["https://media.example.test/convert/*"] }, "entry": "index.js" }]
+}

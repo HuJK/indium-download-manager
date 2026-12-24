@@ -6,7 +6,7 @@ import Glibc
 #endif
 
 /// The line protocol between the app and a Linux daemon: one JSON object per line, both ways,
-/// over a TCP connection to the port the plugin declared (plan section 13 Linux 環境; the
+/// over a TCP connection to the port the plugin declared (plan section 13 Linux environment; the
 /// encoding is this document's proposal).
 final class LinuxChannel: @unchecked Sendable {
     private let fd: Int32
@@ -25,8 +25,8 @@ final class LinuxChannel: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(timeout)
         while true {
             if let fd = attempt(port: port) { return LinuxChannel(fd: fd) }
-            guard alive() else { throw UserFacingError("Linux 插件在接受連線前就結束了") }
-            guard Date() < deadline else { throw UserFacingError("Linux 插件沒有在通訊埠 \(port) 接受連線") }
+            guard alive() else { throw UserFacingError(L("The Linux plug-in ended before accepting connections")) }
+            guard Date() < deadline else { throw UserFacingError(L("The Linux plug-in isn't accepting connections on port \(port)")) }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
     }

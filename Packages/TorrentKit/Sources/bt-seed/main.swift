@@ -82,7 +82,7 @@ let target = URL(fileURLWithPath: args.path!).standardizedFileURL
 guard FileManager.default.fileExists(atPath: target.path) else { fail("\(target.path) does not exist") }
 
 print("libtorrent \(TorrentSession.libtorrentVersion), \(TorrentSession.tlsVersion)")
-print("hashing \(target.path) …")
+print("hashing \(target.path)...")
 let torrentData: Data
 do {
     torrentData = try TorrentSession.createTorrent(at: target, v1Only: args.v1Only, trackers: args.trackers,
@@ -136,7 +136,7 @@ print("Ctrl-C to stop.")
 signal(SIGINT, SIG_IGN)
 let stop = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
 stop.setEventHandler {
-    print("\nstopping …")
+    print("\nstopping...")
     session.shutdown()
     exit(0)
 }
@@ -148,7 +148,7 @@ timer.schedule(deadline: .now() + 2, repeating: 2)
 timer.setEventHandler {
     _ = session.popAlerts()
     guard let st = session.status(torrent) else { return }
-    let line = "peers \(st.peers)  up \(formatBytes(Int64(st.uploadRate)))/s  uploaded \(formatBytes(st.allTimeUpload))"
+    let line = "\(st.error ?? "")\(st.isPaused ? "paused  " : "")peers \(st.peers)  up \(formatBytes(Int64(st.uploadRate)))/s  uploaded \(formatBytes(st.allTimeUpload))"
     if line != lastLine {
         print(line)
         lastLine = line

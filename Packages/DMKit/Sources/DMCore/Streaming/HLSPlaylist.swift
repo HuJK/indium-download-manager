@@ -12,8 +12,8 @@ public enum HLSPlaylist: Hashable, Sendable {
 
         public var errorDescription: String? {
             switch self {
-            case .notAPlaylist: return "不是 HLS 播放清單（開頭不是 #EXTM3U）"
-            case .empty: return "播放清單裡沒有分段"
+            case .notAPlaylist: return L("Not an HLS playlist (it doesn't start with #EXTM3U)")
+            case .empty: return L("The playlist has no segments")
             }
         }
     }

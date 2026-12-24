@@ -1,4 +1,4 @@
-// The `indium` imports of Indium's WASM environment (docs/architecture.md, "WASM 環境"): every
+// The `indium` imports of Indium's WASM environment (docs/architecture.md, "WASM environment"): every
 // message is UTF-8 JSON. next waits for the app's next message, poll does not wait, call sends a
 // request and gets its answer, result fetches what did not fit the buffer.
 package main
@@ -32,21 +32,20 @@ func fetched(n uint32) []byte {
 	return append([]byte(nil), buffer[:n]...)
 }
 
-// Message is what the app sends: start, update, stop, transfer.
+// Message is what the app sends: start, update, stop, child; or call, which wants a Reply.
 type Message struct {
-	Type       string           `json:"type"`
-	Task       string           `json:"task"`
-	Descriptor Descriptor       `json:"descriptor"`
-	Saved      json.RawMessage  `json:"saved"`
-	Transfers  []TransferStatus `json:"transfers"`
-	Options    map[string]any   `json:"options"`
-	Reason     string           `json:"reason"`
-	Event      string           `json:"event"`
-	ID         string           `json:"id"`
-	File       string           `json:"file"`
-	Received   int64            `json:"received"`
-	Expected   *int64           `json:"expected"`
-	Error      string           `json:"message"`
+	Type       string            `json:"type"`
+	ID         int               `json:"id"`
+	Method     string            `json:"method"`
+	Task       string            `json:"task"`
+	Descriptor Descriptor        `json:"descriptor"`
+	Saved      json.RawMessage   `json:"saved"`
+	Children   []Child           `json:"children"`
+	Options    map[string]any    `json:"options"`
+	Texts      map[string]string `json:"texts"`
+	Reason     string            `json:"reason"`
+	Event      string            `json:"event"`
+	Child      Child             `json:"child"`
 }
 
 type Descriptor struct {
@@ -54,12 +53,14 @@ type Descriptor struct {
 	Requests []json.RawMessage `json:"requests"`
 }
 
-type TransferStatus struct {
+// Child is a subtask: a download the app does for this task, on one of its own engines.
+type Child struct {
 	ID       string `json:"id"`
-	File     string `json:"file"`
-	Phase    string `json:"phase"`
-	Received int64  `json:"receivedBytes"`
-	Expected *int64 `json:"expectedBytes"`
+	Engine   string `json:"engine"`
+	State    string `json:"state"`
+	Received int64  `json:"received"`
+	Expected *int64 `json:"expected"`
+	Files    []File `json:"files"`
 	Error    string `json:"error"`
 }
 
@@ -99,6 +100,9 @@ func Call(request map[string]any) (json.RawMessage, error) {
 	return answer, nil
 }
 
+// Reply answers a call.
+func Reply(id int, result any) { _, _ = Call(map[string]any{"op": "reply", "id": id, "result": result}) }
+
 func Progress(received int64, expected int64, phase string) {
 	request := map[string]any{"op": "progress", "received": received, "phase": phase}
 	if expected >= 0 {
@@ -121,9 +125,9 @@ func Failed(message string) { _, _ = Call(map[string]any{"op": "state", "failed"
 
 func Save(value any) { _, _ = Call(map[string]any{"op": "save", "value": value}) }
 
-// Transfer asks the app to fetch request into file (in the task folder) in the background.
-func Transfer(request json.RawMessage, file string) (string, error) {
-	answer, err := Call(map[string]any{"op": "transfer", "request": request, "file": file})
+// Create makes a subtask that fetches request into file (in the task folder), also in the background.
+func Create(request json.RawMessage, file string) (string, error) {
+	answer, err := Call(map[string]any{"op": "create", "files": []any{map[string]any{"name": file, "request": request}}})
 	if err != nil {
 		return "", err
 	}

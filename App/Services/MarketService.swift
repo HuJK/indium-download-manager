@@ -11,7 +11,7 @@ import DMMarket
 /// good; the market pulls versions with the entry's `minimumVersion` ("inf" pulls them all). Each
 /// verified index is kept on disk and replaced by the next fetch; its minimum versions and reasons
 /// go to the plugin registry. A revoked version can't be installed; one already installed keeps
-/// running and shows the warning with the reason (user decision 2026-12-21). Opening 插件管理 fetches
+/// running and shows the warning with the reason (user decision 2026-12-21). Opening Manage Plug-ins fetches
 /// every index again, the plugins tab when the last time is a few hours ago; installing an install file fetches its market's index first (a failed fetch
 /// does not block the install, the cached index is used).
 @MainActor
@@ -88,11 +88,11 @@ final class MarketService {
         do {
             try list.add(source, installed: Set(plugins.plugins.map(\.namespace)))
         } catch SourceList.Failure.alreadyThere(let name) {
-            throw UserFacingError("已經有這個更新源：「\(name)」")
+            throw UserFacingError(L("This source is already there: \"\(name)\""))
         } catch SourceList.Failure.reservedID(let id) {
-            throw UserFacingError("這個更新源的 ID「\(id)」是 Indium 自己用的，不能新增")
+            throw UserFacingError(L("This source's ID \"\(id)\" is Indium's own and can't be added"))
         } catch SourceList.Failure.otherKey(let id) {
-            throw UserFacingError("以前有同一個 ID（\(id)）、公鑰不同的更新源，它的插件還裝著。先刪除那些插件，才能新增這一個")
+            throw UserFacingError(L("There was a source with the same ID (\(id)) and another public key, and its plug-ins are still installed. Delete them before adding this one"))
         }
         sourcesChanged()
         if let market = list.source(source.id)?.market { await refresh(market) }
@@ -125,7 +125,7 @@ final class MarketService {
 
     /// Every plugin that can be installed, in the order of the user's sources.
     private var offers: [Offer] {
-        active.flatMap { source in (indexes[source.id]?.installablePlugins ?? []).map { Offer(entry: $0, source: source) } }
+        active.flatMap { source in (indexes[source.id]?.installablePlugins ?? []).map { Offer(entry: $0.localized(for: plugins.languages), source: source) } }
     }
 
     /// The plugins that are not installed, whatever source they are from. One the user has, from any
@@ -147,7 +147,7 @@ final class MarketService {
 
     // MARK: Index
 
-    /// Fetches every index (插件管理 does this each time it opens).
+    /// Fetches every index (Manage Plug-ins does this each time it opens).
     func refresh() async {
         guard !loading else { return }
         loading = true
@@ -229,18 +229,18 @@ final class MarketService {
     /// It keeps running (user decision 2026-12-21); the market just won't install it again.
     func revocationNote(_ plugin: InstalledPlugin) -> String? {
         guard plugins.isRevoked(plugin.id) else { return nil }
-        if plugins.isDelisted(plugin.id) { return "已下架" }
-        return "版本已撤銷"
+        if plugins.isDelisted(plugin.id) { return L("Delisted") }
+        return L("Version revoked")
     }
 
-    /// The warning with the market's reason, e.g. "已下架：發現惡意腳本".
+    /// The warning with the market's reason, e.g. "Pulled: malicious script found".
     func revocationMessage(_ plugin: InstalledPlugin) -> String? {
         guard let note = revocationNote(plugin) else { return nil }
-        if plugins.hasNoSource(plugin.id) { return note + "：它的更新源已經刪除" }
+        if plugins.hasNoSource(plugin.id) { return L("\(note): its source has been deleted") }
         var message = note
-        if let reason = plugins.revocationReason(plugin.id) { message += "：\(reason)" }
+        if let reason = plugins.revocationReason(plugin.id) { message = L("\(message): \(reason)") }
         if let minimum = plugins.minimumVersions[plugin.id], minimum != PluginVersion.delisted {
-            message += "（請更新到 \(minimum) 以上）"
+            message = L("\(message) (update to \(minimum) or later)")
         }
         return message
     }
@@ -269,10 +269,10 @@ final class MarketService {
     /// Downloads and verifies (signed index + sha256). Nothing is installed yet: `finish` or `discard`.
     func prepare(_ entry: MarketEntry, from source: MarketSource) async throws -> Prepared {
         guard entry.isInstallable else {
-            throw UserFacingError(entry.isDelisted ? "「\(entry.name)」已經下架" : "「\(entry.name)」\(entry.version) 已經撤銷")
+            throw UserFacingError(entry.isDelisted ? L("\"\(entry.name)\" has been delisted") : L("\"\(entry.name)\" \(entry.version) has been revoked"))
         }
         guard let reviewed = try? entry.reviewedPermissions() else {
-            throw UserFacingError("看不懂插件清單裡「\(entry.name)」的權限")
+            throw UserFacingError(L("The permissions of \"\(entry.name)\" in the plug-in list can't be read"))
         }
         let release = try release(of: entry)
         let current = installed(entry, from: source), before = current.flatMap { installedRelease($0.id) }
@@ -281,9 +281,9 @@ final class MarketService {
         do {
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
             let folder = try await client.downloadBundle(entry, into: work)
-            var manifest = try PluginManifest.load(from: folder)
+            var manifest = try PluginManifest.load(from: folder).localized(for: plugins.languages)
             guard manifest.id == entry.id else {
-                throw UserFacingError("插件包的 ID（\(manifest.id)）和插件清單裡的（\(entry.id)）不一致")
+                throw UserFacingError(L("The package's ID (\(manifest.id)) doesn't match the one in the plug-in list (\(entry.id))"))
             }
             manifest.limit(to: reviewed)
             return Prepared(entry: entry, source: source, manifest: manifest,
@@ -310,7 +310,7 @@ final class MarketService {
         try JSONEncoder().encode(prepared.release).write(to: releaseFile(plugin.id), options: .atomic)
     }
 
-    // MARK: Where a plugin comes from (plan section 15, 插件怎麼上架)
+    // MARK: Where a plugin comes from (plan section 15, how a plugin is published)
 
     private func releaseFile(_ pluginID: String) -> URL { plugins.stateFile("release.json", for: pluginID) }
 
@@ -324,7 +324,7 @@ final class MarketService {
         do {
             return try InstalledRelease(entry)
         } catch {
-            throw UserFacingError("「\(entry.name)」的作者簽章不對，沒有安裝：這個檔案不是作者發的那一個。")
+            throw UserFacingError(L("\"\(entry.name)\" has a wrong author signature and wasn't installed: this isn't the file the author released."))
         }
     }
 
@@ -332,9 +332,9 @@ final class MarketService {
         do {
             try before.check(update: release)
         } catch InstalledRelease.Refusal.otherAuthor {
-            throw UserFacingError("「\(entry.name)」\(entry.version) 不是原本的作者簽的，沒有更新。現在的版本照常可以用；要換成這一個，先刪除插件再安裝。")
+            throw UserFacingError(L("\"\(entry.name)\" \(entry.version) isn't signed by the original author, so it wasn't updated. The version you have still works; to switch to this one, delete the plug-in first and install it again."))
         } catch InstalledRelease.Refusal.older(let version) {
-            throw UserFacingError("已經安裝比較新的「\(entry.name)」\(version)")
+            throw UserFacingError(L("A newer \"\(entry.name)\" \(version) is already installed"))
         }
     }
 
@@ -348,18 +348,18 @@ final class MarketService {
 enum OfficialSource {
     static let store = UpdateSource(
         id: "official",
-        name: "Indium 官方商店",
+        name: L("Indium Official Store"),
         indexURL: URL(string: "https://indium-app.github.io/store.json")!,
         publicKey: "96M0DV73VoCd3lxAZ/89P6w43pGkzJzRD1CeE4mTS5I=")
 
     static let extended = UpdateSource(
         id: "official-full",
-        name: "Indium 官方商店（延伸）",
+        name: L("Indium Official Store (Extended)"),
         indexURL: URL(string: "https://indium-app.github.io/full.json")!,
         publicKey: "e14R3WKHXcsIDSIf9b8bzPn8JTOnOsnpPu7sRWg0/hA=")
 
     /// Plugin folders and userscripts the user installs from files; nobody signed or reviewed them.
-    static let unsigned = UpdateSource(id: "local", name: "未簽名插件", indexURL: nil, publicKey: nil)
+    static let unsigned = UpdateSource(id: "local", name: L("Unsigned Plug-ins"), indexURL: nil, publicKey: nil)
 
     static func presets(for flavor: BuildFlavor) -> [UpdateSource] {
         switch flavor {

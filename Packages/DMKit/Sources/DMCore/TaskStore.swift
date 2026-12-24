@@ -1,16 +1,19 @@
 import Foundation
 import Observation
 
-/// The tasks and their groups, persisted as one JSON file (`{ "version": 2, "groups", "tasks" }`).
+/// The tasks, persisted as one JSON file (`{ "version": 3, "tasks", "subtasks" }`).
 /// Main-actor only; engines hop here to report.
 @MainActor
 @Observable
 public final class TaskStore {
-    public static let fileVersion = 2
+    public static let fileVersion = 3
 
-    /// Newest first.
+    /// The user's, newest first.
     public private(set) var tasks: [DownloadTask] = []
-    public private(set) var groups: [TaskGroup] = []
+    /// What tasks made for themselves, oldest first.
+    public private(set) var subtasks: [DownloadTask] = []
+    /// Both, for an engine: it does not matter to one whom it works for.
+    public var allTasks: [DownloadTask] { tasks + subtasks }
     /// What engines last reported beyond the bytes: speed, phase, `taskInfo` values. Not saved.
     public private(set) var liveProgress: [UUID: EngineProgress] = [:]
     /// Called after a task changes or is removed (the coordinator's queue listens).
@@ -23,72 +26,27 @@ public final class TaskStore {
         load()
     }
 
-    public func task(_ id: UUID) -> DownloadTask? { tasks.first { $0.id == id } }
+    public func task(_ id: UUID) -> DownloadTask? { tasks.first { $0.id == id } ?? subtasks.first { $0.id == id } }
 
-    public func group(_ id: UUID) -> TaskGroup? { groups.first { $0.id == id } }
-
-    /// The group's tasks, newest first.
-    public func tasks(inGroup id: UUID) -> [DownloadTask] { tasks.filter { $0.groupID == id } }
+    public func subtasks(of id: UUID) -> [DownloadTask] { subtasks.filter { $0.parent == id } }
 
     /// The task that holds this entry: `hint` when it does, otherwise whichever task has it.
     public func taskID(holding entryID: UUID, hint: UUID) -> UUID? {
         if let task = task(hint), task.entries.contains(where: { $0.id == entryID }) { return hint }
-        return tasks.first { $0.entries.contains { $0.id == entryID } }?.id
-    }
-
-    /// What the list shows, newest first: tasks without a group, and each group once, where its
-    /// newest task is.
-    public var listItems: [TaskListItem] {
-        var items: [TaskListItem] = []
-        var seen = Set<UUID>()
-        for task in tasks {
-            guard let groupID = task.groupID, let group = group(groupID) else {
-                items.append(.task(task))
-                continue
-            }
-            if seen.insert(groupID).inserted { items.append(.group(group, tasks(inGroup: groupID))) }
-        }
-        return items
+        return allTasks.first { $0.entries.contains { $0.id == entryID } }?.id
     }
 
     public func add(_ task: DownloadTask) {
-        tasks.insert(task, at: 0)
+        if task.subtask == nil { tasks.insert(task, at: 0) } else { subtasks.append(task) }
         scheduleSave()
     }
 
-    /// Adds a group (if any) and its tasks, in the order given.
-    public func add(_ batch: TaskBatch) {
-        if let group = batch.group { groups.insert(group, at: 0) }
-        tasks.insert(contentsOf: batch.tasks, at: 0)
-        scheduleSave()
-    }
-
-    /// Removes a task. A group whose last task goes goes with it.
     public func remove(_ id: UUID) {
-        let groupID = task(id)?.groupID
         tasks.removeAll { $0.id == id }
-        if let groupID, !tasks.contains(where: { $0.groupID == groupID }) {
-            groups.removeAll { $0.id == groupID }
-        }
+        subtasks.removeAll { $0.id == id }
         liveProgress[id] = nil
         scheduleSave()
         onTaskChange?(id)
-    }
-
-    public func updateGroup(_ id: UUID, _ change: (inout TaskGroup) -> Void) {
-        guard let index = groups.firstIndex(where: { $0.id == id }) else { return }
-        change(&groups[index])
-        scheduleSave()
-    }
-
-    /// Removes a group and whatever tasks it still has.
-    public func removeGroup(_ id: UUID) {
-        let removed = tasks.filter { $0.groupID == id }.map(\.id)
-        tasks.removeAll { $0.groupID == id }
-        groups.removeAll { $0.id == id }
-        for task in removed { liveProgress[task] = nil }
-        scheduleSave()
-        for task in removed { onTaskChange?(task) }
     }
 
     public func setLiveProgress(_ id: UUID, _ progress: EngineProgress?) {
@@ -96,7 +54,13 @@ public final class TaskStore {
     }
 
     public func update(_ id: UUID, _ change: (inout DownloadTask) -> Void) {
-        guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = tasks.firstIndex(where: { $0.id == id }) else {
+            guard let index = subtasks.firstIndex(where: { $0.id == id }) else { return }
+            change(&subtasks[index])
+            scheduleSave()
+            onTaskChange?(id)
+            return
+        }
         change(&tasks[index])
         // A torrent counts as done once it starts seeding.
         if tasks[index].completedAt == nil, [.completed, .seeding].contains(tasks[index].state) {
@@ -109,17 +73,17 @@ public final class TaskStore {
     /// An entry's download got an HTTP error. A plugin's download that sent its login cookies and
     /// was refused (401 or 403) means the login expired (plan section 1.7): the task waits for the
     /// user to sign in again and goes on by itself (`TaskCoordinator.resumeAfterLogin`). Anything
-    /// else fails the entry. Either way the error page's body is not shown as progress.
+    /// else fails the entry, and so does the same right after they signed in. Either way the error page's body is not shown as progress.
     public func recordHTTPFailure(task taskID: UUID, entry entryID: UUID, status: Int) {
         let expired = (status == 401 || status == 403) && task(taskID).map { task in
-            task.source.pluginID != nil && task.entries.first { $0.id == entryID }?.request.usesCookieJar == true
+            task.parent.flatMap(self.task)?.signedInAgain != true && task.signedInAgain != true && task.loginPlugin != nil && task.entries.first { $0.id == entryID }?.request.usesCookieJar == true
         } == true
         if expired { update(taskID) { $0.needsLogin = $0.needsLogin ?? "" } }
         updateEntry(task: taskID, entry: entryID) {
             $0.receivedBytes = 0
             $0.expectedBytes = nil
             $0.state = expired ? .needsUser : .failed
-            $0.error = expired ? "登入已過期（HTTP \(status)），重新登入後會自動繼續" : "HTTP \(status)"
+            $0.error = expired ? L("The login has expired (HTTP \(status)). The task goes on by itself after you sign in again") : "HTTP \(status)"
         }
     }
 
@@ -148,7 +112,7 @@ public final class TaskStore {
         do {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let file = StoredTasks(version: Self.fileVersion, groups: groups, tasks: tasks)
+            let file = StoredTasks(version: Self.fileVersion, tasks: tasks, subtasks: subtasks)
             try Self.encoder.encode(file).write(to: fileURL, options: .atomic)
         } catch {
             NSLog("TaskStore: save failed: \(error)")
@@ -160,8 +124,9 @@ public final class TaskStore {
         let fm = FileManager.default
         guard let data = try? Data(contentsOf: fileURL) else { return }
         if let file = try? Self.decoder.decode(StoredTasks.self, from: data) {
-            groups = file.groups
             tasks = file.tasks
+            let ids = Set(tasks.map(\.id))
+            subtasks = (file.subtasks ?? []).filter { $0.parent.map(ids.contains) == true }
             return
         }
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -183,24 +148,11 @@ public final class TaskStore {
     }()
 }
 
-/// One row of the download list.
-public enum TaskListItem: Identifiable, Hashable, Sendable {
-    case task(DownloadTask)
-    case group(TaskGroup, [DownloadTask])
-
-    public var id: UUID {
-        switch self {
-        case .task(let task): return task.id
-        case .group(let group, _): return group.id
-        }
-    }
-}
-
 /// The task file.
 struct StoredTasks: Codable {
     var version: Int
-    var groups: [TaskGroup]
     var tasks: [DownloadTask]
+    var subtasks: [DownloadTask]?
 }
 
 extension TaskStore {
@@ -219,21 +171,24 @@ extension TaskStore {
         let named = !entry.name.isEmpty
         let fallback = suggestedName.map { FileNames.sanitize($0) }
             ?? FileNames.name(from: entry.request.url) ?? "download"
-        let group = task.groupID.flatMap { self.group($0) }
-        let target = FileNames.unique(layout.destination(for: entry, in: task, group: group, fallbackName: fallback))
+        let target = FileNames.unique(layout.destination(for: entry, in: task, fallbackName: fallback))
         do {
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fm.moveItem(at: staged, to: target)
             let size = (try? fm.attributesOfItem(atPath: target.path)[.size] as? Int64) ?? nil
-            let root = layout.downloadsRoot.standardizedFileURL.path
+            let root = layout.root(for: task).standardizedFileURL.path
             let saved = target.standardizedFileURL.path
             updateEntry(task: taskID, entry: entryID) {
                 let name = task.placedName(of: entry)
                 $0.name = name.isEmpty ? target.lastPathComponent : name
                 $0.savedPath = saved.hasPrefix(root + "/") ? String(saved.dropFirst(root.count + 1)) : target.lastPathComponent
-                if let size { $0.receivedBytes = size; $0.expectedBytes = size }
+                if let size { ($0.receivedBytes, $0.expectedBytes, $0.isEstimate) = (size, size, nil) }
                 $0.state = .completed
                 $0.error = nil
+            }
+            // The login works: when it runs out another time, the user is asked again.
+            if entry.request.usesCookieJar {
+                for id in [taskID, task.parent].compactMap({ $0 }) where self.task(id)?.signedInAgain == true { update(id) { $0.signedInAgain = nil } }
             }
             // A one-file task added without a name is called by the file it got; a title the task was
             // added with (the user's in the new-task window) stays, and so does that of one that became

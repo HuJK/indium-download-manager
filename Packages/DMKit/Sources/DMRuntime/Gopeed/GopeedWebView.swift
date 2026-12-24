@@ -7,12 +7,13 @@ import FoundationNetworking
 /// `gopeed.runtime.webview` for one runtime: the async ops behind the JS page objects in gopeed.js.
 /// Pages belong to the runtime that opened them and close with it, as in Gopeed.
 extension GopeedExtensionHost {
-    func installWebView(on runtime: JSRuntimeHost, session: GopeedSession, pages: any PluginWebPageProvider, profile: UUID) {
+    func installWebView(on runtime: JSRuntimeHost, session: GopeedSession, pages: any PluginWebPageProvider, profile: UUID,
+                        clock: WaitClock, turn: Turn?) {
         let table = PageTable()
         let network = self.network
         session.onClose { Task { @MainActor in table.closeAll() } }
 
-        runtime.registerAsyncOp("webview.open") { args, completion in
+        runtime.registerAsyncOp("webview.open") { [weak runtime] args, completion in
             let options = PluginWebPageOptions(
                 headless: args["headless"]?.boolValue ?? false,
                 debug: args["debug"]?.boolValue ?? false,
@@ -21,8 +22,20 @@ extension GopeedExtensionHost {
                 height: args["height"]?.intValue ?? 0,
                 userAgent: args["userAgent"]?.stringValue)
             return Self.onMain(completion) {
-                guard !table.closed else { throw JSHostError("InvalidStateError", "the runtime is closing") }
+                guard !table.closed, let runtime else { throw JSHostError("InvalidStateError", "the runtime is closing") }
+                guard !options.headless else {
+                    let page = pages.openPage(profile: profile, network: network, options: options)
+                    table.add(page)
+                    return ["page": .string(page.id)]
+                }
+                // The user's time does not count, from the wait for them until the page is closed.
+                let hold = JSHold(runtime)
+                clock.hold()
+                let resume = { clock.unhold(); hold.end() }
+                do { try await turn?(options.title) } catch { resume(); throw error }
+                guard !table.closed else { resume(); throw JSHostError("InvalidStateError", "the runtime is closing") }
                 let page = pages.openPage(profile: profile, network: network, options: options)
+                page.whenClosed(resume)
                 table.add(page)
                 return ["page": .string(page.id)]
             }

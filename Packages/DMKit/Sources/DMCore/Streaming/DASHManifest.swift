@@ -18,9 +18,9 @@ public struct DASHManifest: Hashable, Sendable {
 
         public var errorDescription: String? {
             switch self {
-            case .notAManifest: return "不是 DASH 清單（MPD）"
-            case .live: return "這是直播的 DASH 清單，還不能下載"
-            case .noRepresentations: return "DASH 清單裡沒有影片或音訊"
+            case .notAManifest: return L("Not a DASH manifest (MPD)")
+            case .live: return L("This is the DASH manifest of a live stream, which can't be downloaded yet")
+            case .noRepresentations: return L("The DASH manifest has no video or audio")
             }
         }
     }

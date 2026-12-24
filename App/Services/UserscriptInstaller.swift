@@ -15,10 +15,10 @@ struct UserscriptInstallRequest: Identifiable {
     /// What it asks for beyond what the user agreed to for `replacing`.
     let changes: [String]
     let origin: URL?
-    var manifest: PluginManifest { prepared.manifest }
+    var manifest: PluginManifest { prepared.manifest.localized() }
 }
 
-/// The full build's side-loading of userscripts (plan section 14, 油猴腳本的相容): a `.user.js` file,
+/// The full build's side-loading of userscripts (plan section 14, userscript compatibility): a `.user.js` file,
 /// a `.user.js` link a browser opened, or a newer version of an installed one. Every script goes in
 /// the `local` namespace, unreviewed, and only after the user has seen what it does; an update whose
 /// permissions did not grow replaces the old version without asking (Tampermonkey asks for neither).
@@ -36,10 +36,10 @@ final class UserscriptInstaller {
 
     static let namespace = OfficialSource.unsigned.id
 
-    /// Scripts come from the 「未簽名插件」 source; without it nothing is installed or updated from files.
+    /// Scripts come from the "Unsigned Plug-ins" source; without it nothing is installed or updated from files.
     private func isAllowed() -> Bool {
         guard let model, !model.markets.allowsUnsigned else { return true }
-        model.showBanner("沒有開「未簽名插件」，不能安裝。到「設定 → 更新源」打開")
+        model.showBanner(L("\"Unsigned Plug-ins\" is off, so this can't be installed. Turn it on in Settings -> Sources"))
         return false
     }
 
@@ -47,7 +47,7 @@ final class UserscriptInstaller {
     func offer(_ url: URL) {
         guard !offering, model?.userscriptInstall == nil, isAllowed() else { return }
         offering = true
-        model?.showBanner("正在讀取腳本…")
+        model?.showBanner(L("Reading the script..."))
         Task {
             defer { offering = false }
             do {
@@ -57,7 +57,7 @@ final class UserscriptInstaller {
                 }
                 present(stage, prepared, origin: url)
             } catch {
-                model?.showBanner("無法安裝腳本：\(error.localizedDescription)")
+                model?.showBanner(L("Couldn't install the script: \(error.localizedDescription)"))
             }
         }
     }
@@ -70,7 +70,7 @@ final class UserscriptInstaller {
                 let (stage, prepared) = try await Self.background { try Self.prepare(source, fileName: fileName, origin: nil) }
                 present(stage, prepared, origin: nil)
             } catch {
-                model?.showBanner("無法安裝腳本：\(error.localizedDescription)")
+                model?.showBanner(L("Couldn't install the script: \(error.localizedDescription)"))
             }
         }
     }
@@ -106,17 +106,16 @@ final class UserscriptInstaller {
         guard let model else { return }
         do {
             let plugin = try model.plugins.install(from: stage, namespace: Self.namespace)
-            let text = updating ? "已更新到 \(plugin.manifest.version)" : "已安裝（未經審核）"
-            results[plugin.id] = text
-            model.showBanner(updating ? "已更新「\(plugin.manifest.name)」到 \(plugin.manifest.version)" : text + "：\(plugin.manifest.name)")
+            results[plugin.id] = updating ? L("Updated to \(plugin.manifest.version)") : L("Installed (not reviewed)")
+            model.showBanner(updating ? L("\"\(plugin.manifest.name)\" updated to \(plugin.manifest.version)") : L("Installed (not reviewed): \(plugin.manifest.name)"))
         } catch {
-            model.showBanner("安裝失敗：\(error.localizedDescription)")
+            model.showBanner(L("Installation failed: \(error.localizedDescription)"))
         }
     }
 
     private func report(_ text: String, for plugin: InstalledPlugin) {
         results[plugin.id] = text
-        model?.showBanner("「\(plugin.manifest.name)」" + text)
+        model?.showBanner(L("\"\(plugin.manifest.name)\": \(text)"))
     }
 
     // MARK: Updates
@@ -152,10 +151,10 @@ final class UserscriptInstaller {
                         : String(decoding: try LimitedFetch.get(urls.download, limit: UserscriptSideload.maxScriptBytes), as: UTF8.self)
                     return try Self.prepare(source, fileName: urls.download.lastPathComponent, origin: origin)
                 }
-                guard let (stage, prepared) = found else { return report("已是最新版（\(local)）", for: plugin) }
+                guard let (stage, prepared) = found else { return report(L("Up to date (\(local))"), for: plugin) }
                 guard prepared.manifest.id == plugin.manifest.id else {
                     try? FileManager.default.removeItem(at: stage)
-                    return report("的新版改了名稱或命名空間，請重新安裝", for: plugin)
+                    return report(L("The new version has another name or namespace. Please install it again"), for: plugin)
                 }
                 let changes = UserscriptSideload.changes(from: plugin.manifest, to: prepared.manifest)
                 if changes.isEmpty {
@@ -165,10 +164,10 @@ final class UserscriptInstaller {
                     // The user decides in the script's settings, where they asked.
                     pending[plugin.id] = UserscriptInstallRequest(stage: stage, prepared: prepared, replacing: plugin,
                                                                   changes: changes, origin: origin)
-                    report("有新版 \(prepared.manifest.version)，多要了權限，請先看過", for: plugin)
+                    report(L("Version \(prepared.manifest.version) is available and asks for more permissions. Please look at it first"), for: plugin)
                 }
             } catch {
-                report("檢查更新失敗：\(error.localizedDescription)", for: plugin)
+                report(L("Couldn't check for updates: \(error.localizedDescription)"), for: plugin)
             }
         }
     }
@@ -223,7 +222,7 @@ final class LimitedFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            failure = UserFacingError("\(url.host ?? url.absoluteString) 回應 \(http.statusCode)")
+            failure = UserFacingError(L("\(url.host ?? url.absoluteString) responded \(http.statusCode)"))
             return completionHandler(.cancel)
         }
         if response.expectedContentLength > Int64(limit) {

@@ -12,7 +12,7 @@ let crypto: Target.Dependency = .product(
 //              the transfer-engine port (DownloadEngine, HandOffSource)
 // - CQuickJS:  vendored quickjs-ng (MIT) plus a small C shim for Swift
 // - DMRuntime: JS runtime (Web API prelude) and the Gopeed extension compatibility layer,
-//              the web port (PluginWebPageProvider) and the media port (MediaMuxer)
+//              the web port (PluginWebPageProvider) and the media port (MediaCore)
 // - DMMarket:  market index format, signature checks, plugin bundle (tar) handling
 // - DMWasm:    the WASM environment's interpreter back end (WasmKit, MIT): WASI preview 1 plus the
 //              `indium` imports, for engine areas with `env: "wasm"`
@@ -78,9 +78,9 @@ let package = Package(
         .executableTarget(name: "market-tool", dependencies: ["DMMarket", "DMCore", crypto]),
         .target(name: "DMTestSupport", dependencies: ["DMCore"]),
         .testTarget(name: "DMCoreTests", dependencies: ["DMCore", "DMTestSupport"]),
-        .testTarget(name: "DMRuntimeTests", dependencies: ["DMRuntime", "DMCore", crypto], exclude: ["Fixtures"]),
+        .testTarget(name: "DMRuntimeTests", dependencies: ["DMRuntime", "DMCore", "DMTestSupport", crypto], exclude: ["Fixtures"]),
         .testTarget(name: "DMMarketTests", dependencies: ["DMMarket", "DMCore"]),
-        .testTarget(name: "DMLinuxTests", dependencies: ["DMLinux", "DMRuntime", "DMCore", "DMTestSupport", crypto], exclude: ["jail"]),
+        .testTarget(name: "DMLinuxTests", dependencies: ["DMLinux", "DMRuntime", "DMCore", "DMTestSupport", crypto], exclude: ["asker", "jail"]),
         .testTarget(name: "DMWasmTests", dependencies: [
             "DMWasm", "DMCore", "DMRuntime", "DMTestSupport", .product(name: "WAT", package: "WasmKit"),
         ]),

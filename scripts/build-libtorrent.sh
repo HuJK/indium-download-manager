@@ -40,6 +40,7 @@ CACHE="$VENDOR/.cache"
 WORK="$VENDOR/.build"
 SRC="$WORK/src"
 BRIDGE="$ROOT/Packages/TorrentKit/Bridge"
+GATE="$ROOT/Packages/NativeGate"
 OUT="$VENDOR/LibTorrent.xcframework"
 STAMP="$WORK/xcframework.fingerprint"
 
@@ -71,7 +72,7 @@ sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
 fingerprint() {
     {
         cat "${BASH_SOURCE[0]}"
-        cat "$BRIDGE/CMakeLists.txt" "$BRIDGE/ltbridge.h" "$BRIDGE/ltbridge.cpp" "$BRIDGE/module.modulemap" "$BRIDGE/indium_socket.h"
+        cat "$BRIDGE/CMakeLists.txt" "$BRIDGE/ltbridge.h" "$BRIDGE/ltbridge.cpp" "$BRIDGE/module.modulemap" "$BRIDGE/indium_filter.hpp" "$GATE"/gate.*
         xcodebuild -version 2>/dev/null
         echo "sim-x86_64=$SIM_X86_64"
     } | shasum -a 256 | awk '{print $1}'
@@ -124,23 +125,84 @@ if [[ ! -f "$BOOST_ROOT/.extracted-$BOOST_SHA256" ]]; then
     tar -xJf "$CACHE/boost-${BOOST_VERSION}-b2-nodocs.tar.xz" -C "$SRC" "boost-${BOOST_VERSION}/boost"
     touch "$BOOST_ROOT/.extracted-$BOOST_SHA256"
 fi
-# Asio's socket calls ask the app's firewall first (Bridge/indium_socket.h). The six system calls
-# are the only ones Asio makes to connect, accept, send and receive.
+# What a library does by itself goes through the app: places are replaced here, and the build stops when they are not
+# where they were (docs/architecture-next.md, rules for changing third-party libraries).
+#
+# Asio's socket calls ask the app's firewall first (Packages/NativeGate). The six system calls
+# are the only ones Asio makes to connect, accept, send and receive. Its name lookups are asked for too.
 SOCKET_OPS="$BOOST_ROOT/boost/asio/detail/impl/socket_ops.ipp"
-cmp -s "$BRIDGE/indium_socket.h" "$(dirname "$SOCKET_OPS")/indium_socket.h" \
-    || cp "$BRIDGE/indium_socket.h" "$(dirname "$SOCKET_OPS")/"
-if ! grep -q indium_socket.h "$SOCKET_OPS"; then
+if ! grep -q '::indium_connect(' "$SOCKET_OPS"; then
     log "Putting the firewall check into Asio's socket calls"
     perl -0pi -e '
-        s/(#include <boost\/asio\/detail\/config\.hpp>\n)/$1#include "indium_socket.h"\n/;
         s/([ =])::(connect|accept|sendto|recvfrom)\(s,/$1::indium_$2(s,/g;
         s/([ =])::(sendmsg|recvmsg)\(s, &msg,/$1::indium_$2(s, &msg,/g;
     ' "$SOCKET_OPS"
 fi
-[[ "$(grep -c '::indium_' "$SOCKET_OPS")" == 9 ]] || die "Asio's socket calls are not where they were: check $SOCKET_OPS"
+[[ "$(grep -cE '::indium_(connect|accept|sendto|recvfrom|sendmsg|recvmsg)\(' "$SOCKET_OPS")" == 9 ]] || die "Asio's socket calls are not where they were: check $SOCKET_OPS"
 if grep -nE '[ =]::(connect|accept|sendto|recvfrom|sendmsg|recvmsg)\(' "$SOCKET_OPS"; then
     die "a socket call in Asio does not ask the firewall"
 fi
+# The sockets it makes, binds, listens with, sets up and closes, and its waiting for them, so that the ones iOS takes
+# back while the app is suspended can be put back (Packages/NativeGate, gate.h).
+if ! grep -q '::indium_socket(' "$SOCKET_OPS"; then
+    perl -0pi -e '
+        s/::socket\(af, type, protocol\)/::indium_socket(af, type, protocol)/g;
+        s/::bind\(s, static_cast/::indium_bind(s, static_cast/;
+        s/::listen\(s, backlog\)/::indium_listen(s, backlog)/;
+        s/([ =(])::setsockopt\(/$1::indium_setsockopt(/g;
+        s/([ =])::close\((new_)?s\)/$1::indium_close($2s)/g;
+    ' "$SOCKET_OPS"
+fi
+for call in socket:2 bind:1 listen:1 setsockopt:4 close:4; do
+    [[ "$(grep -cE "[ =(]::indium_${call%%:*}\(" "$SOCKET_OPS")" == "${call##*:}" ]] || die "Asio's ${call%%:*} calls are not where they were: check $SOCKET_OPS"
+done
+if grep -nE '[ =(]::(socket|bind|listen|setsockopt|close)\(' "$SOCKET_OPS"; then
+    die "a socket call in Asio does not go through the gate"
+fi
+REACTOR="$BOOST_ROOT/boost/asio/detail/impl/kqueue_reactor.ipp"
+if ! grep -q '::indium_kevent(' "$REACTOR"; then
+    perl -0pi -e 's/::kevent\(kqueue_fd_,/::indium_kevent(kqueue_fd_,/g; s/= kevent\(kqueue_fd_, 0, 0, events, 128, timeout\)/= ::indium_kevent(kqueue_fd_, 0, 0, events, 128, timeout)/' "$REACTOR"
+fi
+# Closing the kqueue too, so the gate forgets what was registered in it.
+perl -pi -e 's/^(\s*)close\(kqueue_fd_\);/$1::indium_close(kqueue_fd_);/' "$REACTOR"
+[[ "$(grep -c '::indium_kevent(' "$REACTOR")" == 10 && "$(grep -c '::indium_close(kqueue_fd_)' "$REACTOR")" == 1 ]] \
+    || die "Asio's kqueue calls are not where they were: check $REACTOR"
+if grep -nE '(^|[^_])kevent\(kqueue_fd_' "$REACTOR" | grep -v indium_kevent; then
+    die "Asio waits for its sockets without the gate"
+fi
+
+grep -q '= ::indium_getaddrinfo(' "$SOCKET_OPS" \
+    || perl -pi -e 's/= ::getaddrinfo\(host, service, &hints, result\)/= ::indium_getaddrinfo(host, service, &hints, result)/' "$SOCKET_OPS"
+[[ "$(grep -c '= ::indium_getaddrinfo(' "$SOCKET_OPS")" == 2 ]] || die "Asio's name lookups are not where they were: check $SOCKET_OPS"
+
+# libtorrent's own file calls are held to the folders it was given (Packages/NativeGate), a torrent's peers,
+# trackers and web seeds to its own rules (Bridge/indium_filter.hpp), and it makes no symbolic links: a torrent's
+# may lead out of its own folder, because we rename what it is saved as.
+replace() { # file, how many places, the new text to count, perl
+    local file="$LT_SRC/$1"
+    grep -qF "$3" "$file" || perl -0pi -e "$4" "$file"
+    [[ "$(grep -oF "$3" "$file" | wc -l)" -eq "$2" ]] || die "libtorrent's $1 is not what it was: expected $2 of $3"
+}
+replace src/file.cpp            2 '::indium_open('    's/= ::open\(/= ::indium_open(/g'
+replace src/truncate.cpp        1 '::indium_open('    's/= ::open\(/= ::indium_open(/g'
+replace src/copy_file.cpp       2 '::indium_open('    's/= ::open\(/= ::indium_open(/g'
+replace src/posix_part_file.cpp 2 '::indium_fopen('   's/\(::fopen\(/(::indium_fopen(/g'
+replace src/posix_storage.cpp   2 '::indium_fopen('   's/= std::fopen\(/= ::indium_fopen(/g'
+replace src/torrent_info.cpp    1 '::indium_fopen('   's/\(std::fopen\(/(::indium_fopen(/g'
+replace src/directory.cpp       1 '::indium_opendir(' 's/= ::opendir\(/= ::indium_opendir(/g'
+replace src/path.cpp            1 '::indium_rename'   's/#define RenameFunction_ ::rename\n/#define RenameFunction_ ::indium_rename\n/'
+replace src/path.cpp            1 '::indium_mkdir('   's/= ::mkdir\(/= ::indium_mkdir(/g'
+replace src/path.cpp            2 '::indium_link('    's/= ::link\(/= ::indium_link(/g;
+    s/::linkat\(AT_FDCWD, n_exist\.c_str\(\), AT_FDCWD, n_link\.c_str\(\)\s*, AT_SYMLINK_FOLLOW\)/::indium_link(n_exist.c_str(), n_link.c_str())/'
+replace src/path.cpp            1 '::indium_remove('  's/\(::remove\(f\.c_str\(\)\)/(::indium_remove(f.c_str())/g'
+replace include/libtorrent/config.hpp 1 'TORRENT_HAS_SYMLINK 0 // Indium' 's/(#endif \/\/ __APPLE__\n\n#define TORRENT_HAS_SYMLINK) 1/$1 0 \/\/ Indium/'
+filter='s/(#include "libtorrent\/ip_filter.hpp"\n)/$1#include "indium_filter.hpp"\n/;'
+replace src/torrent.cpp 5 'indium_blocks(*m_ip_filter' "$filter"'
+    s/m_ip_filter->access\((host|a|adr)\.address\(\)\) & ip_filter::blocked/indium_blocks(*m_ip_filter, $1)/g;
+    s/m_ip_filter->access\(p->remote\(\)\.address\(\)\) & ip_filter::blocked/indium_blocks(*m_ip_filter, p->remote(), p->local_endpoint())/g'
+replace src/peer_list.cpp 1 'indium_blocks(filter' "$filter"' s/\(filter\.access\(\(\*i\)->address\(\)\) & ip_filter::blocked\) == 0/!indium_blocks(filter, (*i)->ip())/'
+replace src/http_tracker_connection.cpp 1 'indium_blocks(*tracker_req' "$filter"' s/tracker_req\(\)\.filter->access\(i->address\(\)\) == ip_filter::blocked/indium_blocks(*tracker_req().filter, *i)/'
+replace src/udp_tracker_connection.cpp 1 'indium_blocks(*tracker_req' "$filter"' s/tracker_req\(\)\.filter->access\(k->address\(\)\) == ip_filter::blocked/indium_blocks(*tracker_req().filter, *k)/'
 if [[ ! -f "$OPENSSL_SRC/.extracted-$OPENSSL_SHA256" ]]; then
     log "Extracting OpenSSL $OPENSSL_VERSION"
     rm -rf "$OPENSSL_SRC"
@@ -187,6 +249,7 @@ COMMON_ARGS=(
     -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
     -DCMAKE_POLICY_DEFAULT_CMP0167=OLD
     "-DLIBTORRENT_SOURCE_DIR=$LT_SRC"
+    "-DGATE=$GATE"
     "-DBOOST_ROOT=$BOOST_ROOT"
     "-DBoost_INCLUDE_DIR=$BOOST_ROOT"
     -DBoost_NO_BOOST_CMAKE=ON
@@ -208,7 +271,7 @@ COMMON_ARGS=(
     -Dbuild_tools=OFF
     -Dpython-bindings=OFF
     # -Wno-* keeps libtorrent's -Weverything quiet.
-    "-DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations -Wno-everything"
+    "-DCMAKE_CXX_FLAGS=-Wno-deprecated-declarations -Wno-everything -I$BRIDGE -I$GATE -include $GATE/gate.h"
     "-DCMAKE_C_FLAGS=-Wno-everything"
 )
 
@@ -238,6 +301,9 @@ build_slice() { # name system sysroot deployment-target openssl-target openssl-m
     local lt_lib="$dir/libtorrent/libtorrent-rasterbar.a" bridge_lib="$dir/libltbridge.a"
     [[ -f "$lt_lib" && -f "$bridge_lib" ]] || die "missing build products for $name"
     grep -q "TORRENT_USE_OPENSSL" "$dir/build.ninja" || die "libtorrent did not pick up OpenSSL for $name"
+    # Nothing of libtorrent's reaches the system around the app. (Reading /dev/urandom is all that is left.)
+    local around; around="$(nm -A -u "$lt_lib" 2>/dev/null | grep -E ' _(open|openat|fopen|opendir|mkdir|rename|link|linkat|symlink|unlink|remove|connect|accept|sendto|sendmsg|recvfrom|recvmsg|getaddrinfo|gethostbyname)$' || true)"
+    [[ -z "$around" ]] || die "calls that do not go through the app:"$'\n'"$around"
     libtool -static -no_warning_for_no_symbols -o "$dir/libLibTorrent.a" \
         "$lt_lib" "$bridge_lib" "$ssl/lib/libssl.a" "$ssl/lib/libcrypto.a"
 }

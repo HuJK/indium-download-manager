@@ -18,6 +18,7 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
         /// Lowercased names.
         var headers: [String: String]
         var body: Data
+        var connection: ConnectionOptions?
     }
 
     private static let lock = NSLock()
@@ -45,7 +46,7 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
             Self.seen.append(Seen(
                 method: request.method, url: request.url,
                 headers: Dictionary(request.headers.map { ($0.name.lowercased(), $0.value) }, uniquingKeysWith: { a, _ in a }),
-                body: request.body ?? Data()))
+                body: request.body ?? Data(), connection: request.connection))
             return Self.stubs[request.url.absoluteString]
         }
         guard let stub else { throw HTTPTransportError(.cannotConnect, "cannot find host \(request.url.host ?? "")") }

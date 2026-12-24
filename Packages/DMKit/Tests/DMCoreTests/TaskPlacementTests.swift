@@ -1,4 +1,5 @@
 import XCTest
+import DMTestSupport
 @testable import DMCore
 
 /// The new-task window's two fixed fields (plan section 7): the name and where it goes.
@@ -30,29 +31,24 @@ final class TaskPlacementTests: XCTestCase {
     }
 
     func testOneFileGetsItsNameTitleAndFolder() throws {
-        var batch = TaskBatch.from(ResolvedResource(files: [file("a.bin", "https://a.test/a")]), source: TaskSource(),
-                                   fallbackTitle: "x") { _ in .http }
-        batch.place(TaskPlacement(title: "我的檔案", name: "b.bin", directory: "Work/../../2026"))
-        let task = batch.tasks[0]
-        XCTAssertEqual(task.title, "我的檔案")
+        let task = DownloadTask.made(of: [file("a.bin", "https://a.test/a")], placement: TaskPlacement(title: "My file", name: "b.bin", directory: "Work/../../2026"))
+        XCTAssertEqual(task.title, "My file")
         XCTAssertEqual(task.entries[0].name, "b.bin")
         XCTAssertEqual(task.descriptor?.name, "b.bin")
         XCTAssertEqual(task.directory, "Work/2026", "never above the downloads root")
 
         let store = TaskStore(fileURL: layout.tasksFile)
-        store.add(batch)
+        store.add(task)
         try finish(store, task, suggested: "server.bin")
         let done = try XCTUnwrap(store.task(task.id))
         XCTAssertEqual(done.entries[0].savedPath, "Work/2026/b.bin")
-        XCTAssertEqual(done.title, "我的檔案", "the title the user set stays")
+        XCTAssertEqual(done.title, "My file", "the title the user set stays")
     }
 
     func testTheTitleFollowsTheNameUnlessSet() {
-        var batch = TaskBatch.from(ResolvedResource(files: [file("a.bin", "https://a.test/a")]), source: TaskSource(),
-                                   fallbackTitle: "x") { _ in .http }
-        batch.place(TaskPlacement(title: "  ", name: "c.bin"))
-        XCTAssertEqual(batch.tasks[0].title, "c.bin")
-        XCTAssertNil(batch.tasks[0].directory)
+        let task = DownloadTask.made(of: [file("a.bin", "https://a.test/a")], placement: TaskPlacement(title: "  ", name: "c.bin"))
+        XCTAssertEqual(task.title, "c.bin")
+        XCTAssertNil(task.directory)
     }
 
     func testANamelessTaskStillTakesTheServersName() throws {
@@ -64,22 +60,18 @@ final class TaskPlacementTests: XCTestCase {
         XCTAssertEqual(store.task(task.id)?.title, "real.zip")
     }
 
-    func testAGroupGoesIntoThePickedFolderUnderItsOwnName() throws {
-        var batch = TaskBatch.from(ResolvedResource(name: "Album", files: [file("1.mp3", "https://a.test/1"),
-                                                                           file("2.mp3", "https://a.test/2")]),
-                                   source: TaskSource(), fallbackTitle: "x") { _ in .http }
-        batch.place(TaskPlacement(name: "Live", directory: "Music"))
-        XCTAssertEqual(batch.group?.folderName, "Live")
-        XCTAssertEqual(batch.group?.title, "Live")
-        XCTAssertEqual(batch.group?.directory, "Music")
+    func testAFolderGoesIntoThePickedOneUnderItsOwnName() throws {
+        let album = DownloadTask.made(of: [file("1.mp3", "https://a.test/1"), file("2.mp3", "https://a.test/2")], named: "Album",
+                                      placement: TaskPlacement(name: "Live", directory: "Music"))
+        XCTAssertEqual([album.folderName, album.title, album.directory], ["Live", "Live", "Music"])
         let store = TaskStore(fileURL: layout.tasksFile)
         let coordinator = TaskCoordinator(store: store, layout: layout)
         // The same name in another folder is not taken; in the same folder it is.
         try FileManager.default.createDirectory(at: layout.directory("Music").appendingPathComponent("Live"),
                                                 withIntermediateDirectories: true)
-        coordinator.add(batch)
-        XCTAssertEqual(store.groups.first?.folderName, "Live (1)")
+        coordinator.add(album)
         let task = store.tasks[0]
+        XCTAssertEqual(task.folderName, "Live (1)")
         try finish(store, task)
         XCTAssertEqual(store.task(task.id)?.entries[0].savedPath, "Music/Live (1)/1.mp3")
     }
@@ -101,16 +93,16 @@ extension TaskPlacementTests {
         let task = DownloadTask(title: "a.bin", kind: .file, engine: .http,
                                 entries: [TaskEntry(name: "a.bin", request: TaskRequest(url: URL(string: "https://a.test/a")!))])
         store.add(task)
-        try coordinator.edit(task.id, TaskPlacement(title: "報告", name: "b.bin", directory: "Docs/2026"))
+        try coordinator.edit(task.id, TaskPlacement(title: "Report", name: "b.bin", directory: "Docs/2026"))
         var edited = try XCTUnwrap(store.task(task.id))
-        XCTAssertEqual(edited.title, "報告")
+        XCTAssertEqual(edited.title, "Report")
         XCTAssertEqual(edited.entries[0].name, "b.bin")
         XCTAssertEqual(edited.directory, "Docs/2026")
         try finish(store, edited)
         // Placed: only the title changes now.
-        try coordinator.edit(task.id, TaskPlacement(title: "新名字", name: "c.bin", directory: nil))
+        try coordinator.edit(task.id, TaskPlacement(title: "New name", name: "c.bin", directory: nil))
         edited = try XCTUnwrap(store.task(task.id))
-        XCTAssertEqual(edited.title, "新名字")
+        XCTAssertEqual(edited.title, "New name")
         XCTAssertEqual(edited.entries[0].name, "b.bin")
         XCTAssertEqual(edited.entries[0].savedPath, "Docs/2026/b.bin")
         XCTAssertFalse(edited.canMove)
@@ -123,8 +115,7 @@ extension TaskPlacementTests {
         let coordinator = TaskCoordinator(store: store, layout: layout)
         let engine = FakeEngine(EngineRef(id: "test/daemon", displayName: "d", backgroundCapable: false), store: store)
         coordinator.register(engine)
-        var task = DownloadTask.folder(named: "Feed", files: [file("1.mp3", "https://a.test/1.mp3")], engine: engine.ref,
-                                       source: TaskSource())
+        var task = DownloadTask.made(of: [file("1.mp3", "https://a.test/1.mp3")], named: "Feed", engine: engine.ref)
         task.entries[0].state = .downloading
         coordinator.add(task)
         XCTAssertEqual(engine.calls, ["start"])
@@ -146,7 +137,7 @@ extension TaskPlacementTests {
 /// Folders tasks own (plan section 0): deleting a folder task with its files removes the folder.
 extension TaskPlacementTests {
     private func folderTask(_ title: String, _ folder: String, in directory: String? = nil) -> DownloadTask {
-        var task = DownloadTask.folder(named: folder, files: [file("a.bin", "https://a.test/a")], engine: .http, source: TaskSource())
+        var task = DownloadTask.made(of: [file("a.bin", "https://a.test/a")], named: folder)
         task.title = title
         task.directory = directory
         return task
@@ -154,18 +145,16 @@ extension TaskPlacementTests {
 
     func testATasksFolderAndWhatIsInItAreTaken() {
         let store = TaskStore(fileURL: layout.tasksFile)
-        store.add(folderTask("任務 A", "a"))
-        store.add(folderTask("專輯", "Album", in: "Music"))
-        var batch = TaskBatch.from(ResolvedResource(name: "pack", files: [file("1", "https://a.test/1"), file("2", "https://a.test/2")]),
-                                   source: TaskSource(), fallbackTitle: "x") { _ in .http }
-        batch.place(TaskPlacement(title: "一包", directory: "Work"))
-        store.add(batch)
+        store.add(folderTask("Task A", "a"))
+        store.add(folderTask("Album A", "Album", in: "Music"))
+        store.add(DownloadTask.made(of: [file("1", "https://a.test/1"), file("2", "https://a.test/2")], named: "pack",
+                                    placement: TaskPlacement(title: "One pack", directory: "Work")))
         let owned = store.ownedFolders
-        XCTAssertEqual(owned.owner(of: "a"), "任務 A")
-        XCTAssertEqual(owned.owner(of: "a/sub/deeper"), "任務 A")
-        XCTAssertEqual(owned.owner(of: "A"), "任務 A", "the disk may ignore case")
-        XCTAssertEqual(owned.owner(of: "Music/Album"), "專輯")
-        XCTAssertEqual(owned.owner(of: "Work/pack/x"), "一包")
+        XCTAssertEqual(owned.owner(of: "a"), "Task A")
+        XCTAssertEqual(owned.owner(of: "a/sub/deeper"), "Task A")
+        XCTAssertEqual(owned.owner(of: "A"), "Task A", "the disk may ignore case")
+        XCTAssertEqual(owned.owner(of: "Music/Album"), "Album A")
+        XCTAssertEqual(owned.owner(of: "Work/pack/x"), "One pack")
         for free in [nil, "", "Music", "Work", "ab", "b/a", "Music/Other"] {
             XCTAssertNil(owned.owner(of: free), "\(free ?? "nil") is no task's")
         }
@@ -174,10 +163,10 @@ extension TaskPlacementTests {
     func testAFolderIsFreeAgainOnceItsTaskIsGone() throws {
         let store = TaskStore(fileURL: layout.tasksFile)
         let coordinator = TaskCoordinator(store: store, layout: layout)
-        let task = folderTask("任務 A", "a")
+        let task = folderTask("Task A", "a")
         store.add(task)
         XCTAssertThrowsError(try coordinator.checkFolder("a/x")) {
-            XCTAssertEqual($0 as? FolderOwnedError, FolderOwnedError(folder: "a/x", owner: "任務 A"))
+            XCTAssertEqual($0 as? FolderOwnedError, FolderOwnedError(folder: "a/x", owner: "Task A"))
         }
         store.remove(task.id)
         XCTAssertNoThrow(try coordinator.checkFolder("a/x"))
@@ -188,18 +177,16 @@ extension TaskPlacementTests {
         let store = TaskStore(fileURL: layout.tasksFile)
         let coordinator = TaskCoordinator(store: store, layout: layout)
         coordinator.register(FakeEngine(.http, store: store))
-        store.add(folderTask("任務 A", "a"))
+        store.add(folderTask("Task A", "a"))
         var one = DownloadTask(title: "b.bin", kind: .file, engine: .http,
                                entries: [TaskEntry(name: "b.bin", request: TaskRequest(url: URL(string: "https://a.test/b")!))])
         one.directory = "a"
         coordinator.add(one)
         XCTAssertNil(store.task(one.id)?.directory)
-        var batch = TaskBatch.from(ResolvedResource(name: "pack", files: [file("1", "https://a.test/1"), file("2", "https://a.test/2")]),
-                                   source: TaskSource(), fallbackTitle: "x") { _ in .http }
-        batch.place(TaskPlacement(directory: "a/inner"))
-        coordinator.add(batch)
-        XCTAssertNil(try XCTUnwrap(store.groups.first).directory)
-        XCTAssertThrowsError(try coordinator.edit(one.id, TaskPlacement(title: "改名", directory: "a")))
+        let pack = DownloadTask.made(of: [file("1", "https://a.test/1"), file("2", "https://a.test/2")], named: "pack", placement: TaskPlacement(directory: "a/inner"))
+        coordinator.add(pack)
+        XCTAssertNil(try XCTUnwrap(store.task(pack.id)).directory)
+        XCTAssertThrowsError(try coordinator.edit(one.id, TaskPlacement(title: "Renamed", directory: "a")))
         XCTAssertEqual(store.task(one.id)?.title, "b.bin", "a refused edit changes nothing")
         try coordinator.edit(one.id, TaskPlacement(directory: "Music"))
         XCTAssertEqual(store.task(one.id)?.directory, "Music")

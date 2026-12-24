@@ -1,0 +1,23 @@
+{
+  "name": "Download dal web",
+  "summary": "Scarica file dalle pagine web",
+  "settings": {
+    "attachments": {
+      "title": "Scarica i file contrassegnati come allegati"
+    },
+    "unshowable": {
+      "title": "Scarica i file che il browser non può mostrare"
+    },
+    "largerThan": {
+      "title": "Scarica i file più grandi di (MB)",
+      "description": "0 = disattivato."
+    },
+    "extensions": {
+      "title": "Scarica i file con queste estensioni",
+      "description": "Ad esempio zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "Browser"
+  }
+}

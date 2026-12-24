@@ -23,14 +23,17 @@ public final class TestHTTPServer: @unchecked Sendable {
         /// Sends this many body bytes, then waits `stallSeconds` before the rest.
         public var stallAfter: Int?
         public var stallSeconds: Double = 0
+        /// Bytes a second; nil: as fast as it goes.
+        public var rate: Int?
 
         public init(status: Int = 200, headers: [(String, String)] = [], body: Data = Data(),
-             stallAfter: Int? = nil, stallSeconds: Double = 0) {
+             stallAfter: Int? = nil, stallSeconds: Double = 0, rate: Int? = nil) {
             self.status = status
             self.headers = headers
             self.body = body
             self.stallAfter = stallAfter
             self.stallSeconds = stallSeconds
+            self.rate = rate
         }
     }
 
@@ -155,6 +158,11 @@ public final class TestHTTPServer: @unchecked Sendable {
             guard send(client, reply.body.prefix(stallAfter)) else { return }
             Thread.sleep(forTimeInterval: reply.stallSeconds)
             _ = send(client, reply.body.dropFirst(stallAfter))
+        } else if let rate = reply.rate {
+            for at in stride(from: 0, to: reply.body.count, by: 16 << 10) {
+                guard send(client, reply.body.dropFirst(at).prefix(16 << 10)) else { return }
+                Thread.sleep(forTimeInterval: Double(16 << 10) / Double(rate))
+            }
         } else {
             _ = send(client, reply.body)
         }

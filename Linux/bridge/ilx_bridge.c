@@ -50,7 +50,7 @@ static int booted;
 static struct task *first_task;
 static ilx_exit_fn exit_fn;
 static void *exit_context;
-static int (*firewall)(int outbound, int protocol, const struct sockaddr *peer, int fd);
+static ilx_firewall_fn firewall;
 static int name_server; // whether the app's name server answers port 53
 
 // A container's network flags, and its first process (0 when none is running).
@@ -58,6 +58,30 @@ static struct {
     unsigned net;
     int pid;
 } containers[ILX_MAX_CONTAINERS + 1];
+
+// Who asked the name server last from each port: the container in the high byte's place, then the mark.
+static uint64_t name_clients[2][65536];
+
+// The socket's own port, bound now when it has none yet: the name server knows the asker by it.
+static void note_name_client(int container, uint32_t mark, int tcp, int fd) {
+    struct sockaddr_storage local = {0};
+    socklen_t length = sizeof(local);
+    if (getsockname(fd, (struct sockaddr *) &local, &length) != 0)
+        return;
+    uint16_t *port = local.ss_family == AF_INET6 ? &((struct sockaddr_in6 *) &local)->sin6_port : &((struct sockaddr_in *) &local)->sin_port;
+    if (*port == 0) {
+        if (bind(fd, (struct sockaddr *) &local, length) != 0 || getsockname(fd, (struct sockaddr *) &local, &length) != 0)
+            return;
+    }
+    __atomic_store_n(&name_clients[tcp != 0][ntohs(*port)], (uint64_t) container << 32 | mark, __ATOMIC_RELEASE);
+}
+
+int ilx_name_client(int tcp, uint16_t port, uint32_t *mark) {
+    uint64_t client = __atomic_load_n(&name_clients[tcp != 0][port], __ATOMIC_ACQUIRE);
+    if (mark != NULL)
+        *mark = (uint32_t) client;
+    return (int) (client >> 32);
+}
 
 // MARK: Host side
 
@@ -121,7 +145,7 @@ static int create_fakefs(const char *fs_dir) {
     return 0;
 }
 
-static int policy_hook(enum sock_policy_op op, int type, const struct sockaddr *addr, socklen_t len, int host_fd) {
+static int policy_hook(enum sock_policy_op op, int type, const struct sockaddr *addr, socklen_t len, int host_fd, uint32_t mark) {
     int container = current != NULL ? current->container : 0;
     if (container <= 0 || container > ILX_MAX_CONTAINERS)
         return 0;
@@ -140,7 +164,8 @@ static int policy_hook(enum sock_policy_op op, int type, const struct sockaddr *
     } else {
         return _EPERM;
     }
-    int (*allows)(int, int, const struct sockaddr *, int) = __atomic_load_n(&firewall, __ATOMIC_ACQUIRE);
+    ilx_firewall_fn allows = __atomic_load_n(&firewall, __ATOMIC_ACQUIRE);
+    int asker = loopback ? -container : container;
     int protocol = type == SOCK_STREAM_ ? 6 : 17;
     switch (op) {
     case SOCK_POLICY_BIND:
@@ -150,14 +175,16 @@ static int policy_hook(enum sock_policy_op op, int type, const struct sockaddr *
         return (net & ILX_NET_LISTEN) ? 0 : _EPERM;
     case SOCK_POLICY_ACCEPT:
     case SOCK_POLICY_RECEIVE:
-        return allows == NULL || allows(0, protocol, addr, host_fd) ? 0 : _EPERM;
+        return allows == NULL || allows(asker, mark, 0, protocol, addr, host_fd) ? 0 : _EPERM;
     case SOCK_POLICY_CONNECT:
     case SOCK_POLICY_SEND:
         break;
     }
     // The app's name server answers port 53 (and checks the names): those packets never leave.
     int answered_here = port == 53 && !loopback && __atomic_load_n(&name_server, __ATOMIC_RELAXED);
-    if (!answered_here && allows != NULL && !allows(1, protocol, addr, host_fd))
+    if (answered_here)
+        note_name_client(container, mark, type == SOCK_STREAM_, host_fd);
+    else if (allows != NULL && !allows(asker, mark, 1, protocol, addr, host_fd))
         return _EPERM;
     if (loopback)
         return 0;
@@ -256,7 +283,7 @@ void ilx_set_name_server(uint16_t udp4, uint16_t udp6, uint16_t tcp4, uint16_t t
 
 // MARK: Files
 
-// "a/./b" under `dir` → "dir/a/b"; false for "..", or when too long.
+// "a/./b" under `dir` -> "dir/a/b"; false for "..", or when too long.
 static int join_safe(const char *dir, const char *path, char *out, size_t size) {
     size_t n = strlen(dir);
     if (n + 1 >= size)
@@ -1163,6 +1190,14 @@ int ilx_signal(int container, int sig) {
     }
     unlock(&pids_lock);
     return count;
+}
+
+int ilx_sockets_resume(int *failed) {
+    if (failed != NULL)
+        *failed = 0;
+    if (!booted)
+        return 0;
+    return sockrestart_on_resume(failed);
 }
 
 int ilx_count(int container) {

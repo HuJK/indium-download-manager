@@ -19,11 +19,15 @@ public struct TaskDescriptor: Codable, Hashable, Sendable {
     public var settings: [String: JSONValue]
     /// Only the plugin's own engine understands it.
     public var payload: JSONValue?
+    /// What the task may reach, besides the app's and its plugin's own firewalls: each of these must allow it
+    /// too. Its engine keeps to them (the app does for a runtime that works for this one task).
+    public var firewall: [FirewallRules]?
 
     public init(engine: String, input: String? = nil, name: String? = nil, requests: [DescriptorRequest] = [],
                 cookies: CookieMode? = nil, options: [String: JSONValue] = [:], settings: [String: JSONValue] = [:],
-                payload: JSONValue? = nil) {
+                payload: JSONValue? = nil, firewall: [FirewallRules]? = nil) {
         self.engine = engine
+        self.firewall = firewall
         self.input = input
         self.name = name
         self.requests = requests
@@ -43,6 +47,7 @@ public struct TaskDescriptor: Codable, Hashable, Sendable {
         options = try c.decodeIfPresent([String: JSONValue].self, forKey: .options) ?? [:]
         settings = try c.decodeIfPresent([String: JSONValue].self, forKey: .settings) ?? [:]
         payload = try c.decodeIfPresent(JSONValue.self, forKey: .payload)
+        firewall = try c.decodeIfPresent([FirewallRules].self, forKey: .firewall)
     }
 
     /// The plain requests (no web-page request references).
@@ -55,7 +60,7 @@ public struct TaskDescriptor: Codable, Hashable, Sendable {
 }
 
 /// One request of a descriptor: a URL with headers, or a reference to a request the app saw in a
-/// web page (`{ "ref": "…" }`, plan section 10), which the engine can only use for a delegated transfer.
+/// web page (`{ "ref": "..." }`, plan section 10), which the engine can only use for a delegated transfer.
 public enum DescriptorRequest: Codable, Hashable, Sendable {
     case request(TaskRequest)
     case ref(String)

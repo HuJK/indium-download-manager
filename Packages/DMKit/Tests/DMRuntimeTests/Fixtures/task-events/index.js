@@ -11,11 +11,12 @@ gopeed.events.onResolve(async (ctx) => {
 gopeed.events.onStart(async (ctx) => {
   const req = ctx.task.meta.req;
   if (ctx.task.status !== 'running') throw new MessageError(`unexpected status ${ctx.task.status}`);
+  await req.putLabel('started', String(Number(req.labels.started ?? 0) + 1));
+  if (req.labels.renewed) return; // onError has the link already
   const res = await fetch(`https://api.example.test/link?id=${req.labels.id}`);
   const { url } = await res.json();
   req.setUrl(url);
   await req.putHeader('X-Token', 'abc');
-  await req.putLabel('started', String(Number(req.labels.started ?? 0) + 1));
 });
 
 gopeed.events.onError(async (ctx) => {
@@ -23,6 +24,7 @@ gopeed.events.onError(async (ctx) => {
   if (!String(ctx.error.message).includes('403')) return;
   req.url = req.url.replace('expired', 'fresh');
   req.extra = { header: { 'X-Token': 'renewed' } };
+  req.labels.renewed = '1';
   await ctx.task.continue();
 });
 

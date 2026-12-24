@@ -123,7 +123,7 @@ public final class GopeedBlobRegistry: @unchecked Sendable {
                      progress: @escaping @Sendable (MediaProgress) -> Void = { _ in }) async throws -> Opened {
         guard let entry = lock.withLock({ entries[url.absoluteString] }), !entry.session.isClosed,
               let media = entry.session.media else {
-            throw UserFacingError("插件產生的串流已失效，請重新加入這個下載")
+            throw UserFacingError(L("The stream the plug-in made is no longer valid. Add this download again"))
         }
         let session = entry.session
         session.beginOpen()
@@ -145,7 +145,7 @@ public final class GopeedBlobRegistry: @unchecked Sendable {
             throw GopeedExtensionHost.userFacing(error)
         }
         guard let token = result["file"]?.stringValue, let file = media.take(token) else {
-            throw UserFacingError("插件沒有產生檔案")
+            throw UserFacingError(L("The plug-in made no file"))
         }
         if Task.isCancelled {
             try? FileManager.default.removeItem(at: file)
@@ -153,11 +153,23 @@ public final class GopeedBlobRegistry: @unchecked Sendable {
         }
         // Out of the session's folder, so closing the session cannot delete it.
         // Keep an extension: AVFoundation and friends go by it.
-        var ext = GopeedEngine.fileExtension(for: entry.contentType)
-        if ext.isEmpty, !file.pathExtension.isEmpty { ext = "." + file.pathExtension }
+        var ext = FileNames.ending(for: entry.contentType) ?? file.pathExtension
+        if !ext.isEmpty { ext = "." + ext }
         let out = directory.appendingPathComponent("opened-\(UUID().uuidString)\(ext)")
         try FileManager.default.moveItem(at: file, to: out)
         return Opened(file: out, contentType: entry.contentType)
+    }
+
+    /// The app needs this URL no more: its runtime ends when nothing else holds it.
+    public func release(_ url: URL) {
+        let entry = lock.withLock { entries.removeValue(forKey: url.absoluteString) }
+        entry?.session.releaseBlob()
+    }
+
+    /// What is behind a request's `blob:` address, to hand to a task; nil when there is nothing.
+    @MainActor
+    public func handle(for request: TaskRequest, name: String? = nil, lent: Bool = false) -> GopeedBlobHandle? {
+        contains(request.url) ? GopeedBlobHandle(self, request, name: name, lent: lent) : nil
     }
 
     /// Drops every URL of one extension (uninstall).
@@ -197,5 +209,42 @@ public final class GopeedBlobRegistry: @unchecked Sendable {
 
     func sessionClosed(_ session: GopeedSession) {
         lock.withLock { entries = entries.filter { $0.value.session !== session } }
+    }
+}
+
+/// A file a Gopeed extension makes when it is asked to (`gopeed.runtime.blob.createObjectURL`): behind its address
+/// is a function of a runtime that is kept for it. The user sees what it is, never the address.
+@MainActor
+public final class GopeedBlobHandle: ContentHandle {
+    public let request: TaskRequest
+    private let blobs: GopeedBlobRegistry
+    private let name: String?
+    /// Its giver keeps the content (`builtin/gopeed` may need it for another try).
+    private let lent: Bool
+    private var taken = false
+
+    init(_ blobs: GopeedBlobRegistry, _ request: TaskRequest, name: String?, lent: Bool) {
+        self.blobs = blobs
+        self.request = request
+        self.name = name
+        self.lent = lent
+    }
+
+    public var kind: TaskHandleKind { .content }
+    public var engine: EngineRef { .webObject }
+    public var gone: String? { blobs.contains(request.url) ? nil : L("What the plug-in made is no longer valid. Resolve it again") }
+
+    public func stringify() -> String {
+        let size = blobs.declaredSize(of: request.url).map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        return [L("Content made by the plug-in"), name, size].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    public func take() { taken = true }
+    public func release() { if !taken { end() } }
+    public func end() { if !lent { blobs.release(request.url) } }
+
+    public func produce(_ progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws -> ProducedContent {
+        let opened = try await blobs.open(request.url) { progress($0.received, $0.expected) }
+        return ProducedContent(file: opened.file, contentType: opened.contentType)
     }
 }

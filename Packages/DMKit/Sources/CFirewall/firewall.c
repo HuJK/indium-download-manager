@@ -13,26 +13,40 @@
 #include <sys/socket.h>
 #endif
 
+// Addresses learnt for names: a hash and when it runs out, in one word per slot. A collision forgets the
+// older one, so a connection may be refused until the name is asked for again; it never lets one through
+// (short of a 48-bit collision).
+#define LEARNT 1024
+
 typedef struct {
     size_t count;
     bool inbound;
+    bool fallback;
+    _Atomic uint64_t learnt[LEARNT];
     indium_fw_rule rules[];
 } table;
 
-// Read without a lock on every packet, so a replaced table is never freed: a table is a few hundred
-// bytes and only the user's edits replace it.
-static _Atomic(table *) current;
+// Read without a lock on every packet, so a replaced table is never freed: a table is a few kilobytes and
+// only the user's edits, or a plugin's start, replace it.
+static _Atomic(table *) tables[INDIUM_FW_SCOPES];
 
-void indium_fw_set(const indium_fw_rule *rules, size_t count) {
+static table *table_of(int scope) {
+    return scope < 0 || scope >= INDIUM_FW_SCOPES ? NULL : atomic_load_explicit(&tables[scope], memory_order_acquire);
+}
+
+void indium_fw_set(int scope, const indium_fw_rule *rules, size_t count, int fallback) {
+    if (scope < 0 || scope >= INDIUM_FW_SCOPES)
+        return;
     table *next = calloc(1, sizeof(table) + count * sizeof(indium_fw_rule));
     if (next == NULL)
         return;
     next->count = count;
+    next->fallback = fallback != 0;
     if (count > 0)
         memcpy(next->rules, rules, count * sizeof(indium_fw_rule));
     for (size_t i = 0; i < count; i++)
         next->inbound |= rules[i].direction == INDIUM_FW_INBOUND;
-    atomic_store_explicit(&current, next, memory_order_release);
+    atomic_store_explicit(&tables[scope], next, memory_order_release);
 }
 
 static bool in_network(const uint8_t *address, const uint8_t *network, unsigned prefix) {
@@ -46,6 +60,42 @@ static bool in_network(const uint8_t *address, const uint8_t *network, unsigned 
 }
 
 static const uint8_t mapped_prefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+
+static uint32_t now32(void) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (uint32_t) ts.tv_sec;
+}
+
+static uint64_t address_hash(int family, const uint8_t *address) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (int i = 0; i < (family == 4 ? 4 : 16); i++)
+        h = (h ^ address[i]) * 0x100000001b3ull;
+    h ^= h >> 32;
+    return h == 0 ? 1 : h;
+}
+
+// The hash keeps 40 bits, the time 24 (about 194 days, compared modulo that).
+#define TIME_MASK 0xffffffull
+
+void indium_fw_learn(int scope, int family, const uint8_t *address, int seconds) {
+    table *t = table_of(scope);
+    if (t == NULL || address == NULL)
+        return;
+    if (family == 6 && memcmp(address, mapped_prefix, sizeof(mapped_prefix)) == 0) {
+        family = 4;
+        address += 12;
+    }
+    uint64_t hash = address_hash(family, address);
+    uint64_t until = (now32() + (uint32_t) (seconds < 60 ? 60 : seconds)) & TIME_MASK;
+    atomic_store_explicit(&t->learnt[hash % LEARNT], (hash & ~TIME_MASK) | until, memory_order_relaxed);
+}
+
+static bool was_learnt(const table *t, int family, const uint8_t *address) {
+    uint64_t hash = address_hash(family, address);
+    uint64_t slot = atomic_load_explicit(&t->learnt[hash % LEARNT], memory_order_relaxed);
+    return slot != 0 && (slot & ~TIME_MASK) == (hash & ~TIME_MASK) && (((slot & TIME_MASK) - now32()) & TIME_MASK) < (TIME_MASK >> 1);
+}
 
 static int decide(const table *t, int direction, int protocol, int family, const uint8_t *address, uint16_t port) {
     if (family == 6 && memcmp(address, mapped_prefix, sizeof(mapped_prefix)) == 0) {
@@ -62,12 +112,13 @@ static int decide(const table *t, int direction, int protocol, int family, const
             continue;
         return r->allow != 0;
     }
-    return 1;
+    return t->fallback || (direction == INDIUM_FW_OUTBOUND && was_learnt(t, family, address));
 }
 
-int indium_fw_allows(int direction, int protocol, int family, const uint8_t *address, uint16_t port) {
-    const table *t = atomic_load_explicit(&current, memory_order_acquire);
-    return t == NULL || decide(t, direction, protocol, family, address, port);
+int indium_fw_allows(int scope, int direction, int protocol, int family, const uint8_t *address, uint16_t port) {
+    const table *app = table_of(0), *own = scope > 0 ? table_of(scope) : NULL;
+    return (app == NULL || decide(app, direction, protocol, family, address, port)) &&
+        (own == NULL || decide(own, direction, protocol, family, address, port));
 }
 
 // MARK: UDP replies
@@ -111,11 +162,10 @@ static bool sent_lately(uint64_t hash) {
 
 // MARK: Sockets
 
-int indium_fw_check(int direction, int protocol, const struct sockaddr *peer, int fd) {
-    const table *t = atomic_load_explicit(&current, memory_order_acquire);
-    if (t == NULL || t->count == 0 || peer == NULL)
+static int check(const table *t, int direction, int protocol, const struct sockaddr *peer, int fd) {
+    if (t == NULL || (t->count == 0 && t->fallback) || peer == NULL)
         return 1;
-    if (direction == INDIUM_FW_INBOUND && !t->inbound)
+    if (direction == INDIUM_FW_INBOUND && !t->inbound && t->fallback)
         return 1;
     int family;
     const uint8_t *address;
@@ -135,7 +185,7 @@ int indium_fw_check(int direction, int protocol, const struct sockaddr *peer, in
     }
     if (direction == INDIUM_FW_OUTBOUND) {
         int allowed = decide(t, direction, protocol, family, address, port);
-        if (allowed && protocol == INDIUM_FW_UDP && t->inbound)
+        if (allowed && protocol == INDIUM_FW_UDP && (t->inbound || !t->fallback))
             note_sent(peer_hash(family, address, port));
         return allowed;
     }
@@ -156,4 +206,9 @@ int indium_fw_check(int direction, int protocol, const struct sockaddr *peer, in
             local_port = ntohs(((struct sockaddr_in6 *) &local)->sin6_port);
     }
     return decide(t, direction, protocol, family, address, local_port);
+}
+
+int indium_fw_check(int scope, int direction, int protocol, const struct sockaddr *peer, int fd) {
+    return check(table_of(0), direction, protocol, peer, fd) &&
+        (scope <= 0 || check(table_of(scope), direction, protocol, peer, fd));
 }

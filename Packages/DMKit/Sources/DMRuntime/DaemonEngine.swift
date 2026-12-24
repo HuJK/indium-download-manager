@@ -1,15 +1,15 @@
 import DMCore
 import Foundation
 
-/// A daemon plugin (`type: "daemon"`, `runtime.env: "js"`, plan sections 4 and 5 守護進程型): one
+/// A daemon plugin (`type: "daemon"`, `runtime.env: "js"`, plan sections 4 and 5 daemon plugins): one
 /// QuickJS runtime for the whole plugin. It takes the new-task window's lines (`add`), runs all the
-/// plugin's tasks (the engine messages, each with its task id), and answers its pages' `/api/…`
+/// plugin's tasks (the engine messages, each with its task id), and answers its pages' `/api/...`
 /// requests. It sees its tasks' folders and its own data folder (`indium.fs`), which its tasks share.
 ///
 /// It runs while one of its tasks runs, a page or the new-task window asks it something; with none
 /// of those for `idleTimeout` it is ended. Like an engine area it may end at any time: started
 /// again, it first gets `tasks` (the app keeps the records), then a `start` for each task it is to
-/// continue. A task only waiting for delegated transfers does not keep it running in the background.
+/// continue. A task whose subtasks go on does not keep it running in the background.
 @MainActor
 public final class DaemonEngine: ForegroundOnlyEngine {
     public nonisolated let ref: EngineRef
@@ -20,9 +20,11 @@ public final class DaemonEngine: ForegroundOnlyEngine {
     public var timeout: TimeInterval = 60
     /// Ended after this long with no running task and no request.
     public var idleTimeout: TimeInterval = 30
-    /// Wall-clock limit of one page request or `add`.
+    /// Wall-clock limit of one page request.
     public var requestTimeout: TimeInterval = 900
     public var maxBodySize = 8 << 20
+    /// Web pages and questions (`indium.web`, `indium.prompt`).
+    public weak var desk: ProgramDesk?
 
     private let plugin: InstalledPlugin
     private let area: PluginArea
@@ -43,10 +45,14 @@ public final class DaemonEngine: ForegroundOnlyEngine {
         init(host: JSRuntimeHost) { self.host = host }
     }
     private var runtime: Runtime?
-    /// Tasks started on the runtime and not ended, with their delegated transfers.
-    private var active: [UUID: Set<UUID>] = [:]
-    /// Transfers of tasks whose runtime was ended while they ran.
-    private var waiting: [UUID: Set<UUID>] = [:]
+    /// Tasks started on the runtime and not ended.
+    private var active: Set<UUID> = [] {
+        didSet {
+            for id in oldValue.subtracting(active) { seats.removeValue(forKey: id)?.end() }
+        }
+    }
+    private var seats: [UUID: ProgramSeat] = [:]
+    package private(set) var ownSeat: ProgramSeat?
     /// Task folders, read on the JS thread by `indium.task(id).fs`.
     private let folders = FolderTable()
 
@@ -67,23 +73,25 @@ public final class DaemonEngine: ForegroundOnlyEngine {
 
     // MARK: The daemon's own messages
 
-    /// `add`: one line of the new-task window and its field values. Every file it answers goes to
-    /// this daemon. Nil when the plugin has no onAdd handler or found nothing.
-    public func add(_ request: TaskRequest, options: [String: JSONValue] = [:]) async throws -> PluginResolution? {
-        let input = (request.rawURL ?? request.url).absoluteString
-        let opts = JSHostValue.object(options.compactMapValues { JSHostValue(json: $0) })
-        let value: JSHostValue
+    /// `add`, in the one runtime. A daemon that does not start tasks has their files fetched by the app.
+    public func add(_ offer: EngineOffer) async throws -> EngineAnswer? {
+        // The runtime, and its place at the desk, are there before the arguments are.
+        _ = runtime ?? launch()
+        let seat = ownSeat
+        defer { if let file = offer.file { seat?.takeBack(file) } }
         do {
-            value = try await call("__indium_add(\(JSHostValue.string(input).jsonString), \(opts.jsonString))", timeout: requestTimeout)
+            let value = try await EngineAdd.wait { send(EngineAdd.script(EngineAdd.params(offer, seat)), timeout: EngineAdd.patience, done: $0) }
+            var answer = try EngineAdd.answer(value, to: offer, of: plugin)
+            answer?.bySubtasks = try await call("__indium_has('start')", timeout: timeout) != .bool(true)
+            return answer
+        } catch let error as CancellationError {
+            throw error
         } catch {
             throw PluginScripts.userFacing(error)
         }
-        guard var resolution = try PluginOperations.resolution(from: value, plugin: plugin, base: request) else { return nil }
-        resolution.engines = resolution.resource.files.map { _ in ref.id }
-        return resolution
     }
 
-    /// `request`: a page's `/api/…` request. Errors in the plugin become 500 responses.
+    /// `request`: a page's `/api/...` request. Errors in the plugin become 500 responses.
     public func request(_ request: PluginHTTPRequest) async -> PluginHTTPResponse {
         if let body = request.body, body.count > maxBodySize { return .error(413, "request body too large") }
         do {
@@ -98,8 +106,8 @@ public final class DaemonEngine: ForegroundOnlyEngine {
     /// Ends the runtime (the plugin was turned off, removed or updated). Its running tasks are
     /// started again by the next engine registered for them.
     public func shutDown() {
-        for id in Array(active.keys) { setEntries(id, .queued) }
-        active = [:]
+        for id in active { setEntries(id, .queued) }
+        active = []
         closeRuntime()
     }
 
@@ -107,22 +115,28 @@ public final class DaemonEngine: ForegroundOnlyEngine {
 
     public func start(_ message: EngineStart) {
         guard store.task(message.taskID) != nil else { return }
+        desk?.receive(message)
         guard isForeground else {
             setEntries(message.taskID, .needsForeground)
             return
         }
         host?.engine(message.taskID, state: .running)
-        if active[message.taskID] == nil { active[message.taskID] = waiting.removeValue(forKey: message.taskID) ?? [] }
+        active.insert(message.taskID)
+        let seat = seats[message.taskID] ?? desk?.seat(.task(message.taskID), plugin: plugin, area: area, tell: tell)
+        seats[message.taskID] = seat
         folders.set(message.taskID, message.folder)
-        let payload: [String: JSHostValue] = [
-            "task": .string(message.taskID.uuidString),
-            "descriptor": EngineOps.json(message.descriptor),
-            "saved": message.savedState.flatMap(JSHostValue.init(json:)) ?? .null,
-            "transfers": EngineOps.json(message.transfers),
-            "options": .object(message.pendingOptions.compactMapValues { JSHostValue(json: $0) }),
-            "files": EngineOps.files(of: store.task(message.taskID)),
-        ]
-        dispatch(message.taskID, "start", .object(payload.merging(EngineOps.naming(of: store.task(message.taskID))) { $1 }))
+        folders.set(message.taskID, rules: message.descriptor.firewall ?? [])
+        seat?.folder = { [weak self] in self?.store.task(message.taskID).flatMap { self?.coordinator?.folder(for: $0) } }
+        let start = EngineOps.start(message, store.task(message.taskID), seat)
+        send("__indium_has('start')", timeout: timeout) { [weak self] result in
+            guard let self, self.active.contains(message.taskID) else { return }
+            if case .success(let value) = result, value != .bool(true) {
+                self.active.remove(message.taskID)
+                self.coordinator?.fetchWithoutProgram(message.taskID)
+                self.scheduleIdle()
+            }
+        }
+        dispatch(message.taskID, "start", .object(start))
     }
 
     public func start(_ taskID: UUID) {
@@ -137,16 +151,29 @@ public final class DaemonEngine: ForegroundOnlyEngine {
     }
 
     public func update(_ taskID: UUID, _ message: EngineUpdate) {
-        guard active[taskID] != nil else { return }
+        guard active.contains(taskID) else { return }
         var payload: [String: JSHostValue] = ["task": .string(taskID.uuidString)]
         switch message {
         case .options(let values): payload["options"] = .object(values.compactMapValues { JSHostValue(json: $0) })
         case .descriptor(let descriptor):
             // With the task's files, so a daemon can go on with the longer list (a handle's add).
             payload["descriptor"] = EngineOps.json(descriptor)
+            folders.set(taskID, rules: descriptor.firewall ?? [])
             payload["files"] = EngineOps.files(of: store.task(taskID))
         }
         dispatch(taskID, "update", .object(payload))
+    }
+
+    public func priority(_ taskID: UUID, _ files: [WantedFile]) {
+        guard active.contains(taskID) else { return }
+        dispatch(taskID, "priority", ["task": .string(taskID.uuidString), "files": JSHostValue(json: WantedFile.json(files)) ?? .array([])])
+    }
+
+    public func settingsChanged(_ change: SettingsChange) {
+        guard runtime != nil else { return }
+        send(PluginScripts.settingsScript(change), timeout: timeout) { [weak self] result in
+            if case .failure(let error) = result { self?.context().logger(.error, "settings failed: \(error.localizedDescription)") }
+        }
     }
 
     public func stop(_ taskID: UUID, reason: EngineStopReason, deadline: Date) {
@@ -156,11 +183,10 @@ public final class DaemonEngine: ForegroundOnlyEngine {
         case .background: name = "background"
         case .cancel: name = "cancel"
         }
-        if active.removeValue(forKey: taskID) != nil, runtime != nil {
+        if active.remove(taskID) != nil, runtime != nil {
             let payload: JSHostValue = ["task": .string(taskID.uuidString), "reason": .string(name)]
             send("__indium_dispatch('stop', \(payload.jsonString))", timeout: max(0.1, deadline.timeIntervalSinceNow)) { _ in }
         }
-        for id in waiting.removeValue(forKey: taskID) ?? [] { host?.engine(taskID, cancelTransfer: id) }
         switch reason {
         case .pause: setEntries(taskID, .paused)
         case .background: setEntries(taskID, .needsForeground)
@@ -174,59 +200,38 @@ public final class DaemonEngine: ForegroundOnlyEngine {
                 }
             }
             folders.set(taskID, nil)
+            folders.set(taskID, rules: nil)
             store.remove(taskID)
         }
         scheduleIdle()
     }
 
-    public func transferEvent(_ taskID: UUID, _ event: TransferEvent) {
+    public func subtaskEvent(_ taskID: UUID, _ event: SubtaskEvent) {
         guard store.task(taskID) != nil else { return }
-        let running = runtime != nil && active[taskID] != nil
-        var payload: [String: JSHostValue] = ["task": .string(taskID.uuidString)]
-        switch event {
-        case .progress(let id, let received, let expected):
-            // Progress alone does not wake the runtime.
-            guard running else {
-                host?.engine(taskID, progress: EngineProgress(receivedBytes: received, expectedBytes: expected))
-                return
-            }
-            payload.merge(["type": "progress", "id": .string(id.uuidString), "received": .number(Double(received)),
-                           "expected": expected.map { .number(Double($0)) } ?? .null]) { $1 }
-        case .finished(let id, let file):
-            payload.merge(["type": "finished", "id": .string(id.uuidString), "file": .string(file)]) { $1 }
-            active[taskID]?.remove(id)
-            waiting[taskID]?.remove(id)
-        case .failed(let id, let file, let message):
-            payload.merge(["type": "failed", "id": .string(id.uuidString), "file": .string(file),
-                           "message": .string(message)]) { $1 }
-            active[taskID]?.remove(id)
-            waiting[taskID]?.remove(id)
+        guard runtime != nil, active.contains(taskID) else {
+            // Progress alone does not wake the runtime; the rest it reads in the next `start`.
+            if event.kind == .progress { EngineOps.reportSubtasks(taskID, store, host) } else if event.kind != .state { start(taskID) }
+            return
         }
-        // A task whose runtime was ended hears how its transfers went in its next `start`.
-        guard running else { return start(taskID) }
-        dispatch(taskID, "transfer", .object(payload))
+        dispatch(taskID, "child", .object(EngineOps.child(event).merging(["task": .string(taskID.uuidString)]) { $1 }))
     }
 
     // MARK: Foreground
 
     public func enterBackground() {
         isForeground = false
-        for (id, transfers) in active {
-            if transfers.isEmpty {
-                setEntries(id, .needsForeground)
-            } else {
-                // Only waiting for transfers: they go on, the runtime does not.
-                waiting[id, default: []].formUnion(transfers)
-            }
-        }
+        // Subtasks go on; the runtime does not.
+        for id in active where host?.subtasksGoOn(id) != true { setEntries(id, .needsForeground) }
         guard let runtime else { return }
-        for id in active.keys {
+        for id in active {
             let payload: JSHostValue = ["task": .string(id.uuidString), "reason": "background"]
             send("__indium_dispatch('stop', \(payload.jsonString))", timeout: 2) { _ in }
         }
-        active = [:]
+        active = []
         let host = runtime.host
         self.runtime = nil
+        ownSeat?.end()
+        ownSeat = nil
         runtime.idle?.cancel()
         // Two seconds to tidy up, then the runtime ends.
         Task { @MainActor in
@@ -237,25 +242,34 @@ public final class DaemonEngine: ForegroundOnlyEngine {
 
     public func enterForeground() {
         isForeground = true
-        for task in store.tasks where task.engine.id == ref.id && active[task.id] == nil
+        for task in store.tasks where task.engine.id == ref.id && task.runsOnEngine && !active.contains(task.id)
             && task.entries.contains(where: { $0.state == .needsForeground }) {
             start(task.id)
         }
     }
 
-    public func needsForeground(_ taskID: UUID) -> Bool { active[taskID] != nil && active[taskID]?.isEmpty == true }
+    public func needsForeground(_ taskID: UUID) -> Bool { active.contains(taskID) && host?.subtasksGoOn(taskID) != true }
 
     // MARK: Runtime
 
     /// Sends an event about one task; a handler that fails fails the task.
     private func dispatch(_ taskID: UUID, _ event: String, _ payload: JSHostValue) {
         send("__indium_dispatch(\(JSHostValue.string(event).jsonString), \(payload.jsonString))", timeout: timeout) { [weak self] result in
-            guard let self, case .failure(let error) = result, self.active[taskID] != nil else { return }
+            guard let self, case .failure(let error) = result, self.active.contains(taskID) else { return }
             let message = PluginScripts.userFacing(error).localizedDescription
             self.context().logger(.error, "\(event) failed: \(message)")
-            self.active[taskID] = nil
+            self.active.remove(taskID)
             self.host?.engine(taskID, state: .failed(message))
             self.scheduleIdle()
+        }
+    }
+
+    /// A page's event, for one of its tasks or for itself.
+    private func tell(_ event: JSHostValue, _ done: @escaping @MainActor () -> Void) {
+        guard runtime != nil else { return done() }
+        send("__indium_dispatch('page', \(event.jsonString))", timeout: timeout) { [weak self] result in
+            if case .failure(let error) = result { self?.context().logger(.error, "page failed: \(error.localizedDescription)") }
+            done()
         }
     }
 
@@ -271,31 +285,39 @@ public final class DaemonEngine: ForegroundOnlyEngine {
         }
     }
 
-    /// Queues a script on the runtime, starting it first if needed; scripts run in the order sent.
-    private func send(_ script: String, timeout: TimeInterval, done: @escaping @MainActor (Result<JSHostValue, Error>) -> Void) {
+    /// Queues a script on the runtime, starting it first if needed; scripts run in the order sent. What it gives back ends
+    /// the wait for the result; the script runs on.
+    @discardableResult
+    private func send(_ script: String, timeout: TimeInterval, done: @escaping @MainActor (Result<JSHostValue, Error>) -> Void) -> @MainActor () -> Void {
         let runtime = self.runtime ?? launch()
         runtime.busy += 1
         runtime.idle?.cancel()
+        var isDone = false
         let finish: @MainActor (Result<JSHostValue, Error>) -> Void = { [weak self] result in
+            guard !isDone else { return }
+            isDone = true
             runtime.busy -= 1
             done(result)
             self?.scheduleIdle()
         }
-        if let failed = runtime.failed { return finish(.failure(failed)) }
-        guard runtime.loaded else {
+        if let failed = runtime.failed { finish(.failure(failed)) } else if !runtime.loaded {
             runtime.queue.append((script, timeout, finish))
-            return
+        } else {
+            runtime.host.submit(script, timeout: timeout) { result in
+                DispatchQueue.main.async { MainActor.assumeIsolated { finish(result) } }
+            }
         }
-        runtime.host.submit(script, timeout: timeout) { result in
-            DispatchQueue.main.async { MainActor.assumeIsolated { finish(result) } }
-        }
+        return { finish(.failure(CancellationError())) }
     }
 
     private func launch() -> Runtime {
         let context = context()
-        let host = PluginScripts.makeRuntime(context, area: area, name: "daemon", timeout: timeout)
+        let host = PluginScripts.makeRuntime(context, area: area, name: "daemon", timeout: timeout,
+                                             rulesOfTask: { [folders] in UUID(uuidString: $0).flatMap(folders.rules) })
         let runtime = Runtime(host: host)
         self.runtime = runtime
+        ownSeat?.end()
+        ownSeat = desk?.seat(.interface(UUID()), plugin: plugin, area: area, tell: tell)
         let folders = self.folders, data = dataFolder
         EngineOps.install(host, area: area, owner: self, task: { args in
             guard let id = args["task"]?.stringValue.flatMap(UUID.init(uuidString:)) else {
@@ -364,9 +386,10 @@ public final class DaemonEngine: ForegroundOnlyEngine {
     private func closeRuntime() {
         guard let runtime else { return }
         self.runtime = nil
+        ownSeat?.end()
+        ownSeat = nil
         runtime.idle?.cancel()
         runtime.host.close()
-        for (id, transfers) in active where !transfers.isEmpty { waiting[id, default: []].formUnion(transfers) }
     }
 
     private func setEntries(_ taskID: UUID, _ state: TaskState) {
@@ -380,13 +403,12 @@ public final class DaemonEngine: ForegroundOnlyEngine {
 
 extension DaemonEngine: ScriptTaskOwner {
     func current(_ taskID: UUID, _ runtime: JSRuntimeHost) -> Bool {
-        self.runtime?.host === runtime && active[taskID] != nil
+        self.runtime?.host === runtime && active.contains(taskID)
     }
     package func end(_ taskID: UUID) {
-        active[taskID] = nil
+        active.remove(taskID)
         scheduleIdle()
     }
-    package func transferStarted(_ taskID: UUID, _ id: UUID) { active[taskID]?.insert(id) }
-    package func transferCancelled(_ taskID: UUID, _ id: UUID) { active[taskID]?.remove(id) }
     package func moveFolder(_ taskID: UUID, _ move: () -> URL?) { folders.move(taskID, move) }
+    package func seat(_ taskID: UUID) -> ProgramSeat? { seats[taskID] }
 }

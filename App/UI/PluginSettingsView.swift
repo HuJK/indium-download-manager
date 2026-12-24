@@ -7,6 +7,8 @@ struct PluginSettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let plugin: InstalledPlugin
+    /// What the user changed and has not saved: "Save" keeps it, and tells the plugin (architecture, the plugin's areas).
+    @State private var draft: [String: JSONValue] = [:]
     @State private var login: LoginRequest?
     @State private var removing: InstalledPlugin?
     #if !STORE_BUILD
@@ -21,17 +23,13 @@ struct PluginSettingsView: View {
                     Section {
                         Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
                     } footer: {
-                        Text("這個版本不能再安裝；已經裝好的照常可以用。要不要繼續用、停用或刪除，由你決定。")
+                        Text("This version can't be installed any more; one already installed still works.")
                     }
                 }
                 if !plugin.builtin {
                     Section {
-                        Toggle("啟用", isOn: Binding(get: { model.plugins.isEnabled(plugin.id) },
+                        Toggle("Enabled", isOn: Binding(get: { model.plugins.isEnabled(plugin.id) },
                                                      set: { model.setEnabled(plugin, $0) }))
-                    } footer: {
-                        Text(plugin.manifest.type == .script
-                             ? "停用後不會在任何瀏覽器裡跑，「腳本」選單也不列出它。"
-                             : "停用的插件不解析連結，它的引擎也不接新任務；已加入的任務等它重新啟用。")
                     }
                 }
                 let missing = model.plugins.missingSettings(for: plugin.id)
@@ -39,11 +37,11 @@ struct PluginSettingsView: View {
                 if !missing.isEmpty || !logins.isEmpty {
                     Section {
                         if !missing.isEmpty {
-                            Label("還要填：\(missing.map(\.title).joined(separator: "、"))", systemImage: "exclamationmark.circle")
+                            Label("Still to fill in: \(missing.map(\.title).joinedAsList())", systemImage: "exclamationmark.circle")
                                 .foregroundStyle(.orange)
                         }
                         if !logins.isEmpty {
-                            Label("還要登入：\(logins.map(\.title).joined(separator: "、"))", systemImage: "person.crop.circle.badge.exclamationmark")
+                            Label("Still to sign in: \(logins.map(\.title).joinedAsList())", systemImage: "person.crop.circle.badge.exclamationmark")
                                 .foregroundStyle(.orange)
                         }
                     }
@@ -59,15 +57,16 @@ struct PluginSettingsView: View {
                                         guard let account = plugin.manifest.account(field.account) else { return }
                                         Task { await model.signOut(plugin, account) }
                                     }) { field, value in
-                    model.plugins.setSetting(field.name, value: value, for: plugin.id)
+                    let saved = model.plugins.settingValues(for: plugin.id)[field.name] ?? field.value
+                    draft[field.name] = value == saved ? nil : value
                 }
                 // Declared accounts that no `account` field shows: the user can still sign in and
-                // clear the login here (plan section 1.7: 「清除登入」 is on the plugin's page).
+                // clear the login here (plan section 1.7: "Clear Login" is on the plugin's page).
                 let fieldAccounts = Set(plugin.manifest.fields(.settings).filter { $0.kind == .account }
                     .compactMap { plugin.manifest.account($0.account)?.id })
                 let otherAccounts = (plugin.manifest.accounts ?? []).filter { !fieldAccounts.contains($0.id) }
                 if !otherAccounts.isEmpty {
-                    Section("登入") {
+                    Section("Sign In") {
                         ForEach(otherAccounts, id: \.id) { account in
                             AccountRow(account: account, signedIn: model.isSignedIn(plugin, account),
                                        onLogin: { login = model.loginRequest(plugin, account: account.id) },
@@ -84,7 +83,7 @@ struct PluginSettingsView: View {
                     #endif
                 }
                 if let unsupported = plugin.manifest.unsupported, !unsupported.isEmpty {
-                    Section("不支援的功能") {
+                    Section("Unsupported Functions") {
                         ForEach(unsupported, id: \.self) { Text($0) }
                     }
                 }
@@ -102,38 +101,61 @@ struct PluginSettingsView: View {
                 }
                 #if !STORE_BUILD
                 if let source = model.markets.source(of: plugin) {
-                    LabeledContent("更新源", value: source.name + (source.isEnabled ? "" : "（已停用）"))
+                    LabeledContent("Source", value: source.isEnabled ? source.name : L("\(source.name) (disabled)"))
                 }
                 #endif
                 if let release = model.markets.installedRelease(plugin.id) {
                     Section {
                         ReleaseRows(release: release)
                     } header: {
-                        Text("來源")
+                        Text("Origin")
                     } footer: {
-                        Text(release.explanation + "之後的更新要是同一位作者簽的才會裝。")
+                        Text(release.explanation)
                     }
                 }
                 // The user's custody choice changes the manifest the app uses: show the current one.
                 PermissionsSection(manifest: model.plugins.plugin(plugin.id)?.manifest ?? plugin.manifest)
+                if let current = model.plugins.plugin(plugin.id) {
+                    Section {
+                        NavigationLink {
+                            FirewallView(owner: .plugin(declared: current.declaredFirewall, name: current.manifest.name,
+                                                        pages: current.manifest.operation?.permissions.web != nil),
+                                         rules: Binding(get: { model.plugins.plugin(plugin.id)?.userFirewall ?? FirewallRules() },
+                                                        set: { model.plugins.saveFirewall($0, for: plugin.id) }))
+                        } label: {
+                            LabeledContent("Firewall||settings", value: current.userFirewall.isEmpty ? "" : current.userFirewall.summary)
+                        }
+                    }
+                }
                 Section {
-                    NavigationLink("紀錄") { PluginLogView(plugin: plugin) }
-                    LabeledContent("版本", value: plugin.manifest.version)
-                    if let author = plugin.manifest.author { LabeledContent("作者", value: author) }
+                    NavigationLink("Log") { PluginLogView(plugin: plugin) }
+                    LabeledContent("Version", value: plugin.manifest.version)
+                    if let author = plugin.builtin ? L("Built-in") : plugin.manifest.author { LabeledContent("Author", value: author) }
                     if let homepage = plugin.manifest.homepage, let url = URL(string: homepage) {
-                        Link("首頁", destination: url)
+                        Link("Home Page", destination: url)
                     }
                 }
                 if !plugin.builtin {
-                    Section { Button("移除插件", role: .destructive) { removing = plugin } }
+                    Section { Button("Remove Plug-in", role: .destructive) { removing = plugin } }
                 }
             }
             .removePluginAlert($removing) { dismiss() }
             .navigationTitle(plugin.manifest.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                if draft.isEmpty {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                } else {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") {
+                            model.plugins.saveSettings(draft, for: plugin.id)
+                            dismiss()
+                        }
+                    }
+                }
             }
+            .interactiveDismissDisabled(!draft.isEmpty)
             .sheet(item: $login) { LoginView(request: $0).environment(model) }
             #if !STORE_BUILD
             .sheet(item: $reviewing) { UserscriptInstallView(request: $0).environment(model) }
@@ -158,16 +180,16 @@ private struct AccountRow: View {
             }
             Spacer()
             if signedIn == true {
-                Text("已登入").foregroundStyle(.secondary)
+                Text("Signed in").foregroundStyle(.secondary)
                 Menu {
-                    Button("重新登入", action: onLogin)
-                    Button("登出（清除這個網站的登入）", role: .destructive, action: onSignOut)
+                    Button("Sign In Again", action: onLogin)
+                    Button("Sign Out (Clear This Site's Login)", role: .destructive, action: onSignOut)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
-                .accessibilityLabel("帳號選項")
+                .accessibilityLabel("Account Options")
             } else {
-                Button("登入", action: onLogin).buttonStyle(.borderless)
+                Button("Sign In", action: onLogin).buttonStyle(.borderless)
             }
         }
     }
@@ -192,7 +214,7 @@ struct PluginFieldsSection: View {
         ForEach(fields.filter { !isFolded($0) }) { section($0) }
         if !folded.isEmpty {
             Section {
-                Button(showsDetails ? "隱藏詳細資料" : "顯示詳細資料（\(folded.count)）") {
+                Button(showsDetails ? "Hide Details" : "Show Details (\(folded.count))") {
                     withAnimation { showsDetails.toggle() }
                 }
             }
@@ -213,11 +235,14 @@ struct PluginFieldsSection: View {
             row(field)
         } header: {
             // Rows that show their own title (switches, menus, buttons, accounts) need no header.
-            if [.string, .number, .secret].contains(field.kind) { Text(field.title + (field.required == true ? "（必填）" : "")) }
+            if [.string, .number, .secret].contains(field.kind) { Text(field.required == true ? L("\(field.title) (required)") : field.title) }
         } footer: {
             if let d = field.description { Text(d) }
         }
     }
+
+    /// The title is above the field already.
+    private var noPrompt: Text { Text(verbatim: "") }
 
     private func value(_ field: PluginField) -> JSONValue? { edited[field.name] ?? values[field.name] ?? field.value }
 
@@ -240,7 +265,7 @@ struct PluginFieldsSection: View {
         case .secret:
             SecureField(field.title, text: Binding(
                 get: { value(field)?.displayString ?? "" },
-                set: { set(field, .string($0)) }))
+                set: { set(field, .string($0)) }), prompt: noPrompt)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
         case .account:
@@ -252,18 +277,18 @@ struct PluginFieldsSection: View {
                 }
                 Spacer()
                 if signedIn(field) == true {
-                    Text("已登入").foregroundStyle(.secondary)
+                    Text("Signed in").foregroundStyle(.secondary)
                     Menu {
-                        Button("重新登入") { onAccount?(field) }
+                        Button("Sign In Again") { onAccount?(field) }
                         if onSignOut != nil {
-                            Button("登出（清除這個網站的登入）", role: .destructive) { onSignOut?(field) }
+                            Button("Sign Out (Clear This Site's Login)", role: .destructive) { onSignOut?(field) }
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
-                    .accessibilityLabel("帳號選項")
+                    .accessibilityLabel("Account Options")
                 } else {
-                    Button("登入") { onAccount?(field) }
+                    Button("Sign In") { onAccount?(field) }
                         .buttonStyle(.borderless)
                         .disabled(onAccount == nil || account == nil)
                 }
@@ -273,12 +298,12 @@ struct PluginFieldsSection: View {
         case .number:
             TextField(field.title, text: Binding(
                 get: { value(field)?.displayString ?? "" },
-                set: { set(field, Double($0).map(JSONValue.number) ?? .string($0)) }))
+                set: { set(field, Double($0).map(JSONValue.number) ?? .string($0)) }), prompt: noPrompt)
             .keyboardType(.decimalPad)
         case .string:
             TextField(field.title, text: Binding(
                 get: { value(field)?.displayString ?? "" },
-                set: { set(field, .string($0)) }), axis: .vertical)
+                set: { set(field, .string($0)) }), prompt: noPrompt, axis: .vertical)
             .lineLimit(1...6)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -291,15 +316,15 @@ private struct PermissionsSection: View {
     let manifest: PluginManifest
 
     var body: some View {
-        let areas: [(String, PluginArea)] = [("操作邏輯", manifest.operation), ("引擎", manifest.engine),
-                                             ("執行環境", manifest.runtime)].compactMap { name, area in
+        let areas: [(String, PluginArea)] = [(L("Operation Logic"), manifest.operation), (L("Engine"), manifest.engine),
+                                             (L("Runtime"), manifest.runtime)].compactMap { name, area in
             area.map { (name, $0) }
         }
         if !areas.isEmpty {
-            Section("權限") {
+            Section("Permissions") {
                 ForEach(areas, id: \.0) { name, area in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(manifest.type == .script ? "腳本" : name).font(.subheadline.weight(.medium))
+                        Text(manifest.type == .script ? L("Scripts") : name).font(.subheadline.weight(.medium))
                         Text(manifest.type == .script ? area.permissions.scriptSummary : area.permissions.summary)
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -318,16 +343,16 @@ private struct PluginLogView: View {
         let lines = model.plugins.logLines(plugin.id)
         List {
             if lines.isEmpty {
-                Text("沒有紀錄").foregroundStyle(.secondary)
+                Text("No Log Entries").foregroundStyle(.secondary)
             }
             ForEach(Array(lines.enumerated().reversed()), id: \.offset) { _, line in
                 Text(line).font(.caption.monospaced()).textSelection(.enabled)
             }
         }
-        .navigationTitle("紀錄")
+        .navigationTitle("Log")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("清除") { model.plugins.clearLog(plugin.id) }.disabled(lines.isEmpty)
+                Button("Clear") { model.plugins.clearLog(plugin.id) }.disabled(lines.isEmpty)
             }
             ToolbarItem(placement: .secondaryAction) {
                 ShareLink(item: lines.joined(separator: "\n"))
@@ -346,13 +371,13 @@ private struct CookieCustodySection: View {
         let current = model.plugins.plugin(plugin.id) ?? plugin
         let byDefault = (current.declaredCookies ?? current.manifest.permissions.cookies) != .read
         Section {
-            Toggle("託管登入資料", isOn: Binding(get: { current.cookieCustody }, set: { on in
+            Toggle("Manage Logins", isOn: Binding(get: { current.cookieCustody }, set: { on in
                 model.setCookieCustody(on == byDefault ? nil : on, for: current)
             }))
         } header: {
-            Text("登入資料")
+            Text("Logins")
         } footer: {
-            Text("開著時，網站設的 HttpOnly cookie 由本機代理保管，送出請求時才附上；網頁、插件的程式和腳本（包括使用者腳本的 GM_cookie）都讀不到。關掉時全部留在瀏覽器裡，腳本讀得到全部 cookie。這個插件預設\(byDefault ? "託管" : "不託管")。")
+            Text("While on, pages, plug-in code and scripts can't read your logins.")
         }
     }
 }
@@ -366,17 +391,15 @@ private struct BrowserPreferencesSection: View {
 
     var body: some View {
         Section {
-            Button("清除網站資料與登入", role: .destructive) { askingToClear = true }
-                .confirmationDialog("清除「\(plugin.manifest.name)」的 cookie、登入和快取？", isPresented: $askingToClear,
+            Button("Clear Website Data and Logins", role: .destructive) { askingToClear = true }
+                .confirmationDialog("Clear the cookies, logins and cache of \"\(plugin.manifest.name)\"?", isPresented: $askingToClear,
                                     titleVisibility: .visible) {
-                    Button("清除", role: .destructive) {
+                    Button("Clear", role: .destructive) {
                         Task { await model.browser(for: plugin).clearWebsiteData() }
                     }
                 }
         } header: {
-            Text(plugin.manifest.website == nil ? "瀏覽器" : "網站")
-        } footer: {
-            Text("網頁裡的下載都會先打開新增下載視窗，看過再下載；按「取消」交回網頁。網站資料只屬於這個插件，其他插件和 Safari 看不到。")
+            Text(plugin.manifest.website == nil ? "Browser" : "Website")
         }
     }
 }
@@ -387,46 +410,48 @@ extension AreaPermissions {
         let p = self
         var lines: [String] = []
         if !p.network.isEmpty {
-            lines.append(p.network.contains(HostPattern("*")) ? "連線：任何網站" : "連線：" + p.network.map(\.raw).joined(separator: "、"))
+            lines.append(p.network.contains(HostPattern("*")) ? L("Connect to: any site") : L("Connect to: \(p.network.map(\.raw).joinedAsList())"))
         }
         switch p.cookies {
-        case .read: lines.append(p.cookiesAdjustable ? "讀取登入資料（可以在設定改成託管）" : "讀取登入資料")
-        case .managed: lines.append(p.cookiesAdjustable ? "使用登入資料（由 app 附上；可以在設定改成不託管）" : "使用登入資料（由 app 附上）")
-        case .none: if p.cookiesAdjustable { lines.append("不碰登入資料（可以在設定改成不託管）") }
+        case .read: lines.append(p.cookiesAdjustable ? L("Read logins (can be changed to managed in settings)") : L("Read logins"))
+        case .managed: lines.append(p.cookiesAdjustable ? L("Use logins (attached by the app; can be changed to not managed in settings)") : L("Use logins (attached by the app)"))
+        case .none: if p.cookiesAdjustable { lines.append(L("Doesn't touch logins (can be changed to not managed in settings)")) }
         }
         if let web = p.web {
             var w: [String] = []
-            if web.script != nil { w.append("在網頁裡執行程式") }
+            if web.script != nil { w.append(L("Run code in pages")) }
             if !web.navigate.isEmpty {
-                w.append(web.navigate.contains(HostPattern("*")) ? "開啟任何網站" : "開啟 " + web.navigate.map(\.raw).joined(separator: "、"))
+                w.append(web.navigate.contains(HostPattern("*")) ? L("open any site") : L("open \(web.navigate.map(\.raw).joinedAsList())"))
             }
-            if web.sniff?.isEmpty == false { w.append("偵測媒體") }
-            if web.handling(.page) != .off || web.handling(.user) != .off { w.append("下載網頁裡的檔案") }
-            if web.hiddenOnly == true { w.append("只開不顯示的頁面") }
-            if !w.isEmpty { lines.append("網頁：" + w.joined(separator: "、")) }
+            if web.sniff?.isEmpty == false { w.append(L("Detect media")) }
+            if web.handling(.page) != .off || web.handling(.user) != .off { w.append(L("download files from pages")) }
+            if web.hiddenOnly == true { w.append(L("open only hidden pages")) }
+            if !w.isEmpty { lines.append(L("Web pages: \(w.joinedAsList())")) }
         }
-        if p.transfers { lines.append("在背景下載它指定的任何網址") }
-        if !p.sockets.isEmpty { lines.append("通訊端：" + p.sockets.joined(separator: "、")) }
-        if p.tasks { lines.append("加入下載任務") }
-        if p.storage { lines.append("儲存資料") }
-        return lines.isEmpty ? "沒有" : lines.joined(separator: "\n")
+        if !p.sockets.isEmpty { lines.append(L("Sockets: \(p.sockets.joinedAsList())")) }
+        if p.tasks { lines.append(L("Add download tasks")) }
+        // The built-in ones are anybody's.
+        let others = p.engines.filter { !$0.hasPrefix("builtin/") }
+        if !others.isEmpty { lines.append(L("Hand tasks over to other plug-ins' engines: \(others.joinedAsList())")) }
+        if p.storage { lines.append(L("Store data")) }
+        return lines.isEmpty ? L("None") : lines.joined(separator: "\n")
     }
 
     /// A script plugin's (plan section 14): where its code runs, and what it may do from there. Pages,
     /// downloads and sign-ins are the host browser's, so they are not listed.
     var scriptSummary: String {
-        var lines = [web?.script == "page" ? "在網頁自己的環境執行（看得到網頁的變數）" : "在自己的環境執行（和網頁、其他腳本分開）"]
+        var lines = [web?.script == "page" ? L("Runs in the page's own context (can see the page's variables)") : L("Runs in its own context (apart from the page and other scripts)")]
         if !network.isEmpty {
-            lines.append(network.contains(HostPattern("*")) ? "連線：任何網站" : "連線：" + network.map(\.raw).joined(separator: "、"))
+            lines.append(network.contains(HostPattern("*")) ? L("Connect to: any site") : L("Connect to: \(network.map(\.raw).joinedAsList())"))
         }
-        if tasks { lines.append("加入下載任務") }
-        if storage { lines.append("儲存資料") }
+        if tasks { lines.append(L("Add download tasks")) }
+        if storage { lines.append(L("Store data")) }
         return lines.joined(separator: "\n")
     }
 }
 
 /// A host browser's script plugins (plan section 14): what it lets in, and the same ticks as its
-/// 「腳本」 menu, for every page.
+/// "Userscripts" menu, for every page.
 private struct AttachedScriptsSection: View {
     @Environment(AppModel.self) private var model
     let plugin: InstalledPlugin
@@ -435,40 +460,24 @@ private struct AttachedScriptsSection: View {
         let browser = model.browser(for: plugin)
         let _ = browser.scriptsVersion
         let scripts = browser.attachableScripts
-        Section {
-            if scripts.isEmpty {
-                Text("還沒有安裝這個瀏覽器開放的腳本").foregroundStyle(.secondary)
-            }
-            ForEach(scripts) { script in
-                Toggle(isOn: Binding(get: { browser.isOn(script) }, set: { browser.setScript(script, on: $0) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(script.plugin.manifest.name)
-                        Text(script.revoked ? (model.markets.revocationMessage(script.plugin) ?? "已下架")
-                                            : (script.mode == .auto ? "自動載入" : "勾選後載入"))
-                            .font(.caption).foregroundStyle(script.revoked ? .red : .secondary)
+        if !scripts.isEmpty {
+            Section {
+                ForEach(scripts) { script in
+                    Toggle(isOn: Binding(get: { browser.isOn(script) }, set: { browser.setScript(script, on: $0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(script.plugin.manifest.name)
+                            Text(script.revoked ? (model.markets.revocationMessage(script.plugin) ?? L("Delisted"))
+                                                : (script.mode == .auto ? L("Loads automatically") : L("Loads when checked")))
+                                .font(.caption).foregroundStyle(script.revoked ? .red : .secondary)
+                        }
                     }
                 }
-            }
-        } header: {
-            Text("腳本")
-        } footer: {
-            Text("這個瀏覽器開放：\(policy)。勾選的腳本看得到這個瀏覽器裡的網頁，包括登入後的內容。")
-        }
-    }
-
-    private var policy: String {
-        guard let attach = plugin.manifest.operation?.browser?.attach else { return "無" }
-        func describe(_ list: AttachList?) -> String? {
-            switch list {
-            case .none: return nil
-            case .all?: return "全部腳本"
-            case .only(let ids)?: return ids.joined(separator: "、")
+            } header: {
+                Text("Scripts")
+            } footer: {
+                Text("Checked scripts can see the pages in this browser, including what's shown after signing in.")
             }
         }
-        var parts: [String] = []
-        if let auto = describe(attach.auto) { parts.append("\(auto)（自動載入）") }
-        if let manual = describe(attach.manual) { parts.append("\(manual)（勾選後載入）") }
-        return parts.isEmpty ? "無" : parts.joined(separator: "；")
     }
 }
 
@@ -490,28 +499,26 @@ private struct ScriptHostsSection: View {
         Section {
             ForEach(rules, id: \.self) { Text($0).font(.caption.monospaced()) }
             ForEach(excluded, id: \.self) { rule in
-                LabeledContent { Text(rule).font(.caption.monospaced()) } label: { Text("排除").font(.caption) }
+                LabeledContent { Text(rule).font(.caption.monospaced()) } label: { Text("Except").font(.caption) }
             }
         } header: {
-            Text("適用的網頁")
+            Text("Pages It Runs On")
         }
         Section {
             if hosts.isEmpty {
-                Text("目前沒有開放它的瀏覽器").foregroundStyle(.secondary)
+                Text("No browser accepts it at the moment").foregroundStyle(.secondary)
             }
             ForEach(hosts, id: \.0.id) { host, mode in
-                LabeledContent(host.manifest.name, value: mode == .auto ? "自動載入" : "勾選後載入")
+                LabeledContent(host.manifest.name, value: mode == .auto ? L("Loads automatically") : L("Loads when checked"))
             }
         } header: {
-            Text("可以在這些瀏覽器跑")
-        } footer: {
-            Text("附加腳本沒有自己的瀏覽器，只在開放它的插件瀏覽器裡跑。要不要開放由那個插件決定；勾選在瀏覽器的「腳本」選單。")
+            Text("Browsers It Can Run In")
         }
     }
 }
 
 
-/// What a userscript says about itself (plan section 14, 對齊官方 Tampermonkey): `@antifeature`
+/// What a userscript says about itself (plan section 14, matching the official Tampermonkey): `@antifeature`
 /// first, as Tampermonkey shows it before installing; then `@tag`, `@supportURL`, `@copyright`.
 #if !STORE_BUILD
 /// A side-loaded script's updates (plan section 14): from its `@updateURL` / `@downloadURL`, or where
@@ -526,22 +533,22 @@ private struct UserscriptUpdateSection: View {
         let urls = UserscriptInstaller.updateURLs(of: plugin)
         Section {
             if installer.checking.contains(plugin.id) {
-                HStack { ProgressView(); Text("正在檢查…").foregroundStyle(.secondary) }
+                HStack { ProgressView(); Text("Checking...").foregroundStyle(.secondary) }
             } else {
-                Button("檢查更新") { installer.checkUpdate(plugin) }
+                Button("Check for Updates") { installer.checkUpdate(plugin) }
                     .disabled(urls == nil)
             }
             if let result = installer.results[plugin.id] { Text(result).font(.callout).foregroundStyle(.secondary) }
             if let update = installer.pending[plugin.id] {
-                Button("看新版 \(update.manifest.version) 要的權限") { reviewing = update }
+                Button("See What Version \(update.manifest.version) Asks For") { reviewing = update }
             }
         } header: {
-            Text("更新")
+            Text("Update")
         } footer: {
             if let urls {
-                Text("從 \(urls.check.host ?? urls.check.absoluteString) 檢查。權限沒變就直接更新，多要權限時會先問你。")
+                Text("Checked at \(urls.check.host ?? urls.check.absoluteString).")
             } else {
-                Text("這個腳本沒有更新網址（@updateURL、@downloadURL），也不是從網址安裝的。")
+                Text("This script has no update address.")
             }
         }
     }
@@ -560,33 +567,34 @@ struct UserscriptInfoSection: View {
                     Label(Self.describe(item), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
-                if let tags = info.tags { LabeledContent("標籤", value: tags.joined(separator: "、")) }
+                if let tags = info.tags { LabeledContent("Tags", value: tags.joinedAsList()) }
                 if let support = info.supportURL.flatMap(URL.init(string:)), ["http", "https"].contains(support.scheme?.lowercased() ?? "") {
-                    Link("回報問題", destination: support)
+                    Link("Report a Problem", destination: support)
                 }
-                if let copyright = info.copyright { LabeledContent("版權", value: copyright) }
-                if info.unwrap == true { Text("直接放進網頁執行（`@unwrap`），不能用 GM_* 功能。").font(.footnote) }
+                if let copyright = info.copyright { LabeledContent("Copyright", value: copyright) }
+                if info.unwrap == true { Text("Runs directly in the page (`@unwrap`) and can't use GM_* functions.").font(.footnote) }
             } header: {
-                Text("腳本說明")
+                Text("About the Script")
             } footer: {
-                if !antifeatures.isEmpty { Text("這些是腳本作者自己標的。") }
+                if !antifeatures.isEmpty { Text("Stated by the script's author.") }
             }
         }
     }
 
-    /// `ads …`, `tracking …`, `miner …` (and anything else as written).
+    /// `ads ...`, `tracking ...`, `miner ...` (and anything else as written).
     static func describe(_ antifeature: String) -> String {
         let parts = antifeature.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
         let kind = parts.first.map { String($0).lowercased() } ?? ""
-        let reason = parts.count > 1 ? "：" + parts[1] : ""
+        let what: String
         switch kind {
-        case "ads": return "會顯示廣告" + reason
-        case "tracking": return "會追蹤使用情況" + reason
-        case "miner": return "會用裝置挖礦" + reason
-        case "referral-link": return "會加推薦連結" + reason
-        case "membership": return "部分功能要付費會員" + reason
-        case "payment": return "要付費" + reason
+        case "ads": what = L("Shows ads")
+        case "tracking": what = L("Tracks usage")
+        case "miner": what = L("Mines cryptocurrency on your device")
+        case "referral-link": what = L("Adds referral links")
+        case "membership": what = L("Some features need a paid membership")
+        case "payment": what = L("Costs money")
         default: return antifeature
         }
+        return parts.count > 1 ? L("\(what): \(String(parts[1]))") : what
     }
 }

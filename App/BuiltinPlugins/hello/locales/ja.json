@@ -1,0 +1,29 @@
+{
+  "name": "サンプルプラグイン",
+  "summary": "プラグインの作り方の見本",
+  "pages": {
+    "main": "サンプルプラグイン"
+  },
+  "settings": {
+    "folder": {
+      "title": "フォルダ名"
+    }
+  },
+  "texts": {
+    "Sample Plug-in": "サンプルプラグイン",
+    "This page can't connect by itself; it asks the operation logic to connect and to make download tasks.": "このページは自分では接続できないため、接続やダウンロードタスクの作成を操作ロジックに依頼します。",
+    "One file": "1つのファイル",
+    "https://httpbin.org/bytes/1048576 (1 MB of random data)": "https://httpbin.org/bytes/1048576（1 MBのランダムデータ）",
+    "Download": "ダウンロード",
+    "Folder task (two files)": "フォルダタスク（2つのファイル）",
+    "JSON and PNG from httpbin.org, in a folder named as in the settings": "httpbin.orgのJSONとPNGを、設定で指定した名前のフォルダに保存します",
+    "Download Folder": "フォルダをダウンロード",
+    "Permission check": "権限のチェック",
+    "Asks the operation logic to connect to example.com, which isn't declared; it should be refused": "宣言されていないexample.comへの接続を操作ロジックに依頼します。拒否されれば正常です",
+    "Test": "テスト",
+    "Error: ": "エラー: ",
+    "Task made: ": "タスクを作成しました: ",
+    "Canceled": "キャンセルされました",
+    "Not refused (this shouldn't happen)": "拒否されませんでした（本来は起こらない動作です）"
+  }
+}

@@ -4,7 +4,7 @@ import DMCore
 import DMApple
 import DMSniff
 
-/// A plugin's cookies as the app uses them (plan section 9, 託管搬到代理層): WebKit's store, which
+/// A plugin's cookies as the app uses them (plan section 9, cookie custody in the proxy): WebKit's store, which
 /// its web views see, and, when the local proxy keeps the plugin's HttpOnly cookies (`managed` and
 /// `none`), the proxy's `WebProxyCookieVault`. Everything the app does with a plugin's login goes
 /// through here (downloads with `cookies: "jar"`, `jar.has`, the login window, signing out, a

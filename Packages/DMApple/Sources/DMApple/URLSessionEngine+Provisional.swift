@@ -1,8 +1,8 @@
 import DMCore
 import Foundation
 
-/// A download the background session makes before there is a task for it (plan section 10, 代理的兩條路
-/// 背景路線): the user long-pressed 「下載檔案」, or a plugin switched its pages to the background route.
+/// A download the background session makes before there is a task for it (plan section 10, the proxy's two routes
+/// background route): the user long-pressed "Download File", or a plugin switched its pages to the background route.
 /// Its head arrives at the first progress callback (or at the end, for an empty body); the new-task
 /// window asks the user meanwhile and the download goes on. Yes: it becomes a task's entry without
 /// a second request (`URLSessionEngine.attach`) and goes on in the background. No: it ends, and the
@@ -45,15 +45,21 @@ public final class ProvisionalDownload {
         await withCheckedContinuation { endWaiters.append($0) }
     }
 
+    // Control is moved, never copied (`TaskHandle`): once a task has it, these do nothing.
+
     /// The whole body, once: the caller owns the file (and deletes it). Nil before the end, after a
-    /// failure, or once taken.
-    public func takeFile() -> URL? {
+    /// failure, once taken, or once it is a task's.
+    public func takeFile() -> URL? { attached == nil ? pullFile() : nil }
+
+    /// For the engine.
+    func pullFile() -> URL? {
         defer { file = nil }
         return file
     }
 
     /// Stops it; what arrived is deleted.
     public func cancel() {
+        guard attached == nil else { return }
         guard !ended else {
             if let file = takeFile() { try? FileManager.default.removeItem(at: file) }
             return
@@ -166,7 +172,7 @@ extension URLSessionEngine {
                 if let expected = download.expected { entry.expectedBytes = expected }
             }
             // The whole body is here already, only its end callback is still to come.
-            if let file = download.takeFile() {
+            if let file = download.pullFile() {
                 let status = download.response?.statusCode ?? 200
                 if status >= 400 {
                     try? FileManager.default.removeItem(at: file)
@@ -180,14 +186,14 @@ extension URLSessionEngine {
         }
         provisionals[download.id] = nil
         let status = download.response?.statusCode ?? 0
-        if let file = download.takeFile(), (200..<400).contains(status) {
+        if let file = download.pullFile(), (200..<400).contains(status) {
             store.placeFinishedFile(taskID: taskID, entryID: entryID, staged: file,
                                     suggestedName: download.response?.suggestedFilename, layout: layout)
         } else if status >= 400 {
-            if let file = download.takeFile() { try? FileManager.default.removeItem(at: file) }
+            if let file = download.pullFile() { try? FileManager.default.removeItem(at: file) }
             store.recordHTTPFailure(task: taskID, entry: entryID, status: status)
         } else {
-            fail((taskID, entryID), download.failure?.localizedDescription ?? "下載失敗")
+            fail((taskID, entryID), download.failure?.localizedDescription ?? L("Download Failed"))
         }
     }
 

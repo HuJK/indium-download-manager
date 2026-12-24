@@ -1,0 +1,23 @@
+{
+  "name": "Webダウンロード",
+  "summary": "Webページのファイルをダウンロード",
+  "settings": {
+    "attachments": {
+      "title": "添付ファイル指定のものをダウンロード"
+    },
+    "unshowable": {
+      "title": "ブラウザで表示できないファイルをダウンロード"
+    },
+    "largerThan": {
+      "title": "これより大きいファイルをダウンロード（MB）",
+      "description": "0 = オフ。"
+    },
+    "extensions": {
+      "title": "この拡張子のファイルをダウンロード",
+      "description": "例: zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "ブラウザ"
+  }
+}

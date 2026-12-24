@@ -9,31 +9,37 @@ struct RecordingSection: View {
 
     var body: some View {
         if let session = model.recordings.session(task.id) {
-            Section("錄製") {
-                LabeledContent(session.duration > 0 ? "進度" : "已錄") {
-                    Text(session.duration > 0 ? "\(Self.time(session.position)) / \(Self.time(session.duration))" : Self.time(session.position))
+            Section("Recording") {
+                LabeledContent(session.duration > 0 ? "Progress" : "Recorded") {
+                    Text(session.duration > 0 ? "\(Self.time(session.recorded)) / \(Self.time(session.duration))" : Self.time(session.recorded))
                         .monospacedDigit()
                 }
                 NavigationLink {
                     RecordingPageView(session: session, title: task.title)
                 } label: {
-                    Label("打開網頁", systemImage: "play.rectangle")
+                    Label("Open Page", systemImage: "play.rectangle")
                 }
-                Button { model.recordings.finish(task.id) } label: {
-                    Label("到這裡為止，存成影片", systemImage: "stop.circle")
+                if session.missing.isEmpty {
+                    Button { model.recordings.finish(task.id) } label: {
+                        Label("Stop Here and Save as Video", systemImage: "stop.circle")
+                    }
+                } else {
+                    ForEach(session.missing, id: \.self) { LabeledContent("Missing", value: RecordingEngine.time($0)).monospacedDigit() }
+                    Button { model.resume(task.id) } label: { Label("Try Again", systemImage: "arrow.clockwise") }
+                    Button { model.recordings.finish(task.id) } label: { Label("Save Anyway", systemImage: "square.and.arrow.down") }
                 }
             }
         } else if model.recordings.isSaving(task.id) {
-            Section("錄製") {
-                HStack { ProgressView(); Text("正在存成影片…").foregroundStyle(.secondary) }
+            Section("Recording") {
+                HStack { ProgressView(); Text("Saving as video...").foregroundStyle(.secondary) }
             }
         } else if model.recordings.hasLeft(task.id) {
             Section {
                 Button { model.recordings.finish(task.id) } label: {
-                    Label("把收到的部分存成影片", systemImage: "square.and.arrow.down")
+                    Label("Save What Was Received as Video", systemImage: "square.and.arrow.down")
                 }
             } header: {
-                Text("錄製")
+                Text("Recording")
             } footer: {
                 if let error = task.entries.first?.error { Text(error) }
             }
@@ -66,7 +72,7 @@ private struct RecordingWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
-        guard let webView = session.tab.webView else { return view }
+        guard let webView = session.page.webView else { return view }
         webView.removeFromSuperview()
         webView.translatesAutoresizingMaskIntoConstraints = true
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -81,7 +87,7 @@ private struct RecordingWebView: UIViewRepresentable {
 
     static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
         // Shown somewhere else already: it stays there.
-        if let webView = coordinator.session.tab.webView, webView.superview === view { coordinator.session.park() }
+        if let webView = coordinator.session.page.webView, webView.superview === view { coordinator.session.park() }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(session: session) }

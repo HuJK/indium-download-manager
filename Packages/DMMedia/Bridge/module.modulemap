@@ -1,0 +1,4 @@
+framework module IndiumMedia {
+    umbrella header "indiummedia.h"
+    export *
+}

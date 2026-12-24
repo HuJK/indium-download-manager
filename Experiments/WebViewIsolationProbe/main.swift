@@ -144,7 +144,7 @@ final class Probe: NSObject, WKScriptMessageHandlerWithReply, WKURLSchemeHandler
           const out = {};
           try {
             const response = await fetch('/api/echo', { method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'X-Test': '1' }, body: JSON.stringify({ hello: '世界' }) });
+              headers: { 'Content-Type': 'application/json', 'X-Test': '1' }, body: JSON.stringify({ hello: '\\u4E16\\u754C' }) });
             out.post = await response.json();
           } catch (error) { out.post = 'failed: ' + error; }
           try {
@@ -189,7 +189,7 @@ final class Probe: NSObject, WKScriptMessageHandlerWithReply, WKURLSchemeHandler
         return report()!
     }
 
-    /// Answers /api/… like a plugin's logic would. Returns false for other paths.
+    /// Answers /api/... like a plugin's logic would. Returns false for other paths.
     private var stopped = Set<ObjectIdentifier>()
 
     private func answerCall(_ task: WKURLSchemeTask) -> Bool {

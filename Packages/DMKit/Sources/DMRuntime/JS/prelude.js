@@ -1660,6 +1660,10 @@
         url: request.url, method: request.method, headers: [...request.headers], redirect: request.redirect,
         credentials: request.credentials,
       };
+      // Whose rules apply besides the program's own (indium.task(id).fetch).
+      if (init && init.task != null) args.task = String(init.task);
+      // How to connect (ConnectionOptions): through libcurl, with a proxy, a browser's fingerprint or any certificate.
+      for (const name of ['proxy', 'fingerprint', 'skipVerify']) if (init && init[name] != null) args[name] = init[name];
       const body = request[BODY];
       if (body) {
         request[USED] = true;

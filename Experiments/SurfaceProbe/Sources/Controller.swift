@@ -282,7 +282,7 @@ final class ProbeViewController: UIViewController {
         ]
     }
 
-    // Progress changes often; the app sends at most one every 100 ms per tab (design: "app 限頻").
+    // Progress changes often; the app sends at most one every 100 ms per tab (design: "the app limits how often").
     func progressChanged(_ tab: Tab, force: Bool = false) {
         if surface.page === tab { surface.strip.set(progress: tab.webView.estimatedProgress, loading: tab.webView.isLoading) }
         let now = nowMs()
@@ -367,7 +367,7 @@ final class ProbeViewController: UIViewController {
         emitTabs()
     }
 
-    // MARK: Requests from the UI page (/api/…)
+    // MARK: Requests from the UI page (/api/...)
 
     func handleAPI(task: WKURLSchemeTask, url: URL, body: Data) {
         let path = url.path

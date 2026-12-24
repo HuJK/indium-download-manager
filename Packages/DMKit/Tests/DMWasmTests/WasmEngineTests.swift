@@ -25,8 +25,7 @@ final class WasmEngineTests: XCTestCase {
         layout = StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support"))
         store = TaskStore(fileURL: layout.tasksFile)
         coordinator = TaskCoordinator(store: store, layout: layout)
-        coordinator.transfers = HTTPTransferService(ledger: TransferLedger(fileURL: nil), transport: URLSessionTransport.shared,
-                                                    stagingDir: layout.stagingDir)
+        coordinator.register(HTTPDownloadEngine(store: store, layout: layout, transport: URLSessionTransport.shared))
         registry = PluginRegistry(layout: layout, builtinDirectory: nil)
         let archive = Self.archive
         server = try TestHTTPServer { request in
@@ -44,29 +43,29 @@ final class WasmEngineTests: XCTestCase {
 
     // MARK: The imports
 
-    func testAModuleDownloadsThroughATransferAndCompletes() async throws {
-        let transfer = #"{"op":"transfer","request":{"url":"\#(server.baseURL)/data.bin"},"file":"data.bin"}"#
+    func testAModuleDownloadsThroughASubtaskAndCompletes() async throws {
+        let create = #"{"op":"create","files":[{"name":"data.bin","request":{"url":"\#(server.baseURL)/data.bin"}}]}"#
         let files = #"{"op":"files","files":[{"path":"data.bin","size":6,"received":6}]}"#
         let id = try await run(module: """
         (module
           (import "indium" "next" (func $next (param i32 i32) (result i32)))
           (import "indium" "call" (func $call (param i32 i32 i32 i32) (result i32)))
           (memory (export "memory") 1)
-          (data (i32.const 0) "\(Self.wat(transfer))")
+          (data (i32.const 0) "\(Self.wat(create))")
           (data (i32.const 512) "\(Self.wat(files))")
           (data (i32.const 1024) "\(Self.wat(Self.completed))")
+          \(Self.over)
           (func (export "_start")
             (drop (call $next (i32.const 4096) (i32.const 8192)))
-            (drop (call $call (i32.const 0) (i32.const \(transfer.utf8.count)) (i32.const 4096) (i32.const 8192)))
+            (drop (call $call (i32.const 0) (i32.const \(create.utf8.count)) (i32.const 4096) (i32.const 8192)))
             (block $done
               (loop $wait
                 (drop (call $next (i32.const 4096) (i32.const 8192)))
-                ;; keys are sorted: {"event":"finished",…
-                (br_if $done (i32.eq (i32.load8_u (i32.const 4106)) (i32.const 102)))
+                (br_if $done (call $over))
                 (br $wait)))
             (drop (call $call (i32.const 512) (i32.const \(files.utf8.count)) (i32.const 4096) (i32.const 8192)))
             (drop (call $call (i32.const 1024) (i32.const \(Self.completed.utf8.count)) (i32.const 4096) (i32.const 8192)))))
-        """, transfers: true)
+        """)
         let task = try await finished(id)
         XCTAssertEqual(task.entries.map(\.state), [.completed], task.entries.first?.error ?? "")
         XCTAssertEqual(try Data(contentsOf: layout.downloadsRoot.appendingPathComponent("data.bin")), Self.payload)
@@ -94,8 +93,128 @@ final class WasmEngineTests: XCTestCase {
         XCTAssertEqual(task.engineState?["type"], .string("start"))
         XCTAssertEqual(task.engineState?["task"]?.stringValue, id.uuidString)
         XCTAssertEqual(task.engineState?["descriptor"]?["name"]?.stringValue, "data.bin")
+        XCTAssertEqual(task.engineState?["languages"], .array(registry.languages.map { .string($0) }))
+        XCTAssertEqual(task.engineState?["language"], .null, "the plugin does not say what its texts are in")
         XCTAssertEqual(task.entries.first?.state, .failed)
-        XCTAssertEqual(task.entries.first?.error, "插件的引擎結束了，但任務還沒完成")
+        XCTAssertEqual(task.entries.first?.error, "The plug-in's engine ended before the task was finished")
+    }
+
+    /// `prompt` and `web`: the answer is a message, so `stop` is heard meanwhile.
+    func testAModuleAsksTheUser() async throws {
+        let ask = #"{"op":"prompt","action":"ask","kind":"form","id":"p","title":"Password","fields":[{"name":"a","title":"A","type":"string"}]}"#
+        let prefix = #"{"op":"save","value":"#
+        let user = Asked()
+        let desk = ProgramDesk(coordinator: coordinator)
+        desk.prompter = user
+        self.desk = desk
+        let id = try await run(module: """
+        (module
+          (import "indium" "next" (func $next (param i32 i32) (result i32)))
+          (import "indium" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "\(Self.wat(ask))")
+          (data (i32.const 1024) "\(Self.wat(Self.completed))")
+          (data (i32.const 2000) "\(Self.wat(prefix))")
+          (func (export "_start")
+            (local $len i32)
+            (drop (call $next (i32.const 4096) (i32.const 8192)))
+            (drop (call $call (i32.const 0) (i32.const \(ask.utf8.count)) (i32.const 4096) (i32.const 8192)))
+            (local.set $len (call $next (i32.const 2021) (i32.const 1800)))
+            (i32.store8 (i32.add (i32.const 2021) (local.get $len)) (i32.const 125))
+            (drop (call $call (i32.const 2000) (i32.add (local.get $len) (i32.const 22)) (i32.const 40000) (i32.const 1000)))
+            (drop (call $call (i32.const 1024) (i32.const \(Self.completed.utf8.count)) (i32.const 40000) (i32.const 1000)))))
+        """)
+        try await waitUntil("asked") { user.questions.count == 1 }
+        XCTAssertEqual(store.task(id)?.state, .needsUser)
+        user.questions[0].answer(.object(["a": .string("b")]))
+        let task = try await finished(id)
+        XCTAssertEqual(task.engineState?["type"], .string("answer"))
+        XCTAssertEqual(task.engineState?["result"]?["value"]?["a"], .string("b"))
+        XCTAssertNotNil(task.engineState?["id"])
+    }
+
+    @MainActor private final class Asked: ProgramPrompter {
+        var questions: [ProgramQuestion] = []
+        nonisolated init() {}
+        func show(_ question: ProgramQuestion) { questions.append(question) }
+        func hide(_ question: ProgramQuestion) {}
+        func remind(_ question: ProgramQuestion) {}
+    }
+    private var desk: ProgramDesk?
+
+    /// Asked about a file: the module reads three bytes of it by its code, and answers with a file of that name.
+    func testAModuleSaysWhatAFileIs() async throws {
+        let read = #"{"op":"handle","handle":"f_________","method":"read","offset":2,"length":3}"#, code = read.range(of: "f_")!.lowerBound.utf16Offset(in: read)
+        let reply = #"{"op":"reply","id":1,"result":{"name":"L","files":[{"name":"XXXX.txt"},{"name":"b"}]}}"#, name = reply.range(of: "XXXX")!.lowerBound.utf16Offset(in: reply)
+        let plugin = try install(module: """
+        (module
+          (import "indium" "next" (func $next (param i32 i32) (result i32)))
+          (import "indium" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "\(Self.wat(read))")
+          (data (i32.const 1024) "\(Self.wat(reply))")
+          (func $find (param $word i32) (result i32)
+            (local $at i32)
+            (local.set $at (i32.const 4096))
+            (loop $on
+              (if (i32.eq (i32.load (local.get $at)) (local.get $word)) (then (return (local.get $at))))
+              (local.set $at (i32.add (local.get $at) (i32.const 1)))
+              (br_if $on (i32.lt_u (local.get $at) (i32.const 12000))))
+            unreachable)
+          (func (export "_start")
+            (local $at i32)
+            (drop (call $next (i32.const 4096) (i32.const 8192)))
+            ;; :"f_ and the eight digits after it
+            (local.set $at (i32.add (call $find (i32.const 0x5f66223a)) (i32.const 4)))
+            (i64.store (i32.const \(code + 2)) (i64.load (local.get $at)))
+            (drop (call $call (i32.const 0) (i32.const \(read.utf8.count)) (i32.const 20000) (i32.const 100)))
+            (drop (call $next (i32.const 4096) (i32.const 8192)))
+            ;; ult":"
+            (local.set $at (i32.add (call $find (i32.const 0x22746c75)) (i32.const 6)))
+            (i32.store (i32.const \(1024 + name)) (i32.load (local.get $at)))
+            (drop (call $call (i32.const 1024) (i32.const \(reply.utf8.count)) (i32.const 20000) (i32.const 100)))))
+        """)
+        desk = ProgramDesk(coordinator: coordinator)
+        try register(plugin)
+        let folder = root.appendingPathComponent("picked"), copy = folder.appendingPathComponent("my.list")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("abcdefg".utf8).write(to: copy)
+        XCTAssertEqual(coordinator.engines(for: .picked("my.list"), file: "my.list").map(\.ref), [plugin.engineRef])
+        let plan = try await coordinator.workOut(EngineOffer(try PickedFile(copy, engine: plugin.engineRef!)))
+        XCTAssertEqual(plan.files.map(\.name), ["\(Data("cde".utf8).base64EncodedString()).txt", "b"])
+        XCTAssertEqual(plan.answer.name, "L")
+        plan.release()
+
+        // One that never answers, and one that breaks.
+        for (body, said) in [("", "ended without an answer"), ("unreachable", "unreachable")] {
+            let plugin = try install(module: #"(module (memory (export "memory") 1) (func (export "_start") \#(body)))"#)
+            try register(plugin)
+            do {
+                _ = try await coordinator.workOut(EngineOffer(TaskRequest(url: URL(string: "\(server.baseURL)/data.bin")!)), with: OpenOffer(engine: plugin.id))
+                XCTFail("no answer is no yes")
+            } catch { XCTAssertTrue(error.localizedDescription.contains(said), error.localizedDescription) }
+        }
+    }
+
+    /// The reports are the ones every engine makes.
+    func testAModuleReportsAnExpiredLogin() async throws {
+        let progress = #"{"op":"progress","received":2,"expected":6,"uploadRate":7}"#, state = #"{"op":"state","needsLogin":"site","message":"Again"}"#
+        let id = try await run(module: """
+        (module
+          (import "indium" "next" (func $next (param i32 i32) (result i32)))
+          (import "indium" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "\(Self.wat(progress))")
+          (data (i32.const 512) "\(Self.wat(state))")
+          (func (export "_start")
+            (drop (call $next (i32.const 4096) (i32.const 8192)))
+            (drop (call $call (i32.const 0) (i32.const \(progress.utf8.count)) (i32.const 4096) (i32.const 8192)))
+            (drop (call $call (i32.const 512) (i32.const \(state.utf8.count)) (i32.const 4096) (i32.const 8192)))))
+        """)
+        try await waitUntil("the login is asked for") { self.store.task(id)?.needsLogin != nil }
+        XCTAssertEqual(store.task(id)?.needsLogin, "site")
+        XCTAssertEqual(store.task(id)?.state, .needsUser)
+        XCTAssertEqual(store.task(id)?.entries.first?.error, "Again")
     }
 
     func testABufferOutsideTheMemoryTrapsTheModule() async throws {
@@ -128,6 +247,29 @@ final class WasmEngineTests: XCTestCase {
         coordinator.pause(id)
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertEqual(store.task(id)?.entries.first?.state, .paused)
+    }
+
+    func testAModuleHearsWhatIsPlayed() async throws {
+        let prefix = #"{"op":"save","value":"#
+        let id = try await run(module: """
+        (module
+          (import "indium" "next" (func $next (param i32 i32) (result i32)))
+          (import "indium" "call" (func $call (param i32 i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 2000) "\(Self.wat(prefix))")
+          (func (export "_start")
+            (local $len i32)
+            (drop (call $next (i32.const 2021) (i32.const 30000)))
+            ;; save the next message as it came
+            (local.set $len (call $next (i32.const 2021) (i32.const 30000)))
+            (i32.store8 (i32.add (i32.const 2021) (local.get $len)) (i32.const 125))
+            (drop (call $call (i32.const 2000) (i32.add (local.get $len) (i32.const 22)) (i32.const 40000) (i32.const 1000)))))
+        """)
+        try await waitUntil("running") { self.store.task(id)?.entries.first?.state == .downloading }
+        coordinator.want([(id, try XCTUnwrap(store.task(id)?.entries.first?.id))])
+        let task = try await finished(id)
+        XCTAssertEqual(task.engineState?["type"], .string("priority"))
+        XCTAssertEqual(task.engineState?["files"], .array([.object(["path": .string("data.bin"), "rank": .number(1), "ranges": .array([.array([.number(0), .number(33_554_432)])]), "times": .array([])])]))
     }
 
     /// The folder is named while the module runs: `/task` is still the same one for it.
@@ -173,7 +315,7 @@ final class WasmEngineTests: XCTestCase {
         let others = layout.supportRoot.appendingPathComponent("Others")
         try FileManager.default.createDirectory(at: others, withIntermediateDirectories: true)
         try Data("not yours".utf8).write(to: others.appendingPathComponent("secret.txt"))
-        let transfer = #"{"op":"transfer","request":{"url":"\#(server.baseURL)/data.bin"},"file":"out/planted.bin"}"#
+        let create = #"{"op":"create","files":[{"name":"planted.bin","path":"out","request":"\#(server.baseURL)/data.bin"}]}"#
         let files = #"{"op":"files","files":[{"path":"out/secret.txt","size":9,"received":9}]}"#
         let target = "../../../Others" // from Staging/tasks/<id>
         let id = try await run(module: """
@@ -182,24 +324,25 @@ final class WasmEngineTests: XCTestCase {
           (import "indium" "next" (func $next (param i32 i32) (result i32)))
           (import "indium" "call" (func $call (param i32 i32 i32 i32) (result i32)))
           (memory (export "memory") 1)
-          (data (i32.const 0) "\(Self.wat(transfer))")
+          (data (i32.const 0) "\(Self.wat(create))")
           (data (i32.const 512) "\(Self.wat(files))")
           (data (i32.const 1024) "\(Self.wat(Self.completed))")
+          \(Self.over)
           (data (i32.const 2000) "\(target)")
           (data (i32.const 3000) "out")
           (func (export "_start")
             (if (i32.ne (call $symlink (i32.const 2000) (i32.const \(target.utf8.count)) (i32.const 3) (i32.const 3000) (i32.const 3)) (i32.const 63))
               (then unreachable))
             (drop (call $next (i32.const 4096) (i32.const 8192)))
-            (drop (call $call (i32.const 0) (i32.const \(transfer.utf8.count)) (i32.const 4096) (i32.const 8192)))
+            (drop (call $call (i32.const 0) (i32.const \(create.utf8.count)) (i32.const 4096) (i32.const 8192)))
             (block $done
               (loop $wait
                 (drop (call $next (i32.const 4096) (i32.const 8192)))
-                (br_if $done (i32.eq (i32.load8_u (i32.const 4106)) (i32.const 102)))
+                (br_if $done (call $over))
                 (br $wait)))
             (drop (call $call (i32.const 512) (i32.const \(files.utf8.count)) (i32.const 4096) (i32.const 8192)))
             (drop (call $call (i32.const 1024) (i32.const \(Self.completed.utf8.count)) (i32.const 4096) (i32.const 8192)))))
-        """, transfers: true)
+        """)
         let task = try await finished(id)
         XCTAssertNil(task.entries.first?.error)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: others.path), ["secret.txt"])
@@ -227,7 +370,8 @@ final class WasmEngineTests: XCTestCase {
         build.waitUntilExit()
         XCTAssertEqual(build.terminationStatus, 0)
         let plugin = try registry.install(from: dir, namespace: "local")
-        let id = try await add(plugin, url: "\(server.baseURL)/bundle.tar.gz")
+        try register(plugin)
+        let id = try await coordinator.make("\(server.baseURL)/bundle.tar.gz")
         let task = try await finished(id, seconds: 60)
         XCTAssertTrue(task.entries.allSatisfy { $0.state == .completed }, task.entries.compactMap(\.error).joined())
         XCTAssertEqual(Set(task.entries.map { $0.path.isEmpty ? $0.name : "\($0.path)/\($0.name)" }), ["a.txt", "docs/b.txt"])
@@ -272,40 +416,54 @@ final class WasmEngineTests: XCTestCase {
     }
 
     /// A WAT string literal's contents.
+    /// Whether the message at 4096 says that a subtask is over: `"event":"fi...` or `"event":"fa...`, wherever it is.
+    private static let over = """
+    (func $over (result i32)
+      (local $at i32)
+      (loop $next
+        (if (i32.and (i32.eq (i32.load (i32.add (i32.const 4096) (local.get $at))) (i32.const 0x6e657665))
+                     (i32.and (i32.eq (i32.load8_u (i32.add (i32.const 4100) (local.get $at))) (i32.const 116))
+                              (i32.eq (i32.load8_u (i32.add (i32.const 4104) (local.get $at))) (i32.const 102))))
+          (then (return (i32.const 1))))
+        (local.set $at (i32.add (local.get $at) (i32.const 1)))
+        (br_if $next (i32.lt_u (local.get $at) (i32.const 1500))))
+      (i32.const 0))
+    """
+
     private static func wat(_ text: String) -> String {
         text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     }
 
-    /// Installs a plugin whose engine is this module and adds a task for /data.bin.
-    private func run(module wat: String, transfers: Bool = false, _ change: (inout DownloadTask) -> Void = { _ in }) async throws -> UUID {
+    private func install(module wat: String) throws -> InstalledPlugin {
         let dir = root.appendingPathComponent("src/wat-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data("""
         { "id": "watdemo", "name": "WAT", "version": "1.0.0", "type": "task",
-          "accepts": { "urls": ["*://127.0.0.1/*"] },
-          "engine": { "env": "wasm", "entry": "engine.wasm", "permissions": { "transfers": \(transfers) } } }
+          "engine": { "env": "wasm", "entry": "engine.wasm", "accepts": { "urls": ["*://127.0.0.1/*"] }, "parameters": ["url", { "file": ["list"] }], "permissions": { "network": ["127.0.0.1"] } } }
         """.utf8).write(to: dir.appendingPathComponent("plugin.json"))
         try Data(try wat2wasm(wat)).write(to: dir.appendingPathComponent("engine.wasm"))
-        let plugin = try registry.install(from: dir, namespace: "local")
-        return try await add(plugin, url: "\(server.baseURL)/data.bin", change)
+        return try registry.install(from: dir, namespace: "local")
     }
 
-    private func add(_ plugin: InstalledPlugin, url: String, _ change: (inout DownloadTask) -> Void = { _ in }) async throws -> UUID {
+    /// A task for /data.bin on this module; it is not asked first.
+    private func run(module wat: String, _ change: (inout DownloadTask) -> Void = { _ in }) async throws -> UUID {
+        let plugin = try install(module: wat)
+        try register(plugin)
+        var task = DownloadTask.made(of: [ResolvedFile(name: "data.bin", request: TaskRequest(url: URL(string: "\(server.baseURL)/data.bin")!))],
+                                     engine: plugin.engineRef!, source: TaskSource(pluginID: plugin.id))
+        change(&task)
+        coordinator.add(task)
+        return task.id
+    }
+
+    private func register(_ plugin: InstalledPlugin) throws {
         let engine = WasmEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { [unowned self] in
             PluginScriptContext(plugin: plugin, settings: [:], storage: self.registry.storage(for: plugin.id),
                                 logger: { [logs] level, message in logs.append("\(level.rawValue): \(message)") })
         }
         engine.coordinator = coordinator
+        engine.desk = desk
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
-        let operations = PluginOperations(registry: registry, gopeedHost: { _ in nil }, context: { _ in fatalError("no operation logic") })
-        let request = TaskRequest(url: URL(string: url)!)
-        let resolved = try await operations.resolve(request, using: plugin)
-        let resolution = try XCTUnwrap(resolved)
-        var batch = try TaskBatch.from(resolution.resource, source: TaskSource(pluginID: plugin.id, originURL: request.url),
-                                       fallbackTitle: "x") { _ in plugin.engineRef! }
-        change(&batch.tasks[0])
-        coordinator.add(batch)
-        return try XCTUnwrap(batch.tasks.first?.id)
     }
 
     private func finished(_ id: UUID, seconds: Double = 15) async throws -> DownloadTask {

@@ -1,0 +1,36 @@
+{
+  "name": "Mídia da web",
+  "summary": "Baixe mídia de páginas da web",
+  "settings": {
+    "attachments": {
+      "title": "Baixar arquivos marcados como anexos"
+    },
+    "unshowable": {
+      "title": "Baixar arquivos que o navegador não exibe"
+    },
+    "largerThan": {
+      "title": "Baixar arquivos maiores que (MB)",
+      "description": "0 = desativado."
+    },
+    "extensions": {
+      "title": "Baixar arquivos com estas extensões",
+      "description": "Por exemplo: zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "Mídia da web",
+    "toolbar": {
+      "media": "Mídia nesta página"
+    }
+  },
+  "texts": {
+    "Media on This Page": "Mídia nesta página",
+    "Refresh": "Atualizar",
+    "Nothing found yet. Play it first.": "Nada encontrado ainda. Reproduza primeiro.",
+    "MSE Recording": "Gravação MSE",
+    "Switching this reloads the page.": "Mudar esta opção recarrega a página.",
+    "Added": "Adicionado",
+    "Download": "Baixar",
+    "Something went wrong: ": "Algo deu errado: "
+  }
+}

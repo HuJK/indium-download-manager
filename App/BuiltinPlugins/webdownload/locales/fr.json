@@ -1,0 +1,23 @@
+{
+  "name": "Téléchargements web",
+  "summary": "Télécharger les fichiers des pages web",
+  "settings": {
+    "attachments": {
+      "title": "Télécharger les fichiers marqués comme pièces jointes"
+    },
+    "unshowable": {
+      "title": "Télécharger les fichiers que le navigateur ne peut pas afficher"
+    },
+    "largerThan": {
+      "title": "Télécharger les fichiers de plus de (Mo)",
+      "description": "0 = désactivé."
+    },
+    "extensions": {
+      "title": "Télécharger les fichiers portant ces extensions",
+      "description": "Par exemple zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "Navigateur"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "name": "웹 미디어",
+  "summary": "웹 페이지의 미디어 다운로드",
+  "settings": {
+    "attachments": {
+      "title": "첨부 파일로 표시된 파일 다운로드"
+    },
+    "unshowable": {
+      "title": "브라우저에서 표시할 수 없는 파일 다운로드"
+    },
+    "largerThan": {
+      "title": "이 크기보다 큰 파일 다운로드(MB)",
+      "description": "0 = 끔."
+    },
+    "extensions": {
+      "title": "이 확장자의 파일 다운로드",
+      "description": "예: zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "웹 미디어",
+    "toolbar": {
+      "media": "이 페이지의 미디어"
+    }
+  },
+  "texts": {
+    "Media on This Page": "이 페이지의 미디어",
+    "Refresh": "새로 고침",
+    "Nothing found yet. Play it first.": "아직 찾은 항목이 없습니다. 먼저 재생해 보세요.",
+    "MSE Recording": "MSE 녹화",
+    "Switching this reloads the page.": "변경하면 페이지가 다시 로드됩니다.",
+    "Added": "추가됨",
+    "Download": "다운로드",
+    "Something went wrong: ": "문제가 발생했습니다: "
+  }
+}

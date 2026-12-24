@@ -1,13 +1,18 @@
-// IPFS（示範）：Indium 的守護進程型插件示範（docs/architecture-next.md 第 4、5 節）。
+// IPFS (sample): shows Indium's daemon plug-ins (docs/architecture-next.md, sections 4 and 5).
 //
-// 一個 runtime 服務所有任務：
-// - onAdd：把 ipfs://CID、https://閘道/ipfs/CID[/路徑] 解析成檔案清單（資料夾展開成一組任務）。
-// - onStart：區塊庫裡缺區塊時，用委託傳輸從閘道下載整個 DAG 的 CAR（app 在背景也會繼續），
-//   下載完逐一驗證區塊的 sha2-256，存進共用的區塊庫，再照 UnixFS 組回檔案。
-// - 介面（ui/index.html）：區塊庫的狀態、這個插件的任務、貼 CID 新增下載。
+// One runtime serves every task:
+// - onAdd: turns ipfs://CID and https://gateway/ipfs/CID[/path] into a list of files (a folder becomes one task of many files).
+// - onStart: when blocks are missing from the block store, a subtask downloads the CAR of the whole DAG from the gateway (it goes
+//   on while the app is in the background); then every block's sha2-256 is checked, the blocks go into the shared store, and the
+//   files are put together again as UnixFS says.
+// - Interface (ui/index.html): the state of the block store, this plug-in's tasks, a CID to paste for a new download.
 //
-// 只支援 CIDv0/CIDv1、sha2-256、dag-pb（UnixFS 檔案和資料夾）和 raw；不支援分片資料夾（HAMT）。
+// Only CIDv0/CIDv1, sha2-256, dag-pb (UnixFS files and folders) and raw; no sharded folders (HAMT).
+
 'use strict';
+
+// The texts are written in English; locales/<language>.json has them in other languages.
+const T = (english, ...values) => (indium.texts[english] || english).replace(/\{(\d)\}/g, (_, i) => values[i]);
 
 const CAR_TYPE = 'application/vnd.ipld.car';
 const RAW = 0x55;
@@ -141,16 +146,16 @@ function cidKey(cid) {
 function parseCid(text) {
   if (/^Qm[1-9A-HJ-NP-Za-km-z]{44}$/.test(text)) return readCid(fromBase58(text), 0);
   if (/^b[a-z2-7]+$/i.test(text)) return readCid(fromBase32(text.slice(1)), 0);
-  throw new MessageError('看不懂這個 CID：' + text);
+  throw new MessageError(T('This CID can\'t be read: {0}', text));
 }
 
-// ipfs://CID/path, https://host/ipfs/CID/path → { key, path: [...], filename }
+// ipfs://CID/path, https://host/ipfs/CID/path -> { key, path: [...], filename }
 function parseInput(input) {
   let url;
   try {
     url = new URL(input);
   } catch (e) {
-    throw new MessageError('不是 IPFS 連結');
+    throw new MessageError(T('Not an IPFS link'));
   }
   let parts;
   if (url.protocol === 'ipfs:') {
@@ -158,11 +163,11 @@ function parseInput(input) {
     parts = rest.split('/');
   } else {
     const m = url.pathname.match(/^\/ipfs\/(.+)$/);
-    if (!m) throw new MessageError('不是 IPFS 閘道的連結');
+    if (!m) throw new MessageError(T('Not a link to an IPFS gateway'));
     parts = m[1].split('/');
   }
   parts = parts.filter((x) => x.length).map((x) => decodeURIComponent(x));
-  if (!parts.length) throw new MessageError('連結裡沒有 CID');
+  if (!parts.length) throw new MessageError(T('There is no CID in the link'));
   return { key: cidKey(parseCid(parts[0])), path: parts.slice(1), filename: url.searchParams.get('filename') };
 }
 
@@ -251,10 +256,10 @@ const store = {
 
 // Checks the block against its CID and keeps it. The gateway is not trusted.
 async function keep(cid, data) {
-  if (cid.hash !== SHA2_256 || cid.digest.length !== 32) throw new MessageError('只支援 sha2-256 的區塊');
+  if (cid.hash !== SHA2_256 || cid.digest.length !== 32) throw new MessageError(T('Only sha2-256 blocks are supported'));
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
   const key = cidKey(cid);
-  if (!equalBytes(digest, cid.digest)) throw new MessageError('區塊驗證失敗：' + key + '（閘道給的內容和 CID 不符）');
+  if (!equalBytes(digest, cid.digest)) throw new MessageError(T('Block check failed: {0} (what the gateway sent doesn\'t match the CID)', key));
   store.put(key, data);
   return key;
 }
@@ -278,7 +283,7 @@ function carSections(bytes, visit) {
 // A CAR in a task's folder, read a piece at a time; every block checked and kept.
 async function importCar(t, path) {
   const size = t.fs.size(path);
-  if (size == null) throw new MessageError('找不到下載的 CAR');
+  if (size == null) throw new MessageError(T('The downloaded CAR wasn\'t found'));
   const read = (offset, length) => fromBase64(t.fs.readBase64(path, offset, Math.min(length, size - offset)));
   let head = read(0, 10);
   let [headerLength, offset] = readVarint(head, 0);
@@ -288,13 +293,13 @@ async function importCar(t, path) {
     head = read(offset, 10);
     let [length, n] = readVarint(head, 0);
     offset += n;
-    if (length > 4 << 20) throw new MessageError('CAR 裡的區塊太大');
+    if (length > 4 << 20) throw new MessageError(T('A block in the CAR is too large'));
     const section = read(offset, length);
     offset += length;
     const cid = readCid(section, 0);
     await keep(cid, section.subarray(cid.end));
     count += 1;
-    if (count % 16 === 0) t.progress({ received: offset, expected: size, phase: '驗證區塊' });
+    if (count % 16 === 0) t.progress({ received: offset, expected: size, phase: T('Checking blocks') });
   }
   return count;
 }
@@ -309,7 +314,7 @@ async function block(key) {
   const kept = store.get(key);
   if (kept) return kept;
   const res = await fetch(carURL(key, 'block'), { headers: { Accept: CAR_TYPE } });
-  if (!res.ok) throw new MessageError(`閘道回應 ${res.status}`);
+  if (!res.ok) throw new MessageError(T('The gateway responded {0}', res.status));
   const bytes = new Uint8Array(await res.arrayBuffer());
   let found = null;
   for (const [cid, data] of carSections(bytes)) {
@@ -318,7 +323,7 @@ async function block(key) {
       found = data;
     }
   }
-  if (!found) throw new MessageError('閘道沒有給這個區塊：' + key);
+  if (!found) throw new MessageError(T('The gateway didn\'t give this block: {0}', key));
   return found;
 }
 
@@ -326,15 +331,15 @@ async function node(key) {
   const cid = parseCid(key);
   const data = await block(key);
   if (cid.codec === RAW) return { raw: data, links: [], unixfs: { type: RAW_NODE, data, filesize: data.length } };
-  if (cid.codec !== DAG_PB) throw new MessageError('不支援的區塊格式（codec 0x' + cid.codec.toString(16) + '）');
+  if (cid.codec !== DAG_PB) throw new MessageError(T('Unsupported block format (codec 0x{0})', cid.codec.toString(16)));
   const n = decodeNode(data);
   return { raw: null, links: n.links, unixfs: decodeUnixFS(n.data) };
 }
 
 // The files under a node: [{ name, path, size, request }].
 async function describe(key, name, dir, out, depth) {
-  if (out.length > 1000) throw new MessageError('檔案太多（超過 1000 個）');
-  if (depth > 16) throw new MessageError('資料夾太深');
+  if (out.length > 1000) throw new MessageError(T('Too many files (more than 1000)'));
+  if (depth > 16) throw new MessageError(T('The folders are too deep'));
   const n = await node(key);
   const type = n.unixfs.type;
   if (type === FILE || type === RAW_NODE) {
@@ -343,9 +348,9 @@ async function describe(key, name, dir, out, depth) {
     const sub = depth === 0 ? '' : (dir ? dir + '/' + name : name);
     for (const link of n.links) await describe(link.key, link.name, sub, out, depth + 1);
   } else if (type === HAMT) {
-    throw new MessageError('還不支援分片的大型資料夾（HAMT）');
+    throw new MessageError(T('Large sharded folders (HAMT) aren\'t supported yet'));
   } else {
-    throw new MessageError('不支援的 UnixFS 類型 ' + type);
+    throw new MessageError(T('Unsupported UnixFS type {0}', type));
   }
   return out;
 }
@@ -357,9 +362,9 @@ async function locate(input) {
   let name = filename || key;
   for (const part of path) {
     const n = await node(current);
-    if (n.unixfs.type !== DIRECTORY) throw new MessageError('「' + part + '」的上一層不是資料夾');
+    if (n.unixfs.type !== DIRECTORY) throw new MessageError(T('What "{0}" is in isn\'t a folder', part));
     const link = n.links.find((l) => l.name === part);
-    if (!link) throw new MessageError('找不到「' + part + '」');
+    if (!link) throw new MessageError(T('"{0}" wasn\'t found', part));
     current = link.key;
     name = part;
   }
@@ -376,7 +381,7 @@ async function filesFor(input) {
 
 // ---------------------------------------------------------------- tasks
 
-// Task id → { start, job }: the start message (a finished transfer continues from it) and the work.
+// Task id -> { start, job }: the start message (a finished subtask continues from it) and the work.
 const running = new Map();
 
 // Whether every block of the DAG is in the store.
@@ -399,18 +404,18 @@ async function assemble(t, job, key, target, size) {
     written += bytes.length;
     if (written - reported >= 1 << 20) {
       reported = written;
-      t.progress({ received: written, expected: size, phase: '組合檔案' });
+      t.progress({ received: written, expected: size, phase: T('Putting files together') });
     }
   };
   const walk = async (k) => {
     if (job.stopped) throw new Error('stopped');
     const cid = parseCid(k);
     const data = store.get(k);
-    if (!data) throw new MessageError('區塊庫少了 ' + k);
+    if (!data) throw new MessageError(T('The block store lacks {0}', k));
     if (cid.codec === RAW) return append(data);
     const n = decodeNode(data);
     const unixfs = decodeUnixFS(n.data);
-    if (unixfs.type !== FILE && unixfs.type !== RAW_NODE) throw new MessageError('這不是檔案');
+    if (unixfs.type !== FILE && unixfs.type !== RAW_NODE) throw new MessageError(T('This isn\'t a file'));
     append(unixfs.data);
     for (const link of n.links) await walk(link.key);
   };
@@ -422,9 +427,9 @@ async function assemble(t, job, key, target, size) {
 // The CAR of one file, in the task's folder until its blocks are in the store.
 const carFile = (key) => 'ipfs-' + key + '.car';
 
-function lastCar(transfers, file) {
-  const cars = (transfers || []).filter((x) => x.file === file);
-  return { last: cars[cars.length - 1] || null, failures: cars.filter((x) => x.phase === 'failed').length };
+function lastCar(children, file) {
+  const cars = (children || []).filter((x) => x.files[0].path === file);
+  return { last: cars[cars.length - 1] || null, failures: cars.filter((x) => x.state === 'failed').length };
 }
 
 // The task's files, each with its CID. A folder task may get more of them while it runs (a task
@@ -449,21 +454,21 @@ async function run(start, job) {
     if (done.has(item.target) && t.fs.size(item.target) != null) continue;
     if (!(await complete(item.key))) {
       const file = carFile(item.key);
-      const { last, failures } = lastCar(start.transfers, file);
-      if (last && last.phase === 'running') return 'waiting'; // its events come to onTransfer
-      if (!last || last.phase !== 'finished') {
+      const { last, failures } = lastCar(start.children, file);
+      if (last && !['completed', 'failed'].includes(last.state)) return 'waiting'; // its events come to onChild
+      if (!last || last.state !== 'completed') {
         if (failures >= 3) {
-          t.state({ failed: '從閘道下載失敗：' + (last && last.error ? last.error : '不明原因') });
+          t.state({ failed: T('Download from the gateway failed: {0}', (last && last.error) || T('unknown reason')) });
           return 'done';
         }
-        t.progress({ received: 0, expected: item.size, phase: '下載區塊' });
-        await t.transfer({ request: { url: carURL(item.key, 'all'), headers: { Accept: CAR_TYPE } }, file });
+        t.progress({ received: 0, expected: item.size, phase: T('Downloading blocks') });
+        await t.create({ files: [{ name: file, request: { url: carURL(item.key, 'all'), headers: { Accept: CAR_TYPE } } }] });
         return 'waiting';
       }
       await importCar(t, file);
       t.fs.remove(file);
       if (!(await complete(item.key))) {
-        t.state({ failed: '閘道給的 CAR 少了一些區塊' });
+        t.state({ failed: T('The gateway\'s CAR lacks some blocks') });
         return 'done';
       }
     }
@@ -495,15 +500,15 @@ function begin(start) {
 }
 
 indium.daemon.onTasks((tasks) => {
-  indium.log(`IPFS 守護進程啟動，有 ${tasks.length} 個任務`);
+  indium.log(`IPFS daemon started, tasks: ${tasks.length}`);
 });
 
-indium.daemon.onAdd(async (input) => filesFor(input));
+indium.engine.onAdd((request) => filesFor(request.url));
 
 indium.engine.onStart((start) => begin(start));
 
 // More files (a handle's add) while the task runs: the loop in `run`, or the next start after a
-// transfer, goes on with the longer list.
+// subtask, goes on with the longer list.
 indium.engine.onUpdate((u) => {
   const entry = running.get(u.task);
   if (!entry || !u.descriptor) return;
@@ -517,19 +522,19 @@ indium.engine.onStop(({ task }) => {
   running.delete(task);
 });
 
-indium.engine.onTransfer((e) => {
+indium.engine.onChild((e) => {
   const t = indium.task(e.task);
   if (e.type === 'progress') {
-    t.progress({ received: e.received, expected: e.expected, phase: '下載區塊' });
+    t.progress({ received: e.child.received, expected: e.child.expected, phase: T('Downloading blocks') });
   } else if (e.type === 'failed') {
     running.delete(e.task);
-    t.state({ failed: '從閘道下載失敗：' + e.message });
+    t.state({ failed: T('Download from the gateway failed: {0}', e.child.error) });
   } else if (e.type === 'finished') {
     // Go on from the start message: the CAR is in the task's folder now.
     const entry = running.get(e.task);
     if (!entry) return;
-    const transfers = (entry.start.transfers || []).concat([{ id: e.id, file: e.file, phase: 'finished' }]);
-    begin(Object.assign({}, entry.start, { transfers }));
+    const children = (entry.start.children || []).concat([e.child]);
+    begin(Object.assign({}, entry.start, { children }));
   }
 });
 
@@ -540,6 +545,7 @@ indium.operation.onRequest(async (req) => {
     const mine = await indium.tasks.mine();
     return { gateway: gateway(), store: store.stats(), tasks: mine, running: running.size };
   }
+  if (req.path === '/api/texts') return { language: indium.language, texts: indium.texts };
   if (req.path === '/api/add' && req.method === 'POST') {
     const { input } = req.json() || {};
     const found = await filesFor(String(input || '').trim());
@@ -550,7 +556,7 @@ indium.operation.onRequest(async (req) => {
     return { added: task ? found.files.length : 0, files: found.files.length };
   }
   if (req.path === '/api/collect' && req.method === 'POST') {
-    // One folder task that keeps growing (plan section 7, 任務 handle): the first link opens the
+    // One folder task that keeps growing (plan section 7, task handles): the first link opens the
     // new-task window once; after the user agreed, later links go in without asking.
     const { input } = req.json() || {};
     const found = await filesFor(String(input || '').trim());
@@ -564,13 +570,13 @@ indium.operation.onRequest(async (req) => {
       const added = await handle.add(files);
       return { added: added.length, files: files.length, task: handle.id };
     }
-    handle = await indium.tasks.create({ name: 'IPFS 收藏', folder: true, engine: 'self', files });
+    handle = await indium.tasks.create({ name: T('IPFS Collection'), folder: true, engine: 'self', files });
     if (!handle) return { added: 0, files: files.length };
     if (handle.managed) indium.storage.set('collection', handle.id);
     return { added: files.length, files: files.length, task: handle.id, created: true };
   }
   if (req.path === '/api/clear' && req.method === 'POST') {
-    if (running.size) return { status: 409, body: { error: '有任務在跑，先等它們結束' } };
+    if (running.size) return { status: 409, body: { error: T('Tasks are running. Wait until they end') } };
     store.clear();
     return { store: store.stats() };
   }

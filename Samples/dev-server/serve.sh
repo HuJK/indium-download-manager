@@ -69,7 +69,7 @@ release hello "$ROOT/App/BuiltinPlugins/hello"
 echo "==> building and signing the dev market index"
 rm -rf "$WWW/market"
 "$TOOL" build-index --registry "$WORK/registry" --bundles "$WORK/bundles" \
-  --market-id dev --market-name "開發用插件目錄" --serial "$(date +%s)" \
+  --market-id dev --market-name "Development Plug-ins" --serial "$(date +%s)" \
   --bundle-url "http://localhost:$PORT/market/bundles" --expires-days 7 --out "$WWW/market" >/dev/null
 "$TOOL" sign --key-file "$HERE/.devkey" "$WWW/market/index.json" >/dev/null
 
@@ -77,11 +77,11 @@ PUBLIC_KEY="$("$TOOL" pubkey --key-file "$HERE/.devkey")"
 "$TOOL" verify --pubkey "$PUBLIC_KEY" "$WWW/market/index.json" >/dev/null
 
 echo
-echo "Update source (設定 → 更新源 → +, one line):"
+echo "Update source (Settings > Update Sources > +, one line):"
 echo "  http://localhost:$PORT/market/index.json#key=$PUBLIC_KEY"
-echo "Resolver:    http://localhost:$PORT/album/測試相簿"
-echo "Media:       http://localhost:$PORT/show/測試影片"
-echo "             http://localhost:$PORT/clip/測試片段  (blob URL created in onStart, like YouTube)"
+echo "Resolver:    http://localhost:$PORT/album/test-album"
+echo "Media:       http://localhost:$PORT/show/test-video"
+echo "             http://localhost:$PORT/clip/test-clip  (blob URL created in onStart, like YouTube)"
 echo
 echo "==> serving $WWW on port $PORT (Ctrl-C to stop)"
 

@@ -23,131 +23,81 @@ public struct FirewallError: Error, LocalizedError, Hashable, Sendable {
         self.target = target
     }
 
-    public var errorDescription: String? { "防火牆擋下了到 \(target) 的連線（L\(layer) 規則）" }
+    public var errorDescription: String? { L("The firewall blocked the connection to \(target) (L\(layer) rule)") }
 }
 
-/// The firewall in force: one per process. Whoever connects asks it, each at its own place:
-/// - by name before resolving (`screen`): `fetch`, the browser proxy, downloads, the Linux
-///   environment's name server;
-/// - by address before connecting (`allows`, or `indium_fw_check` from C): the browser proxy and the
-///   tunnel for `fetch`, the Linux environment's sockets, libtorrent's sockets.
+/// The app's own firewall, asked about every connection together with the `NetworkPolicy` of whoever makes
+/// it (its plugin's rules, its task's). Each kind of connection asks at its own place:
+/// - by name before resolving (`screen`): `fetch`, the browser proxy, downloads, the Linux environment's name server;
+/// - by address before connecting (`allows`, or `indium_fw_check` from C): the browser proxy and the tunnel for
+///   `fetch`, the Linux environment's sockets, libtorrent's sockets.
 public final class Firewall: @unchecked Sendable {
     public static let shared = Firewall()
+    public typealias Verdict = NetworkPolicy.Verdict
 
     private let lock = NSLock()
-    private var names: [FirewallRules.Name] = []
-    private var packets: [FirewallRules.Packet] = []
+    private var rules = FirewallRules()
     private var custom = false
 
     public init() {}
 
     /// Puts rules in force. `fixed` come first and are not the user's to change.
     public func apply(_ rules: FirewallRules, fixed: [FirewallRules.Packet] = []) {
-        let packets = fixed + rules.packets
-        let table = packets.flatMap { rule in rule.endpoints.map { Self.entry(rule, $0) } }
+        let all = rules.after(FirewallRules(packets: fixed))
         lock.withLock {
-            names = rules.names
-            self.packets = packets
-            custom = !rules.names.isEmpty || !rules.packets.isEmpty
+            self.rules = all
+            custom = !rules.isEmpty
             // The table is the process's: only the shared firewall fills it.
-            if self === Firewall.shared { indium_fw_set(table, table.count) }
+            if self === Firewall.shared { all.fill(scope: 0) }
         }
-    }
-
-    private static func entry(_ rule: FirewallRules.Packet, _ endpoint: FirewallEndpoint) -> indium_fw_rule {
-        var entry = indium_fw_rule()
-        entry.direction = UInt8(rule.direction == .outbound ? INDIUM_FW_OUTBOUND : INDIUM_FW_INBOUND)
-        entry.allow = rule.action == .allow ? 1 : 0
-        entry.protocol = UInt8(rule.transport.number)
-        entry.low = endpoint.ports.lowerBound
-        entry.high = endpoint.ports.upperBound
-        if let network = endpoint.network {
-            entry.family = network.address.isIPv6 ? 6 : 4
-            entry.prefix = UInt8(network.prefix)
-            withUnsafeMutableBytes(of: &entry.address) { $0.copyBytes(from: network.address.bytes) }
-        }
-        return entry
     }
 
     /// Whether the user made rules. The fixed one alone does not count: what it blocks can be told
     /// from the port, so nothing has to take a detour for it.
     public var hasCustomRules: Bool { lock.withLock { custom } }
 
-    // MARK: Names (L4)
-
-    /// Whether a host name may be used. Addresses are not names: the L3 rules decide about them.
-    public func allows(name: String) -> Bool {
-        var name = name.lowercased()
-        if name.hasSuffix(".") { name.removeLast() }
-        guard IPAddress(name) == nil else { return true }
-        return lock.withLock { names.first { $0.hosts.contains { $0.matches(host: name) } } }?.action != .drop
+    /// The app's rules on top of `policy`.
+    private func stack(_ policy: NetworkPolicy?) -> NetworkPolicy {
+        NetworkPolicy(layers: [lock.withLock { rules }] + (policy?.layers ?? []))
     }
 
-    // MARK: Addresses (L3)
-
-    public func allows(_ address: IPAddress, port: UInt16, transport: FirewallRules.Packet.Transport = .tcp) -> Bool {
-        indium_fw_allows(Int32(INDIUM_FW_OUTBOUND), Int32(transport.number), address.isIPv6 ? 6 : 4, address.bytes, port) != 0
+    /// Whether a host name may be used, as far as that can be told from the name. Addresses are not names:
+    /// the L3 rules decide about them.
+    public func allows(name: String, within policy: NetworkPolicy? = nil) -> Bool {
+        stack(policy).layers.allSatisfy { $0.action(name: name) != .drop }
     }
 
-    public enum Verdict: Hashable, Sendable {
-        case allow
-        case refuse(FirewallError)
-        /// The rules for this port look at the address: resolve the name, then ask `allows`.
-        case byAddress
+    public func allows(_ address: IPAddress, port: UInt16, transport: FirewallRules.Packet.Transport = .tcp,
+                       direction: FirewallRules.Packet.Direction = .outbound, name: String? = nil, within policy: NetworkPolicy? = nil) -> Bool {
+        stack(policy).allows(address, port: port, transport: transport, direction: direction, name: name)
     }
 
-    /// What can be said before resolving: about the name, the port, and an address written as one.
-    public func screen(host: String, port: UInt16, transport: FirewallRules.Packet.Transport = .tcp) -> Verdict {
-        guard allows(name: host) else { return .refuse(FirewallError(layer: 4, target: host)) }
-        let refused = Verdict.refuse(FirewallError(layer: 3, target: "\(host):\(port)"))
-        if let address = IPAddress(host) { return allows(address, port: port, transport: transport) ? .allow : refused }
-        // The first rule for this port and every address decides, unless one about some addresses comes before it.
-        var v4: Bool?, v6: Bool?
-        for rule in lock.withLock({ packets }) where rule.direction == .outbound {
-            guard rule.transport == .any || rule.transport == transport else { continue }
-            for endpoint in rule.endpoints where endpoint.ports.contains(port) {
-                let allow = rule.action == .allow
-                guard let network = endpoint.network, network.prefix > 0 else {
-                    if endpoint.network?.address.isIPv6 != true { v4 = v4 ?? allow }
-                    if endpoint.network?.address.isIPv6 != false { v6 = v6 ?? allow }
-                    continue
-                }
-                if (network.address.isIPv6 ? v6 : v4) == nil { return .byAddress }
-            }
-        }
-        switch (v4 ?? true, v6 ?? true) {
-        case (true, true): return .allow
-        case (false, false): return refused
-        default: return .byAddress
-        }
+    public func screen(host: String, port: UInt16, transport: FirewallRules.Packet.Transport = .tcp, within policy: NetworkPolicy? = nil) -> Verdict {
+        stack(policy).screen(host: host, port: port, transport: transport)
     }
 
-    public func screen(_ url: URL) -> Verdict {
-        guard let scheme = url.scheme?.lowercased(), let host = url.host, !host.isEmpty else { return .allow }
-        let port = url.port.flatMap { UInt16(exactly: $0) } ?? (["https", "wss"].contains(scheme) ? 443 : scheme == "ftp" ? 21 : 80)
-        return screen(host: host, port: port)
-    }
+    public func screen(_ url: URL, within policy: NetworkPolicy? = nil, proxied: Bool = false) -> Verdict { stack(policy).screen(url, proxied: proxied) }
 
     /// Resolves a name and keeps the addresses the rules allow; throws `FirewallError` when none is left.
-    public func resolve(_ host: String, port: UInt16) async throws -> [IPAddress] {
-        let addresses = try await Self.lookUp(host)
-        let allowed = addresses.filter { allows($0, port: port) }
+    public func resolve(_ host: String, port: UInt16, within policy: NetworkPolicy? = nil) async throws -> [IPAddress] {
+        let addresses = try await Self.lookUp(host), stack = stack(policy)
+        let allowed = addresses.filter { stack.allows($0, port: port, name: host) }
         guard !allowed.isEmpty else { throw FirewallError(layer: 3, target: "\(host):\(port)") }
         return allowed
     }
 
     /// For a connection someone else makes (the system's background downloads): checked once, before
     /// it starts. Every address the name has must be allowed, because the system picks one itself.
-    public func check(_ url: URL) async throws {
-        switch screen(url) {
+    public func check(_ url: URL, within policy: NetworkPolicy? = nil) async throws {
+        switch screen(url, within: policy) {
         case .allow: return
         case .refuse(let error): throw error
         case .byAddress:
             guard let host = url.host else { return }
-            let port = url.port.flatMap { UInt16(exactly: $0) } ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+            let port = NetworkPolicy.port(of: url), stack = stack(policy)
             // A name that does not resolve fails by itself, with the system's own message.
             guard let addresses = try? await Self.lookUp(host) else { return }
-            guard addresses.allSatisfy({ allows($0, port: port) }) else {
+            guard addresses.allSatisfy({ stack.allows($0, port: port, name: host) }) else {
                 throw FirewallError(layer: 3, target: "\(host):\(port)")
             }
         }
@@ -190,6 +140,36 @@ public final class Firewall: @unchecked Sendable {
     }
 }
 
+public extension FirewallRules {
+    /// Makes this the table C code asks as `scope` (CFirewall.h): 0 is the app's, a Linux container's number
+    /// its plugin's. The names a plugin may use are not in it: the addresses found for them are told apart
+    /// (`indium_fw_learn`).
+    func fill(scope: Int32) {
+        let table = packets.flatMap { rule in rule.endpoints.map { Self.entry(rule, $0) } }
+        indium_fw_set(scope, table, table.count, fallback == .allow ? 1 : 0)
+    }
+
+    private static func entry(_ rule: Packet, _ endpoint: FirewallEndpoint) -> indium_fw_rule {
+        var entry = indium_fw_rule()
+        entry.direction = UInt8(rule.direction == .outbound ? INDIUM_FW_OUTBOUND : INDIUM_FW_INBOUND)
+        entry.allow = rule.action == .allow ? 1 : 0
+        entry.protocol = UInt8(rule.transport.number)
+        entry.low = endpoint.ports.lowerBound
+        entry.high = endpoint.ports.upperBound
+        if let network = endpoint.network {
+            entry.family = network.address.isIPv6 ? 6 : 4
+            entry.prefix = UInt8(network.prefix)
+            withUnsafeMutableBytes(of: &entry.address) { $0.copyBytes(from: network.address.bytes) }
+        }
+        return entry
+    }
+}
+
+public extension IPAddress {
+    /// A name this scope's rules allow has this address: connections to it count as made to the name.
+    func learn(scope: Int32, seconds: Int32) { indium_fw_learn(scope, isIPv6 ? 6 : 4, bytes, seconds) }
+}
+
 extension FirewallRules.Packet.Transport {
     var number: Int {
         switch self {
@@ -217,12 +197,12 @@ public struct FirewallTransport: HTTPTransport {
     }
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-        switch firewall.screen(request.url) {
+        switch firewall.screen(request.url, within: request.policy, proxied: request.connection?.proxyEndpoint != nil) {
         case .refuse(let error): throw error
         case .allow: return try await direct.send(request)
         case .byAddress:
             if let byAddress { return try await byAddress.send(request) }
-            try await firewall.check(request.url)
+            try await firewall.check(request.url, within: request.policy)
             return try await direct.send(request)
         }
     }

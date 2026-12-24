@@ -1,0 +1,23 @@
+{
+  "name": "Downloads da web",
+  "summary": "Baixe arquivos de páginas da web",
+  "settings": {
+    "attachments": {
+      "title": "Baixar arquivos marcados como anexos"
+    },
+    "unshowable": {
+      "title": "Baixar arquivos que o navegador não exibe"
+    },
+    "largerThan": {
+      "title": "Baixar arquivos maiores que (MB)",
+      "description": "0 = desativado."
+    },
+    "extensions": {
+      "title": "Baixar arquivos com estas extensões",
+      "description": "Por exemplo: zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "Navegador"
+  }
+}

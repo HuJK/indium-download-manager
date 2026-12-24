@@ -1,7 +1,7 @@
+import CFirewall
 import DMCore
 import Foundation
 #if canImport(CIndiumLinux)
-import CFirewall
 import CIndiumLinux
 #endif
 
@@ -14,11 +14,11 @@ public struct LinuxError: Error, LocalizedError, Equatable {
         self.message = message
     }
     public var errorDescription: String? {
-        let names: [Int32: String] = [1: "沒有權限", 2: "找不到檔案", 5: "輸入輸出錯誤", 7: "參數太長",
-                                      12: "記憶體不足", 13: "存取被拒", 17: "已經存在", 19: "Linux 環境沒有啟動",
-                                      20: "不是資料夾", 22: "參數錯誤", 27: "檔案太大", 36: "路徑太長"]
-        let what = names[code] ?? "錯誤 \(code)"
-        return message.isEmpty ? "Linux 環境：\(what)" : "Linux 環境：\(what)（\(message)）"
+        let names: [Int32: String] = [1: L("No permission"), 2: L("File not found"), 5: L("Input/output error"), 7: L("Argument list too long"),
+                                      12: L("Out of memory"), 13: L("Access denied"), 17: L("Already exists"), 19: L("The Linux environment isn't running"),
+                                      20: L("Not a folder"), 22: L("Invalid argument"), 27: L("File too large"), 36: L("Path too long")]
+        let what = names[code] ?? L("Error \(code)")
+        return message.isEmpty ? L("Linux environment: \(what)") : L("Linux environment: \(what) (\(message))")
     }
 }
 
@@ -40,6 +40,8 @@ public final class LinuxBackend: @unchecked Sendable {
     private let lock = NSLock()
     private var booted = false
     private var numbers: Set<Int32> = []
+    private var policies: [Int32: NetworkPolicy] = [:]
+    private var marks: [UInt32: Marked] = [:]
     private var exits: [Int32: @Sendable (Int32) -> Void] = [:]
 
     private init() {}
@@ -67,18 +69,70 @@ public final class LinuxBackend: @unchecked Sendable {
         }, nil))
         lock.withLock { booted = true }
         #else
-        throw LinuxError(19, "這個平台沒有 Linux 環境")
+        throw LinuxError(19, L("This platform has no Linux environment"))
         #endif
     }
 
-    /// The containers' sockets ask the app's firewall (`Firewall.shared`), and what they ask on port
-    /// 53 is answered here, where names are checked. Again whenever the app comes to the front: the
-    /// system may have taken the name server's sockets back.
+    /// The containers' sockets ask the firewall: the app's rules, the container's plugin's (scope: its number)
+    /// and, for a socket marked with one of its tasks (SO_MARK), that task's. What they ask on port 53 is
+    /// answered here, where names are checked. Again whenever the app comes to the front: the system may
+    /// have taken the name server's sockets back.
     func watchNetwork() {
         #if canImport(CIndiumLinux)
-        ilx_set_firewall { indium_fw_check($0, $1, $2, $3) }
+        ilx_set_firewall { container, mark, outbound, protocol_, peer, fd in
+            // Its own loopback is nobody else's: only the app's rules look at that.
+            guard container > 0 else { return indium_fw_check(0, outbound, protocol_, peer, fd) }
+            guard indium_fw_check(container, outbound, protocol_, peer, fd) != 0 else { return 0 }
+            guard mark != 0 else { return 1 }
+            guard let scopes = LinuxBackend.shared.scopes(mark: mark, of: container) else { return 0 }
+            return scopes.allSatisfy { indium_fw_check($0, outbound, protocol_, peer, fd) != 0 } ? 1 : 0
+        }
         LinuxNameServer.shared.start()
         #endif
+    }
+
+    // MARK: Rules
+
+    /// The rules of a container's plugin, and of its tasks by their mark. A task without rules of its own has
+    /// a mark too (no scope: nothing more to ask), so a program may mark every socket.
+    private struct Marked { var container: Int32; var scopes: [Int32]; var policy: NetworkPolicy? }
+
+    /// Puts a plugin's rules in force for its container, now and whenever they change.
+    func setPolicy(_ rules: FirewallRules, for container: Int32) {
+        lock.withLock { policies[container] = NetworkPolicy(layers: [rules]) }
+        rules.fill(scope: container)
+    }
+
+    /// A number for one of the container's tasks; its sockets marked with it are held to the task's rules.
+    func mark(_ rules: [FirewallRules]?, for container: Int32) -> UInt32? {
+        let layers = rules ?? []
+        return lock.withLock {
+            guard let mark = (1...UInt32(4096)).first(where: { marks[$0] == nil }) else { return nil }
+            guard let scopes = FirewallScopes.shared.take(layers) else { return nil }
+            marks[mark] = Marked(container: container, scopes: scopes, policy: layers.isEmpty ? nil : NetworkPolicy(layers: layers))
+            return mark
+        }
+    }
+
+    func forget(mark: UInt32) {
+        FirewallScopes.shared.give(back: lock.withLock { marks.removeValue(forKey: mark)?.scopes ?? [] })
+    }
+
+    /// Nil: not a mark of this container's.
+    fileprivate func scopes(mark: UInt32, of container: Int32) -> [Int32]? {
+        lock.withLock { marks[mark].flatMap { $0.container == container ? $0.scopes : nil } }
+    }
+
+    /// What a name asked for by a container is held to, and the scopes that learn its addresses.
+    func rules(of container: Int32, mark: UInt32) -> (policy: NetworkPolicy, scopes: [Int32]) {
+        lock.withLock {
+            var policy = policies[container] ?? .denyAll, scopes = [container]
+            if let task = marks[mark], task.container == container, let more = task.policy {
+                policy = policy.adding(more.layers)
+                scopes += task.scopes
+            }
+            return (policy, scopes)
+        }
     }
 
     // MARK: Containers
@@ -100,6 +154,12 @@ public final class LinuxBackend: @unchecked Sendable {
     func release(_ number: Int32) {
         lock.withLock {
             numbers.remove(number)
+            policies[number] = nil
+            indium_fw_set(number, nil, 0, 1)
+            for (mark, task) in marks where task.container == number {
+                FirewallScopes.shared.give(back: task.scopes)
+                marks[mark] = nil
+            }
             exits[number] = nil
         }
     }
@@ -200,6 +260,19 @@ public final class LinuxBackend: @unchecked Sendable {
         ilx_count(number)
         #else
         0
+        #endif
+    }
+
+    /// The app was suspended, and iOS may have taken the containers' sockets back: those that listen, and the UDP
+    /// sockets bound to a port, are put back as they were (the fork's fs/sockrestart.h). What it did.
+    @discardableResult
+    public func socketsMayBeTakenBack() -> (replaced: Int, failed: Int) {
+        #if canImport(CIndiumLinux)
+        var failed: Int32 = 0
+        let replaced = ilx_sockets_resume(&failed)
+        return (Int(replaced), Int(failed))
+        #else
+        return (0, 0)
         #endif
     }
 }

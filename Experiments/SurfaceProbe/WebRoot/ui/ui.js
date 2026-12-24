@@ -59,7 +59,7 @@ function onEvent(e) {
       render();
       break;
     case 'newWindow':
-      // windows: "tabs" — the app already made the page; showing it makes it a tab, closing it blocks it.
+      // windows: "tabs": the app already made the page; showing it makes it a tab, closing it blocks it.
       log('newWindow-received', { tab: e.tab, opener: e.opener, lat: recv - e.nt });
       if (window.__declineNext) {
         window.__declineNext = false;
@@ -102,7 +102,7 @@ function render() {
   $('back').disabled = !(cur && cur.canGoBack);
   $('fwd').disabled = !(cur && cur.canGoForward);
   if (!state.editing) $('url').value = cur ? displayURL(cur.url) : '';
-  $('reload').textContent = cur && cur.loading ? '✕' : '⟳';
+  $('reload').textContent = cur && cur.loading ? '\u2715' : '\u27F3';
   $('progressfill').style.width = cur && cur.loading ? Math.round(cur.progress * 100) + '%' : '0';
   const fav = $('fav');
   if (cur && cur.favicon) {
@@ -139,7 +139,7 @@ async function openOverview() {
   await Promise.all(imgs.map((img) => (img.complete ? 0 : new Promise((r) => { img.onload = img.onerror = r; }))));
   const result = { snapshotMs: t1 - t0, totalMs: now() - t0, tabs: state.shots.length,
     perTab: state.shots.map((s) => ({ tab: s.tab, ok: s.ok, ms: s.ms, inWindow: s.inWindow })) };
-  $('ovinfo').textContent = `${state.shots.length} 個分頁・縮圖 ${Math.round(t1 - t0)} ms`;
+  $('ovinfo').textContent = `${state.shots.length} tabs, thumbnails ${Math.round(t1 - t0)} ms`;
   log('overview', result);
   return result;
 }
@@ -173,7 +173,7 @@ function renderGrid() {
     title.textContent = t.title || t.url || ('#' + id);
     const x = document.createElement('button');
     x.className = 'x';
-    x.textContent = '✕';
+    x.textContent = '\u2715';
     x.addEventListener('click', (ev) => { ev.stopPropagation(); cmd('close', { tab: id }); });
     cell.append(img, title, x);
     cell.addEventListener('click', () => closeOverview(id));

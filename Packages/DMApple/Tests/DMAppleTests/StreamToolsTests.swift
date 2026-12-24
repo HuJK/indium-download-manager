@@ -2,6 +2,7 @@ import AVFoundation
 import XCTest
 @testable import DMApple
 @testable import DMCore
+import DMMedia
 import DMTestSupport
 
 /// `builtin/hls` with the real platform tools, on streams ffmpeg made (Fixtures/hls):
@@ -21,7 +22,7 @@ final class StreamToolsTests: XCTestCase {
     }
 
     private func joined(_ folder: String, count: Int, key: Data?) throws -> URL {
-        let tools = AppleStreamTools()
+        let tools = AppleStreamTools(media: FFmpeg())
         var all = Data()
         for i in 0..<count {
             let data = try Data(contentsOf: Self.fixtures.appendingPathComponent("\(folder)/seg\(i).ts"))
@@ -60,31 +61,31 @@ final class StreamToolsTests: XCTestCase {
         let key = try Data(contentsOf: Self.fixtures.appendingPathComponent("aes/key.bin"))
         let ts = try joined("aes", count: 3, key: key)
         let mp4 = root.appendingPathComponent("aes.mp4")
-        try await AppleStreamTools().remuxTransportStream(ts, to: mp4)
+        try await AppleStreamTools(media: FFmpeg()).remuxTransportStream(ts, to: mp4)
         try await assertPlayable(mp4, video: kCMVideoCodecType_H264, seconds: 3)
     }
 
     func testAnHEVCStreamBecomesAnMP4() async throws {
         let ts = try joined("hevc", count: 2, key: nil)
         let mp4 = root.appendingPathComponent("hevc.mp4")
-        try await AppleStreamTools().remuxTransportStream(ts, to: mp4)
+        try await AppleStreamTools(media: FFmpeg()).remuxTransportStream(ts, to: mp4)
         try await assertPlayable(mp4, video: kCMVideoCodecType_HEVC, seconds: 2)
     }
 
     func testAWrongKeyIsAnError() throws {
         let data = try Data(contentsOf: Self.fixtures.appendingPathComponent("aes/seg0.ts"))
         // A wrong key fails the padding check or gives bytes that are not a transport stream.
-        if let wrong = try? AppleStreamTools().decryptAES128CBC(data, key: Data(repeating: 7, count: 16), iv: Data(count: 16)) {
+        if let wrong = try? AppleStreamTools(media: FFmpeg()).decryptAES128CBC(data, key: Data(repeating: 7, count: 16), iv: Data(count: 16)) {
             XCTAssertNotEqual(wrong.first, 0x47)
         }
-        XCTAssertThrowsError(try AppleStreamTools().decryptAES128CBC(data, key: Data(count: 5), iv: Data(count: 16)))
+        XCTAssertThrowsError(try AppleStreamTools(media: FFmpeg()).decryptAES128CBC(data, key: Data(count: 5), iv: Data(count: 16)))
     }
 
     func testOtherFilesAreNotTransportStreams() async throws {
         let junk = root.appendingPathComponent("junk.ts")
         try Data(repeating: 1, count: 4000).write(to: junk)
         do {
-            try await AppleStreamTools().remuxTransportStream(junk, to: root.appendingPathComponent("j.mp4"))
+            try await AppleStreamTools(media: FFmpeg()).remuxTransportStream(junk, to: root.appendingPathComponent("j.mp4"))
             XCTFail("should throw")
         } catch {}
     }
@@ -102,7 +103,7 @@ final class StreamToolsTests: XCTestCase {
         let layout = StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support"))
         let store = TaskStore(fileURL: layout.tasksFile)
         let coordinator = TaskCoordinator(store: store, layout: layout)
-        let engine = StreamEngine(store: store, tools: AppleStreamTools())
+        let engine = StreamEngine(store: store, tools: AppleStreamTools(media: FFmpeg()))
         engine.coordinator = coordinator
         coordinator.register(engine)
         coordinator.transfers = HTTPTransferService(ledger: TransferLedger(fileURL: layout.supportRoot.appendingPathComponent("t.json")),

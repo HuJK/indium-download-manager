@@ -17,7 +17,7 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
         }
     }
 
-    /// How the store came by the bundle, and what that is worth (plan section 15, 插件怎麼上架).
+    /// How the store came by the bundle, and what that is worth (plan section 15, how a plugin is published).
     public struct Release: Codable, Hashable, Sendable {
         public enum Origin: String, Codable, Sendable {
             /// The store's CI built it from `source`: what is installed comes from that code.
@@ -35,7 +35,7 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
         public var origin: Origin
         public var closedSource: Bool
         public var verified: Verification?
-        /// The author's SSH key ("ssh-ed25519 AAAA…") and the commit it signed (base64 of the commit
+        /// The author's SSH key ("ssh-ed25519 AAAA...") and the commit it signed (base64 of the commit
         /// object, which names the bundle). Always there for a plugin that can be installed.
         public var authorKey: String?
         public var commit: String?
@@ -97,6 +97,9 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
     public var icon: String?
     public var homepage: String?
     public var envs: [String]
+    /// "daemon": one program serves all of its tasks, so only a reviewer can tell whether it keeps to each task's
+    /// firewall (user decision 2026-12-23). Left out for the rest.
+    public var type: String?
     public var compat: String?
     public var minAppVersion: String?
     /// The lowest version the market still allows. Versions below it are revoked: they cannot be
@@ -105,13 +108,30 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
     /// and the entry has no bundle. A plugin that has been listed once stays in the index for good,
     /// so the revocation keeps reaching apps that installed it.
     public var minimumVersion: String?
-    /// Shown to users with the warning, e.g. "發現惡意腳本". Only with `minimumVersion`.
+    /// Shown to users with the warning, e.g. "malicious script found". Only with `minimumVersion`.
     public var revocationReason: String?
     public var permissions: MarketJSON
     public var source: Source
     public var release: Release
     /// Nil only for a delisted plugin.
     public var bundle: Bundle?
+    /// The language of the texts above, the one for users who read none of them, and the texts in the plugin's
+    /// other languages (`PluginManifest`).
+    public var language: String?
+    public var defaultLanguage: String?
+    public var locales: [String: Texts]?
+
+    public struct Texts: Codable, Hashable, Sendable {
+        public var name: String?
+        public var summary: String?
+        public var description: String?
+
+        public init(name: String? = nil, summary: String? = nil, description: String? = nil) {
+            self.name = name
+            self.summary = summary
+            self.description = description
+        }
+    }
 
     public init(id: String, name: String, version: String, summary: String, description: String? = nil,
                 author: String, icon: String? = nil, homepage: String? = nil, envs: [String],
@@ -149,6 +169,7 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
         icon = try c.decodeIfPresent(String.self, forKey: .icon)
         homepage = try c.decodeIfPresent(String.self, forKey: .homepage)
         envs = try c.decode([String].self, forKey: .envs)
+        type = try c.decodeIfPresent(String.self, forKey: .type)
         compat = try c.decodeIfPresent(String.self, forKey: .compat)
         minAppVersion = try c.decodeIfPresent(String.self, forKey: .minAppVersion)
         minimumVersion = try c.decodeIfPresent(String.self, forKey: .minimumVersion)
@@ -157,6 +178,25 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
         source = try c.decode(Source.self, forKey: .source)
         release = try c.decodeIfPresent(Release.self, forKey: .release) ?? Release(origin: .prebuilt)
         bundle = try c.decodeIfPresent(Bundle.self, forKey: .bundle)
+        language = try c.decodeIfPresent(String.self, forKey: .language)
+        defaultLanguage = try c.decodeIfPresent(String.self, forKey: .defaultLanguage)
+        locales = try c.decodeIfPresent([String: Texts].self, forKey: .locales)
+    }
+
+    /// The entry as this user reads it.
+    public func localized(for preferred: [String] = Locale.preferredLanguages) -> MarketEntry {
+        guard let chosen = LanguageTag.choose(for: preferred, source: language, fallback: defaultLanguage,
+                                              translated: (locales ?? [:]).keys.sorted()), let texts = locales?[chosen] else { return self }
+        var entry = self
+        if let name = texts.name, !name.isEmpty { entry.name = name }
+        if let summary = texts.summary, !summary.isEmpty { entry.summary = summary }
+        if let description = texts.description, !description.isEmpty { entry.description = description }
+        return entry
+    }
+
+    /// The name and summary in every language, for the search.
+    public var allNames: [String] {
+        [name, summary] + (locales ?? [:]).values.flatMap { [$0.name, $0.summary].compactMap { $0 } }
     }
 
     /// Checks the author's signature on this very bundle.

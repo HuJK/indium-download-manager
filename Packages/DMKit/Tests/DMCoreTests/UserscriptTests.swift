@@ -1,15 +1,18 @@
 import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @testable import DMCore
 
 final class UserscriptTests: XCTestCase {
     static let sample = """
     // ==UserScript==
     // @name         Wide Video
-    // @name:zh-TW   影片加寬
+    // @name:zh-TW   \u{5F71}\u{7247}\u{52A0}\u{5BEC}
     // @namespace    https://example.org/users/1
     // @version      1.2.0
     // @description  Makes the player wide
-    // @description:zh-TW  把播放器加寬
+    // @description:zh-TW  \u{628A}\u{64AD}\u{653E}\u{5668}\u{52A0}\u{5BEC}
     // @author       someone
     // @match        https://www.example.com/watch*
     // @match        https://example.com/search?q=*
@@ -26,7 +29,7 @@ final class UserscriptTests: XCTestCase {
     func testMetadataParsing() throws {
         let meta = try XCTUnwrap(UserscriptMetadata.parse(Self.sample))
         XCTAssertEqual(meta.first("name"), "Wide Video")
-        XCTAssertEqual(meta.localized("name"), "影片加寬")
+        XCTAssertEqual(meta.translations("name"), ["zh-TW": "\u{5F71}\u{7247}\u{52A0}\u{5BEC}"])
         XCTAssertEqual(meta.values("match").count, 2)
         XCTAssertTrue(meta.has("noframes"))
         XCTAssertTrue(meta.block.hasPrefix("// ==UserScript=="))
@@ -37,11 +40,11 @@ final class UserscriptTests: XCTestCase {
 
     @MainActor func testPageWorldScript() throws {
         let meta = try XCTUnwrap(UserscriptMetadata.parse(Self.sample))
-        let m = UserscriptConversion.convert(meta, file: "wide.user.js", record: nil, exists: { _ in false })
+        let m = UserscriptConversion.convert(meta, file: "wide.user.js", record: nil, exists: { _ in false }).localized(for: ["zh-Hant-TW"])
         XCTAssertEqual(m.type, .script)
         XCTAssertTrue(m.isUserscriptCompat)
-        XCTAssertEqual(m.name, "影片加寬")
-        XCTAssertEqual(m.summary, "把播放器加寬")
+        XCTAssertEqual(m.name, "\u{5F71}\u{7247}\u{52A0}\u{5BEC}")
+        XCTAssertEqual(m.summary, "\u{628A}\u{64AD}\u{653E}\u{5668}\u{52A0}\u{5BEC}")
         XCTAssertEqual(m.version, "1.2.0")
         XCTAssertTrue(m.id.hasPrefix("userscript-"))
         XCTAssertEqual(m.id, UserscriptConversion.convert(meta, file: "other.user.js", record: nil, exists: { _ in false }).id,
@@ -159,7 +162,9 @@ final class UserscriptTests: XCTestCase {
                                              page: page, applies: applies).get()
         XCTAssertEqual(set.domain, ".example.com")
         XCTAssertTrue(set.isHTTPOnly)
+        #if canImport(Darwin)
         XCTAssertEqual(set.sameSitePolicy, .sameSiteLax)
+        #endif
         XCTAssertEqual(UserscriptCookies.object(set)["hostOnly"] as? Bool, false)
         XCTAssertEqual(UserscriptCookies.object(set)["session"] as? Bool, false)
         XCTAssertThrowsError(try UserscriptCookies.make(["name": "n", "url": "https://evil.test/"], page: page, applies: applies).get())
@@ -283,7 +288,7 @@ final class UserscriptTests: XCTestCase {
         """.utf8))
         let m = UserscriptConversion.convert(meta, file: "wide.user.js", record: record, exists: { _ in false })
         XCTAssertEqual(m.id, "wide-video")
-        XCTAssertEqual(m.name, "影片加寬", "a record name equal to the id means it was not set")
+        XCTAssertEqual(m.localized(for: ["zh-TW"]).name, "\u{5F71}\u{7247}\u{52A0}\u{5BEC}", "a record name equal to the id means it was not set")
         XCTAssertEqual(m.permissions.network, [HostPattern("api.example.com")])
         XCTAssertEqual(m.unsupported, ["reviewer note"])
     }
@@ -396,7 +401,7 @@ final class UserscriptTests: XCTestCase {
         XCTAssertEqual(text, "content-type: text/plain\r\nx-test: 1")
     }
 
-    // MARK: Tampermonkey's reading of the metadata (plan section 14, 對齊官方 Tampermonkey)
+    // MARK: Tampermonkey's reading of the metadata (plan section 14, matching the official Tampermonkey)
 
     func testLenientMatchPatterns() throws {
         func applies(_ pattern: String, _ url: String) throws -> Bool {
@@ -470,7 +475,7 @@ final class UserscriptTests: XCTestCase {
 
         let shown = try convert("""
         // @antifeature ads Shows a banner
-        // @antifeature:fr ads Montre une bannière
+        // @antifeature:fr ads Montre une pub
         // @tag video
         // @tag  tools
         // @icon https://a.example/icon.png

@@ -1,7 +1,7 @@
 import DMCore
 import Foundation
 
-/// A request a plugin page sent to its own `/api/…` (plan section 6, HTTP 形式的接口).
+/// A request a plugin page sent to its own `/api/...` (plan section 6, the HTTP-shaped interface).
 public struct PluginHTTPRequest: Sendable, Equatable {
     public var method: String
     /// The path without the query, e.g. "/api/items".
@@ -42,11 +42,19 @@ public struct PluginHTTPResponse: Sendable, Equatable {
 /// `indium.tasks.create` (plan section 7): what the new-task window shows for the user to agree to.
 public struct PluginTaskProposal: Sendable {
     public var plugin: InstalledPlugin
-    public var resolution: PluginResolution
-    /// The engine for every file that names none itself; nil: the app picks.
+    /// The task's name; for one file, the title only.
+    public var name: String?
+    public var files: [ResolvedFile]
+    /// What the one file's request cannot write down.
+    public var handle: (any TaskHandle)?
+    /// The task's engine; nil: the app picks.
     public var engine: String?
+    /// Values for the engine's own fields (`newTask`).
+    public var options: [String: JSONValue] = [:]
     /// One folder task for all the files; otherwise one file.
     public var folder: Bool
+    /// One file is all it will be.
+    public var oneFile = false
     /// The page the files came from, if the plugin said.
     public var origin: URL?
 }
@@ -70,9 +78,6 @@ public struct PluginTaskSummary: Sendable, Encodable, Equatable {
     }
 }
 
-/// A plugin's operation logic while its pages talk to it (plan section 6): one runtime per plugin
-/// (整個插件一個), started by the first request and ended after `idleTimeout` with nothing to do.
-/// Resolving a typed line still uses a runtime of its own (`PluginOperations`).
 /// A request the app saw in a plugin's page, kept by the app and named to the plugin by a code.
 public struct PluginRequestRef: Sendable {
     public var request: TaskRequest
@@ -81,15 +86,24 @@ public struct PluginRequestRef: Sendable {
     /// The engine it is for, when the address does not tell (a playlist under any name); used unless the
     /// plugin chose one.
     public var engine: String?
+    /// The thing itself, when the app has it: a page's media source, an answer that is arriving.
+    public var handle: (any TaskHandle)?
+    /// The request does without the handle, too.
+    public var reissue: Bool
 
-    public init(request: TaskRequest, name: String? = nil, size: Int64? = nil, engine: String? = nil) {
+    public init(request: TaskRequest, name: String? = nil, size: Int64? = nil, engine: String? = nil, handle: (any TaskHandle)? = nil,
+                reissue: Bool = true) {
         self.request = request
         self.name = name
         self.size = size
         self.engine = engine
+        self.handle = handle
+        self.reissue = reissue
     }
 }
 
+/// A plugin's operation logic while its pages talk to it (plan section 6): one runtime per plugin
+/// (one for the whole plugin), started by the first request and ended after `idleTimeout` with nothing to do.
 @MainActor
 public final class OperationLogicHost {
     /// The plugin's tasks.
@@ -102,11 +116,13 @@ public final class OperationLogicHost {
     public var handle: (@MainActor (InstalledPlugin, String, UUID, JSHostValue) async throws -> JSHostValue)?
     /// A request the app saw and handed to the operation logic as a `ref` (a `download` event):
     /// taken once, by a `tasks.create` that names it. Nil when it is gone (answered, or never existed).
-    public var takeRequest: (@MainActor (InstalledPlugin, String) -> PluginRequestRef?)?
+    public var takeRequest: (@MainActor (InstalledPlugin, String) throws -> PluginRequestRef?)?
     /// `indium.browser.*` and the tab objects' calls (plan section 10, point 8): the action and its
     /// arguments; the app's RichWebview answers.
     public var browser: (@MainActor (InstalledPlugin, String, JSHostValue) async throws -> JSHostValue)?
     public var idleTimeout: TimeInterval = 120
+    /// Web pages and questions (`indium.web`, `indium.prompt`).
+    public weak var desk: ProgramDesk?
     /// For loading the scripts, and for each slice of JS work.
     public var timeout: TimeInterval = 60
     /// Wall-clock limit of one page request: long, because `tasks.create` waits for the user.
@@ -148,6 +164,7 @@ public final class OperationLogicHost {
 
     private final class Running {
         let runtime: JSRuntimeHost
+        var seat: ProgramSeat?
         var ready: Task<Void, Error>?
         var idle: Task<Void, Never>?
         var busy = 0
@@ -200,6 +217,12 @@ public final class OperationLogicHost {
         return await handler.value
     }
 
+    /// For an event where making no task is an answer, too: whether a handler heard it to its end. False: there is no
+    /// operation logic, no handler, or it failed (logged).
+    public func heard(_ plugin: InstalledPlugin, _ event: String, _ payload: JSHostValue) async -> Bool {
+        await post(plugin, event, payload, to: "__indium_heard")?.value?.boolValue == true
+    }
+
     /// An event nobody answers, only for a runtime that is running anyway: it is neither started nor
     /// kept alive for it.
     public func notify(_ pluginID: String, _ event: String, _ payload: JSHostValue) {
@@ -208,16 +231,29 @@ public final class OperationLogicHost {
                              timeout: requestTimeout) { _ in }
     }
 
+    /// The user saved the plugin's settings; a runtime that is not running reads them when it starts.
+    public func settingsChanged(_ plugin: InstalledPlugin, _ change: SettingsChange) {
+        guard let entry = running[plugin.id] else { return }
+        let log = context(plugin).logger
+        entry.runtime.submit(PluginScripts.settingsScript(change), timeout: timeout) { result in
+            if case .failure(let error) = result { log(.error, "settings failed: \(error.localizedDescription)") }
+        }
+    }
+
     /// Like `dispatch`, but returns as soon as the handler is queued in the runtime, with the
     /// answer to come. Events posted one after another (each awaited) reach their handlers in that
     /// order, even while the runtime is still starting.
     @discardableResult
     public func post(_ plugin: InstalledPlugin, _ event: String, _ payload: JSHostValue) async -> Task<JSHostValue?, Never>? {
+        await post(plugin, event, payload, to: "__indium_event")
+    }
+
+    private func post(_ plugin: InstalledPlugin, _ event: String, _ payload: JSHostValue, to function: String) async -> Task<JSHostValue?, Never>? {
         guard let area = plugin.manifest.operation, area.env == "js", area.entry != nil else { return nil }
         guard let entry = try? await start(plugin, area) else { return nil }
         entry.busy += 1
         entry.idle?.cancel()
-        let script = "__indium_event(\(JSHostValue.string(event).jsonString), \(payload.jsonString))"
+        let script = "\(function)(\(JSHostValue.string(event).jsonString), \(payload.jsonString))"
         let timeout = requestTimeout
         let log = context(plugin).logger
         // Queued now, on this actor: events keep their order.
@@ -250,6 +286,7 @@ public final class OperationLogicHost {
         guard let entry = running.removeValue(forKey: pluginID) else { return }
         entry.idle?.cancel()
         entry.ready?.cancel()
+        entry.seat?.end()
         entry.runtime.close()
     }
 
@@ -269,6 +306,7 @@ public final class OperationLogicHost {
         registerTasks(runtime, plugin: plugin, allowed: area.permissions.tasks)
         registerBrowser(runtime, plugin: plugin, allowed: plugin.manifest.showsWebsites)
         let entry = Running(runtime: runtime)
+        entry.seat = Self.seat(runtime, desk, plugin: plugin, area: area, timeout: requestTimeout)
         running[plugin.id] = entry
         let timeout = self.timeout
         let answers = takeAnswers(plugin.id)
@@ -326,6 +364,18 @@ public final class OperationLogicHost {
         }
     }
 
+    /// Pages and questions of an interface's runtime; its pages' events are `indium.on('page')`.
+    static func seat(_ runtime: JSRuntimeHost, _ desk: ProgramDesk?, plugin: InstalledPlugin, area: PluginArea, timeout: TimeInterval) -> ProgramSeat? {
+        let seat = desk?.seat(.interface(UUID()), plugin: plugin, area: area) { [weak runtime] event, done in
+            guard let runtime else { return done() }
+            runtime.submit("__indium_event('page', \(event.jsonString))", timeout: timeout) { _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { done() } }
+            }
+        }
+        ProgramSeat.install(runtime) { [weak seat] _ in seat }
+        return seat
+    }
+
     /// `indium.browser`, if the plugin has a browser (`operation.browser`) or a website as its screen.
     private func registerBrowser(_ runtime: JSRuntimeHost, plugin: InstalledPlugin, allowed: Bool) {
         runtime.registerAsyncOp("indium.browser") { [weak self] args, completion in
@@ -365,34 +415,38 @@ public final class OperationLogicHost {
             default: break
             }
             let origin = draft["origin"]?.stringValue.flatMap(URL.init(string:))
-            let base = TaskRequest(url: origin ?? URL(string: "about:blank")!)
-            guard var resolution = try PluginOperations.resolution(from: draft, plugin: plugin, base: base),
-                  !resolution.resource.files.isEmpty else {
-                throw JSHostError.typeError("tasks.create needs at least one file")
-            }
-            let folder = args["folder"]?.boolValue ?? (resolution.resource.files.count > 1)
-            guard folder || resolution.resource.files.count == 1 else {
-                throw JSHostError.typeError("tasks.create: a task that is not a folder has one file")
-            }
+            var files = try Self.files(draft, from: origin)
+            guard !files.isEmpty else { throw JSHostError.typeError("tasks.create needs at least one file") }
+            let folder = args["folder"]?.boolValue ?? (files.count > 1)
+            guard folder || files.count == 1 else { throw JSHostError.typeError("tasks.create: a task that is not a folder has one file") }
+            // What no engine took by the end goes back; dropped, when there is a task that did without.
+            var given: [any TaskHandle] = [], one: (any TaskHandle)?, made = false
+            defer { given.forEach { made ? $0.discard() : $0.release() } }
             // `{ ref }` files: the request the app kept (headers and cookies the plugin never sees).
-            for i in resolution.resource.files.indices {
-                let url = resolution.resource.files[i].request.url
-                guard url.scheme == Self.refScheme else { continue }
-                let ref = String(url.absoluteString.dropFirst(Self.refScheme.count + 1)).removingPercentEncoding ?? ""
-                guard let found = takeRequest?(plugin, ref) else {
+            for i in files.indices {
+                guard let ref = files[i].request.ref else { continue }
+                guard let found = try running[plugin.id]?.seat?.take(ref) ?? takeRequest?(plugin, ref) else {
                     throw JSHostError("MessageError", "request \(ref) is gone (answered already) or cannot be made again")
                 }
-                resolution.resource.files[i].request = found.request
-                if resolution.resource.files[i].name.isEmpty { resolution.resource.files[i].name = found.name ?? "" }
-                if resolution.resource.files[i].size == nil { resolution.resource.files[i].size = found.size }
-                if engine == nil, let known = found.engine, resolution.engine(for: i) == nil {
-                    while resolution.engines.count <= i { resolution.engines.append(nil) }
-                    resolution.engines[i] = known
+                if let handle = found.handle {
+                    given.append(handle)
+                    if files.count == 1, !folder, engine == nil || engine == handle.engine.id {
+                        one = handle
+                    } else if !found.reissue {
+                        throw JSHostError.typeError("request \(ref) makes a task of its own on \(handle.engine.id): one file, no folder")
+                    }
                 }
+                files[i].request = found.request
+                if files[i].name.isEmpty { files[i].name = found.name ?? "" }
+                if files[i].size == nil { files[i].size = found.size }
+                if files.count == 1 { engine = engine ?? found.engine }
             }
-            if args["folder"]?.boolValue == false { resolution.resource.oneFile = true }
-            let proposal = PluginTaskProposal(plugin: plugin, resolution: resolution, engine: engine, folder: folder, origin: origin)
-            return try await waitForUser(plugin, { try await create(proposal) })
+            let proposal = PluginTaskProposal(plugin: plugin, name: draft["name"]?.stringValue, files: files, handle: one, engine: engine,
+                                              options: (try? draft["options"]?.decode([String: JSONValue].self)) ?? [:], folder: folder,
+                                              oneFile: args["folder"]?.boolValue == false, origin: origin)
+            let value = try await waitForUser(plugin, { try await create(proposal) })
+            made = !value.isNull
+            return value
         case "handle", "add", "info", "pause", "resume":
             guard let handle else { throw JSHostError.typeError("this app has no task handles") }
             guard let id = args["id"]?.stringValue.flatMap(UUID.init(uuidString:)) else {
@@ -406,7 +460,18 @@ public final class OperationLogicHost {
 
     // MARK: Values
 
-    static let refScheme = "indium-ref"
+    /// The files of a draft, their short addresses on the page they came from.
+    static func files(_ draft: JSHostValue, from origin: URL?) throws -> [ResolvedFile] {
+        do {
+            return try (draft["files"]?.arrayValue ?? []).map { file in
+                var file = try ResolvedFile(json: file.decode(JSONValue.self), base: origin.map { TaskRequest(url: $0) })
+                file.request.rawURL = nil
+                return file
+            }
+        } catch let error as SubtaskError {
+            throw JSHostError.typeError(error.localizedDescription)
+        }
+    }
 
     package static func requestValue(_ request: PluginHTTPRequest) -> JSHostValue {
         var object: [String: JSHostValue] = [

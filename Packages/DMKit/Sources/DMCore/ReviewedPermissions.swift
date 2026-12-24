@@ -1,7 +1,7 @@
 import Foundation
 
 /// What a market's reviewer wrote for a plugin (`permissions` in the signed index) is the limit of what
-/// the plugin may do, whatever its own `plugin.json` says (plan section 15, 權限以簽過章的那一筆為準).
+/// the plugin may do, whatever its own `plugin.json` says (plan section 15, the signed entry decides the permissions).
 extension AreaPermissions {
     /// From the index's JSON. The first format had `navigate` at the top level.
     public init(reviewed data: Data) throws {
@@ -20,8 +20,8 @@ extension AreaPermissions {
         // Turning custody off gives the plugin its login: that needs review like `read`.
         out.cookiesAdjustable = cookiesAdjustable && (limit.cookiesAdjustable || limit.cookies == .read)
         out.web = limit.web.flatMap { web?.limited(to: $0) }
-        out.transfers = transfers && limit.transfers
         out.sockets = sockets.filter(limit.sockets.contains)
+        out.firewall = firewall?.limited(to: limit.rules)
         out.tasks = tasks && limit.tasks
         out.engines = engines.filter(limit.engines.contains)
         out.storage = storage && limit.storage
@@ -51,9 +51,9 @@ extension AreaPermissions {
             if allowed?.hiddenOnly == true, web.hiddenOnly != true { out.append("web.hiddenOnly") }
             if allowed == nil, out.allSatisfy({ !$0.hasPrefix("web") }) { out.append("web") }
         }
-        if transfers, !limit.transfers { out.append("transfers") }
         let sockets = sockets.filter { !limit.sockets.contains($0) }
         if !sockets.isEmpty { out.append("sockets: " + sockets.joined(separator: ", ")) }
+        if let more = firewall?.beyond(limit.rules), !more.isEmpty { out.append("firewall: " + more.joined(separator: ", ")) }
         if tasks, !limit.tasks { out.append("tasks") }
         let engines = engines.filter { !limit.engines.contains($0) }
         if !engines.isEmpty { out.append("engines: " + engines.joined(separator: ", ")) }
@@ -78,12 +78,42 @@ extension AreaPermissions {
             mine.downloads = mine.downloads ?? more.downloads
             out.web = mine
         }
-        out.transfers = transfers || other.transfers
         out.sockets += other.sockets.filter { !sockets.contains($0) }
+        if let more = other.firewall { out.firewall = firewall.map { more.after($0) } ?? more }
         out.tasks = tasks || other.tasks
         out.engines += other.engines.filter { !engines.contains($0) }
         out.storage = storage || other.storage
         return out
+    }
+}
+
+extension FirewallRules {
+    /// The rules that drop, and those that allow no more than `limit` does.
+    func limited(to limit: FirewallRules) -> FirewallRules {
+        FirewallRules(packets: packets.filter { rule in rule.action == .drop || limit.packets.contains { $0.covers(rule) } },
+                      names: names.compactMap { rule in
+                          guard rule.action == .allow else { return rule }
+                          let hosts = HostPattern.common(rule.hosts, limit.allowedNames)
+                          return hosts.isEmpty ? nil : Name(id: rule.id, hosts: hosts, action: .allow)
+                      }, fallback: .drop)
+    }
+
+    func beyond(_ limit: FirewallRules) -> [String] {
+        let hosts = allowedNames.filter { host in !limit.allowedNames.contains { $0.covers(host) } }
+        let packets = packets.filter { rule in rule.action == .allow && !limit.packets.contains { $0.covers(rule) } }
+        return hosts.map(\.raw) + packets.map { "\($0.direction.rawValue) \($0.transport.rawValue) " + $0.endpoints.map(\.description).joined(separator: " ") }
+    }
+
+    private var allowedNames: [HostPattern] { names.filter { $0.action == .allow }.flatMap(\.hosts) }
+}
+
+extension FirewallRules.Packet {
+    /// Allows all that `other` allows. Networks are compared as written, or against every address.
+    func covers(_ other: Self) -> Bool {
+        action == .allow && direction == other.direction && (transport == .any || transport == other.transport)
+            && other.endpoints.allSatisfy { asked in
+                endpoints.contains { ($0.network == nil || $0.network == asked.network) && $0.ports.lowerBound <= asked.ports.lowerBound && $0.ports.upperBound >= asked.ports.upperBound }
+            }
     }
 }
 

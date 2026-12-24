@@ -8,6 +8,7 @@ import Foundation
 public final class BackgroundTransferService: NSObject, TransferService, @unchecked Sendable {
     @MainActor public var onEvent: ((UUID, TransferEvent) -> Void)?
     @MainActor public var resolveDestination: ((TransferJob) -> URL?)?
+    @MainActor public var resolvePolicy: ((TransferJob) -> NetworkPolicy?)?
     /// Set by the app delegate when iOS relaunches the app for this session's events.
     @MainActor public var backgroundCompletionHandler: (() -> Void)?
     @MainActor public let ledger: TransferLedger
@@ -76,7 +77,7 @@ public final class BackgroundTransferService: NSObject, TransferService, @unchec
     @MainActor
     private func launch(_ job: TransferJob) {
         // The system connects, and follows redirects, by itself: the firewall is asked once, here.
-        Firewall.shared.beforeStart(job.sentRequest.url, go: { [weak self] in
+        Firewall.shared.beforeStart(job.sentRequest.url, within: resolvePolicy?(job), go: { [weak self] in
             guard self?.ledger.records[job.id]?.status.phase == .running else { return }
             self?.send(job)
         }, refuse: { [weak self] in

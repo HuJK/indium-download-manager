@@ -7,11 +7,11 @@ package protocol EngineReportOwner: AnyObject {
     var host: EngineHost? { get }
     /// The task completed, failed or waits for a login: its run ends.
     func end(_ taskID: UUID)
-    func transferStarted(_ taskID: UUID, _ id: UUID)
-    func transferCancelled(_ taskID: UUID, _ id: UUID)
     /// Runs `move`, which may give the task's folder another place (then it returns it), while nothing
     /// the plugin does there is under way.
     func moveFolder(_ taskID: UUID, _ move: () -> URL?)
+    /// The task's place at the desk: its pages, what they found, and its questions.
+    func seat(_ taskID: UUID) -> ProgramSeat?
 }
 
 /// What the `indium.*` engine reports need from the engine that runs the script.
@@ -19,12 +19,18 @@ package protocol EngineReportOwner: AnyObject {
 protocol ScriptTaskOwner: EngineReportOwner {
     /// Whether a report about this task from this runtime still counts (its run was not ended).
     func current(_ taskID: UUID, _ runtime: JSRuntimeHost) -> Bool
+    /// The program's own place, for what is about no task (a daemon's).
+    var ownSeat: ProgramSeat? { get }
 }
 
 /// The folders of an engine's running tasks: read on the script's thread, moved on the main one.
 final class FolderTable: @unchecked Sendable {
     private let lock = NSLock()
     private var folders: [UUID: URL] = [:]
+    private var rules: [UUID: [FirewallRules]] = [:]
+    /// The task's own firewall; nil: the task is not running here.
+    func set(_ id: UUID, rules: [FirewallRules]?) { lock.withLock { self.rules[id] = rules } }
+    func rules(_ id: UUID) -> [FirewallRules]? { lock.withLock { rules[id] } }
     func set(_ id: UUID, _ folder: URL?) { lock.withLock { folders[id] = folder } }
     /// `work` with the task's folder, which does not move meanwhile.
     func use<T>(_ id: UUID, _ work: (URL) throws -> T) throws -> T {
@@ -36,17 +42,16 @@ final class FolderTable: @unchecked Sendable {
     func move(_ id: UUID, _ move: () -> URL?) { lock.withLock { if let folder = move() { folders[id] = folder } } }
 }
 
-/// One engine report (`indium.progress`, `files`, `state`, `save`, `cancelTransfer`, `setFileName`), read from
+/// One engine report (`indium.progress`, `files`, `state`, `save`, `setFileName`), read from
 /// its arguments. The Linux environment's daemons send the same reports as messages.
 package enum EngineReport {
     case progress(EngineProgress)
     case files([EngineFileInfo])
     case state(EngineReportedState)
     case save(JSONValue)
-    case cancelTransfer(UUID)
     case setFileName(String)
 
-    package static let names = ["progress", "files", "state", "save", "cancelTransfer", "setFileName"]
+    package static let names = ["progress", "files", "state", "save", "setFileName"]
 
     package init(_ name: String, _ args: JSHostValue) throws {
         switch name {
@@ -62,7 +67,8 @@ package enum EngineReport {
             self = .files((args["files"]?.arrayValue ?? []).compactMap { item -> EngineFileInfo? in
                 guard let path = item["path"]?.stringValue else { return nil }
                 return EngineFileInfo(path: path, size: item["size"]?.doubleValue.map { Int64($0) },
-                                      receivedBytes: Int64(item["received"]?.doubleValue ?? 0))
+                                      receivedBytes: Int64(item["received"]?.doubleValue ?? 0), ready: EngineFileInfo.ready(try? item["ready"]?.decode(JSONValue.self)),
+                                      film: FilmTimes(try? item["film"]?.decode(JSONValue.self)))
             })
         case "state":
             if let failed = args["failed"]?.stringValue {
@@ -71,7 +77,7 @@ package enum EngineReport {
                 self = .state(.needsUser(message))
             } else if let login = args["needsLogin"] {
                 // `true` (or anything not a string) means the plugin's first account.
-                let message = args["message"]?.stringValue ?? "登入已過期，請重新登入"
+                let message = args["message"]?.stringValue ?? L("The login has expired. Please sign in again")
                 self = .state(.needsLogin(account: login.stringValue, message: message))
             } else {
                 switch args["state"]?.stringValue {
@@ -83,9 +89,6 @@ package enum EngineReport {
             }
         case "save":
             self = .save((try? args["value"]?.decode(JSONValue.self)) ?? .null)
-        case "cancelTransfer":
-            guard let id = args["id"]?.stringValue.flatMap(UUID.init(uuidString:)) else { throw JSHostError.typeError("bad transfer id") }
-            self = .cancelTransfer(id)
         case "setFileName":
             guard let name = args["name"]?.stringValue else { throw JSHostError.typeError("setFileName needs a name") }
             self = .setFileName(name)
@@ -108,33 +111,80 @@ package enum EngineReport {
             }
             owner.host?.engine(taskID, state: state)
         case .save(let value): owner.host?.engine(taskID, save: value)
-        case .cancelTransfer(let id):
-            owner.transferCancelled(taskID, id)
-            owner.host?.engine(taskID, cancelTransfer: id)
         case .setFileName(let name):
             owner.moveFolder(taskID) { owner.host?.engine(taskID, fileName: name) }
         }
     }
 
-    /// `transfer`'s arguments: the request and the file it fills.
-    package static func transferOrder(_ args: JSHostValue) throws -> TransferOrder {
-        let file = args["file"]?.stringValue ?? ""
-        if let ref = args["request"]?["ref"]?.stringValue {
-            return TransferOrder(request: .ref(ref), file: file)
-        }
-        guard let r = args["request"], let url = r["url"]?.stringValue.flatMap(URL.init(string:)) else {
-            throw JSHostError.typeError("transfer needs a request")
-        }
-        let headers = (try? r["headers"]?.decode([String: String].self)) ?? [:]
-        return TransferOrder(request: .request(TaskRequest(url: url, method: r["method"]?.stringValue ?? "GET", headers: headers,
-                                                           body: r["body"]?.stringValue, cookies: r["cookies"]?.stringValue)),
-                             file: file)
+}
+
+/// What a task's program does with subtasks: `create`, and `child` for one it made.
+package enum SubtaskCall {
+    case create(SubtaskOrder)
+    case child(UUID, SubtaskAction)
+
+    package static let names = ["create", "child"]
+
+    package init(_ name: String, _ args: JSHostValue) throws {
+        do {
+            if name == "create" {
+                self = .create(try SubtaskOrder(json: try args.decode(JSONValue.self)))
+            } else {
+                guard let id = args["id"]?.stringValue.flatMap(UUID.init(uuidString:)),
+                      let action = args["action"]?.stringValue.flatMap(SubtaskAction.init(rawValue:)) else { throw SubtaskError.notYours }
+                self = .child(id, action)
+            }
+        } catch { throw JSHostError.typeError(error.localizedDescription) }
+    }
+
+    /// The new subtask's status; null for the other.
+    @MainActor
+    package func apply(_ taskID: UUID, _ owner: EngineReportOwner) throws -> JSHostValue {
+        guard let host = owner.host else { throw JSHostError.typeError(EngineContractError.unknownTask.localizedDescription) }
+        do {
+            switch self {
+            case .create(var order):
+                var handle: (any TaskHandle)?
+                if order.files.contains(where: { $0.request.ref != nil }) {
+                    guard let seat = owner.seat(taskID) else { throw SubtaskError.noHandles }
+                    handle = try seat.fill(&order)
+                }
+                let id: UUID
+                do { id = try host.engine(taskID, create: order, handle: handle) } catch {
+                    handle?.release()
+                    throw error
+                }
+                return ["id": .string(id.uuidString), "engine": .string(order.engine ?? handle?.engine.id ?? EngineRef.http.id)]
+            case .child(let id, let action):
+                try host.engine(taskID, subtask: id, action)
+                return .null
+            }
+        } catch { throw JSHostError.typeError(error.localizedDescription) }
     }
 }
 
-/// The engine reports (`indium.progress`, `files`, `state`, `save`, `transfer`, `cancelTransfer`)
+/// `indium.ffmpeg` and `indium.ffprobe`, from what a script or a module says.
+package enum MediaCall {
+    package static func job(_ args: JSHostValue, in folder: URL, policy: NetworkPolicy, transport: any HTTPTransport, cookieJar: (any CookieJar)?, logger: @escaping PluginLogger,
+                            progress: @escaping @Sendable (MediaProgressReport) -> Void) throws -> MediaJob {
+        guard let tool = args["tool"]?.stringValue.flatMap(MediaJob.Tool.init(rawValue:)), let list = args["args"]?.arrayValue else { throw JSHostError.typeError("ffmpeg expects a list of arguments") }
+        let words = try list.map { value -> String in
+            guard let text = value.stringValue ?? value.doubleValue.map({ $0.rounded() == $0 && abs($0) < 1e15 ? String(Int64($0)) : String($0) }) else { throw JSHostError.typeError("an argument of ffmpeg must be a string") }
+            return text
+        }
+        var jar: (any CookieJar)?
+        if args["credentials"]?.stringValue == TaskRequest.jar {
+            guard let cookieJar else { throw JSHostError.typeError("credentials: 'jar' needs permissions.cookies 'managed' or 'read'") }
+            jar = cookieJar
+        }
+        return MediaJob(words, tool: tool, in: folder, policy: policy, transport: transport, cookieJar: jar,
+                        log: { line, isError in logger(isError ? .warn : .debug, line) }, progress: progress)
+    }
+}
+
+/// The engine reports (`indium.progress`, `files`, `state`, `save`), subtasks (`create`)
 /// and `indium.fs`, for a runtime that serves one task (an engine area: the task is fixed) or many
-/// (a daemon: each call names its task, plan section 5 守護進程型).
+/// (a daemon: each call names its task, plan section 5 daemon plugins).
 package enum EngineOps {
     /// - task: the task a call is about. Runs on the JS thread.
     /// - folder: does a call's work in the folder `indium.fs` works in. Runs on the JS thread.
@@ -155,36 +205,58 @@ package enum EngineOps {
                 return .null
             }
         }
-        let allowTransfers = area.permissions.transfers
-        runtime.registerAsyncOp("indium.transfer") { [weak owner, weak runtime] args, completion in
-            guard allowTransfers else {
-                completion(.failure(JSHostError.typeError("this plugin did not declare transfers")))
+        for name in SubtaskCall.names {
+            runtime.registerAsyncOp("indium.\(name)") { [weak owner, weak runtime] args, completion in
+                let taskID: UUID
+                let call: SubtaskCall
+                do {
+                    taskID = try task(args)
+                    call = try SubtaskCall(name, args)
+                } catch {
+                    completion(.failure(error))
+                    return nil
+                }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let owner, let runtime, owner.current(taskID, runtime) else {
+                            return completion(.failure(JSHostError.typeError("the task is not running here")))
+                        }
+                        completion(Result { try call.apply(taskID, owner) })
+                    }
+                }
                 return nil
             }
-            let taskID: UUID
-            let order: TransferOrder
+        }
+        ProgramSeat.install(runtime) { [weak owner, weak runtime] args in
+            guard let owner, let runtime else { return nil }
+            guard let id = try? task(args) else { return owner.ownSeat }
+            return owner.current(id, runtime) ? owner.seat(id) : nil
+        }
+        let configuration = runtime.configuration
+        // The app's own work, as long as it takes: the program's time stands still.
+        runtime.registerWaitingOp("indium.media") { [weak runtime] args, completion in
             do {
-                taskID = try task(args)
-                order = try EngineReport.transferOrder(args)
+                _ = try task(args)
+                guard let media = configuration.media else { throw JSHostError("NotSupportedError", "ffmpeg is not available on this platform") }
+                var place: URL?
+                _ = try folder(args) { place = $0; return .null }
+                var policy = configuration.network
+                if let task = args["task"]?.stringValue, let rules = configuration.rulesOfTask?(task) { policy = policy.adding(rules) }
+                try? FileManager.default.createDirectory(at: place!, withIntermediateDirectories: true)
+                let id = args["id"]?.doubleValue ?? 0
+                let job = try MediaCall.job(args, in: place!, policy: policy, transport: configuration.transport, cookieJar: configuration.cookieJar, logger: configuration.logger) { report in
+                    runtime?.submit("__indium_media(\(id), \(json(report).jsonString))") { _ in }
+                }
+                let work = Task {
+                    do { completion(.success(.string(String(decoding: try await media.run(job), as: UTF8.self)))) } catch {
+                        completion(.failure(error is CancellationError ? error : JSHostError("Error", error.localizedDescription)))
+                    }
+                }
+                return { work.cancel() }
             } catch {
                 completion(.failure(error))
                 return nil
             }
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let owner, let runtime, owner.current(taskID, runtime), let host = owner.host else {
-                        return completion(.failure(JSHostError.typeError("no transfer service for this task")))
-                    }
-                    do {
-                        let id = try host.engine(taskID, transfer: order)
-                        owner.transferStarted(taskID, id)
-                        completion(.success(.string(id.uuidString)))
-                    } catch {
-                        completion(.failure(JSHostError.typeError(error.localizedDescription)))
-                    }
-                }
-            }
-            return nil
         }
         runtime.registerSyncOp("indium.fs") { args in
             try folder(args) { try fileOp(args, in: $0.standardizedFileURL) }
@@ -260,10 +332,39 @@ package enum EngineOps {
         }
     }
 
+    /// `child`: a subtask reports.
+    package static func child(_ event: SubtaskEvent) -> [String: JSHostValue] {
+        ["type": .string(event.kind.rawValue), "child": json(event.subtask)]
+    }
+
+    /// Nobody is there to hear how the subtasks go: their bytes are the task's.
+    @MainActor
+    package static func reportSubtasks(_ taskID: UUID, _ store: TaskStore, _ host: EngineHost?) {
+        let totals = TaskTotals(store.subtasks(of: taskID))
+        host?.engine(taskID, progress: EngineProgress(receivedBytes: totals.receivedBytes, expectedBytes: totals.expectedBytes))
+    }
+
     /// What `start` says of the task's name: `kind` (file, folder, unknown), and `name`, the one the user
     /// gave, which stays; null: the engine may give one (`setFileName`).
     package static func naming(of task: DownloadTask?) -> [String: JSHostValue] {
         ["kind": .string((task?.kind ?? .unknown).rawValue), "name": task?.chosenName.map { .string($0) } ?? .null]
+    }
+
+    /// The part of `start` that is the same in every environment.
+    @MainActor
+    package static func start(_ message: EngineStart, _ task: DownloadTask?, _ seat: ProgramSeat?) -> [String: JSHostValue] {
+        [
+            "task": .string(message.taskID.uuidString),
+            "descriptor": json(message.descriptor),
+            "saved": message.savedState.flatMap(JSHostValue.init(json:)) ?? .null,
+            "children": json(message.subtasks),
+            "options": .object(message.pendingOptions.compactMapValues { JSHostValue(json: $0) }),
+            "files": files(of: task),
+            "pages": seat?.pages ?? .array([]),
+            "priority": JSHostValue(json: WantedFile.json(message.wanted)) ?? .array([]),
+            "choose": .bool(message.choose),
+            "file": message.file.flatMap { file in seat.map { $0.give(file) } } ?? .null,
+        ].merging(naming(of: task)) { $1 }
     }
 
     /// The task's files as the start message names them: where in the task folder each one goes.

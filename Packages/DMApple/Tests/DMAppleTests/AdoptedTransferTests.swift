@@ -3,7 +3,7 @@ import DMCore
 import DMTestSupport
 import XCTest
 
-/// Downloads the proxy took from a web view (plan section 10, 代理接手): the body arrives through
+/// Downloads the proxy took from a web view (plan section 10, takeover by the proxy): the body arrives through
 /// `AdoptedTransfer`; when it breaks off, a GET goes on with `Range` and a POST asks for the page.
 @MainActor
 final class AdoptedTransferTests: XCTestCase {
@@ -99,7 +99,7 @@ final class AdoptedTransferTests: XCTestCase {
         transfer.finish(URLError(.networkConnectionLost))
         let entry = await settled(task.id)
         XCTAssertEqual(entry?.state, .failed)
-        XCTAssertTrue(entry?.error?.contains("請回到網頁重新下載") == true, entry?.error ?? "")
+        XCTAssertTrue(entry?.error?.contains("Go back to the page and download again") == true, entry?.error ?? "")
         XCTAssertTrue(server.requests.isEmpty)
     }
 

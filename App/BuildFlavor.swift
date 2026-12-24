@@ -14,12 +14,12 @@ enum BuildFlavor: String {
 
     var displayName: String {
         switch self {
-        case .store: return "App Store 版"
-        case .full: return "完整版"
+        case .store: return L("App Store Edition")
+        case .full: return L("Full Edition")
         }
     }
 
-    /// Users have a list of update sources of their own (設定 → 更新源).
+    /// Users have a list of update sources of their own (Settings > Sources).
     var canManageSources: Bool { self == .full }
 
     /// BitTorrent (libtorrent) is linked into the full build only (user decision 2026-12-20).
@@ -31,7 +31,23 @@ enum BuildFlavor: String {
         #endif
     }
 
-    static let bitTorrentUnavailable = UserFacingError("App Store 版不支援 BitTorrent，請用完整版")
+    static let bitTorrentUnavailable = UserFacingError(L("The App Store edition doesn't support BitTorrent. Use the full edition"))
+
+    /// ed2k (njMule's engine) is linked into the full build only (user decision 2026-12-23).
+    static var hasEd2k: Bool {
+        #if HAS_ED2K
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    static let ed2kUnavailable = UserFacingError(L("The App Store edition doesn't support ed2k. Use the full edition"))
+
+    /// Why this build cannot take a link; nil: nothing speaks against it.
+    static func refusal(of url: URL) -> UserFacingError? {
+        url.scheme?.lowercased() == Ed2kLink.scheme && !hasEd2k ? ed2kUnavailable : nil
+    }
 
     /// Runtime environments this build can run. The market hides plugins that need others.
     /// Both builds keep the WASM and Linux environments (user, 2026-12-20).

@@ -29,24 +29,24 @@ struct PluginRunnerView: View {
                         Button { model.exitPlugin(showDownloads: false) } label: {
                             Image(systemName: "xmark")
                         }
-                        .accessibilityLabel("結束插件")
+                        .accessibilityLabel("Stop Plug-in")
                     }
                     ToolbarItem(placement: .primaryAction) {
                         if hasBrowser, hasPage {
                             // A plugin with its own page and a browser: the browser is one tap away.
                             Button { showingBrowser = true } label: { Image(systemName: "safari") }
-                                .accessibilityLabel(plugin.manifest.operation?.browser?.title ?? "瀏覽器")
+                                .accessibilityLabel(plugin.manifest.operation?.browser?.title ?? L("Browser"))
                         } else if !hasBrowser {
                             Button { model.exitPlugin(showDownloads: true) } label: {
                                 Image(systemName: "arrow.down.circle")
                             }
-                            .accessibilityLabel("結束並查看下載")
+                            .accessibilityLabel("Stop and View Downloads")
                         }
                     }
                 }
                 .fullScreenCover(isPresented: $showingBrowser) {
                     NavigationStack {
-                        RichBrowserView(browser: model.browser(for: plugin), closeTitle: "收起瀏覽器") { showingBrowser = false }
+                        RichBrowserView(browser: model.browser(for: plugin), closeTitle: L("Hide Browser")) { showingBrowser = false }
                     }
                     .environment(model)
                     .banner(offset: browserBannerOffset)
@@ -67,11 +67,11 @@ struct PluginRunnerView: View {
             PluginWebView(plugin: plugin, model: model)
                 .ignoresSafeArea(edges: .bottom)
         } else if hasBrowser {
-            RichBrowserView(browser: model.browser(for: plugin), closeTitle: "關閉「\(plugin.manifest.name)」") {
+            RichBrowserView(browser: model.browser(for: plugin), closeTitle: L("Close \"\(plugin.manifest.name)\"")) {
                 model.exitPlugin(showDownloads: false)
             }
         } else {
-            ContentUnavailableView("這個插件沒有介面", systemImage: "puzzlepiece.extension")
+            ContentUnavailableView("This plug-in has no interface", systemImage: "puzzlepiece.extension")
         }
     }
 }
@@ -82,6 +82,8 @@ struct PluginWebView: UIViewRepresentable {
     let model: AppModel
     /// The page to show; the main page when nil.
     var entry: String?
+    /// The page asks the user this (`indium.prompt.page`): it has `indiumPrompt`.
+    var question: ProgramQuestion?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -92,6 +94,8 @@ struct PluginWebView: UIViewRepresentable {
         let service: PluginService = model.pluginService
         config.setURLSchemeHandler(PluginSchemeHandler(root: plugin.directory, allPaths: plugin.manifest.servesPagesFromRuntime) { await service.request(plugin, $0) },
                                    forURLScheme: PluginSchemeHandler.scheme)
+
+        if let question { PromptAnswer.add(question, to: config.userContentController) }
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -126,8 +130,39 @@ struct PluginWebView: UIViewRepresentable {
         /// Pages behind the local proxy see its own leaf for each host (plan section 10).
         func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async
             -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-            if let credential = await AppModel.shared.webProxy.credential(for: challenge) { return (.useCredential, credential) }
+            if let credential = AppModel.shared.webProxy.credential(for: challenge) { return (.useCredential, credential) }
             return (.performDefaultHandling, nil)
+        }
+    }
+}
+
+/// `indiumPrompt` in a plugin's own page that asks the user something: `params`, `done(value)`, `cancel()`.
+private final class PromptAnswer: NSObject, WKScriptMessageHandler {
+    private static let name = "indiumPrompt"
+    private weak var question: ProgramQuestion?
+
+    static func add(_ question: ProgramQuestion, to controller: WKUserContentController) {
+        let answer = PromptAnswer()
+        answer.question = question
+        controller.add(answer, contentWorld: .page, name: name)
+        let params = (try? JSONEncoder().encode(question.prompt.params ?? .null)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
+        controller.addUserScript(WKUserScript(source: """
+        (() => {
+          const post = (text) => window.webkit.messageHandlers.\(name).postMessage(text);
+          Object.defineProperty(window, 'indiumPrompt', { value: Object.freeze({
+            params: \(params),
+            done: (value) => post(JSON.stringify({ value: value === undefined ? null : value })),
+            cancel: () => post('null'),
+          }) });
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        MainActor.assumeIsolated {
+            guard let text = message.body as? String, text.utf8.count <= 4 << 20,
+                  let answer = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) else { return }
+            question?.answer(answer["value"])
         }
     }
 }

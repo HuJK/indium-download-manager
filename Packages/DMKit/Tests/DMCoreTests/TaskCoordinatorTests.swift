@@ -34,19 +34,33 @@ final class EngineSelectorTests: XCTestCase {
 
     func testAskListsEveryEngineThatTakesTheRequestsBackgroundFirst() throws {
         XCTAssertEqual(try selector.select(.ask, for: [req("https://a.test/f.zip")]),
-                       .ask([.http]))
+                       .ask([.http, .libcurl]))
         XCTAssertEqual(try selector.select(.ask, for: [req("https://a.test/x.torrent")]),
-                       .ask([.libtorrent, .http]))
+                       .ask([.libtorrent, .http, .libcurl]))
     }
 
-    func testTheWebKitEngineIsNeverChosenForTypedWork() {
+    /// Only libcurl can do these: who cannot do them does not get the request, not even by name.
+    func testARequestWithAProxyAFingerprintOrAnyCertificateGoesToLibcurl() throws {
+        for options in [ConnectionOptions(proxy: "socks5h://127.0.0.1:9050"), ConnectionOptions(fingerprint: "chrome"), ConnectionOptions(skipVerify: true)] {
+            var request = req("https://a.test/f.zip")
+            request.connection = options
+            XCTAssertEqual(try auto([request]), EngineRef.libcurl.id)
+            XCTAssertEqual(try selector.select(.ask, for: [request]), .ask([.libcurl]))
+            XCTAssertThrowsError(try selector.select(.named(EngineRef.http.id), for: [request])) {
+                XCTAssertEqual($0 as? EngineSelectionError, .engineRejects(EngineRef.http.displayName))
+            }
+            XCTAssertEqual(try selector.select(.auto, for: [req("https://a.test/1"), request]), .chosen(.libcurl), "one engine for all of a task")
+        }
+    }
+
+    func testTheWebObjectEngineIsNeverChosenForTypedWork() {
         XCTAssertThrowsError(try selector.select(.auto, for: [req("data:text/plain,hi")])) {
             XCTAssertEqual($0 as? EngineSelectionError, .noEngine)
         }
-        XCTAssertThrowsError(try selector.select(.named(EngineRef.webKit.id), for: [req("https://a.test/")])) {
-            XCTAssertEqual($0 as? EngineSelectionError, .engineRejects("WebKit"))
+        XCTAssertThrowsError(try selector.select(.named(EngineRef.webObject.id), for: [req("https://a.test/")])) {
+            XCTAssertEqual($0 as? EngineSelectionError, .needsHandle("Page File"))
         }
-        XCTAssertFalse(selector.candidates(for: [req("https://a.test/")]).contains(.webKit))
+        XCTAssertFalse(selector.candidates(for: [req("https://a.test/")]).contains(.webObject))
     }
 
     func testANamedEngineIsUsedOrRefusedNeverSwapped() throws {
@@ -63,7 +77,7 @@ final class EngineSelectorTests: XCTestCase {
         XCTAssertThrowsError(try selector.select(.auto, for: [req("ftp://a.test/f")]))
         XCTAssertThrowsError(try selector.select(.ask, for: [req("ftp://a.test/f")]))
         XCTAssertThrowsError(try selector.select(.auto, for: []))
-        XCTAssertEqual(EngineSelectionError.noEngine.localizedDescription, "沒有引擎能下載這個網址")
+        XCTAssertEqual(EngineSelectionError.noEngine.localizedDescription, "No engine can download this address")
     }
 }
 

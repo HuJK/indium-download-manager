@@ -1,4 +1,4 @@
-// UserscriptProbe: WebKit behaviour a userscript (GM_*) layer depends on (plan section 14, 油猴腳本的相容).
+// UserscriptProbe: WebKit behaviour a userscript (GM_*) layer depends on (plan section 14, userscript compatibility).
 // Run: swift probe.swift   (macOS WKWebView, no window; same WebKit as iOS)
 import AppKit
 import WebKit

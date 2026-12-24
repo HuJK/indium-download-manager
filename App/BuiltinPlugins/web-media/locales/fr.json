@@ -1,0 +1,36 @@
+{
+  "name": "Médias web",
+  "summary": "Télécharger les médias des pages web",
+  "settings": {
+    "attachments": {
+      "title": "Télécharger les fichiers marqués comme pièces jointes"
+    },
+    "unshowable": {
+      "title": "Télécharger les fichiers que le navigateur ne peut pas afficher"
+    },
+    "largerThan": {
+      "title": "Télécharger les fichiers de plus de (Mo)",
+      "description": "0 = désactivé."
+    },
+    "extensions": {
+      "title": "Télécharger les fichiers portant ces extensions",
+      "description": "Par exemple zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "Médias web",
+    "toolbar": {
+      "media": "Médias de cette page"
+    }
+  },
+  "texts": {
+    "Media on This Page": "Médias de cette page",
+    "Refresh": "Actualiser",
+    "Nothing found yet. Play it first.": "Rien trouvé pour le moment. Lancez d’abord la lecture.",
+    "MSE Recording": "Capture MSE",
+    "Switching this reloads the page.": "Changer ce réglage recharge la page.",
+    "Added": "Ajouté",
+    "Download": "Télécharger",
+    "Something went wrong: ": "Un problème est survenu : "
+  }
+}

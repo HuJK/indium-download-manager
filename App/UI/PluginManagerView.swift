@@ -3,9 +3,9 @@ import UniformTypeIdentifiers
 import DMCore
 import DMMarket
 
-/// 插件管理 (from the plugins tab): the installed plugins, to update, turn off and remove; pull down to
+/// Manage Plug-ins (from the plugins tab): the installed plugins, to update, turn off and remove; pull down to
 /// fetch the update sources' lists again. Plugins that are not installed only show up in a search, or
-/// when the user turned on 「顯示未安裝的插件」 in the settings, as one list of every source (user decision
+/// when the user turned on "Show Uninstalled Plug-ins" in the settings, as one list of every source (user decision
 /// 2026-12-22: it should not feel like a store). Lists are signature-checked; bundles are hash-checked.
 struct PluginManagerView: View {
     @Environment(AppModel.self) private var model
@@ -24,7 +24,7 @@ struct PluginManagerView: View {
     }
 
     private var installed: [InstalledPlugin] {
-        model.plugins.plugins.filter { matches([$0.manifest.name, $0.manifest.summary, $0.manifest.author, $0.manifest.id]) }
+        model.plugins.plugins.filter { matches($0.manifest.allNames + [$0.manifest.author, $0.manifest.id]) }
     }
 
     /// Whether plugins that are not installed belong on the screen now.
@@ -32,14 +32,14 @@ struct PluginManagerView: View {
 
     private var uninstalled: [PluginOffer] {
         guard looksFurther else { return [] }
-        return model.markets.uninstalled.filter { matches([$0.entry.name, $0.entry.summary, $0.entry.author, $0.entry.id]) }
+        return model.markets.uninstalled.filter { matches($0.entry.allNames + [$0.entry.author, $0.entry.id]) }
     }
 
     var body: some View {
         let installed = installed, uninstalled = uninstalled, updates = model.markets.updates
         List {
             if let focus = model.markets.focus(model.marketFocus) {
-                Section("網頁上的安裝連結") { MarketFocusView(focus: focus) }
+                Section("Install Link on a Web Page") { MarketFocusView(focus: focus) }
             }
             if !installed.isEmpty {
                 Section {
@@ -48,16 +48,16 @@ struct PluginManagerView: View {
                             .swipeActions {
                                 if !plugin.builtin {
                                     // Not `role: .destructive`: the row would go before the user confirmed.
-                                    Button { removing = plugin } label: { Label("移除", systemImage: "trash") }.tint(.red)
+                                    Button { removing = plugin } label: { Label("Remove", systemImage: "trash") }.tint(.red)
                                 }
                             }
                     }
                 } header: {
-                    if !uninstalled.isEmpty { Text("已安裝") }
+                    if !uninstalled.isEmpty { Text("Installed") }
                 }
             }
             if !uninstalled.isEmpty {
-                Section("未安裝") { ForEach(uninstalled) { OfferRow(offer: $0) } }
+                Section("Not Installed") { ForEach(uninstalled) { OfferRow(offer: $0) } }
             }
             Section {
                 if let nothing = nothing(installed.isEmpty && uninstalled.isEmpty, uninstalled.isEmpty) {
@@ -69,22 +69,22 @@ struct PluginManagerView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(model.markets.failures, id: \.name) { failure in
-                        Text(BuildFlavor.current.canManageSources ? "「\(failure.name)」：\(failure.text)" : failure.text)
+                        Text(BuildFlavor.current.canManageSources ? L("\"\(failure.name)\": \(failure.text)") : failure.text)
                     }
                 }
             }
         }
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜尋插件")
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search Plug-ins")
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
-        .navigationTitle("插件管理")
+        .navigationTitle("Manage Plug-ins")
         .navigationBarTitleDisplayMode(.inline)
         #if !STORE_BUILD
         .toolbar {
             if model.markets.allowsUnsigned {
                 ToolbarItem(placement: .primaryAction) {
                     Button { importing = true } label: { Image(systemName: "folder.badge.plus") }
-                        .accessibilityLabel("從資料夾或 .user.js 安裝插件")
+                        .accessibilityLabel("Install Plug-in from Folder or .user.js")
                 }
             }
         }
@@ -103,11 +103,11 @@ struct PluginManagerView: View {
         guard !model.markets.loading else { return nil }
         if !query.isEmpty {
             guard empty else { return nil }
-            return looksFurther ? "沒有符合的插件" : "已安裝的裡面沒有符合的。到「設定」打開「搜尋未安裝的插件」，可以找還沒安裝的"
+            return looksFurther ? L("No matching plug-ins") : L("No installed plug-in matches. Turn on \"Search Uninstalled Plug-ins\" in Settings to find ones you haven't installed")
         }
         guard model.showsUninstalled, noneFurther else { return nil }
         let hasSource = model.markets.sources.contains { $0.isEnabled && !$0.isUnsigned }
-        return hasSource ? "沒有其他可以安裝的插件" : "沒有開著的更新源。到「設定 → 更新源」新增或打開"
+        return hasSource ? L("No other plug-ins to install") : L("No source is turned on. Add one or turn one on in Settings -> Sources")
     }
 }
 
@@ -126,12 +126,12 @@ private struct InstalledRow: View {
                     PluginIcon(plugin: plugin)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(plugin.manifest.name).font(.body.weight(.medium)).foregroundStyle(.primary)
-                        Text(update.map { "\(plugin.manifest.version) → \($0.entry.version)" } ?? plugin.manifest.version)
+                        Text(update.map { "\(plugin.manifest.version) \u{2192} \($0.entry.version)" } ?? plugin.manifest.version)
                             .font(.caption).foregroundStyle(.secondary)
                         if let warning = model.markets.revocationMessage(plugin) {
                             Text(warning).font(.caption).foregroundStyle(.red).lineLimit(3)
                         }
-                        if plugin.namespace == OfficialSource.unsigned.id { Chip(text: "未簽名", color: .orange) }
+                        if plugin.namespace == OfficialSource.unsigned.id { Chip(text: L("Unsigned"), color: .orange) }
                     }
                 }
                 .opacity(enabled ? 1 : 0.55)
@@ -141,9 +141,9 @@ private struct InstalledRow: View {
             .buttonStyle(.plain)
             if let update { OfferButton(offer: update) }
             if plugin.builtin {
-                Text("內建").font(.caption).foregroundStyle(.secondary)
+                Text("Built-in").font(.caption).foregroundStyle(.secondary)
             } else {
-                Toggle("啟用「\(plugin.manifest.name)」", isOn: Binding(get: { enabled }, set: { model.setEnabled(plugin, $0) }))
+                Toggle("Enable \"\(plugin.manifest.name)\"", isOn: Binding(get: { enabled }, set: { model.setEnabled(plugin, $0) }))
                     .labelsHidden()
             }
         }
@@ -164,15 +164,15 @@ private struct RemovePluginAlert: ViewModifier {
     let onRemoved: () -> Void
 
     func body(content: Content) -> some View {
-        content.alert("移除「\(plugin?.manifest.name ?? "")」？",
+        content.alert("Remove \"\(plugin?.manifest.name ?? "")\"?",
                       isPresented: Binding(get: { plugin != nil }, set: { if !$0 { plugin = nil } }), presenting: plugin) { plugin in
-            Button("移除", role: .destructive) {
+            Button("Remove", role: .destructive) {
                 onRemoved()
                 model.uninstall(plugin)
             }
-            Button("取消", role: .cancel) {}
+            Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("它的設定、登入和儲存的資料會一起刪除。下載好的檔案會留著。")
+            Text("Its settings, logins and stored data are deleted with it. Downloaded files stay.")
         }
     }
 }
@@ -189,13 +189,13 @@ extension PluginManagerView {
             defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
             if !folder.hasDirectoryPath {
                 guard folder.lastPathComponent.lowercased().hasSuffix(".user.js") else {
-                    importError = "只能匯入插件資料夾或 .user.js 檔案"
+                    importError = L("Only a plug-in folder or a .user.js file can be imported")
                     return
                 }
                 // A userscript: its @require / @resource are fetched once, then the user decides (install window).
                 let data = try Data(contentsOf: folder)
                 guard data.count <= UserscriptSideload.maxScriptBytes, let source = String(data: data, encoding: .utf8) else {
-                    importError = "看不懂這個 .user.js（要是 UTF-8，最多 \(UserscriptSideload.maxScriptBytes >> 20) MB）"
+                    importError = L("This .user.js can't be read (it must be UTF-8, at most \(UserscriptSideload.maxScriptBytes >> 20) MB)")
                     return
                 }
                 let name = folder.lastPathComponent
@@ -207,9 +207,9 @@ extension PluginManagerView {
                 return
             }
             let plugin = try model.plugins.install(from: folder, namespace: "local")
-            model.showBanner("已安裝（未經審核）：\(plugin.manifest.name)")
+            model.showBanner(L("Installed (not reviewed): \(plugin.manifest.name)"))
         } catch {
-            importError = "安裝失敗：\(error.localizedDescription)"
+            importError = L("Installation failed: \(error.localizedDescription)")
         }
     }
 }
@@ -229,11 +229,11 @@ struct OfferRow: View {
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 9))
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.name).font(.body.weight(.medium))
-                Text(entry.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(entry.summary).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                 if let chip = entry.releaseChip { Chip(text: chip, color: entry.release.matchesSource ? .green : .orange) }
                 // Someone else's source: said, but small.
                 if let source = model.markets.sources.first(where: { $0.id == offer.source.id }), !model.markets.isPreset(source) {
-                    Text("來自 \(source.name)").font(.caption2).foregroundStyle(.secondary)
+                    Text("From \(source.name)").font(.caption2).foregroundStyle(.secondary)
                 }
             }
             Spacer()
@@ -243,7 +243,7 @@ struct OfferRow: View {
     }
 }
 
-/// 安裝 or 更新. Downloads and checks the plugin, then asks (`MarketInstallView`) unless an update wants
+/// "Install" or "Update". Downloads and checks the plugin, then asks (`MarketInstallView`) unless an update wants
 /// nothing new.
 struct OfferButton: View {
     @Environment(AppModel.self) private var model
@@ -262,8 +262,8 @@ struct OfferButton: View {
                 if let waiting { model.markets.discard(waiting) }
                 waiting = nil
             }) { MarketInstallView(prepared: $0) }
-            .alert("沒有安裝", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-                Button("好") {}
+            .alert("Not installed", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("OK") {}
             } message: {
                 Text(failure ?? "")
             }
@@ -273,15 +273,15 @@ struct OfferButton: View {
     private var content: some View {
         let entry = offer.entry, installed = model.markets.installed(entry, from: offer.source)
         if !entry.isInstallable {
-            Text(entry.isDelisted ? "已下架" : "已撤銷").font(.caption).foregroundStyle(.red)
+            Text(entry.isDelisted ? "Delisted" : "Revoked").font(.caption).foregroundStyle(.red)
         } else if !model.markets.isSupported(entry) {
-            Text("此版本不支援").font(.caption).foregroundStyle(.secondary)
+            Text("Not supported by this version").font(.caption).foregroundStyle(.secondary)
         } else if working {
             ProgressView()
         } else if let installed, MarketEntry.compareVersions(entry.version, installed.manifest.version) != .orderedDescending {
-            Text("已安裝").font(.caption).foregroundStyle(.secondary)
+            Text("Installed").font(.caption).foregroundStyle(.secondary)
         } else {
-            Button(installed == nil ? "安裝" : "更新", action: install).buttonStyle(.bordered)
+            Button(installed == nil ? "Install" : "Update", action: install).buttonStyle(.bordered)
         }
     }
 
@@ -295,7 +295,7 @@ struct OfferButton: View {
                     prepared = ready
                 } else {
                     try model.markets.finish(ready)
-                    model.showBanner("已更新：\(offer.entry.name) \(offer.entry.version)")
+                    model.showBanner(L("Updated: \(offer.entry.name) \(offer.entry.version)"))
                 }
             } catch {
                 // An alert: why an update is refused (another author) is worth reading.
@@ -307,7 +307,7 @@ struct OfferButton: View {
 }
 
 /// What a directory page's install link points at: the plugin with its permissions, or why it can't
-/// be installed. Nothing is installed until the user taps 安裝.
+/// be installed. Nothing is installed until the user taps "Install".
 private struct MarketFocusView: View {
     @Environment(AppModel.self) private var model
     let focus: MarketService.Focus
@@ -317,24 +317,24 @@ private struct MarketFocusView: View {
         case .unknownMarket(let list):
             VStack(alignment: .leading, spacing: 4) {
                 if BuildFlavor.current.canManageSources {
-                    Label("還沒有這個更新源", systemImage: "questionmark.circle").font(.subheadline.weight(.medium))
+                    Label("Source Not Added Yet", systemImage: "questionmark.circle").font(.subheadline.weight(.medium))
                     Text(list.absoluteString).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                    Text("要安裝的話，先到「設定 → 更新源」新增它（會要你確認它的公鑰），再開一次連結。")
+                    Text("To install this, first add the source in Settings -> Sources (you'll be asked to confirm its public key), then open the link again.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Label("App Store 版不能安裝這個插件", systemImage: "questionmark.circle").font(.subheadline.weight(.medium))
+                    Label("The App Store edition can't install this plug-in", systemImage: "questionmark.circle").font(.subheadline.weight(.medium))
                 }
             }
         case .off(let source):
-            Label("更新源「\(source.name)」停用了。到「設定 → 更新源」打開它。", systemImage: "questionmark.circle")
+            Label("The source \"\(source.name)\" is turned off. Turn it on in Settings -> Sources.", systemImage: "questionmark.circle")
                 .font(.callout).foregroundStyle(.secondary)
         case .loading:
-            HStack { ProgressView(); Text("正在讀取…").foregroundStyle(.secondary) }
+            HStack { ProgressView(); Text("Reading...").foregroundStyle(.secondary) }
         case .failed(_, let error):
             Label(error, systemImage: "exclamationmark.triangle")
                 .font(.callout).foregroundStyle(.red)
         case .missing(_, let id):
-            Label("找不到插件 \(id)", systemImage: "exclamationmark.triangle")
+            Label("Plug-in \(id) not found", systemImage: "exclamationmark.triangle")
                 .font(.callout).foregroundStyle(.secondary)
         case .found(let source, let entry):
             VStack(alignment: .leading, spacing: 8) {
@@ -343,16 +343,16 @@ private struct MarketFocusView: View {
                     Text(description).font(.caption).foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("權限").font(.caption.weight(.medium))
+                    Text("Permissions").font(.caption.weight(.medium))
                     Text(Self.permissions(entry)).font(.caption).foregroundStyle(.secondary)
                 }
-                Text("作者：\(entry.author)・版本 \(entry.version)").font(.caption2).foregroundStyle(.secondary)
+                Text("Author: \(entry.author) - Version \(entry.version)").font(.caption2).foregroundStyle(.secondary)
             }
         }
     }
 
     private static func permissions(_ entry: MarketEntry) -> String {
-        guard let permissions = try? entry.reviewedPermissions() else { return "（無法讀取）" }
+        guard let permissions = try? entry.reviewedPermissions() else { return L("(can't be read)") }
         return permissions.summary
     }
 }

@@ -1,9 +1,16 @@
 {
   "id": "sample-media",
-  "name": "範例影音（Gopeed 相容）",
+  "name": "Sample Media (Gopeed Compatible)",
   "version": "0.2.0",
   "author": "samples",
-  "summary": "示範 onStart / onError / onDone 與 blob、ffmpeg.merge：/show/<名稱> 解析成合併好的影片和一個簽章連結；/clip/<名稱> 像 YouTube 擴充，在 onStart 才產生 blob 網址。",
+  "language": "en",
+  "summary": "Shows onStart / onError / onDone with blob and ffmpeg.merge: /show/<name> resolves to a merged video and a signed link; /clip/<name>, like the YouTube extension, makes its blob address only in onStart.",
   "compat": "gopeed@2",
-  "permissions": { "network": ["localhost", "127.0.0.1"], "tasks": true }
+  "permissions": { "network": ["localhost", "127.0.0.1"], "tasks": true },
+  "locales": {
+    "zh-Hant": {
+      "name": "\u7bc4\u4f8b\u5f71\u97f3\uff08Gopeed \u76f8\u5bb9\uff09",
+      "summary": "\u793a\u7bc4 onStart / onError / onDone \u8207 blob\u3001ffmpeg.merge\uff1a/show/<\u540d\u7a31> \u89e3\u6790\u6210\u5408\u4f75\u597d\u7684\u5f71\u7247\u548c\u4e00\u500b\u7c3d\u7ae0\u9023\u7d50\uff1b/clip/<\u540d\u7a31> \u50cf YouTube \u64f4\u5145\uff0c\u5728 onStart \u624d\u7522\u751f blob \u7db2\u5740\u3002"
+    }
+  }
 }

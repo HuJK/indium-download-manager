@@ -1,5 +1,6 @@
 import CFirewall
 import CLibTorrent
+import DMCore
 import Foundation
 
 /// A torrent inside one `TorrentSession`. Assigned by the bridge, never reused within a session.
@@ -18,10 +19,10 @@ public enum TorrentError: Error, LocalizedError, Sendable, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .session(let message): return "無法啟動 BitTorrent：\(message)"
-        case .invalidTorrent(let message): return "無效的種子：\(message)"
-        case .duplicate, .alreadyAdded: return "這個種子已經在下載列表裡了"
-        case .sessionClosed: return "BitTorrent 已經關閉"
+        case .session(let message): return L("BitTorrent couldn't start: \(message)")
+        case .invalidTorrent(let message): return L("Invalid torrent: \(message)")
+        case .duplicate, .alreadyAdded: return L("This torrent is already in the download list")
+        case .sessionClosed: return L("BitTorrent is closed")
         }
     }
 }
@@ -150,7 +151,7 @@ public struct TorrentAlert: Sendable {
     public enum Kind: Sendable, Equatable {
         case added, metadataReceived, metadataFailed, finished, fileCompleted, stateChanged, checked
         case paused, resumed, resumeData, resumeDataFailed, storageMoved, storageMoveFailed
-        case fileRenamed, fileRenameFailed, torrentError, fileError, removed, deleted, deleteFailed
+        case fileRenamed, fileRenameFailed, filesPrioritized, torrentError, fileError, removed, deleted, deleteFailed
         case listenSucceeded, listenFailed, trackerError, other
     }
 
@@ -186,6 +187,9 @@ public struct TorrentAddParams: Sendable {
     public var renamedFiles: [Int: String]
     /// Initial priority per file index (0 = skip, 4 = default); later files keep the default.
     public var filePriorities: [UInt8]
+    /// The torrent's own firewall: each of these must allow what it connects to, besides the app's and the
+    /// engine's. In force before anything is connected.
+    public var rules: [FirewallRules] = []
 
     public init(magnet: String? = nil, torrentData: Data? = nil, resumeData: Data? = nil, savePath: String,
                 paused: Bool = false, seedMode: Bool = false, downloadLimit: Int = 0, uploadLimit: Int = 0,
@@ -203,6 +207,12 @@ public struct TorrentAddParams: Sendable {
     }
 }
 
+/// For the C side to hold on to.
+private final class PolicyBox {
+    let policy: NetworkPolicy
+    init(_ policy: NetworkPolicy) { self.policy = policy }
+}
+
 /// A libtorrent session. A thin, thread-safe wrapper over the C bridge; `TorrentEngine` builds
 /// the task model on top of it. Tests and bt-seed use it directly to seed existing data.
 public final class TorrentSession: @unchecked Sendable {
@@ -210,8 +220,25 @@ public final class TorrentSession: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var notifyBox: NotifyBox?
 
-    /// libtorrent's sockets ask the app's firewall (DMCore's `Firewall`), in every session.
-    private static let firewall: Void = ltb_set_firewall { indium_fw_check($0, $1, $2, $3) }
+    /// libtorrent's sockets ask the app's firewall (DMCore's `Firewall`) and the engine's own, in every session.
+    static let libraryRules = LibraryRules(scope: INDIUM_FW_LIBTORRENT)
+    private static let firewall: Void = {
+        ltb_set_firewall(ltb_firewall(
+            check: { indium_fw_check(INDIUM_FW_LIBTORRENT, $0, $1, $2, $3) },
+            check_scope: { indium_fw_allows($0, $1, $2, $3, $4, $5) },
+            allows_name: { TorrentSession.libraryRules.mayLookUp(String(cString: $0!)) ? 1 : 0 },
+            found: { TorrentSession.libraryRules.found(String(cString: $0!), $1!) }))
+    }()
+
+    /// The user's rules for BitTorrent as a whole (the settings of `builtin/libtorrent`).
+    public static func apply(_ rules: FirewallRules) { libraryRules.apply(rules) }
+
+    /// Folders libtorrent may work in, besides those torrents are saved in. Give the outermost: below one, no part
+    /// of a path may be a symbolic link.
+    public static func allow(folder: URL) { folder.path.withCString { ltb_allow_folder($0) } }
+
+    /// Scopes of the torrents that have rules of their own.
+    private var scopes: [TorrentID: [Int32]] = [:]
 
     public init(settings: TorrentSettings = .default) throws {
         _ = Self.firewall
@@ -284,6 +311,17 @@ public final class TorrentSession: @unchecked Sendable {
     /// e.g. "OpenSSL 3.5.10 1 Dec 2026".
     public static var tlsVersion: String { String(cString: ltb_tls_version()) }
 
+    /// The app was suspended, and iOS may have taken back libtorrent's sockets: those that listen or receive UDP are put
+    /// back the next time libtorrent waits for them, on its own thread (Packages/NativeGate). One gate for every session.
+    public static func socketsMayBeTakenBack() { ltb_gate_resume() }
+
+    /// What the last putting back did.
+    public static var socketsPutBack: (replaced: Int, failed: Int) {
+        var replaced: Int32 = 0, failed: Int32 = 0
+        ltb_gate_resumed(&replaced, &failed)
+        return (Int(replaced), Int(failed))
+    }
+
     /// The TCP port the session listens on (0 until listening).
     public var listenPort: Int { withSession(0) { Int(ltb_session_listen_port($0)) } }
 
@@ -335,6 +373,30 @@ public final class TorrentSession: @unchecked Sendable {
     // MARK: Torrents
 
     public func add(_ params: TorrentAddParams) throws -> TorrentID {
+        guard !params.rules.isEmpty else { return try add(params, scopes: []) }
+        guard let scopes = Self.libraryRules.take(params.rules) else { throw TorrentError.session(L("Too many tasks are running at once")) }
+        do {
+            let id = try add(params, scopes: scopes)
+            lock.withLock { self.scopes[id] = scopes }
+            return id
+        } catch {
+            Self.libraryRules.give(back: scopes)
+            throw error
+        }
+    }
+
+    /// Replaces a torrent's own rules, also while it runs.
+    public func setRules(_ torrent: TorrentID, _ rules: [FirewallRules]) {
+        let old = lock.withLock { scopes[torrent] } ?? []
+        guard !rules.isEmpty || !old.isEmpty else { return }
+        // None left: nothing is allowed.
+        let new = Self.libraryRules.take(rules) ?? Self.libraryRules.take([FirewallRules(fallback: .drop)]) ?? old
+        lock.withLock { scopes[torrent] = new.isEmpty ? nil : new }
+        withSession(()) { ltb_torrent_set_firewall($0, torrent, new, Int32(new.count)) }
+        if new != old { Self.libraryRules.give(back: old) }
+    }
+
+    private func add(_ params: TorrentAddParams, scopes: [Int32]) throws -> TorrentID {
         try withSession(nil as TorrentID?) { s in
             let renames = params.renamedFiles.sorted { $0.key < $1.key }
             let strings = CStrings([params.magnet, params.savePath] + renames.map { $0.value })
@@ -371,7 +433,18 @@ public final class TorrentSession: @unchecked Sendable {
                                 p.num_renames = Int32(renames.count)
                                 p.file_priorities = UnsafePointer(priorityBuffer.baseAddress)
                                 p.num_file_priorities = Int32(priorityBuffer.count)
-                                id = ltb_add_torrent(s, &p, &existing, err, len)
+                                id = scopes.withUnsafeBufferPointer { scopeBuffer in
+                                    p.scopes = scopeBuffer.baseAddress
+                                    p.num_scopes = Int32(scopeBuffer.count)
+                                    let policy = PolicyBox(NetworkPolicy(layers: params.rules))
+                                    return withExtendedLifetime(policy) {
+                                        if !params.rules.isEmpty {
+                                            p.url_context = Unmanaged.passUnretained(policy).toOpaque()
+                                            p.allows_url = { Unmanaged<PolicyBox>.fromOpaque($0!).takeUnretainedValue().policy.allows(link: String(cString: $1!)) ? 1 : 0 }
+                                        }
+                                        return ltb_add_torrent(s, &p, &existing, err, len)
+                                    }
+                                }
                             }
                         }
                     }
@@ -385,6 +458,7 @@ public final class TorrentSession: @unchecked Sendable {
 
     public func remove(_ torrent: TorrentID, deleteFiles: Bool = false) {
         withSession(()) { _ = ltb_torrent_remove($0, torrent, deleteFiles) }
+        Self.libraryRules.give(back: lock.withLock { scopes.removeValue(forKey: torrent) } ?? [])
     }
 
     public func pause(_ torrent: TorrentID) { withSession(()) { ltb_torrent_pause($0, torrent) } }
@@ -414,6 +488,8 @@ public final class TorrentSession: @unchecked Sendable {
     /// Adds trackers in `tier`; ones the torrent already has are skipped. Returns how many were added.
     @discardableResult
     public func addTrackers(_ torrent: TorrentID, _ urls: [String], tier: Int = 0) -> Int {
+        let own = lock.withLock { scopes[torrent] } ?? []
+        let policy = Self.libraryRules.policy(of: own), urls = own.isEmpty ? urls : urls.filter(policy.allows(link:))
         guard !urls.isEmpty else { return 0 }
         return withSession(0) { s in
             let strings = CStrings(urls)
@@ -436,6 +512,20 @@ public final class TorrentSession: @unchecked Sendable {
         withSession(false) { s in
             priorities.withUnsafeBufferPointer { ltb_torrent_prioritize_files(s, torrent, $0.baseAddress, Int32($0.count)) }
         }
+    }
+
+    /// So many bytes of a file are on the disk from `offset` on, verified; 0: the piece there is missing.
+    public func readyBytes(_ torrent: TorrentID, index: Int, from offset: Int64) -> Int64 {
+        withSession(0) { max(0, ltb_torrent_file_ready($0, torrent, Int32(index), offset)) }
+    }
+
+    /// Wants these parts of files before everything else, in this order. All of them: what was hurried before and is not
+    /// here is not in a hurry any more. To be said again after `.filesPrioritized`.
+    /// - Parameter anew: takes back what else the peers were asked for.
+    @discardableResult
+    public func hurry(_ torrent: TorrentID, _ parts: [(index: Int, bytes: Range<Int64>)], anew: Bool = false) -> Bool {
+        let parts = parts.map { ltb_part(file: Int32($0.index), from: $0.bytes.lowerBound, to: $0.bytes.upperBound) }
+        return withSession(false) { s in parts.withUnsafeBufferPointer { ltb_torrent_hurry(s, torrent, $0.baseAddress, Int32($0.count), anew) } }
     }
 
     /// Priority per file index; nil until the metadata is known.
@@ -634,6 +724,7 @@ extension TorrentAlert.Kind {
         case LTB_ALERT_STORAGE_MOVE_FAILED: self = .storageMoveFailed
         case LTB_ALERT_FILE_RENAMED: self = .fileRenamed
         case LTB_ALERT_FILE_RENAME_FAILED: self = .fileRenameFailed
+        case LTB_ALERT_FILES_PRIORITIZED: self = .filesPrioritized
         case LTB_ALERT_TORRENT_ERROR: self = .torrentError
         case LTB_ALERT_FILE_ERROR: self = .fileError
         case LTB_ALERT_REMOVED: self = .removed

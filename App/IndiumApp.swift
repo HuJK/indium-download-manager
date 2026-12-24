@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 import DMCore
 
 @main
@@ -25,7 +26,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     /// Background task handlers must be registered before launching finishes.
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        MainActor.assumeIsolated { AppModel.shared.permits.register() }
+        MainActor.assumeIsolated {
+            AppModel.shared.permits.register()
+            UNUserNotificationCenter.current().delegate = AppModel.shared.promptPresenter
+        }
         return true
     }
 

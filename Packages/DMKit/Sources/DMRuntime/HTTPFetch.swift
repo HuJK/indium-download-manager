@@ -121,6 +121,7 @@ final class HTTPFetch: @unchecked Sendable {
             // `credentials: "jar"`: the app attaches the login cookies at every hop and keeps what
             // the responses set; the plugin never sees either (plan section 9).
             if let cookieJar { current.setHeader("Cookie", await cookieJar.cookieHeader(for: current.url)) }
+            current.policy = policy
             let response = try await transport.send(current)
             if let cookieJar {
                 await cookieJar.store(responseHeaders: response.headers.map { ($0.name, $0.value) }, from: response.url)

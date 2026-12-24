@@ -1,0 +1,70 @@
+{
+  "summary": "Descarga torrents y enlaces magnet",
+  "settings": {
+    "downloadLimit": {
+      "title": "Límite de descarga (KB/s)",
+      "description": "0 = sin límite."
+    },
+    "uploadLimit": {
+      "title": "Límite de subida (KB/s)",
+      "description": "0 = sin límite."
+    },
+    "seeding": {
+      "title": "Sembrar al terminar la descarga",
+      "description": "Solo se siembra mientras la app está abierta."
+    },
+    "shareRatio": {
+      "title": "Ratio de compartición para detener la siembra",
+      "description": "Subido / tamaño del archivo. 0 = no detener nunca."
+    },
+    "activeDownloads": {
+      "title": "Torrents en descarga simultánea",
+      "description": "0 = valor predeterminado de libtorrent (3), -1 = sin límite."
+    },
+    "activeSeeds": {
+      "title": "Torrents en siembra simultánea",
+      "description": "0 = valor predeterminado de libtorrent (5), -1 = sin límite."
+    },
+    "maxConnections": {
+      "title": "Máximo de conexiones",
+      "description": "0 = valor predeterminado de libtorrent (200)."
+    },
+    "port": {
+      "title": "Puerto de escucha",
+      "description": "0 = aleatorio."
+    },
+    "dht": {
+      "title": "DHT",
+      "description": "Los enlaces magnet suelen necesitarlo."
+    },
+    "natpmp": {
+      "title": "Pedir al router que abra el puerto (NAT-PMP)"
+    }
+  },
+  "taskOptions": {
+    "downloadLimit": {
+      "title": "Límite de descarga de esta tarea (KB/s)",
+      "description": "0 o vacío = solo se aplica el límite general."
+    },
+    "uploadLimit": {
+      "title": "Límite de subida de esta tarea (KB/s)",
+      "description": "0 o vacío = solo se aplica el límite general."
+    },
+    "sequential": {
+      "title": "Descargar en orden (ver mientras se descarga)",
+      "description": "Más lento que el orden habitual."
+    },
+    "seeding": {
+      "title": "Al terminar",
+      "options": {
+        "default": "Según los ajustes",
+        "on": "Seguir sembrando",
+        "off": "Detener siembra"
+      }
+    },
+    "trackers": {
+      "title": "Añadir trackers",
+      "description": "Direcciones http, https o udp, separadas por espacios, comas o saltos de línea."
+    }
+  }
+}

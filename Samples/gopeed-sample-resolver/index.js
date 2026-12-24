@@ -3,7 +3,7 @@ gopeed.events.onResolve(async (ctx) => {
   const page = new URL(ctx.req.url);
   const album = decodeURIComponent(page.pathname.split('/').pop() || 'album');
   const resp = await fetch(`${page.origin}/api/files.json`);
-  if (!resp.ok) throw new MessageError(`無法取得檔案清單（HTTP ${resp.status}）`);
+  if (!resp.ok) throw new MessageError(`Couldn't get the list of files (HTTP ${resp.status})`);
   const list = await resp.json();
   const prefix = gopeed.settings.prefix || '';
   gopeed.storage.set('lastAlbum', album);

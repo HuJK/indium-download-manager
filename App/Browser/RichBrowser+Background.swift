@@ -4,7 +4,7 @@ import DMCore
 import DMApple
 import DMSniff
 
-/// A response the background route gives back to the page (plan section 10, 代理的兩條路): served once
+/// A response the background route gives back to the page (plan section 10, the proxy's two routes): served once
 /// by the proxy's `answer` when the page asks for its URL, then deleted. A redirect goes back as a
 /// 302 to the last URL, whose response is then served from the file without asking the server again.
 enum GivenBack {
@@ -23,18 +23,18 @@ enum BackgroundOutcome {
 }
 
 extension RichBrowser {
-    // MARK: The background route (plan section 10, 代理的兩條路)
+    // MARK: The background route (plan section 10, the proxy's two routes)
 
     /// Sends a request on the HTTP engine's background session before there is a task: the download
     /// goes on while the new-task window asks the user, and on in the background once it is a task.
     /// `asked`: the user asked for a download (long-press, `<a download>`), so the window opens for
-    /// any 2xx answer; otherwise only when the download guess says it is one.
+    /// any 2xx answer; otherwise only when it is a file, which the plugin says.
     func backgroundRoute(_ urlRequest: URLRequest, line taskRequest: TaskRequest, source: WebDownloadSource,
                          tab: BrowserTab, asked: Bool) async -> BackgroundOutcome {
-        guard let model, let url = urlRequest.url else { return .failed("app 正在結束") }
+        guard let model, let url = urlRequest.url else { return .failed(L("The app is closing")) }
         let download = model.urlEngine.provisional(urlRequest)
         guard let head = await download.head() else {
-            return .failed(download.failure?.localizedDescription ?? "伺服器沒有回應")
+            return .failed(download.failure?.localizedDescription ?? L("The server didn't respond"))
         }
         func giveBack() async -> BackgroundOutcome {
             await download.end()
@@ -46,75 +46,63 @@ extension RichBrowser {
             if let key = key as? String, let value = value as? String { headers[key.lowercased()] = value }
         }
         let status = head.statusCode
-        let named = Self.filename(headers["content-disposition"])
-        let guess = model.downloadGuess
-        guard (200..<300).contains(status), status != 204,
-              asked || guess.isDownload(.init(url: final, headers: headers, name: named)) else { return await giveBack() }
-        var handling = handling(source)
-        if handling == .off { return await giveBack() }
+        let response = PageResponse(url: final, status: status, headers: headers, name: Self.filename(headers["content-disposition"]))
+        let handling = handling(source)
+        guard (200..<300).contains(status), status != 204, handling != .off,
+              asked || handling == .event || response.isFile else { return await giveBack() }
+        /// Not a download after all.
+        func leave() async -> BackgroundOutcome {
+            if response.canShow { return await giveBack() }
+            // Nothing the page could show: it stays, and the rest is not worth waiting for.
+            download.cancel()
+            return .taken
+        }
         let method = (urlRequest.httpMethod ?? "GET").uppercased()
-        let name = FileNames.sanitize(named ?? FileNames.name(from: final) ?? final.host ?? "download")
+        let name = FileNames.sanitize(response.name ?? FileNames.name(from: final) ?? final.host ?? "download")
         // The session undoes a content coding itself: the length on the wire is not the file's.
         let size = headers["content-encoding"] == nil && head.expectedContentLength > 0 ? head.expectedContentLength : nil
-        let type = headers["content-type"]?.split(separator: ";").first.map(String.init)
         let etag = headers["etag"].flatMap { $0.hasPrefix("W/") ? nil : $0 }
         let resumable = method == "GET" && ((headers["accept-ranges"] ?? "").lowercased().contains("bytes") || (etag ?? headers["last-modified"]) != nil)
-        let line = NewTaskLine(taskRequest, name: name, size: size)
+        let line = EngineOffer(taskRequest, name: name, size: size)
+        let held = HeldResponse(.arriving { engine, task, entry in
+            // The download is running already (no second request).
+            engine.attach(download, taskID: task, entryID: entry)
+            return nil
+        }, request: taskRequest, name: name, size: size, type: response.type, resumable: resumable,
+                                note: asked ? L("Already downloading in the background. Tap \"Cancel\" to open the link in the page.")
+                                    : L("Already downloading in the background. Tap \"Cancel\" to give it back to the page."),
+                                received: { download.received })
+        var isTaken = false
         if handling == .event {
-            switch await askAboutDownload(final, line: line, source: source, method: method, from: tab, head: (status, type, resumable)) {
-            case nil:
-                // The plugin proposed the request itself (its own window asks).
-                download.cancel()
-                return .taken
-            case .off?:
-                return await giveBack()
-            case let other?:
-                handling = other
-            }
+            let answer = await tell(final, line: line, handle: held, response: response, resumable: resumable, asked: asked, source: source,
+                                    method: method, from: tab)
+            isTaken = answer == .taken
+            if answer == .left || (answer == .unanswered && !asked && !response.isFile) { return await leave() }
         }
-        let held = HeldResponse(line: final.absoluteString, method: method, name: name, size: size, type: type,
-                                resumable: resumable,
-                                note: asked ? "已經在背景下載。按「下載」加入下載列表，App 進背景也會繼續；按「取消」在網頁打開這個連結，網頁顯示不了的就不下載。"
-                                    : "已經在背景下載。按「下載」加入下載列表，App 進背景也會繼續；不是要下載的話按「取消」，交回網頁：網頁顯示得了的就直接顯示。")
-        let origin = TaskSource(pluginID: plugin.id, originURL: tab.pageURL)
-        model.presentNewTask(NewTaskRequest(text: final.absoluteString, prepared: [final.absoluteString: line],
-                                            source: origin, held: held))
+        if !isTaken {
+            let origin = TaskSource(pluginID: plugin.id, originURL: tab.pageURL)
+            model.presentNewTask(NewTaskRequest(subject: .request(line, held: held), source: origin))
+        }
         switch await held.wait() {
         case .page:
-            // Nothing the page could show: it stays, and the rest is not worth waiting for.
-            if let type, !DownloadGuess.displayable(type.lowercased()) {
-                download.cancel()
-                return .taken
-            }
-            return await giveBack()
+            return await leave()
         case .elsewhere:
             download.cancel()
             return .taken
-        case .take(let placement):
-            var entry = TaskEntry(name: name, request: taskRequest, expectedBytes: size)
-            entry.state = .downloading
-            var task = DownloadTask(title: name, kind: .file, engine: .http, source: origin, entries: [entry],
-                                    descriptor: TaskDescriptor(engine: EngineRef.http.id, name: name, requests: [.request(taskRequest)]))
-            task.directory = placement.cleanDirectory
-            task.place(name: placement.cleanName, title: placement.cleanTitle)
-            // Not through the coordinator: the download is running already (no second request).
-            model.store.add(task)
-            model.urlEngine.attach(download, taskID: task.id, entryID: entry.id)
-            tab.userDownloads.remove(url)
+        case .taken:
             capturedCount += 1
-            model.showBanner("已加入下載：\(task.title)")
             return .taken
         }
     }
 
-    /// 「下載連結」 and `<a download>`: the app sends the request itself, with the plugin's cookies. A
+    /// "Download Link" and `<a download>`: the app sends the request itself, with the plugin's cookies. A
     /// background session cannot go through the proxy (it stops when the app is suspended), so the
     /// cookies come from the plugin's store and the proxy's keeper (`cookieJar`). Given back, the page
     /// loads the link and the proxy answers with what arrived.
     func downloadInBackground(_ url: URL, source: WebDownloadSource, from tab: BrowserTab) async {
         guard let model else { return }
         if handling(source) == .off {
-            model.showBanner("「\(plugin.manifest.name)」不下載網頁裡的檔案")
+            model.showBanner(L("\"\(plugin.manifest.name)\" doesn't download files from pages"))
             return
         }
         let cookies = await model.cookieJar(for: plugin.id).allCookies()
@@ -131,10 +119,10 @@ extension RichBrowser {
         case .taken:
             break
         case .failed(let message):
-            model.showBanner("下載失敗：\(message)")
+            model.showBanner(L("Download failed: \(message)"))
         case .page(let response, let file):
             let final = response.url ?? url
-            tab.returnedToPage.insert(final)
+            tab.giveBack(final)
             if let file {
                 if model.webProxy.isProxied(plugin.id) {
                     if BackgroundRoutes.key(final.absoluteString) != BackgroundRoutes.key(url.absoluteString) {
@@ -167,18 +155,17 @@ extension RichBrowser {
         var taskRequest = TaskRequest(url: url, method: request.method.uppercased(), headers: Self.reusableHeaders(request.fields),
                                       cookies: TaskRequest.jar)
         if let body = request.body { taskRequest.body = String(data: body, encoding: .utf8) }
-        let source: WebDownloadSource = tabs.contains { $0.userDownloads.contains(url) } ? .user : .page
-        switch await backgroundRoute(urlRequest, line: taskRequest, source: source, tab: tab, asked: false) {
+        switch await backgroundRoute(urlRequest, line: taskRequest, source: .page, tab: tab, asked: false) {
         case .taken:
             tab.takenAway[url] = Date()
             return Self.takenAnswer
         case .failed(let message):
             // Not sent again on the proxy's own connection: a form may have reached the server.
-            return Self.textAnswer(502, "背景下載失敗：\(message)")
+            return Self.textAnswer(502, L("Background download failed: \(message)"))
         case .page(let response, let file):
             let final = response.url ?? url
-            tab.returnedToPage.insert(final)
-            guard let file else { return Self.textAnswer(502, "背景下載沒有收完") }
+            tab.giveBack(final)
+            guard let file else { return Self.textAnswer(502, L("The background download didn't finish")) }
             if BackgroundRoutes.key(final.absoluteString) != BackgroundRoutes.key(url.absoluteString) {
                 stash(.file(file, response), for: final)
                 return Self.answer(.redirect(final))

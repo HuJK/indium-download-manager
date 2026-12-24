@@ -18,7 +18,7 @@ async function api(base) {
     init: await page.execute('globalThis.__init'),
     agent: await page.execute('navigator.userAgent'),
   };
-  await page.type('#name', 'héllo');
+  await page.type('#name', 'h\u00e9llo');
   await page.click('#go');
   result.typed = await page.execute(() => document.querySelector('#out').textContent);
   result.late = await page.waitForSelector('#late', { visible: true, timeoutMs: 5000 });

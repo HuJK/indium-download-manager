@@ -166,7 +166,7 @@ public struct SourceAddress: Hashable, Sendable {
 
     public init?(_ text: String) {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // indium://source?url=…, what a directory's page links to.
+        // indium://source?url=..., what a directory's page links to.
         if let link = URLComponents(string: text), link.scheme?.lowercased() == "indium", link.host == "source",
            let inner = link.queryItems?.first(where: { $0.name == "url" })?.value {
             text = inner

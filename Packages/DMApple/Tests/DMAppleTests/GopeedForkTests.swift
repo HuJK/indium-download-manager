@@ -20,17 +20,14 @@ import XCTest
 @MainActor
 final class GopeedForkTests: XCTestCase {
     private struct Outcome {
-        var tasks: [DownloadTask]
+        var task: DownloadTask
         var files: [URL]
-        /// The engine every task used (the tests resolve one kind of file each).
-        var engine: EngineRef? { TaskTotals(tasks).commonEngine }
     }
 
     private var root: URL!
     /// Website data stores an extension's pages actually used. WebKit crashes when asked to remove
     /// one it never created, so only these are removed.
     private var usedProfiles: [UUID] = []
-    private var lastPlugin: InstalledPlugin?
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("forks-\(UUID().uuidString)")
@@ -59,33 +56,27 @@ final class GopeedForkTests: XCTestCase {
     }
 
     /// Install, resolve, then download the first `limit` files the way `AppModel.addURL` does.
-    private func run(_ name: String, url: URL, settings: [String: JSONValue] = [:], limit: Int = 3,
-                     engine expected: EngineRef? = nil) async throws -> Outcome {
+    private func run(_ name: String, url: URL, settings: [String: JSONValue] = [:], limit: Int = 3) async throws -> Outcome {
         let pipeline = PluginPipeline(root: root.appendingPathComponent(name), name: name)
-        let plugin = try pipeline.install(try directory(name), settings: settings)
-        lastPlugin = plugin
+        _ = try pipeline.install(try directory(name), settings: settings)
         defer { usedProfiles.append(contentsOf: pipeline.usedProfiles) }
 
         let started = Date()
-        let (resolution, ids) = try await pipeline.add(url, limit: limit)
-        print("[\(name)] resolved in \(Int(Date().timeIntervalSince(started))) s: \(resolution.resource.name ?? "-") \(resolution.resource.files.map(\.name))")
-        XCTAssertFalse(ids.isEmpty, "\(name): no files")
-        let done = try await pipeline.wait(ids)
-        if let expected { XCTAssertTrue(done.allSatisfy { $0.engine == expected }) }
-        XCTAssertEqual(done.count, ids.count)
+        let (plan, id) = try await pipeline.add(url, limit: limit)
+        print("[\(name)] resolved in \(Int(Date().timeIntervalSince(started))) s: \(plan.answer.name ?? "-") \(plan.files.map(\.name))")
+        let task = try await pipeline.wait(id)
+        XCTAssertEqual(task.engine, .gopeed)
         var files: [URL] = []
-        for task in done {
-            for entry in task.entries {
-                XCTAssertEqual(entry.state, .completed, "\(name) \(entry.name): \(entry.error ?? "")")
-                guard let file = pipeline.file(entry) else { continue }
-                let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
-                print("[\(name)] \(entry.savedPath ?? ""): \(size) bytes, engine \(task.engine.id)")
-                XCTAssertGreaterThan(size, 0, "\(name) \(entry.savedPath ?? "") is empty")
-                files.append(file)
-            }
+        for entry in task.entries {
+            XCTAssertEqual(entry.state, .completed, "\(name) \(entry.name): \(entry.error ?? "")")
+            guard let file = pipeline.file(entry) else { continue }
+            let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
+            print("[\(name)] \(entry.savedPath ?? ""): \(size) bytes")
+            XCTAssertGreaterThan(size, 0, "\(name) \(entry.savedPath ?? "") is empty")
+            files.append(file)
         }
         print("[\(name)] total \(Int(Date().timeIntervalSince(started))) s")
-        return Outcome(tasks: done, files: files)
+        return Outcome(task: task, files: files)
     }
 
     private func kind(_ file: URL) -> String {
@@ -110,7 +101,6 @@ final class GopeedForkTests: XCTestCase {
     func testYouTube() async throws {
         let outcome = try await run("youtube", url: sample("youtube", "https://www.youtube.com/watch?v=jNQXAC9IVRw"),
                                     settings: ["quality": .string("360p")], limit: 1)
-        XCTAssertEqual(outcome.engine?.id, lastPlugin?.id, "the merged file comes from the extension's own engine")
         let file = try XCTUnwrap(outcome.files.first)
         let asset = AVURLAsset(url: file)
         let video = try await asset.loadTracks(withMediaType: .video)
@@ -126,8 +116,7 @@ final class GopeedForkTests: XCTestCase {
 
     func testPixiv() async throws {
         // A two-page work from the daily ranking on 2026-12-20; the images need pixiv's Referer.
-        let outcome = try await run("pixiv", url: sample("pixiv", "https://www.pixiv.net/en/artworks/153406509"),
-                                    engine: .http)
+        let outcome = try await run("pixiv", url: sample("pixiv", "https://www.pixiv.net/en/artworks/153406509"))
         assertMedia(outcome, ["jpeg", "png", "gif"], "pixiv")
     }
 
@@ -155,7 +144,7 @@ final class GopeedForkTests: XCTestCase {
         } catch {
             print("[telegram] error type \(type(of: error)): \(error)")
             let message = (error as? UserFacingError)?.message ?? "\(error)"
-            XCTAssertTrue(message.contains("媒体"), message)
+            XCTAssertTrue(message.contains("\u{5A92}\u{4F53}"), message)
         }
     }
 
@@ -171,7 +160,7 @@ final class GopeedForkTests: XCTestCase {
                                        timeout: 60)
             XCTFail("share links are refused by the extension")
         } catch let error as UserFacingError {
-            XCTAssertTrue(error.message.contains("分享链接"), error.message)
+            XCTAssertTrue(error.message.contains("\u{5206}\u{4EAB}\u{94FE}\u{63A5}"), error.message)
         }
         let started = Date()
         do {

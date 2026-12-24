@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import DMApple
 import DMCore
 import DMRuntime
 
@@ -10,7 +11,11 @@ extension RichBrowser {
     /// How tabs come to be (`tabCreated`'s `reason`).
     enum TabReason: String { case user, window, link, plugin }
     /// Who closed a tab (`tabClosed`'s `by`).
-    enum CloseReason: String { case user, page, plugin }
+    enum CloseReason: String {
+        case user, page, plugin
+        /// The task that owned its page is over.
+        case task
+    }
 
     var hasOperationLogic: Bool {
         guard let area = plugin.manifest.operation else { return false }
@@ -35,6 +40,7 @@ extension RichBrowser {
         var object: [String: JSHostValue] = [
             "id": .string(tab.id.uuidString), "title": .string(tab.title), "loading": .bool(tab.isLoading),
             "active": .bool(tab.id == activeID), "progress": .number(tab.progress), "discarded": .bool(tab.webView == nil),
+            "task": .bool(tab.isHandedOver),
         ]
         object["url"] = (tab.pageURL ?? tab.restoreURL ?? tab.requestedURL).map { .string($0.absoluteString) } ?? .null
         return .object(object)
@@ -52,6 +58,7 @@ extension RichBrowser {
         var payload: [String: JSHostValue] = ["tab": info(tab), "state": .string(state)]
         if let error { payload["error"] = .string(error.localizedDescription) }
         send("navigation", payload)
+        tab.program?.navigated(state, error?.localizedDescription)
     }
 
     /// A toolbar button without a panel.
@@ -67,73 +74,126 @@ extension RichBrowser {
 
     // MARK: Download events (plan section 10, point 4)
 
-    /// Asks the operation logic about a download (`download` event): `off` when it says it is none
-    /// (`false`), else `on`; nil when the plugin created a task for the request itself. No answer in
-    /// time means `on`: the user is asked anyway.
-    func askAboutDownload(_ url: URL, line: NewTaskLine?, source: WebDownloadSource, method: String,
-                          from tab: BrowserTab,
-                          head: (status: Int, type: String?, resumable: Bool)? = nil) async -> WebDownloadHandling? {
-        guard hasOperationLogic, let host = model?.pluginService.operationHost else { return .on }
+    /// What the operation logic did about a `download` event.
+    enum DownloadAnswer {
+        /// It asked for a task: its window has the request now.
+        case taken
+        /// It made none: not a download, for the page.
+        case left
+        /// It could not say (no handler, an error, too slow, the app is in the background): the app goes by what every
+        /// browser does.
+        case unanswered
+    }
+
+    /// Tells the operation logic about a download, or about a response that might be one (`asked` false), which is for
+    /// it to say: it makes a task with the event's `ref`, or none.
+    func tell(_ url: URL, line: EngineOffer?, handle: HeldResponse? = nil, response head: PageResponse? = nil, resumable: Bool? = nil,
+              asked: Bool, source: WebDownloadSource, method: String, from tab: BrowserTab) async -> DownloadAnswer {
+        // No task can be asked for from the background: the app's own window waits for the user to be back.
+        guard hasOperationLogic, let model, model.isInForeground, let host = model.pluginService.operationHost else { return .unanswered }
         let ref = "r_" + UUID().uuidString.prefix(8).lowercased()
-        if let line { requestRefs[ref] = line }
+        let reissue = line != nil && method == "GET"
+        requestRefs[ref] = PluginRequestRef(request: line?.request ?? handle?.request ?? TaskRequest(url: url), name: line?.name ?? handle?.name, size: line?.size,
+                                            engine: line == nil ? handle?.engine.id : nil, handle: handle, reissue: reissue)
         let scheme = url.scheme?.lowercased() ?? ""
         var response: [String: JSHostValue] = [:]
         if let name = line?.name { response["name"] = .string(name) }
         if let size = line?.size { response["size"] = .number(Double(size)) }
-        if let status = head?.status { response["status"] = .number(Double(status)) }
-        if let type = head?.type { response["type"] = .string(type) }
-        let reissue = line != nil && (head == nil || method == "GET")
-        let resume = head?.resumable ?? (line != nil)
+        if let head {
+            response["status"] = .number(Double(head.status))
+            response["type"] = head.type.map { .string($0) }
+            response["attachment"] = .bool(head.isAttachment)
+            response["canShow"] = .bool(head.canShow)
+        }
+        let resume = resumable ?? (line != nil)
         var headers: [String: JSHostValue] = [:]
         if let referer = tab.pageURL { headers["Referer"] = .string(referer.absoluteString) }
         let payload: [String: JSHostValue] = [
-            "ref": line == nil ? .null : .string(ref), "kind": .string("download"), "by": .string(source.rawValue),
+            "ref": .string(ref), "kind": .string("download"), "asked": .bool(asked), "by": .string(source.rawValue),
             "content": .string(["http", "https"].contains(scheme) ? "http" : ["blob", "data"].contains(scheme) ? scheme : "other"),
-            "url": .string(url.absoluteString), "method": .string(method), "headers": .object(headers),
+            "url": .string(scheme == "data" ? "data:" : url.absoluteString), "method": .string(method), "headers": .object(headers),
             "response": .object(response), "tab": info(tab),
             "from": .object(["page": .string(tab.id.uuidString), "url": tab.pageURL.map { .string($0.absoluteString) } ?? .null]),
             "can": .object(["reissue": .bool(reissue), "resume": .bool(resume), "background": .bool(resume)]),
         ]
         let plugin = plugin
-        final class Once { var done = false }
-        let once = Once()
-        let isDownload: Bool = await withCheckedContinuation { continuation in
-            Task { @MainActor in
-                let value = await host.dispatch(plugin, "download", .object(payload))
-                guard !once.done else { return }
-                once.done = true
-                continuation.resume(returning: value?.boolValue != false)
-            }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(Self.downloadEventWait))
-                guard !once.done else { return }
-                once.done = true
-                continuation.resume(returning: true)
+        final class Once {
+            var answer: CheckedContinuation<Bool, Never>?
+            func finish(_ heard: Bool) {
+                answer?.resume(returning: heard)
+                answer = nil
             }
         }
+        let heard = await withCheckedContinuation { answer in
+            let once = Once()
+            once.answer = answer
+            // A task was asked for: whether the user agrees is for its window, however long that takes.
+            whenTaken[ref] = { once.finish(true) }
+            Task { @MainActor in once.finish(await host.heard(plugin, "download", .object(payload))) }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(Self.downloadEventWait))
+                once.finish(false)
+            }
+        }
+        whenTaken[ref] = nil
         // The code lasts until the answer (plan section 10, point 4).
-        if line != nil, requestRefs.removeValue(forKey: ref) == nil { return nil }
-        return isDownload ? .on : .off
+        if requestRefs.removeValue(forKey: ref) == nil { return .taken }
+        return heard ? .left : .unanswered
     }
 
-    static let downloadEventWait: Double = 10
+    static let downloadEventWait: Double = 5
+
+    /// `mediaSource`: a page wants to play through a media source while MSE recording is on. The operation
+    /// logic makes a task with its code, or does not; then the page plays by itself.
+    func offer(_ handle: MediaSourceHandle, from tab: BrowserTab) async {
+        guard hasOperationLogic, let host = model?.pluginService.operationHost else { return handle.release() }
+        let ref = "m_" + UUID().uuidString.prefix(8).lowercased()
+        requestRefs[ref] = PluginRequestRef(request: handle.request, name: MediaSourceHandle.file(handle.title),
+                                            engine: handle.engine.id, handle: handle, reissue: false)
+        await host.dispatch(plugin, "mediaSource", .object([
+            "ref": .string(ref), "kind": .string("mediaSource"), "title": .string(handle.title), "tab": info(tab),
+            "url": tab.pageURL.map { .string($0.absoluteString) } ?? .null,
+        ]))
+        if requestRefs.removeValue(forKey: ref) != nil { handle.release() }
+    }
 
     /// For `tasks.create({ files: [{ ref }] })`: a download event's request, once, or a sniffed request
     /// (until its tab closes).
-    func takeRequest(_ ref: String) -> PluginRequestRef? {
-        if let line = requestRefs.removeValue(forKey: ref) {
-            return PluginRequestRef(request: line.request, name: line.name, size: line.size)
+    func takeRequest(_ ref: String) throws -> PluginRequestRef? {
+        if ref.hasPrefix("tab:") { return try page(String(ref.dropFirst(4))) }
+        if let kept = requestRefs.removeValue(forKey: ref) {
+            whenTaken[ref]?()
+            return kept
         }
         return sniffedRequest(ref)
+    }
+
+    /// `{ webview: tab }`: the page itself, for the plugin's own engine.
+    private func page(_ id: String) throws -> PluginRequestRef {
+        guard let engine = plugin.engineRef, EngineDeclaration.plugin(plugin)?.form(with: .webview) != nil else {
+            throw JSHostError.typeError("this plugin's engine takes no web pages (\"webview\" in its parameters)")
+        }
+        guard let tab = tabs.first(where: { $0.id.uuidString == id }) else {
+            throw JSHostError("MessageError", "the tab is closed, or a task has it already")
+        }
+        guard tab.webView != nil, tab.pageURL != nil else { throw JSHostError("MessageError", "the tab's page is not loaded") }
+        let handle = WebViewHandle(tab, browser: self, engine: engine)
+        return PluginRequestRef(request: handle.request, name: FileNames.sanitize(handle.title, fallback: "download"), engine: engine.id, handle: handle, reissue: false)
     }
 
     // MARK: indium.browser
 
     func perform(_ action: String, _ args: JSHostValue) async throws -> JSHostValue {
         func tab() throws -> BrowserTab {
-            guard let id = args["tab"]?.stringValue, let tab = tabs.first(where: { $0.id.uuidString == id }) else {
+            guard let id = args["tab"]?.stringValue, let tab = (tabs + taskTabs).first(where: { $0.id.uuidString == id }) else {
                 throw JSHostError("MessageError", "the tab is closed")
             }
+            return tab
+        }
+        /// For what is the owner's to do: a task's page is neither closed nor shown by the plugin.
+        func ownTab() throws -> BrowserTab {
+            let tab = try tab()
+            guard !tab.isHandedOver else { throw JSHostError("MessageError", "this page belongs to a task") }
             return tab
         }
         func webURL(_ value: JSHostValue?) throws -> URL {
@@ -152,20 +212,20 @@ extension RichBrowser {
         switch action {
         case "backgroundRoute":
             // The next navigation of the plugin's pages goes to the background session (plan section 10,
-            // 代理的兩條路): once, for a while; a page's pictures, scripts and streams are not touched.
-            guard let model else { throw JSHostError("MessageError", "app 正在結束") }
+            // the proxy's two routes): once, for a while; a page's pictures, scripts and streams are not touched.
+            guard let model else { throw JSHostError("MessageError", L("The app is closing")) }
             guard args["on"]?.boolValue != false else {
                 model.webProxy.armBackgroundRoute(plugin.id, until: nil)
                 return .bool(false)
             }
             guard model.webProxy.isProxied(plugin.id) else {
-                throw JSHostError("MessageError", "這個插件的網頁沒有經過本機代理（要宣告網頁下載或嗅探），不能走背景路線")
+                throw JSHostError("MessageError", L("This plug-in's pages don't go through the local proxy (it has to declare page downloads or sniffing), so the background route can't be used"))
             }
             let seconds = min(max(args["timeout"]?.doubleValue ?? 60, 5), 600)
             model.webProxy.armBackgroundRoute(plugin.id, until: Date().addingTimeInterval(seconds))
             return .bool(true)
         case "tabs":
-            return .array(tabs.map(info))
+            return .array((tabs + taskTabs).map(info))
         case "requests":
             // `tab.requests()`: what the proxy found on the tab's page, newest last.
             return .array(sniffedHere(try tab()).map(\.value))
@@ -208,55 +268,19 @@ extension RichBrowser {
         case "stop":
             try tab().webView?.stopLoading()
         case "activate":
-            activate(try tab())
+            activate(try ownTab())
         case "close":
-            let tab = try tab()
+            let tab = try ownTab()
             if isSingle, tab.id == tabs.first?.id { throw JSHostError("MessageError", "the website itself can't be closed, only its popups") }
             close(tab, by: .plugin)
         case "state":
             return info(try tab())
         case "evaluate":
             guard let webView = try tab().webView else { throw JSHostError("MessageError", "the tab's page is not loaded") }
-            let arg = try JSONSerialization.jsonObject(with: Data((args["arg"] ?? .null).jsonString.utf8), options: .fragmentsAllowed)
-            let result = try await webView.callAsyncJavaScript(args["body"]?.stringValue ?? "", arguments: ["arg": arg],
-                                                               in: nil, contentWorld: BrowserScripts.world(for: plugin))
-            return JSHostValue(any: result) ?? .null
+            return try await webView.evaluate(args["body"]?.stringValue ?? "", arg: args["arg"] ?? .null, in: BrowserScripts.world(for: plugin))
         default:
             throw JSHostError.typeError("unknown browser action \(action)")
         }
         return .null
-    }
-}
-
-/// `host.post(data)` from the plugin's scripts in its pages: a `message` event.
-final class BrowserMessageRelay: NSObject, WKScriptMessageHandler {
-    static let name = "indiumHost"
-    weak var browser: RichBrowser?
-
-    init(browser: RichBrowser) {
-        self.browser = browser
-    }
-
-    /// Defines `host.post` in the scripts' world (left alone if the page has its own `host`).
-    static let script = """
-    (() => {
-      if ('host' in window) return;
-      const post = (data) => {
-        const text = JSON.stringify(data === undefined ? null : data);
-        if (text.length > 1048576) throw new RangeError('host.post: at most 1 MB');
-        window.webkit.messageHandlers.\(name).postMessage(text);
-      };
-      Object.defineProperty(window, 'host', { value: Object.freeze({ post }), configurable: false });
-    })();
-    """
-
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        MainActor.assumeIsolated {
-            guard let browser, let text = message.body as? String,
-                  let tab = browser.tabs.first(where: { $0.webView === message.webView }) else { return }
-            browser.send("message", ["tab": browser.info(tab), "data": (try? JSHostValue.parse(text)) ?? .null,
-                                     "url": message.frameInfo.request.url.map { .string($0.absoluteString) } ?? .null,
-                                     "mainFrame": .bool(message.frameInfo.isMainFrame)])
-        }
     }
 }

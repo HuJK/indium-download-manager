@@ -1,0 +1,70 @@
+{
+  "summary": "下载种子和磁力链接",
+  "settings": {
+    "downloadLimit": {
+      "title": "下载速度上限（KB/s）",
+      "description": "0 = 不限。"
+    },
+    "uploadLimit": {
+      "title": "上传速度上限（KB/s）",
+      "description": "0 = 不限。"
+    },
+    "seeding": {
+      "title": "下载完成后做种",
+      "description": "只有 App 打开时才会做种。"
+    },
+    "shareRatio": {
+      "title": "达到分享率后停止做种",
+      "description": "已上传 ÷ 文件大小。0 = 永不停止。"
+    },
+    "activeDownloads": {
+      "title": "同时下载的种子数",
+      "description": "0 = libtorrent 的默认值（3），-1 = 不限。"
+    },
+    "activeSeeds": {
+      "title": "同时做种的种子数",
+      "description": "0 = libtorrent 的默认值（5），-1 = 不限。"
+    },
+    "maxConnections": {
+      "title": "连接数上限",
+      "description": "0 = libtorrent 的默认值（200）。"
+    },
+    "port": {
+      "title": "监听端口",
+      "description": "0 = 随机。"
+    },
+    "dht": {
+      "title": "DHT",
+      "description": "磁力链接通常需要它。"
+    },
+    "natpmp": {
+      "title": "请求路由器开放端口（NAT-PMP）"
+    }
+  },
+  "taskOptions": {
+    "downloadLimit": {
+      "title": "这个任务的下载速度上限（KB/s）",
+      "description": "0 或留空 = 只受总上限限制。"
+    },
+    "uploadLimit": {
+      "title": "这个任务的上传速度上限（KB/s）",
+      "description": "0 或留空 = 只受总上限限制。"
+    },
+    "sequential": {
+      "title": "按顺序下载（边下边看）",
+      "description": "速度较慢。"
+    },
+    "seeding": {
+      "title": "下载完成后",
+      "options": {
+        "default": "跟随设置",
+        "on": "继续做种",
+        "off": "停止做种"
+      }
+    },
+    "trackers": {
+      "title": "添加 tracker",
+      "description": "http、https 或 udp 地址，用空格、逗号或换行分隔。"
+    }
+  }
+}

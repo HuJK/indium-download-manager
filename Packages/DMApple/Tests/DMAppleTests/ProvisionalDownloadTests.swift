@@ -3,7 +3,7 @@ import DMCore
 import DMTestSupport
 import XCTest
 
-/// The proxy's background route (plan section 10, 代理的兩條路): a download the background session
+/// The proxy's background route (plan section 10, the proxy's two routes): a download the background session
 /// makes before there is a task. Its head comes first; yes makes it a task's entry without a second
 /// request, no gives the whole file back.
 @MainActor
@@ -101,6 +101,9 @@ final class ProvisionalDownloadTests: XCTestCase {
         engine.attach(download, taskID: taskID, entryID: entryID)
         // The coordinator may start the entry: the running download is its own already.
         engine.start(taskID)
+        // Moved, not copied: whoever had it before cannot stop it or take its file any more.
+        download.cancel()
+        XCTAssertNil(download.takeFile())
         let entry = await settled(taskID)
         XCTAssertEqual(entry?.state, .completed, entry?.error ?? "")
         XCTAssertEqual(entry?.name, "slow.bin")

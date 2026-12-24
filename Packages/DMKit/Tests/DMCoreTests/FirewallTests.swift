@@ -75,22 +75,94 @@ final class FirewallTests: XCTestCase {
         XCTAssertTrue(firewall.allows(name: "a.com"))
         XCTAssertFalse(firewall.allows(name: "b.com"))
         XCTAssertTrue(firewall.allows(name: "1.2.3.4"))
-        for (text, ok) in [("*.example.com", true), ("中文.台灣", true), ("*", true), ("a_b.c", true), ("http://a.com", false), ("1.2.3.4", false), ("a..b", false), ("a b", false), ("*.*", false)] {
+        for (text, ok) in [("*.example.com", true), ("\u{4E2D}\u{6587}.\u{53F0}\u{7063}", true), ("*", true), ("a_b.c", true), ("http://a.com", false), ("1.2.3.4", false), ("a..b", false), ("a b", false), ("*.*", false)] {
             XCTAssertEqual(HostPattern.rule(text) != nil, ok, text)
         }
         #if canImport(Darwin)
-        XCTAssertEqual(HostPattern.rule("*.中文.台灣")?.raw, "*.xn--fiq228c.xn--kpry57d")
+        XCTAssertEqual(HostPattern.rule("*.\u{4E2D}\u{6587}.\u{53F0}\u{7063}")?.raw, "*.xn--fiq228c.xn--kpry57d")
         #endif
     }
 
-    private func check(_ direction: Int, _ proto: Int, _ address: String, _ port: UInt16, fd: Int32 = -1) -> Bool {
+    private func check(_ direction: Int, _ proto: Int, _ address: String, _ port: UInt16, fd: Int32 = -1, scope: Int32 = 0) -> Bool {
         var peer = sockaddr_in()
         peer.sin_family = sa_family_t(AF_INET)
         peer.sin_port = port.bigEndian
         inet_pton(AF_INET, address, &peer.sin_addr)
         return withUnsafePointer(to: &peer) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { indium_fw_check(Int32(direction), Int32(proto), $0, fd) != 0 }
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { indium_fw_check(scope, Int32(direction), Int32(proto), $0, fd) != 0 }
         }
+    }
+
+    private func verdict(_ policy: NetworkPolicy, _ host: String, _ port: UInt16 = 443) -> NetworkPolicy.Verdict { policy.screen(host: host, port: port) }
+
+    func testAPluginReachesWhatItDeclares() throws {
+        let policy = NetworkPolicy(allowedHosts: ["example.com", "*.cdn.example.com", "10.0.0.5"].map(HostPattern.init))
+        for (host, ok) in [("example.com", true), ("a.cdn.example.com", true), ("10.0.0.5", true), ("10.0.0.6", false), ("8.8.8.8", false)] {
+            XCTAssertEqual(verdict(policy, host) != .refuse(FirewallError(layer: IPAddress(host) == nil ? 4 : 3, target: IPAddress(host) == nil ? host : host + ":443")), ok, host)
+        }
+        XCTAssertEqual(verdict(policy, "other.com"), .byAddress, "it may turn out to be 10.0.0.5")
+        XCTAssertEqual(verdict(NetworkPolicy(allowedHosts: [HostPattern("*")]), "8.8.8.8"), .allow)
+        XCTAssertEqual(verdict(.denyAll, "example.com"), .refuse(FirewallError(layer: 4, target: "example.com")))
+        XCTAssertEqual(verdict(.allowAll, "example.com"), .allow)
+        // Going to an address that was asked for by an allowed name is fine; the bare address is not.
+        XCTAssertTrue(policy.allows(IPAddress("93.184.216.34")!, port: 443, name: "example.com"))
+        XCTAssertFalse(policy.allows(IPAddress("93.184.216.34")!, port: 443))
+        XCTAssertFalse(policy.allows(URL(string: "ftp://example.com/")!))
+        XCTAssertTrue(policy.allows(URL(string: "https://example.com/")!))
+    }
+
+    func testEveryLayerMustAllow() {
+        let plugin = FirewallRules(hosts: [HostPattern("*.example.com")])
+        let task = FirewallRules(names: [.init(hosts: [HostPattern("ads.example.com")], action: .drop)])
+        let both = NetworkPolicy(layers: [plugin]).adding([task])
+        XCTAssertEqual(verdict(both, "www.example.com"), .allow)
+        XCTAssertEqual(verdict(both, "ads.example.com"), .refuse(FirewallError(layer: 4, target: "ads.example.com")))
+        XCTAssertEqual(verdict(both, "other.com"), .refuse(FirewallError(layer: 4, target: "other.com")))
+        XCTAssertEqual(both.adding([task]), both, "the same layer twice says nothing new")
+        firewall.apply(FirewallRules(packets: [packet("*:8080", then: .drop)]))
+        XCTAssertEqual(firewall.screen(host: "www.example.com", port: 8080, within: both), .refuse(FirewallError(layer: 3, target: "www.example.com:8080")))
+        XCTAssertEqual(firewall.screen(host: "www.example.com", port: 443, within: both), .allow)
+        XCTAssertEqual(firewall.screen(host: "other.com", port: 443, within: both), .refuse(FirewallError(layer: 4, target: "other.com")))
+        XCTAssertEqual(firewall.screen(host: "other.com", port: 443), .allow)
+    }
+
+    func testTheUsersRulesForAPluginComeFirst() {
+        let declared = FirewallRules(hosts: [HostPattern("*.example.com")])
+        // Stricter: one host less. Looser: one more.
+        let rules = declared.after(FirewallRules(names: [.init(hosts: [HostPattern("ads.example.com")], action: .drop), .init(hosts: [HostPattern("mirror.net")], action: .allow)]))
+        XCTAssertEqual(rules.fallback, .drop)
+        let policy = NetworkPolicy(layers: [rules])
+        XCTAssertEqual(verdict(policy, "www.example.com"), .allow)
+        XCTAssertEqual(verdict(policy, "mirror.net"), .allow)
+        XCTAssertNotEqual(verdict(policy, "ads.example.com"), .allow)
+        XCTAssertNotEqual(verdict(policy, "elsewhere.net"), .allow)
+    }
+
+    func testADeclarationReadsWithoutIds() throws {
+        let text = """
+        { "default": "drop", "names": [{ "hosts": ["example.com"], "action": "allow" }],
+          "packets": [{ "transport": "udp", "endpoints": ["*:6881-6889"], "action": "allow" }] }
+        """
+        let policy = NetworkPolicy(layers: [try JSONDecoder().decode(FirewallRules.self, from: Data(text.utf8))])
+        XCTAssertTrue(policy.allows(IPAddress("1.2.3.4")!, port: 6885, transport: .udp))
+        XCTAssertFalse(policy.allows(IPAddress("1.2.3.4")!, port: 6885, transport: .tcp))
+        XCTAssertEqual(verdict(policy, "example.com"), .allow)
+    }
+
+    func testAScopeOfItsOwn() {
+        let (out, tcp) = (INDIUM_FW_OUTBOUND, INDIUM_FW_TCP), scope: Int32 = 900
+        FirewallRules(hosts: [HostPattern("example.com"), HostPattern("10.0.0.5")]).fill(scope: scope)
+        XCTAssertTrue(check(out, tcp, "10.0.0.5", 80, scope: scope))
+        XCTAssertFalse(check(out, tcp, "9.9.9.9", 80, scope: scope))
+        XCTAssertTrue(check(out, tcp, "9.9.9.9", 80), "the app's own table does not mind")
+        // The address of a name it may use, for as long as the answer holds.
+        IPAddress("9.9.9.9")!.learn(scope: scope, seconds: 60)
+        XCTAssertTrue(check(out, tcp, "9.9.9.9", 80, scope: scope))
+        firewall.apply(FirewallRules(packets: [packet("9.9.9.9", then: .drop)]))
+        XCTAssertFalse(check(out, tcp, "9.9.9.9", 80, scope: scope), "both must allow")
+        firewall.apply(FirewallRules())
+        FirewallRules(hosts: [HostPattern("example.com")]).fill(scope: scope)
+        XCTAssertFalse(check(out, tcp, "9.9.9.9", 80, scope: scope), "new rules forget the old answers")
     }
 
     func testOnlyNamedPeersComeIn() throws {

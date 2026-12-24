@@ -4,7 +4,7 @@
 import Foundation
 
 /// Cookies the proxy keeps for one client instead of handing them to its web views (Indium, plan
-/// section 9, 託管搬到代理層): every HttpOnly cookie a response sets. The client's web views never
+/// section 9, cookie custody in the proxy): every HttpOnly cookie a response sets. The client's web views never
 /// have them, so nothing that runs there (the page, the scripts a host lets in) or reads their
 /// store can get them; the proxy adds them to the requests they belong to.
 ///

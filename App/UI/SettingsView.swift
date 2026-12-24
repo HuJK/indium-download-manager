@@ -3,49 +3,77 @@ import DMCore
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    #if STORE_BUILD
+    /// The choice that is not unlocked yet: the purchase window is about it.
+    @State private var buying: PurchaseNeed?
+    #endif
+
+    /// What is not unlocked opens the purchase window; the setting stays as it is unless it is bought.
+    private func choose(concurrent count: Int) {
+        #if STORE_BUILD
+        guard model.allowance.allows(concurrent: count) else { return buying = .concurrent(count) }
+        #endif
+        model.maxConcurrent = count
+    }
+
+    @ViewBuilder
+    private func concurrentOption(_ count: Int) -> some View {
+        let title = count == 0 ? L("Unlimited") : "\(count)"
+        if model.allowance.allows(concurrent: count) {
+            Text(title).tag(count)
+        } else {
+            Label(title, systemImage: "lock.fill").accessibilityLabel(L("\(title), needs unlocking")).tag(count)
+        }
+    }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Picker("同時下載數", selection: Binding(get: { model.maxConcurrent }, set: { model.maxConcurrent = $0 })) {
-                        ForEach([1, 2, 3, 5, 8, 10], id: \.self) { Text("\($0)").tag($0) }
-                        Text("不限").tag(0)
+                    Picker("Simultaneous Downloads", selection: Binding(get: { model.concurrentDownloads }, set: { choose(concurrent: $0) })) {
+                        ForEach([1, 2, 3, 5, 8, 10, 0], id: \.self) { concurrentOption($0) }
                     }
-                    Toggle("即時動態", isOn: Binding(get: { model.liveActivityEnabled }, set: { model.liveActivityEnabled = $0 }))
+                    #if STORE_BUILD
+                    .sheet(item: $buying) { need in
+                        PurchaseView(need: need) {
+                            if case .concurrent(let count) = need { model.maxConcurrent = count }
+                        }
+                        .environment(model)
+                    }
+                    #endif
+                    Picker("Simultaneous Files per Task", selection: Binding(get: { model.filesPerTask }, set: { model.filesPerTask = $0 })) {
+                        ForEach([16, 32, 64, 128, 0], id: \.self) { Text($0 == 0 ? L("Unlimited") : "\($0)").tag($0) }
+                    }
+                    Toggle("Live Activities", isOn: Binding(get: { model.liveActivityEnabled }, set: { model.liveActivityEnabled = $0 }))
                 } header: {
-                    Text("下載")
-                } footer: {
-                    Text("超過同時下載數的任務會排隊，前面的任務完成、暫停或失敗後自動開始。做種中的任務不算在內。即時動態在鎖定畫面和動態島顯示下載進度。")
+                    Text("Downloads")
                 }
                 Section {
-                    NavigationLink("網頁下載的判斷") { DownloadGuessView() }
-                } footer: {
-                    Text("網頁上的回應要當成檔案下載，還是照常顯示。")
+                    Toggle("Picture in Picture", isOn: Binding(get: { model.downloadsWindow.opensByItself }, set: { model.downloadsWindow.opensByItself = $0 }))
+                        .disabled(!DownloadsWindow.isSupported)
                 }
                 Section {
                     #if !STORE_BUILD
-                    NavigationLink("更新源") { SourcesView() }
+                    NavigationLink("Sources") { SourcesView() }
                     #endif
-                    Toggle("搜尋未安裝的插件", isOn: Binding(get: { model.searchesUninstalled }, set: { model.searchesUninstalled = $0 }))
-                    Toggle("顯示未安裝的插件", isOn: Binding(get: { model.showsUninstalled }, set: { model.showsUninstalled = $0 }))
+                    Toggle("Search Uninstalled Plug-ins", isOn: Binding(get: { model.searchesUninstalled }, set: { model.searchesUninstalled = $0 }))
+                    Toggle("Show Uninstalled Plug-ins", isOn: Binding(get: { model.showsUninstalled }, set: { model.showsUninstalled = $0 }))
                 } header: {
-                    Text("插件")
+                    Text("Plug-ins")
                 }
                 Section {
-                    NavigationLink("防火牆設定") { FirewallView() }
+                    NavigationLink("Firewall||settings") {
+                        FirewallView(owner: .app, rules: Binding(get: { model.firewall }, set: { model.firewall = $0 }))
+                    }
                 }
-                #if STORE_BUILD
-                TipJarSection()
-                #endif
-                Section("關於") {
-                    LabeledContent("版本", value: BuildFlavor.appVersion)
-                    LabeledContent("版本類型", value: BuildFlavor.current.displayName)
-                    LabeledContent("支援的執行環境", value: BuildFlavor.current.supportedEnvs.sorted().joined(separator: ", "))
-                    NavigationLink("開放原始碼授權") { LicensesView() }
+                Section("About") {
+                    LabeledContent("Version", value: BuildFlavor.appVersion)
+                    LabeledContent("Edition", value: BuildFlavor.current.displayName)
+                    LabeledContent("Supported Runtimes", value: BuildFlavor.current.supportedEnvs.sorted().joined(separator: ", "))
+                    NavigationLink("Open Source Licenses") { LicensesView() }
                 }
             }
-            .navigationTitle("設定")
+            .navigationTitle("Settings")
             #if !STORE_BUILD
             .sheet(item: Binding(get: { model.addingSource }, set: { model.addingSource = $0 })) { AddSourceView(request: $0) }
             #endif
@@ -57,20 +85,25 @@ struct SettingsView: View {
 struct LicensesView: View {
     private static var items: [(name: String, summary: String, file: String)] {
         var items: [(name: String, summary: String, file: String)] = [
-            ("Indium Download Manager", "這個 app・GNU GPL 第 3 版", "indium"),
+            ("Indium Download Manager", L("This app - GNU GPL version 3"), "indium"),
         ]
         if BuildFlavor.hasBitTorrent {
             items += [
-                ("libtorrent", "BitTorrent 引擎・BSD 3-Clause", "libtorrent"),
-                ("Boost", "libtorrent 使用的 C++ 程式庫・Boost Software License 1.0", "boost"),
-                ("OpenSSL", "HTTPS tracker 和 web seed 的加密連線・Apache License 2.0", "openssl"),
-                ("Mozilla CA 憑證", "驗證 HTTPS 憑證用的根憑證清單・MPL 2.0", "mozilla-ca"),
+                ("libtorrent", L("BitTorrent engine - BSD 3-Clause"), "libtorrent"),
+                ("Boost", L("C++ libraries used by libtorrent - Boost Software License 1.0"), "boost"),
+                ("OpenSSL", L("Encrypted connections to HTTPS trackers and web seeds - Apache License 2.0"), "openssl"),
+                (L("Mozilla CA Certificates"), L("Root certificates for checking HTTPS certificates - MPL 2.0"), "mozilla-ca"),
             ]
         }
-        items.append(("QuickJS-ng", "JavaScript 執行環境・MIT", "quickjs-ng"))
-        items.append(("WasmKit", "WASM 環境的直譯器・MIT", "wasmkit"))
-        items.append(("Swift System", "WasmKit 使用的系統呼叫介面・Apache License 2.0", "swift-system"))
-        items.append(("iSH（ish-arm64 分支）", "Linux 環境的模擬器與系統呼叫層・GNU GPL 第 3 版＋LICENSE.IOS", "ish"))
+        if BuildFlavor.hasEd2k {
+            items.append(("njMule", L("ed2k engine and the Rust libraries it uses - GNU GPL version 3 or later"), "njmule"))
+        }
+        items.append(("FFmpeg", L("Joining, remuxing and converting media, with LAME, libvpx and Opus - GNU LGPL version 2.1 or later, BSD"), "ffmpeg"))
+        items.append(("libcurl", L("curl as changed by curl-impersonate, with BoringSSL, nghttp2, Brotli and Zstandard - curl, MIT, Apache License 2.0, BSD"), "curl"))
+        items.append(("QuickJS-ng", L("JavaScript runtime - MIT"), "quickjs-ng"))
+        items.append(("WasmKit", L("Interpreter of the WASM runtime - MIT"), "wasmkit"))
+        items.append(("Swift System", L("System call interface used by WasmKit - Apache License 2.0"), "swift-system"))
+        items.append((L("iSH (ish-arm64 fork)"), L("Emulator and system call layer of the Linux runtime - GNU GPL version 3 + LICENSE.IOS"), "ish"))
         return items
     }
 
@@ -91,65 +124,13 @@ struct LicensesView: View {
                 }
             }
         }
-        .navigationTitle("開放原始碼授權")
+        .navigationTitle("Open Source Licenses")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private static func text(_ file: String) -> String {
         guard let url = Bundle.main.url(forResource: file, withExtension: "txt", subdirectory: "Licenses"),
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return "（找不到授權文字）" }
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return L("(license text not found)") }
         return text
-    }
-}
-
-/// 設定 → 網頁下載的判斷: the rules both of the proxy's routes, and WebKit's own answer, go by.
-struct DownloadGuessView: View {
-    @Environment(AppModel.self) private var model
-    @State private var extensionsText = ""
-
-    private static let sizes: [Int64] = [10, 50, 100, 500, 1000].map { $0 * 1_000_000 }
-
-    var body: some View {
-        List {
-            Section {
-                Toggle("標成附件的（Content-Disposition）", isOn: binding(\.attachment))
-                Toggle("瀏覽器顯示不了的類型", isOn: binding(\.undisplayable))
-            } footer: {
-                Text("只看網頁的導覽（打開網頁、iframe）和你選了「下載連結」的請求；網頁自己用程式抓的不算，那常是網頁要自己顯示的內容。")
-            }
-            Section {
-                Toggle("超過指定大小", isOn: Binding(
-                    get: { model.downloadGuess.sizeOver != nil },
-                    set: { model.downloadGuess.sizeOver = $0 ? 100_000_000 : nil }))
-                if let size = model.downloadGuess.sizeOver {
-                    Picker("大小", selection: Binding(get: { size }, set: { model.downloadGuess.sizeOver = $0 })) {
-                        ForEach(Self.sizes, id: \.self) { Text(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)).tag($0) }
-                    }
-                }
-            } footer: {
-                Text("看回應標頭裡的大小。打開時，很大的影片、PDF 也會變成下載，不在網頁裡播放或顯示。")
-            }
-            Section {
-                TextField("例如 zip, iso, pdf", text: $extensionsText)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .onSubmit(saveExtensions)
-            } header: {
-                Text("一律下載的副檔名")
-            } footer: {
-                Text("看網址或標頭裡檔名的副檔名，用逗號或空白隔開。")
-            }
-        }
-        .navigationTitle("網頁下載的判斷")
-        .onAppear { extensionsText = model.downloadGuess.extensions.joined(separator: ", ") }
-        .onDisappear(perform: saveExtensions)
-    }
-
-    private func binding(_ key: WritableKeyPath<DownloadGuess, Bool>) -> Binding<Bool> {
-        Binding(get: { model.downloadGuess[keyPath: key] }, set: { model.downloadGuess[keyPath: key] = $0 })
-    }
-
-    private func saveExtensions() {
-        let extensions = DownloadGuess.extensions(from: extensionsText)
-        if extensions != model.downloadGuess.extensions { model.downloadGuess.extensions = extensions }
     }
 }

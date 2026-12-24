@@ -11,14 +11,14 @@ extension AppModel {
         return meter.rates[task.id]
     }
 
-    /// "↓ 1.2 MB/s・剩 3 分鐘" for one task or the files of a folder task together; "↑ 300 KB/s" while
+    /// "down 1.2 MB/s, 3 minutes left" for one task or the files of a folder task together; "up 300 KB/s" while
     /// it only seeds; nil when nothing is moving.
     func rateText(_ tasks: [DownloadTask]) -> String? {
         let running = tasks.filter { $0.state == .downloading }
         #if HAS_BITTORRENT
         if running.isEmpty, tasks.contains(where: { $0.state == .seeding }) {
             let up = tasks.compactMap { torrentEngine?.stats[$0.id]?.uploadRate }.reduce(0, +)
-            return "↑ " + Bytes.rate(up)
+            return "\u{2191} " + Bytes.rate(up)
         }
         #endif
         let rates = running.compactMap(downloadRate(of:))
@@ -26,20 +26,20 @@ extension AppModel {
         let rate = rates.reduce(0, +)
         let totals = TaskTotals(tasks)
         let left = TransferMeter.secondsLeft(received: totals.receivedBytes, expected: totals.expectedBytes, rate: rate)
-        return "↓ " + Bytes.rate(Int(rate)) + (left.map { "・剩 " + Self.duration($0) } ?? "")
+        return left.map { L("down \(Bytes.rate(Int(rate))) - \(Self.duration($0)) left") } ?? "\u{2193} " + Bytes.rate(Int(rate))
     }
 
-    /// "45 秒", "3 分鐘", "1 小時 20 分鐘", "超過 7 天": rounded, since the speed is an estimate.
+    /// "45 seconds", "3 minutes", "1 hour 20 minutes", "over 7 days": rounded, since the speed is an estimate.
     static func duration(_ seconds: Int) -> String {
-        if seconds < 60 { return "\(max(1, seconds)) 秒" }
+        if seconds < 60 { return L("\(max(1, seconds)) sec") }
         let minutes = Int((Double(seconds) / 60).rounded())
-        if minutes < 60 { return "\(minutes) 分鐘" }
+        if minutes < 60 { return L("\(minutes) min") }
         if minutes < 24 * 60 {
             let rest = minutes % 60
-            return "\(minutes / 60) 小時" + (rest == 0 ? "" : " \(rest) 分鐘")
+            return rest == 0 ? L("\(minutes / 60) hr") : L("\(minutes / 60) hr \(rest) min")
         }
         let days = minutes / (24 * 60)
-        return days > 7 ? "超過 7 天" : "\(days) 天"
+        return days > 7 ? L("more than 7 days") : L("\(days) d")
     }
 
     /// Once a second while the app is on screen.

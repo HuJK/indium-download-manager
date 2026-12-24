@@ -1,7 +1,7 @@
 import DMMarket
 import Foundation
 
-/// Runs a plugin's build in its container (plan section 15, 插件怎麼上架): the author on their computer
+/// Runs a plugin's build in its container (plan section 15, how a plugin is published): the author on their computer
 /// and the store's CI get the same bundle from the same commit.
 ///
 /// What could differ is taken away: the source is exported without its `.git` (some tools write the

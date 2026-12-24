@@ -207,11 +207,12 @@ final class StreamEngineTests: XCTestCase {
         }
     }
 
-    private func add(_ path: String, name: String? = nil) -> UUID {
+    private func add(_ path: String, name: String? = nil, chosen: String? = nil) -> UUID {
         let request = TaskRequest(url: URL(string: server.baseURL + path)!)
         let n = name ?? (path as NSString).lastPathComponent
-        let task = DownloadTask(title: n, kind: .file, engine: .hls, entries: [TaskEntry(name: n, request: request)],
+        var task = DownloadTask(title: n, kind: .file, engine: .hls, entries: [TaskEntry(name: n, request: request)],
                                 descriptor: TaskDescriptor(engine: EngineRef.hls.id, name: n, requests: [.request(request)]))
+        task.place(name: chosen, title: nil)
         coordinator.add(task)
         return task.id
     }
@@ -229,6 +230,25 @@ final class StreamEngineTests: XCTestCase {
         XCTAssertEqual(entry.state, .completed, entry.error ?? "")
         let path = try XCTUnwrap(entry.savedPath)
         return try Data(contentsOf: layout.downloadsRoot.appendingPathComponent(path))
+    }
+
+    /// A stream as another task's subtask: its segments are the app's background downloads as always, and the
+    /// joined file goes to that task's folder.
+    func testAStreamAsASubtask() async throws {
+        let asker = ContractEngine(EngineRef(id: "m/p", displayName: "P", backgroundCapable: false), store: store)
+        coordinator.register(asker)
+        try serve(["/v/show.m3u8": Data("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\na.ts\n#EXTINF:2,\nb.ts\n#EXT-X-ENDLIST\n".utf8),
+                   "/v/a.ts": Data("<a>".utf8), "/v/b.ts": Data("<b>".utf8)])
+        let task = DownloadTask(title: "p", kind: .file, engine: asker.ref, entries: [TaskEntry(name: "p", request: TaskRequest(url: URL(string: "https://a.test/")!))])
+        coordinator.add(task)
+        let request = TaskRequest(url: URL(string: server.baseURL + "/v/show.m3u8")!)
+        try coordinator.engine(task.id, create: SubtaskOrder(files: [ResolvedFile(name: "show.mp4", request: request)], engine: "builtin/hls"), handle: nil)
+        for _ in 0..<400 where !asker.children.contains(where: { [.finished, .failed].contains($0.kind) }) { try await Task.sleep(nanoseconds: 20_000_000) }
+        let done = try XCTUnwrap(asker.children.last)
+        XCTAssertEqual(done.kind, .finished, done.subtask.error ?? "")
+        XCTAssertEqual(done.subtask.files.map(\.path), ["show.mp4"])
+        let made = try Data(contentsOf: coordinator.folder(for: task).appendingPathComponent("show.mp4"))
+        XCTAssertTrue(String(decoding: made, as: UTF8.self).contains("<a><b>"))
     }
 
     func testAnEncryptedTransportStreamIsDecryptedJoinedAndRemuxed() async throws {
@@ -281,10 +301,10 @@ final class StreamEngineTests: XCTestCase {
             "/m/vinit.mp4": Data("VI".utf8), "/m/v1.m4s": Data("v1".utf8), "/m/v2.m4s": Data("v2".utf8),
             "/m/ainit.mp4": Data("AI".utf8), "/m/a1.m4s": Data("a1".utf8),
         ])
-        let id = add("/m/master.m3u8", name: "我的影片.m3u8")
+        let id = add("/m/master.m3u8", name: "My film.m3u8")
         let task = await finish(id)
         XCTAssertEqual(String(decoding: try output(task), as: UTF8.self), "V[VIv1v2]A[AIa1]")
-        XCTAssertEqual(task?.entries.first?.name, "我的影片.mp4")
+        XCTAssertEqual(task?.entries.first?.name, "My film.mp4")
         XCTAssertFalse(server.requests.contains { $0.path == "/m/low.m3u8" })
     }
 
@@ -298,8 +318,11 @@ final class StreamEngineTests: XCTestCase {
             """.utf8),
             "/d/init.mp4": Data("I".utf8), "/d/s0.m4s": Data("0".utf8), "/d/s1.m4s": Data("1".utf8), "/d/s2.m4s": Data("2".utf8),
         ])
-        let task = await finish(add("/d/x.mpd"))
-        XCTAssertEqual(String(decoding: try output(task), as: UTF8.self), "I012")
+        for (chosen, saved) in [(nil, "x.mp4"), ("My film", "My film.mp4"), ("Vol. 2", "Vol. 2.mp4"), ("a.mp4", "a.mp4")] {
+            let task = await finish(add("/d/x.mpd", chosen: chosen))
+            XCTAssertEqual(String(decoding: try output(task), as: UTF8.self), "I012")
+            XCTAssertEqual(task?.entries.first?.savedPath, saved)
+        }
     }
 
     func testAMissingSegmentFailsAfterItsTriesAndKeepsWhatArrived() async throws {

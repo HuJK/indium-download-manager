@@ -67,13 +67,13 @@ final class GopeedEventTests: XCTestCase {
     }
 
     func makeHost(_ fixture: String, hosts: [String], storage: KeyValueStore = MemoryKeyValueStore(),
-                          blobs: GopeedBlobRegistry? = nil, muxer: (any MediaMuxer)? = RecordingMuxer()) throws -> GopeedExtensionHost {
+                          blobs: GopeedBlobRegistry? = nil, media: (any MediaCore)? = RecordingMedia()) throws -> GopeedExtensionHost {
         let directory = Self.fixtures.appendingPathComponent(fixture)
         return GopeedExtensionHost(directory: directory, manifest: try GopeedManifest.load(from: directory),
                                    storage: storage,
                                    network: NetworkPolicy(allowedHosts: hosts.map { HostPattern($0) }),
                                    logger: logs.logger, hostVersion: "0.2.0-test",
-                                   transport: StubTransport(), blobs: blobs, muxer: muxer)
+                                   transport: StubTransport(), blobs: blobs, media: media)
     }
 
     func stubMedia() throws { try Self.stubMedia() }
@@ -169,18 +169,39 @@ final class GopeedEventTests: XCTestCase {
         try assertMergedMedia(factory.file, title: nil)
     }
 
-    func testMergeWithoutMuxerFails() async throws {
+    /// `merge` into other containers with subtitles, and `convert`, as FFmpeg is asked for them.
+    func testMergeAndConvertAskTheMediaCore() async throws {
+        try stubMedia()
+        StubTransport.stub("https://media.example.test/subtitle.srt", .init(body: Data("1".utf8)))
+        let blobs = GopeedBlobRegistry(directory: tempRoot.appendingPathComponent("blobs")), media = RecordingMedia()
+        let host = try makeHost("blob-convert", hosts: ["media.example.test"], blobs: blobs, media: media)
+        let files = try await host.resolve(TaskRequest(url: URL(string: "https://media.example.test/convert/1")!))?.files ?? []
+        XCTAssertEqual(files.map(\.name), ["all.mkv", "film.webm", "sound.mp3", "refused.txt"])
+        var asked: [[String]] = []
+        for file in files.prefix(3) {
+            _ = try await blobs.open(file.request.url)
+            asked.append(try XCTUnwrap(media.jobs.last { $0.tool == .ffmpeg }).arguments)
+        }
+        func has(_ list: [String], _ words: String...) -> Bool { list.indices.contains { list[$0...].starts(with: words) } }
+        XCTAssertTrue(has(asked[0], "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0", "-c", "copy") && has(asked[0], "-metadata", "title=All", "-f", "matroska"), "\(asked[0])")
+        XCTAssertTrue(has(asked[1], "-c:v", "libvpx-vp9") && has(asked[1], "-c:a", "libopus") && has(asked[1], "-f", "webm"), "\(asked[1])")
+        XCTAssertTrue(has(asked[2], "-vn") && has(asked[2], "-c:a", "libmp3lame", "-b:a", "320k") && has(asked[2], "-f", "mp3"), "\(asked[2])")
+        let refused = try await blobs.open(files[3].request.url)
+        XCTAssertEqual(try String(contentsOf: refused.file, encoding: .utf8), "TypeError,TypeError")
+    }
+
+    func testMergeWithoutAMediaCoreFails() async throws {
 
         try stubMedia()
         let blobs = GopeedBlobRegistry(directory: tempRoot.appendingPathComponent("blobs"))
-        let host = try makeHost("blob-merge", hosts: ["media.example.test"], blobs: blobs, muxer: nil)
+        let host = try makeHost("blob-merge", hosts: ["media.example.test"], blobs: blobs, media: nil)
         let resource = try await host.resolve(TaskRequest(url: URL(string: "https://media.example.test/watch/1")!))
         let files = try XCTUnwrap(resource?.files)
         do {
             _ = try await blobs.open(files[0].request.url)
             XCTFail("expected an error")
         } catch {
-            XCTAssertTrue("\(error)".contains("ffmpeg.merge is not available"), "\(error)")
+            XCTAssertTrue("\(error)".contains("ffmpeg is not available"), "\(error)")
         }
     }
 
@@ -229,10 +250,23 @@ private final class ProgressRecorder: @unchecked Sendable {
     var last: MediaProgress? { lock.withLock { items.last } }
 }
 
-/// Stands in for the platform muxer: writes the input sizes and the options into the output.
-final class RecordingMuxer: MediaMuxer, @unchecked Sendable {
-    func merge(video: URL, audio: URL, output: URL, args: [String], logger: @escaping PluginLogger) async throws {
-        let sizes = "merged \(try Data(contentsOf: video).count)+\(try Data(contentsOf: audio).count)"
-        try Data(([sizes] + args).joined(separator: " ").utf8).write(to: output)
+/// Stands in for the media core: writes the sizes of the inputs and the arguments into the output.
+final class RecordingMedia: MediaCore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [MediaJob] = []
+    var jobs: [MediaJob] { lock.withLock { list } }
+    /// What ffprobe says.
+    var probe = #"{"streams":[{"codec_name":"h264","codec_type":"video","bit_rate":"1000000"},{"codec_name":"aac","codec_type":"audio"}]}"#
+
+    func run(_ job: MediaJob) async throws -> Data {
+        lock.withLock { list.append(job) }
+        guard job.tool == .ffmpeg else { return Data(probe.utf8) }
+        func file(_ name: String) -> URL { job.folder.appendingPathComponent(name.hasPrefix("file:") ? String(name.dropFirst(5)) : name) }
+        let sizes = try job.arguments.indices.filter { job.arguments[$0] == "-i" }.map { try Data(contentsOf: file(job.arguments[$0 + 1])).count }
+        if job.arguments.contains("fail") { throw MediaError("Invalid data found") }
+        job.progress?(MediaProgressReport(seconds: 1.5, bytes: 10, speed: 2, frame: 3))
+        try await Task.sleep(nanoseconds: job.arguments.contains("slow") ? 20_000_000_000 : job.arguments.contains("later") ? 2_500_000_000 : 1_000_000)
+        try Data((["merged " + sizes.map(String.init).joined(separator: "+")] + job.arguments).joined(separator: " ").utf8).write(to: file(job.arguments.last!))
+        return Data()
     }
 }

@@ -3,7 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// What a userscript may ask the app for through its channel (plan section 14, 油猴腳本的相容):
+/// What a userscript may ask the app for through its channel (plan section 14, userscript compatibility):
 /// which grant each command needs, where `GM_xmlhttpRequest` may connect, and the limits on stored
 /// values. The app's channel (`UserscriptChannel`) only carries messages; the rules are here.
 public enum UserscriptRules {
@@ -103,8 +103,8 @@ public enum UserscriptRules {
         case full
         public var errorDescription: String? {
             switch self {
-            case .invalid(let key): return "GM_setValue: \(key) 不是能存的值"
-            case .full: return "GM_setValue: 這個腳本存的資料超過 \(maxStoreBytes >> 20) MB"
+            case .invalid(let key): return L("GM_setValue: \(key) isn't a value that can be stored")
+            case .full: return L("GM_setValue: this script has stored more than \(maxStoreBytes >> 20) MB")
             }
         }
     }

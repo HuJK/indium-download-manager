@@ -78,7 +78,7 @@ class BaseSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
-// ext://browser-download/… : the plugin's own UI page and its /api/… requests.
+// ext://browser-download/... : the plugin's own UI page and its /api/... requests.
 final class UISchemeHandler: BaseSchemeHandler {
     weak var vc: ProbeViewController?
     let root: URL
@@ -124,7 +124,7 @@ final class UISchemeHandler: BaseSchemeHandler {
     }
 }
 
-// probe://a.test/… and probe://b.test/… : the "third-party" test sites shown in tabs.
+// probe://a.test/... and probe://b.test/... : the "third-party" test sites shown in tabs.
 final class PageSchemeHandler: BaseSchemeHandler {
     let root: URL
     var echoLog: [[String: Any]] = []

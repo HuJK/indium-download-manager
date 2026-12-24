@@ -1,0 +1,24 @@
+{
+  "summary": "ed2k-Links laden",
+  "settings": {
+    "downloadLimit": {
+      "title": "Downloadlimit (KB/s)",
+      "description": "0 = unbegrenzt."
+    },
+    "uploadLimit": {
+      "title": "Uploadlimit (KB/s)",
+      "description": "0 = unbegrenzt. Ein niedriges Limit bremst auch deine Downloads."
+    },
+    "maxConnections": {
+      "title": "Maximale Verbindungen"
+    },
+    "port": {
+      "title": "Port für eingehende Verbindungen",
+      "description": "0 = die Engine wählt."
+    },
+    "kad": {
+      "title": "Kad",
+      "description": "Findet Quellen ohne Server. Eine Änderung gilt ab dem nächsten Start der Engine."
+    }
+  }
+}

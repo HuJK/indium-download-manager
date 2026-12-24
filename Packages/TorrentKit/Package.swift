@@ -32,7 +32,7 @@ let package = Package(
         .executableTarget(name: "bt-seed", dependencies: ["TorrentKit"]),
         .testTarget(
             name: "TorrentKitTests",
-            dependencies: ["TorrentKit", .product(name: "DMCore", package: "DMKit")],
+            dependencies: ["TorrentKit", .product(name: "DMCore", package: "DMKit"), .product(name: "CFirewall", package: "DMKit")],
             resources: [.copy("Fixtures")]
         ),
     ]

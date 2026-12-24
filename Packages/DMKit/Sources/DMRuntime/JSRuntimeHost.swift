@@ -10,10 +10,17 @@ public struct JSRuntimeConfiguration: Sendable {
     public var memoryLimit: Int
     /// Deadline for `evaluate` calls that pass no timeout, and the default fetch timeout.
     public var defaultTimeout: TimeInterval
-    /// Hosts `fetch` / XMLHttpRequest may reach. Redirect targets are checked too.
-    public var network: NetworkPolicy
+    /// What `fetch` / XMLHttpRequest may reach: the plugin's rules as they are now, and those of the one task
+    /// the runtime works for. Redirect targets are checked too.
+    public var network: NetworkPolicy { policy.current.adding(taskRules) }
+    public var policy: LivePolicy
+    public var taskRules: [FirewallRules]?
+    /// The rules of one of the tasks a daemon works for, by its id; nil when it is not running there.
+    public var rulesOfTask: (@Sendable (String) -> [FirewallRules]?)?
     /// Carries `fetch` / XMLHttpRequest (the HTTP client port).
     public var transport: any HTTPTransport
+    /// How `fetch` connects when it is not told: as the user said for the link this runtime works on.
+    public var connection = ConnectionOptions()
     /// Responses larger than this fail with a TypeError.
     public var maxResponseSize: Int
     /// Receives console.* output and host diagnostics.
@@ -23,14 +30,17 @@ public struct JSRuntimeConfiguration: Sendable {
     /// The plugin's login data for `fetch(url, { credentials: "jar" })` (plan section 9); nil when
     /// the plugin declared `cookies: none`.
     public var cookieJar: CookieJar?
+    /// ffmpeg and ffprobe, for the programs of tasks.
+    public var media: (any MediaCore)?
 
     public init(memoryLimit: Int = 64 << 20, defaultTimeout: TimeInterval = 30,
-                network: NetworkPolicy = .denyAll, transport: any HTTPTransport = URLSessionTransport.shared,
+                network: NetworkPolicy = .denyAll, policy: LivePolicy? = nil, taskRules: [FirewallRules]? = nil, transport: any HTTPTransport = URLSessionTransport.shared,
                 maxResponseSize: Int = 64 << 20, logger: @escaping PluginLogger = { _, _ in },
                 name: String = "js") {
         self.memoryLimit = memoryLimit
         self.defaultTimeout = defaultTimeout
-        self.network = network
+        self.policy = policy ?? LivePolicy(network)
+        self.taskRules = taskRules
         self.transport = transport
         self.maxResponseSize = maxResponseSize
         self.logger = logger
@@ -135,6 +145,26 @@ public final class JSRuntimeHost: @unchecked Sendable {
         executor.async { state.engine?.asyncOps[name] = handler }
     }
 
+    /// An async op that waits for the user: none of the program's time passes until it is done or cancelled.
+    public func registerWaitingOp(_ name: String, _ handler: @escaping JSAsyncOp) {
+        registerAsyncOp(name) { [weak self] args, completion in
+            let hold = self.map(JSHold.init)
+            let cancel = handler(args) { result in
+                hold?.end()
+                completion(result)
+            }
+            return {
+                hold?.end()
+                cancel?()
+            }
+        }
+    }
+
+    fileprivate func hold(_ on: Bool) {
+        let state = self.state
+        executor.async { if on { state.engine?.hold() } else { state.engine?.unhold() } }
+    }
+
     /// Whether `close()` was called.
     public var isClosed: Bool { lock.withLock { closed } }
 
@@ -159,6 +189,27 @@ public final class JSRuntimeHost: @unchecked Sendable {
     private func didCreateRuntime(_ runtime: OpaquePointer) {
         lock.withLock { self.runtime = runtime }
     }
+}
+
+/// The user is being waited for: a runtime's deadlines stand still from its making to `end`.
+public final class JSHold: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var runtime: JSRuntimeHost?
+
+    public init(_ runtime: JSRuntimeHost) {
+        self.runtime = runtime
+        runtime.hold(true)
+    }
+
+    /// Only the first counts.
+    public func end() {
+        lock.withLock {
+            defer { runtime = nil }
+            return runtime
+        }?.hold(false)
+    }
+
+    deinit { runtime?.hold(false) }
 }
 
 /// JS sources bundled in Sources/DMRuntime/JS.

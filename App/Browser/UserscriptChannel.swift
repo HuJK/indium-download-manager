@@ -4,7 +4,7 @@ import WebKit
 import DMCore
 import DMSniff
 
-/// The app's end of a userscript's `GM_*` (plan section 14, 油猴腳本的相容). One handler per script
+/// The app's end of a userscript's `GM_*` (plan section 14, userscript compatibility). One handler per script
 /// and tab configuration: in the script's own world under a fixed name, or in the page's world under a
 /// random name (`RichBrowser.channelName`). Messages and replies are JSON text; what a script may do is
 /// decided by `UserscriptRules`.
@@ -24,7 +24,7 @@ final class UserscriptChannel: NSObject, WKScriptMessageHandlerWithReply {
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         MainActor.assumeIsolated {
             guard let browser, let hub = browser.model?.userscripts else {
-                replyHandler(nil, "Indium: 這個瀏覽器已經關閉")
+                replyHandler(nil, L("Indium: this browser is closed"))
                 return
             }
             hub.handle(message, scriptID: scriptID, browser: browser, reply: replyHandler)
@@ -83,7 +83,7 @@ final class UserscriptHub {
     private var refreshing: Set<String> = []
     /// `GM_saveTab`: each script's data per tab (JSON text), until the tab closes.
     private var tabData: [String: [UUID: String]] = [:]
-    /// `GM_download`s being followed: the instance's key and the script's id → the task.
+    /// `GM_download`s being followed: the instance's key and the script's id -> the task.
     private var downloads: [String: (instance: String, task: UUID)] = [:]
     private var follower: Task<Void, Never>?
     /// `GM_audio`: the tabs scripts muted, and whether each tab played media when last asked (by web view).
@@ -98,19 +98,19 @@ final class UserscriptHub {
               let name = object["cmd"] as? String, let command = UserscriptRules.Command(rawValue: name),
               let instanceID = object["instance"] as? String, (1...64).contains(instanceID.count),
               let webView = message.webView else {
-            return reply(nil, "Indium: 看不懂的訊息")
+            return reply(nil, L("Indium: message not understood"))
         }
         guard let model, let script = model.plugins.enabledPlugins.first(where: { $0.id == scriptID }),
               let info = script.manifest.userscript else {
-            return reply(nil, "Indium: 這個腳本已經停用或刪除")
+            return reply(nil, L("Indium: this script has been disabled or deleted"))
         }
         guard UserscriptRules.isAllowed(command, grants: info.grants, permissions: script.manifest.permissions) else {
-            return reply(nil, "Indium: 「\(script.manifest.name)」沒有宣告這個功能（@grant）")
+            return reply(nil, L("Indium: \"\(script.manifest.name)\" doesn't declare this function (@grant)"))
         }
         let args = object["args"] as? [String: Any] ?? [:]
         let instance = self.instance(scriptID + ":" + instanceID, scriptID: scriptID, browser: browser, webView: webView,
                                      frame: message.frameInfo)
-        let tab = browser.tabs.first { $0.webView === webView }
+        let tab = browser.tab(of: webView) // a task's page too: its scripts go on
 
         switch command {
         case .poll:
@@ -119,20 +119,22 @@ final class UserscriptHub {
             setValues(args, script: script, from: instance, reply: reply)
         case .xhr:
             guard let request = decode(UserscriptRequest.self, args), let url = URL(string: request.url) else {
-                return reply(answer(["error": "error", "message": "GM_xmlhttpRequest: 網址不對"]), nil)
+                return reply(answer(["error": "error", "message": L("GM_xmlhttpRequest: bad URL")]), nil)
             }
             let network = script.manifest.permissions.network
             let pageHost = message.frameInfo.securityOrigin.host
             guard UserscriptRules.allowsConnection(to: url, network: network, pageHost: pageHost) else {
                 return reply(answer(["error": "error", "message":
-                    "「\(script.manifest.name)」沒有連到 \(url.host ?? request.url) 的權限（@connect）"]), nil)
+                    L("\"\(script.manifest.name)\" isn't allowed to connect to \(url.host ?? request.url) (@connect)")]), nil)
             }
             let key = instance.key + ":" + request.id
             let store = browser.dataStore.httpCookieStore
             // The page's network: through the proxy when it keeps the host's cookies (they go along,
             // the script never sees them). Without cookies there is nothing to keep.
+            // The script's own rules, and those of the plugin whose page it runs in.
+            let policy = NetworkPolicy(layers: []).adding(script.pagePolicy.layers).adding(browser.plugin.pagePolicy.layers)
             let route: WebProxyService.Route = browser.model?.webProxy
-                .route(for: request.anonymous == true ? nil : browser.plugin) ?? .unavailable
+                .route(login: request.anonymous == true ? nil : browser.plugin, under: policy) ?? .unavailable
             var events: UserscriptFetch.Events?
             if request.events == true || request.stream == true {
                 events = { [weak self, weak instance] (event: [String: Any]) in
@@ -141,7 +143,7 @@ final class UserscriptHub {
                 }
             }
             requests[key] = Task { [weak self] in
-                let result = await UserscriptFetch.perform(request, url: url, cookieStore: store, route: route,
+                let result = await UserscriptFetch.perform(request, url: url, cookieStore: store, route: route, policy: policy,
                                                            network: network, pageHost: pageHost, events: events)
                 self?.requests[key] = nil
                 reply(result, nil)
@@ -151,20 +153,20 @@ final class UserscriptHub {
             reply(nil, nil)
         case .download:
             guard let download = decode(UserscriptDownload.self, args) else {
-                return reply(answer(["error": "not_supported", "message": "GM_download: 看不懂的下載"]), nil)
+                return reply(answer(["error": "not_supported", "message": L("GM_download: download not understood")]), nil)
             }
             Task {
                 let result: Result<RichBrowser.ScriptDownloadResult, RichBrowser.ScriptDownloadError>
                 if let base64 = download.data {
                     guard let data = Data(base64Encoded: base64), data.count <= UserscriptDownload.maxDataBytes else {
                         return reply(answer(["error": "not_succeeded",
-                                             "message": "檔案超過 \(UserscriptDownload.maxDataBytes >> 20) MB"]), nil)
+                                             "message": L("The file is larger than \(UserscriptDownload.maxDataBytes >> 20) MB")]), nil)
                     }
                     let name = download.name.flatMap { $0.isEmpty ? nil : $0 } ?? "download"
                     result = await browser.scriptSave(data, name: name, script: script, from: tab)
                 } else {
                     guard let url = URL(string: download.url), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
-                        return reply(answer(["error": "not_supported", "message": "GM_download 只能下載 http、https 網址"]), nil)
+                        return reply(answer(["error": "not_supported", "message": L("GM_download can only download http and https URLs")]), nil)
                     }
                     result = await browser.scriptDownload(url, name: download.name, headers: download.headers ?? [:],
                                                           userAgent: download.userAgent, saveAs: download.saveAs == true,
@@ -189,10 +191,10 @@ final class UserscriptHub {
             reply(nil, nil)
         case .openTab:
             guard let url = UserscriptRules.tabURL(args["url"] as? String ?? "") else {
-                return reply(answer(["error": "error", "message": "GM_openInTab 只能開 http、https 網址"]), nil)
+                return reply(answer(["error": "error", "message": L("GM_openInTab can only open http and https URLs")]), nil)
             }
             if args["incognito"] as? Bool == true {
-                return reply(answer(["error": "not_supported", "message": "GM_openInTab: Indium 沒有無痕分頁"]), nil)
+                return reply(answer(["error": "not_supported", "message": L("GM_openInTab: Indium has no private tabs")]), nil)
             }
             // `insert` (default): right after this tab; else at the end. `setParent` (default): closing it
             // comes back to this tab.
@@ -218,11 +220,11 @@ final class UserscriptHub {
         case .saveTab:
             guard let tab, let text = args["data"] as? String, text.utf8.count <= UserscriptRules.maxTabDataBytes,
                   (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed)) != nil else {
-                return reply(nil, "GM_saveTab: 不能存的資料（上限 \(UserscriptRules.maxTabDataBytes >> 20) MB）")
+                return reply(nil, L("GM_saveTab: this data can't be saved (limit: \(UserscriptRules.maxTabDataBytes >> 20) MB)"))
             }
             var saved = tabData[scriptID] ?? [:]
             guard saved[tab.id] != nil || saved.count < UserscriptRules.maxTabsWithData else {
-                return reply(nil, "GM_saveTab: 這個腳本存資料的分頁太多了")
+                return reply(nil, L("GM_saveTab: this script has saved data for too many tabs"))
             }
             saved[tab.id] = text
             tabData[scriptID] = saved
@@ -232,26 +234,27 @@ final class UserscriptHub {
             reply(answer(["tabs": Dictionary(uniqueKeysWithValues: saved.map { ($0.key.uuidString, $0.value) })]), nil)
         case .closeSelf:
             // Only the page itself (not a frame), and never the browser's last tab (as Tampermonkey).
-            guard message.frameInfo.isMainFrame, let tab else { return reply(nil, "window.close: 只能從網頁本身關掉分頁") }
-            guard browser.tabs.count > 1 else { return reply(nil, "window.close: 不能關掉最後一個分頁") }
+            guard message.frameInfo.isMainFrame, let tab else { return reply(nil, L("window.close: only the page itself can close its tab")) }
+            guard !tab.isHandedOver else { return reply(nil, L("window.close: this page belongs to a task")) }
+            guard browser.tabs.count > 1 else { return reply(nil, L("window.close: the last tab can't be closed")) }
             browser.close(tab, by: .plugin)
             reply(nil, nil)
         case .focusSelf:
-            if let tab { browser.activate(tab) }
+            if let tab, !tab.isHandedOver { browser.activate(tab) }
             reply(nil, nil)
         case .cookie:
             cookie(args, script: script, page: message.frameInfo.request.url ?? instance.url, browser: browser, reply: reply)
         case .message:
             // Between copies of one script, in its own world (in the page's, the page could send as it).
-            guard BrowserScripts.world(for: script) != .page else { return reply(nil, "Indium: 這個腳本在網頁的環境裡執行，不能傳訊息") }
+            guard BrowserScripts.world(for: script) != .page else { return reply(nil, L("Indium: this script runs in the page's own context and can't send messages")) }
             if args["listen"] as? Bool == true {
                 instance.hearsMessages = true
                 return reply(nil, nil)
             }
             guard let target = (args["to"] as? String).flatMap(UserscriptRules.MessageTarget.init),
-                  let data = args["data"] as? String else { return reply(nil, "Indium: 看不懂的訊息") }
+                  let data = args["data"] as? String else { return reply(nil, L("Indium: message not understood")) }
             guard data.utf8.count <= UserscriptRules.maxMessageBytes else {
-                return reply(nil, "Indium: 訊息超過 \(UserscriptRules.maxMessageBytes >> 20) MB")
+                return reply(nil, L("Indium: the message is larger than \(UserscriptRules.maxMessageBytes >> 20) MB"))
             }
             let event: [String: Any] = ["type": "message", "data": data, "source": instanceID]
             switch target {
@@ -299,7 +302,7 @@ final class UserscriptHub {
             instance.hearsAudio = true
             reply(answer(["muted": mutedTabs.contains(tab)]), nil)
         case "setMute":
-            guard let muted = args["isMuted"] as? Bool else { return reply(nil, "GM_audio.setMute: 少了 isMuted") }
+            guard let muted = args["isMuted"] as? Bool else { return reply(nil, L("GM_audio.setMute: isMuted is missing")) }
             if muted != mutedTabs.contains(tab) {
                 if muted { mutedTabs.insert(tab) } else { mutedTabs.remove(tab) }
                 broadcastAudio(["muted": muted ? "extension" : false], in: webView)
@@ -322,7 +325,7 @@ final class UserscriptHub {
                 self.broadcastAudio(["audible": playing], in: webView)
             }
         default:
-            reply(nil, "GM_audio: 不認得的動作")
+            reply(nil, L("GM_audio: unknown action"))
         }
     }
 
@@ -358,7 +361,7 @@ final class UserscriptHub {
                 }
                 reply(nil, nil)
             default:
-                reply(nil, "GM_cookie: 不認得的動作")
+                reply(nil, L("GM_cookie: unknown action"))
             }
         }
     }
@@ -427,11 +430,11 @@ final class UserscriptHub {
     // MARK: Values
 
     private func setValues(_ args: [String: Any], script: InstalledPlugin, from sender: Instance, reply: @escaping Reply) {
-        guard let model, let values = args["values"] as? [String: Any] else { return reply(nil, "GM_setValue: 看不懂的值") }
+        guard let model, let values = args["values"] as? [String: Any] else { return reply(nil, L("GM_setValue: value not understood")) }
         var changes: [String: String?] = [:]
         for (key, value) in values {
             if value is NSNull { changes.updateValue(nil, forKey: key) } else if let text = value as? String { changes[key] = text }
-            else { return reply(nil, "GM_setValue: 看不懂的值") }
+            else { return reply(nil, L("GM_setValue: value not understood")) }
         }
         do {
             let changed = try UserscriptRules.apply(changes, to: model.plugins.storage(for: script.id))
@@ -474,7 +477,7 @@ final class UserscriptHub {
                     guard let instance = self.instances[followed.instance] else { self.downloads[key] = nil; continue }
                     guard let task = model.store.task(followed.task) else {
                         self.downloads[key] = nil
-                        self.send(["type": "download", "id": id, "state": "error", "error": "not_succeeded", "message": "下載任務已刪除"], to: instance)
+                        self.send(["type": "download", "id": id, "state": "error", "error": "not_succeeded", "message": L("The download task was deleted")], to: instance)
                         continue
                     }
                     let loaded = task.entries.reduce(0) { $0 + $1.receivedBytes }
@@ -486,7 +489,7 @@ final class UserscriptHub {
                     case .failed:
                         self.downloads[key] = nil
                         self.send(["type": "download", "id": id, "state": "error", "error": "not_succeeded",
-                                   "message": task.entries.compactMap(\.error).first ?? "下載失敗"], to: instance)
+                                   "message": task.entries.compactMap(\.error).first ?? L("Download Failed")], to: instance)
                     default:
                         if last[key] != loaded {
                             last[key] = loaded
@@ -532,7 +535,7 @@ final class UserscriptHub {
             guard let self, let instance = self.instances[key] else { return }
             self.send(["type": "notification", "id": id, "event": "done", "clicked": clicked], to: instance)
         }
-        model.showBanner(text.isEmpty ? title : "\(title)：\(text)", seconds: seconds, onTap: onTap, onDone: onDone)
+        model.showBanner(text.isEmpty ? title : L("\(title): \(text)"), seconds: seconds, onTap: onTap, onDone: onDone)
     }
 
     // MARK: Menu commands
@@ -612,7 +615,7 @@ enum UserscriptFetch {
 
     @MainActor
     static func perform(_ request: UserscriptRequest, url: URL, cookieStore: WKHTTPCookieStore, route: WebProxyService.Route,
-                        network: [HostPattern], pageHost: String?, events: Events?) async -> String {
+                        policy: NetworkPolicy, network: [HostPattern], pageHost: String?, events: Events?) async -> String {
         let anonymous = request.anonymous == true
         let configuration = URLSessionConfiguration.ephemeral
         var proxyKey: WebProxyKey?
@@ -622,17 +625,17 @@ enum UserscriptFetch {
             configuration.proxyConfigurations = [proxy]
             proxyKey = key
         case .unavailable:
-            return encode(["error": "error", "message": "本機代理沒有在執行，請稍後再試"])
+            return encode(["error": "error", "message": L("The local proxy isn't running. Try again later")])
         }
         // Said here because the direct way does not ask, and loopback never goes through a proxy.
-        if case .refuse(let error) = Firewall.shared.screen(url) {
+        if case .refuse(let error) = Firewall.shared.screen(url, within: policy) {
             return encode(["error": "error", "message": error.localizedDescription])
         }
         let cookies = anonymous ? [] : await cookieStore.allCookies()
         guard let urlRequest = request.urlRequest(cookieHeader: BrowserRequest.cookieHeader(for: url, from: cookies)) else {
-            return encode(["error": "error", "message": "GM_xmlhttpRequest: 網址不對"])
+            return encode(["error": "error", "message": L("GM_xmlhttpRequest: bad URL")])
         }
-        let redirects = RedirectGuard(mode: request.redirect ?? "follow", network: network, pageHost: pageHost,
+        let redirects = RedirectGuard(mode: request.redirect ?? "follow", policy: policy, network: network, pageHost: pageHost,
                                       cookies: cookies, anonymous: anonymous,
                                       scriptCookie: request.headers?.keys.contains { $0.lowercased() == "cookie" } == true,
                                       origin: url)
@@ -675,10 +678,10 @@ enum UserscriptFetch {
             return encode(object)
         }
         if let blocked = redirects.blocked {
-            return finish(["error": "error", "message": "轉址到 \(blocked.host ?? "其他網站")，腳本沒有連過去的權限（@connect）"])
+            return finish(["error": "error", "message": L("Redirected to \(blocked.host ?? L("other sites")), which the script isn't allowed to connect to (@connect)")])
         }
         if transfer.tooLarge {
-            return finish(["error": "error", "message": "回應超過 \(UserscriptRules.maxResponseBytes >> 20) MB"])
+            return finish(["error": "error", "message": L("The response is larger than \(UserscriptRules.maxResponseBytes >> 20) MB")])
         }
         if let error = failure as? URLError {
             switch error.code {
@@ -689,9 +692,9 @@ enum UserscriptFetch {
         } else if let failure {
             return finish(["error": "error", "message": failure.localizedDescription])
         }
-        guard let http = response as? HTTPURLResponse else { return finish(["error": "error", "message": "不是 HTTP 回應"]) }
+        guard let http = response as? HTTPURLResponse else { return finish(["error": "error", "message": L("Not an HTTP response")]) }
         if redirects.mode == "error", (300..<400).contains(http.statusCode) {
-            return finish(["error": "error", "message": "伺服器要求轉址（redirect: error）"])
+            return finish(["error": "error", "message": L("The server asked for a redirect (redirect: error)")])
         }
         if !anonymous {
             let set = redirects.setCookies + HTTPCookie.cookies(withResponseHeaderFields: stringHeaders(http), for: http.url ?? url)
@@ -814,6 +817,7 @@ enum UserscriptFetch {
     /// Follows redirects only to hosts the script may reach, and sends each host only its own cookies.
     final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         let mode: String
+        let policy: NetworkPolicy
         let network: [HostPattern]
         let pageHost: String?
         let anonymous: Bool
@@ -824,9 +828,10 @@ enum UserscriptFetch {
         private var _blocked: URL?
         private var _setCookies: [HTTPCookie] = []
 
-        init(mode: String, network: [HostPattern], pageHost: String?, cookies: [HTTPCookie], anonymous: Bool,
+        init(mode: String, policy: NetworkPolicy, network: [HostPattern], pageHost: String?, cookies: [HTTPCookie], anonymous: Bool,
              scriptCookie: Bool, origin: URL) {
             self.mode = mode
+            self.policy = policy
             self.network = network
             self.pageHost = pageHost
             self.cookies = cookies
@@ -842,7 +847,7 @@ enum UserscriptFetch {
                         newRequest request: URLRequest) async -> URLRequest? {
             guard mode == "follow" else { return nil }
             var refused = false
-            if let next = request.url, case .refuse = Firewall.shared.screen(next) { refused = true }
+            if let next = request.url, case .refuse = Firewall.shared.screen(next, within: policy) { refused = true }
             guard !refused, let next = request.url, UserscriptRules.allowsConnection(to: next, network: network, pageHost: pageHost) else {
                 lock.withLock { _blocked = request.url }
                 return nil

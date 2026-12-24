@@ -24,13 +24,30 @@ typedef struct ltb_session ltb_session;
 
 struct sockaddr;
 
-/// The app's firewall, for every session: asked before libtorrent connects or sends a datagram
-/// (`outbound` 1, `peer` is where to), and about what came in (`outbound` 0, `peer` is where from,
-/// `fd` the listening socket). `protocol` is 6 (TCP) or 17 (UDP). 0 refuses: a connection fails, a
-/// datagram is dropped. Called on libtorrent's threads, often: it must be quick. NULL (the default)
-/// allows everything.
-typedef int (*ltb_firewall)(int outbound, int protocol, const struct sockaddr *peer, int fd);
-LTB_API void ltb_set_firewall(ltb_firewall check);
+/// The app's firewall, for every session. 0 refuses: a connection fails, a datagram is dropped. `protocol` is
+/// 6 (TCP) or 17 (UDP). Called on libtorrent's threads, often: it must be quick. NULL (the default) allows
+/// everything.
+typedef struct {
+    /// Asked before libtorrent connects or sends a datagram (`outbound` 1, `peer` is where to), and about
+    /// what came in (`outbound` 0, `peer` is where from, `fd` the listening socket).
+    int (*check)(int outbound, int protocol, const struct sockaddr *peer, int fd);
+    /// The rules of one torrent (`ltb_torrent_set_firewall`), asked before a peer, tracker or web seed is
+    /// used for it, and about a peer that came in (then `port` is ours). `family` is 4 or 6, `address` 4 or
+    /// 16 bytes in network order.
+    int (*check_scope)(int scope, int outbound, int protocol, int family, const uint8_t *address, uint16_t port);
+    /// Whether a host name may be looked up, and an address that was found for it.
+    int (*allows_name)(const char *host);
+    void (*found)(const char *host, const struct sockaddr *address);
+} ltb_firewall;
+LTB_API void ltb_set_firewall(ltb_firewall firewall);
+
+/// libtorrent opens, makes, moves and removes files only in folders it was given: these, and the ones torrents are
+/// saved in. Below such a folder no part of a path may be a symbolic link.
+LTB_API void ltb_allow_folder(const char *path);
+// The app was suspended: libtorrent's listening and UDP sockets are put back the next time it waits for them
+// (Packages/NativeGate). What the last time did: for tests and logs.
+void ltb_gate_resume(void);
+void ltb_gate_resumed(int *replaced, int *failed);
 
 /// Bridge-assigned torrent id, unique within a session. 0 means "none".
 typedef int64_t ltb_torrent_id;
@@ -116,6 +133,7 @@ typedef enum {
     LTB_ALERT_STORAGE_MOVE_FAILED,  // path: file involved, error
     LTB_ALERT_FILE_RENAMED,         // file_index, path: new name
     LTB_ALERT_FILE_RENAME_FAILED,   // file_index, error
+    LTB_ALERT_FILES_PRIORITIZED,    // ltb_torrent_prioritize_files is done
     LTB_ALERT_TORRENT_ERROR,        // path: file involved (may be empty), error
     LTB_ALERT_FILE_ERROR,           // path, error
     LTB_ALERT_REMOVED,
@@ -175,6 +193,12 @@ typedef struct {
     /// the end keep the default. Override the resume data's.
     const uint8_t *file_priorities;
     int num_file_priorities;
+    /// The torrent's own rules (`ltb_firewall.check_scope`), in force before anything is connected.
+    const int32_t *scopes;
+    int num_scopes;
+    /// Which trackers and web seeds stay, by their URLs; NULL: all.
+    int (*allows_url)(void *context, const char *url);
+    void *url_context;
 } ltb_add_params;
 
 /// Adds a torrent and returns its id, or 0 on failure with a message in `err`.
@@ -199,6 +223,9 @@ LTB_API void ltb_torrent_set_limits(ltb_session *s, ltb_torrent_id t, int downlo
 /// Downloads pieces in order (for playing while downloading) instead of rarest first.
 LTB_API void ltb_torrent_set_sequential(ltb_session *s, ltb_torrent_id t, bool sequential);
 /// Adds trackers in `tier`; URLs the torrent already has are left alone. Returns how many were added.
+/// Replaces the torrent's own rules; none lets go of them.
+LTB_API void ltb_torrent_set_firewall(ltb_session *s, ltb_torrent_id t, const int32_t *scopes, int count);
+
 LTB_API int ltb_torrent_add_trackers(ltb_session *s, ltb_torrent_id t, const char *const *urls, int count, int tier);
 /// Renames file `index` to `new_path` (relative to the save path, "/" separators).
 LTB_API bool ltb_torrent_rename_file(ltb_session *s, ltb_torrent_id t, int index, const char *new_path);
@@ -210,6 +237,20 @@ LTB_API bool ltb_torrent_prioritize_files(ltb_session *s, ltb_torrent_id t, cons
 /// The files' priorities. Writes min(count, capacity) values and returns the file count, or -1
 /// if there is no metadata yet.
 LTB_API int ltb_torrent_file_priorities(ltb_session *s, ltb_torrent_id t, uint8_t *out, int capacity);
+/// How much of file `index` is there without a gap from `offset` on, verified and written (it can be read
+/// from the disk); 0 while the piece at `offset` is missing, -1 without the metadata.
+LTB_API int64_t ltb_torrent_file_ready(ltb_session *s, ltb_torrent_id t, int index, int64_t offset);
+/// Bytes `from` ..< `to` of file `file`.
+typedef struct {
+    int32_t file;
+    int64_t from;
+    int64_t to;
+} ltb_part;
+/// Wants these parts before everything else, in this order: somebody plays them. It is the whole list: what an earlier
+/// one had and this one has not goes back to its file's priority. Setting the files' priorities takes the hurry out of
+/// the pieces: to be said again after LTB_ALERT_FILES_PRIORITIZED. `anew`: also takes back what else was asked for, which
+/// happens by itself only where the first part is a new one, or one is gone.
+LTB_API bool ltb_torrent_hurry(ltb_session *s, ltb_torrent_id t, const ltb_part *parts, int count, bool anew);
 
 // MARK: Torrent state
 

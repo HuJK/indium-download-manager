@@ -19,7 +19,7 @@ struct DownloadsLiveActivity: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("\(context.state.activeCount)", systemImage: "arrow.down.circle.fill")
+                    Label("\(context.state.activeCount)", systemImage: symbol(context.state))
                         .font(.headline)
                         .foregroundStyle(.tint)
                 }
@@ -28,13 +28,13 @@ struct DownloadsLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(context.state.title).font(.subheadline).lineLimit(1)
+                        Text(title(context.state)).font(.subheadline).lineLimit(1)
                         ProgressBar(state: context.state)
                         Text(detail(context.state)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             } compactLeading: {
-                Image(systemName: context.state.finished ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                Image(systemName: symbol(context.state))
                     .foregroundStyle(.tint)
             } compactTrailing: {
                 Text(percent(context.state) ?? ActivityBytes.string(context.state.receivedBytes)).font(.caption.monospacedDigit())
@@ -51,9 +51,9 @@ private struct LockScreenView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Image(systemName: state.finished ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                Image(systemName: symbol(state))
                     .foregroundStyle(.tint)
-                Text(state.finished ? "下載完成" : state.title).font(.headline).lineLimit(1)
+                Text(title(state)).font(.headline).lineLimit(1)
                 Spacer()
                 if let percent = percent(state) { Text(percent).font(.headline.monospacedDigit()) }
             }
@@ -68,7 +68,7 @@ private struct ProgressBar: View {
 
     var body: some View {
         // None while a size is unknown: an empty bar looks like 0%.
-        if let fraction = state.finished ? 1 : state.fraction { ProgressView(value: fraction) }
+        if let fraction = state.outcome == .completed ? 1 : state.fraction { ProgressView(value: fraction) }
     }
 }
 
@@ -76,31 +76,57 @@ private struct ProgressRing: View {
     let state: DownloadsActivityAttributes.ContentState
 
     var body: some View {
-        if let fraction = state.finished ? 1 : state.fraction {
+        if let fraction = state.outcome == .completed ? 1 : state.fraction {
             ProgressView(value: fraction)
                 .progressViewStyle(.circular)
                 .tint(.accentColor)
         } else {
-            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint)
+            Image(systemName: symbol(state)).foregroundStyle(.tint)
         }
+    }
+}
+
+private func symbol(_ state: DownloadsActivityAttributes.ContentState) -> String {
+    switch state.outcome {
+    case nil: "arrow.down.circle.fill"
+    case .completed: "checkmark.circle.fill"
+    case .failed: "exclamationmark.circle.fill"
+    case .needsUser: "questionmark.bubble.fill"
+    case .needsForeground, .paused: "pause.circle.fill"
+    }
+}
+
+private func title(_ state: DownloadsActivityAttributes.ContentState) -> String {
+    switch state.outcome {
+    case nil: state.title
+    case .completed: String(localized: "Download Complete")
+    case .failed: String(localized: "Download Failed")
+    case .needsUser: String(localized: "Needs You")
+    case .needsForeground, .paused: String(localized: "Paused")
     }
 }
 
 /// Nil while a size is unknown.
 private func percent(_ state: DownloadsActivityAttributes.ContentState) -> String? {
-    if state.finished { return "100%" }
+    if state.outcome == .completed { return "100%" }
     return state.fraction.map { "\(Int($0 * 100))%" }
 }
 
 private func detail(_ state: DownloadsActivityAttributes.ContentState) -> String {
-    if state.finished { return "全部完成" }
-    var parts = ["\(state.activeCount) 個下載中"]
-    if state.waitingCount > 0 { parts.append("\(state.waitingCount) 個排隊中") }
+    switch state.outcome {
+    case .completed: return String(localized: "All done")
+    case .failed, .needsUser, .paused: return state.title
+    case .needsForeground: return String(localized: "Open Indium to continue")
+    case nil: break
+    }
+    var parts = [String(localized: "\(state.activeCount) downloading")]
+    if state.waitingCount > 0 { parts.append(String(localized: "\(state.waitingCount) queued")) }
     if let expected = state.expectedBytes {
         parts.append("\(ActivityBytes.string(state.receivedBytes)) / \(ActivityBytes.string(expected))")
     } else {
         parts.append(ActivityBytes.string(state.receivedBytes))
     }
-    if state.needsForegroundCount > 0 { parts.append("\(state.needsForegroundCount) 個需要 app 執行中") }
-    return parts.joined(separator: "・")
+    if state.needsUserCount > 0 { parts.append(String(localized: "\(state.needsUserCount) need you")) }
+    if state.needsForegroundCount > 0 { parts.append(String(localized: "\(state.needsForegroundCount) need the app open")) }
+    return parts.joined(separator: " \u{00B7} ")
 }

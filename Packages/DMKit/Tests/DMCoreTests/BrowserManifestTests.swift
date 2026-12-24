@@ -9,13 +9,13 @@ final class BrowserManifestTests: XCTestCase {
 
     func testBrowserOnlyPluginIsJustADeclaration() throws {
         let m = try decode("""
-        { "id": "webdownload", "name": "網頁下載", "version": "0.2.0", "type": "task",
+        { "id": "webdownload", "name": "Web Downloads", "version": "0.2.0", "type": "task",
           "operation": { "env": "web",
-            "browser": { "title": "瀏覽器", "home": "https://www.google.com",
+            "browser": { "title": "Browser", "home": "https://www.google.com",
                          "toolbar": [ { "id": "media", "icon": "film", "panel": "ui/panel.html" } ] },
             "scripts": [ { "matches": ["*://*.example.com/*"], "file": "page/sniff.js", "runAt": "start", "frames": "all" } ],
             "permissions": { "web": { "navigate": ["*"], "downloads": { "page": "on", "user": "event" },
-                                      "linkMenu": ["download", { "id": "save-image", "title": "存圖片", "contexts": ["image"] }] } } } }
+                                      "linkMenu": ["download", { "id": "save-image", "title": "Save image", "contexts": ["image"] }] } } } }
         """)
         let op = try XCTUnwrap(m.operation)
         XCTAssertEqual(op.browser?.home, "https://www.google.com")
@@ -25,7 +25,7 @@ final class BrowserManifestTests: XCTestCase {
         XCTAssertEqual(web.handling(.page), .on)
         XCTAssertEqual(web.handling(.user), .event)
         XCTAssertTrue(web.offersLinkDownload)
-        XCTAssertEqual(web.linkMenu?.last, PluginLinkMenuItem(id: "save-image", title: "存圖片", contexts: ["image"]))
+        XCTAssertEqual(web.linkMenu?.last, PluginLinkMenuItem(id: "save-image", title: "Save image", contexts: ["image"]))
         let script = try XCTUnwrap(op.scripts?.first)
         XCTAssertTrue(script.applies(to: URL(string: "https://www.example.com/watch?v=1")!))
         XCTAssertTrue(script.applies(to: URL(string: "https://example.com/")!))

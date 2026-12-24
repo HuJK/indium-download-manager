@@ -125,12 +125,12 @@ def pseudo(n, seed):
 def main():
     out = sys.argv[1]
     os.makedirs(os.path.join(out, "car"), exist_ok=True)
-    hello = "你好，IPFS！\n".encode()
+    hello = "\u4F60\u597D\uFF0CIPFS\uFF01\n".encode()
     photo = pseudo(700 * 1024, "photo")
     hello_cid = add_file(hello)
     photo_cid = add_file(photo)
     sub = add_dir([("photo.raw", photo_cid)])
-    root = add_dir([("hello.txt", hello_cid), ("相片", sub)])
+    root = add_dir([("hello.txt", hello_cid), ("\u76F8\u7247", sub)])
     for c in blocks:
         for scope in ("block", "all"):
             with open(os.path.join(out, "car", f"{cid_str(c)}.{scope}.car"), "wb") as f:

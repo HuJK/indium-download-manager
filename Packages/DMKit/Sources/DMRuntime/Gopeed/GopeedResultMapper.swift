@@ -11,11 +11,37 @@ enum GopeedResultMapper {
         ]
         if let body = request.body { extra["body"] = .string(body) }
         return [
-            "url": .string(request.url.absoluteString),
-            "rawUrl": .string((request.rawURL ?? request.url).absoluteString),
+            "url": .string(LinkText.text(of: request.url)),
+            "rawUrl": .string(LinkText.text(of: request.rawURL ?? request.url)),
             "extra": .object(extra),
             "labels": .object(request.labels.mapValues { .string($0) }),
+            "proxy": proxyJSON(request.connection.proxy),
+            "skipVerifyCert": .bool(request.connection.skipVerify),
         ]
+    }
+
+    /// Gopeed's `proxy`: `mode` is `follow` (what is set for everything), `none` or `custom`, the last with an address.
+    private static func proxyJSON(_ proxy: String?) -> JSHostValue {
+        guard let proxy else { return ["mode": .string("follow")] }
+        guard proxy != ConnectionOptions.noProxy, let parts = URLComponents(string: proxy) else { return ["mode": .string("none")] }
+        let host = (parts.host ?? "") + (parts.port.map { ":\($0)" } ?? "")
+        // What it is called there: the names are looked up by the proxy either way.
+        return ["mode": .string("custom"), "scheme": .string(parts.scheme == "socks5h" ? "socks5" : parts.scheme ?? "http"), "host": .string(host),
+                "usr": .string(parts.user ?? ""), "pwd": .string(parts.password ?? "")]
+    }
+
+    private static func proxy(from value: JSHostValue?) -> String? {
+        guard let object = value?.objectValue else { return nil }
+        let host = scalarString(object["host"]) ?? ""
+        switch scalarString(object["mode"]) {
+        case "none": return ConnectionOptions.noProxy
+        case "custom" where !host.isEmpty: break
+        default: return nil
+        }
+        var parts = URLComponents(string: (scalarString(object["scheme"]).flatMap { $0.isEmpty ? nil : $0 } ?? "http") + "://" + host)
+        if let user = scalarString(object["usr"]), !user.isEmpty { parts?.user = user }
+        if let password = scalarString(object["pwd"]), !password.isEmpty { parts?.password = password }
+        return parts?.string.flatMap { ConnectionOptions.proxy($0) }
     }
 
     /// `result` is `{ req: ctx.req, res: ctx.res }` after the handlers ran.
@@ -60,7 +86,7 @@ enum GopeedResultMapper {
     static func request(from value: JSHostValue?, relativeTo base: URL,
                         inheritedLabels: [String: String]) -> TaskRequest? {
         guard let object = value?.objectValue, let raw = scalarString(object["url"]), !raw.isEmpty,
-              let url = URL(string: raw, relativeTo: base)?.absoluteURL, url.scheme != nil else { return nil }
+              let url = LinkText.url(raw, relativeTo: base), url.scheme != nil else { return nil }
         let extra = object["extra"]
         let method = scalarString(extra?["method"]).map { $0.uppercased() }.flatMap { $0.isEmpty ? nil : $0 } ?? "GET"
         let headers = (extra?["header"]?.objectValue ?? [:]).compactMapValues(scalarString)
@@ -71,7 +97,8 @@ enum GopeedResultMapper {
         }
         let rawURL = scalarString(object["rawUrl"]).flatMap { URL(string: $0, relativeTo: base)?.absoluteURL }
         return TaskRequest(url: url, method: method, headers: headers, body: body, labels: labels,
-                           rawURL: rawURL == url ? nil : rawURL)
+                           rawURL: rawURL == url ? nil : rawURL,
+                           connection: ConnectionOptions(proxy: proxy(from: object["proxy"]), skipVerify: object["skipVerifyCert"]?.boolValue ?? false))
     }
 
     private static func scalarString(_ value: JSHostValue?) -> String? {

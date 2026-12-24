@@ -1,7 +1,7 @@
 import DMCore
 import Foundation
 
-/// The full build's side-loaded userscripts (plan section 14, 油猴腳本的相容): what a `.user.js`
+/// The full build's side-loaded userscripts (plan section 14, userscript compatibility): what a `.user.js`
 /// brings before the user says yes, where it came from, and what an update changes. Nothing here
 /// is reviewed by a market; the user decides, with the same facts a reviewer would see.
 public enum UserscriptSideload {
@@ -88,25 +88,25 @@ public enum UserscriptSideload {
         PluginVersion.compare(remote, local) == .orderedDescending
     }
 
-    /// What an update asks for beyond what the user agreed to (plan section 14: 權限有變要使用者再確認).
+    /// What an update asks for beyond what the user agreed to (plan section 14: the user confirms changed permissions).
     /// Empty: it may replace the old version without asking.
     public static func changes(from old: PluginManifest, to new: PluginManifest) -> [String] {
         var out: [String] = []
         let grants = Set(new.userscript?.grants ?? []).subtracting(old.userscript?.grants ?? []).sorted()
-        if !grants.isEmpty { out.append("新的功能（@grant）：" + grants.joined(separator: "、")) }
+        if !grants.isEmpty { out.append(L("New functions (@grant): \(grants.joinedAsList())")) }
         func rules(_ manifest: PluginManifest) -> Set<String> {
             if let info = manifest.userscript, let written = UserscriptConversion.writtenRules(info) { return Set(written.includes) }
             return Set(manifest.attachedScripts.flatMap { $0.matches + ($0.includes ?? []) })
         }
         let sites = rules(new).subtracting(rules(old)).sorted()
-        if !sites.isEmpty { out.append("新的執行網站：" + sites.joined(separator: "、")) }
+        if !sites.isEmpty { out.append(L("New sites it runs on: \(sites.joinedAsList())")) }
         let hosts = Set(new.permissions.network.map(\.raw)).subtracting(old.permissions.network.map(\.raw)).sorted()
-        if !hosts.isEmpty { out.append("新的連線對象（@connect）：" + hosts.joined(separator: "、")) }
+        if !hosts.isEmpty { out.append(L("New connections (@connect): \(hosts.joinedAsList())")) }
         func requires(_ manifest: PluginManifest) -> Set<String> { Set(manifest.attachedScripts.flatMap { $0.requires ?? [] }) }
         let code = requires(new).subtracting(requires(old)).count
-        if code > 0 { out.append("新的外部程式碼（@require）：\(code) 個檔案") }
+        if code > 0 { out.append(L("New external code (@require): \(count: code) files")) }
         let page = { (m: PluginManifest) in m.operation?.permissions.web?.script == "page" }
-        if page(new), !page(old) { out.append("改在網頁本身的環境裡執行（網頁看得到它）") }
+        if page(new), !page(old) { out.append(L("Now runs in the page's own context (the page can see it)")) }
         return out
     }
 }

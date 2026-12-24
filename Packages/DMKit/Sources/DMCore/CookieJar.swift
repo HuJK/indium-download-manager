@@ -111,7 +111,7 @@ public struct CookieSnapshots: Sendable {
 
     private func file(_ name: String) throws -> URL {
         let safe = FileNames.sanitize(name, fallback: "")
-        guard !safe.isEmpty, safe == name, name.count <= 64 else { throw UserFacingError("登入狀態的名稱不能用：\(name)") }
+        guard !safe.isEmpty, safe == name, name.count <= 64 else { throw UserFacingError(L("This login name can't be used: \(name)")) }
         return directory.appendingPathComponent(safe + ".json")
     }
 
@@ -124,7 +124,7 @@ public struct CookieSnapshots: Sendable {
     /// Replaces every cookie in the jar with the saved ones.
     public func load(_ name: String, into jar: CookieJar) async throws {
         let url = try file(name)
-        guard let data = try? Data(contentsOf: url) else { throw UserFacingError("沒有叫「\(name)」的登入狀態") }
+        guard let data = try? Data(contentsOf: url) else { throw UserFacingError(L("There is no login called \"\(name)\"")) }
         let stored = try JSONDecoder().decode([Stored].self, from: data)
         await jar.removeAll()
         for cookie in stored.compactMap(\.cookie) { await jar.setCookie(cookie) }

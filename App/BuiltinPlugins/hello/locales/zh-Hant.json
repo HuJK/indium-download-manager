@@ -1,0 +1,29 @@
+{
+  "name": "範例插件",
+  "summary": "示範插件怎麼做",
+  "pages": {
+    "main": "範例插件"
+  },
+  "settings": {
+    "folder": {
+      "title": "資料夾名稱"
+    }
+  },
+  "texts": {
+    "Sample Plug-in": "範例插件",
+    "This page can't connect by itself; it asks the operation logic to connect and to make download tasks.": "這個頁面不能自己連網，只能請操作邏輯連線和建立下載任務。",
+    "One file": "單一檔案",
+    "https://httpbin.org/bytes/1048576 (1 MB of random data)": "https://httpbin.org/bytes/1048576（1 MB 隨機資料）",
+    "Download": "下載",
+    "Folder task (two files)": "資料夾任務（兩個檔案）",
+    "JSON and PNG from httpbin.org, in a folder named as in the settings": "httpbin.org 的 JSON 與 PNG，放進設定裡的資料夾名稱",
+    "Download Folder": "下載資料夾",
+    "Permission check": "權限檢查",
+    "Asks the operation logic to connect to example.com, which isn't declared; it should be refused": "請操作邏輯連到沒有宣告的 example.com，應該被拒絕",
+    "Test": "測試",
+    "Error: ": "錯誤：",
+    "Task made: ": "已建立任務 ",
+    "Canceled": "已取消",
+    "Not refused (this shouldn't happen)": "沒有被拒絕（不應該發生）"
+  }
+}

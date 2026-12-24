@@ -80,7 +80,7 @@ extension AppModel {
         }
     }
 
-    /// Required `account` fields that are known not to be signed in: the plugin 「需要登入」.
+    /// Required `account` fields that are known not to be signed in: the plugin "Sign-In Needed".
     func accountsNeedingLogin(_ plugin: InstalledPlugin) -> [PluginField] {
         plugin.manifest.requiredAccountFields.filter { field in
             guard let account = plugin.manifest.account(field.account) else { return false }
@@ -94,7 +94,7 @@ extension AppModel {
         if known { accountStates[accountKey(plugin.id, account)] = true }
         let resumed = coordinator.resumeAfterLogin(pluginID: plugin.id, account: account.id)
         let name = account.title ?? plugin.manifest.name
-        showBanner(resumed > 0 ? "已登入「\(name)」，\(resumed) 個任務繼續下載" : "已登入「\(name)」")
+        showBanner(resumed > 0 ? L("Signed in to \"\(name)\". Tasks continuing: \(resumed)") : L("Signed in to \"\(name)\""))
     }
 
     /// Signs out of one account: removes its site's cookies from the plugin's website data.
@@ -104,6 +104,6 @@ extension AppModel {
             await jar.deleteCookie(cookie)
         }
         await refreshAccounts(plugin)
-        showBanner("已登出「\(account.title ?? plugin.manifest.name)」")
+        showBanner(L("Signed out of \"\(account.title ?? plugin.manifest.name)\""))
     }
 }

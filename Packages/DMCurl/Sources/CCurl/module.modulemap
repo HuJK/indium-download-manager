@@ -1,5 +1,5 @@
 module CCurl [system] {
-    header "shim.h"
+    header "../CCurlApple/include/dmcurl.h"
     link "curl"
     export *
 }

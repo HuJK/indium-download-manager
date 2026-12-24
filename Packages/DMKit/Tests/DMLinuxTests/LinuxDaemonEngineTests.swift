@@ -41,6 +41,18 @@ final class LinuxDaemonEngineTests: XCTestCase {
         if let root { try? FileManager.default.removeItem(at: root) }
     }
 
+    func testTheDaemonIsToldWhatTheUserReads() throws {
+        var plugin = try installSample()
+        plugin.languages = ["fr", "en"]
+        plugin.manifest.language = "zh-Hant"
+        var texts = PluginTexts(name: "Demo")
+        texts.texts = ["Hi": "Hello"]
+        plugin.manifest.locales = ["en": texts]
+        plugin.manifest = plugin.manifest.localized(for: plugin.languages)
+        XCTAssertEqual(LinuxDaemonEngine.hello(to: plugin, token: "t"),
+                       ["type": "hello", "token": "t", "version": 0, "languages": ["fr", "en"], "language": "en", "texts": ["Hi": "Hello"]])
+    }
+
     func testTheSampleRunsInItsContainerDownloadsInPiecesAndIsHeldToTheFirewall() async throws {
         let payload = Data((0..<3_000_000).map { UInt8(($0 * 7 + $0 / 4096) % 251) })
         let server = try TestHTTPServer { request in
@@ -57,7 +69,6 @@ final class LinuxDaemonEngineTests: XCTestCase {
         }
 
         let plugin = try installSample()
-        XCTAssertTrue(PluginOperations.canResolve(plugin.manifest))
         XCTAssertTrue(plugin.manifest.servesPagesFromRuntime)
         let environment = try makeEnvironment()
         let engine = LinuxDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, environment: environment,
@@ -66,31 +77,21 @@ final class LinuxDaemonEngineTests: XCTestCase {
         engine.coordinator = coordinator
         engine.idleTimeout = 600
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
-        let operations = PluginOperations(registry: registry, gopeedHost: { _ in nil }, context: { _ in fatalError("no scripts") })
-        operations.daemonAdd = { _, request, options in try await engine.add(request, options: options) }
 
         // add: the daemon looks at the link itself (from inside its container).
-        let request = TaskRequest(url: URL(string: "mfetch://127.0.0.1:\(server.port)/files/big.bin")!)
-        let resolved: PluginResolution?
+        let plan: EnginePlan
         do {
-            resolved = try await operations.resolve(request)
+            plan = try await coordinator.workOut(EngineOffer(TaskRequest(url: URL(string: "mfetch://127.0.0.1:\(server.port)/files/big.bin")!)))
         } catch {
             XCTFail(log.all.suffix(30).joined(separator: "\n"))
             throw error
         }
-        let resolution = try XCTUnwrap(resolved)
-        XCTAssertEqual(resolution.resource.files.map(\.name), ["big.bin"])
-        XCTAssertEqual(resolution.resource.files.first?.size, Int64(payload.count))
-        XCTAssertEqual(resolution.resource.files.first?.request.url.absoluteString, "http://127.0.0.1:\(server.port)/files/big.bin")
-
-        let batch = try TaskBatch.from(resolution.resource, source: TaskSource(pluginID: plugin.id), fallbackTitle: "x") { file in
-            guard case .chosen(let ref) = try self.coordinator.select(.named(plugin.id), for: [file.request]) else {
-                throw EngineSelectionError.noEngine
-            }
-            return ref
-        }
-        coordinator.add(batch)
-        let id = try XCTUnwrap(batch.tasks.first?.id)
+        XCTAssertEqual(plan.engine, plugin.engineRef)
+        XCTAssertEqual(plan.files.map(\.name), ["big.bin"])
+        XCTAssertEqual(plan.files.first?.size, Int64(payload.count))
+        XCTAssertEqual(plan.files.first?.request.url.absoluteString, "http://127.0.0.1:\(server.port)/files/big.bin")
+        let new = try NewTask([(plan, nil)], source: TaskSource(pluginID: plugin.id)), id = new.task.id
+        try coordinator.add(new)
         try await waitUntil("download finishes", seconds: 120) {
             self.store.task(id)?.entries.allSatisfy { [.completed, .failed].contains($0.state) } ?? false
         }
@@ -109,7 +110,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
         XCTAssertTrue((json?["kernel"] as? String)?.contains("ish") ?? false, "\(String(decoding: status.body, as: UTF8.self))")
         XCTAssertEqual((json?["jobs"] as? [[String: Any]])?.first?["state"] as? String, "completed")
         let page = await engine.request(PluginHTTPRequest(method: "GET", path: "/", query: nil, headers: [:], body: nil))
-        XCTAssertTrue(String(decoding: page.body, as: UTF8.self).contains("多連線下載"))
+        XCTAssertTrue(String(decoding: page.body, as: UTF8.self).contains("Multi-Connection Download"))
 
         // The firewall: the App Store build's rule, then the user's.
         func probe(_ query: String) async throws -> [String: Any] {
@@ -139,6 +140,94 @@ final class LinuxDaemonEngineTests: XCTestCase {
         XCTAssertFalse(engine.isRunning)
     }
 
+    /// `web` and `prompt` as lines: replies that come later, and pages' events.
+    func testATaskOpensAPageAndAsksTheUser() async throws {
+        let plugin = try installAsker()
+        let engine = LinuxDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, environment: try makeEnvironment(),
+                                       stateFolder: registry.stateFile("data", for: plugin.id).deletingLastPathComponent(), logger: log.logger)
+        let desk = ProgramDesk(coordinator: coordinator), user = Asked(), page = Page()
+        desk.prompter = user
+        desk.openPage = { _ in page }
+        coordinator.onTaskChange = { desk.taskChanged($0) }
+        engine.coordinator = coordinator
+        engine.desk = desk
+        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+        let request = TaskRequest(url: URL(string: "https://a.test/x")!)
+        let task = DownloadTask(title: "x", kind: .unknown, engine: plugin.engineRef!, entries: [TaskEntry(name: "x", request: request)],
+                                descriptor: TaskDescriptor(engine: plugin.engineRef!.id, requests: [.request(request)]))
+        coordinator.add(task)
+        try await waitUntil("the page is open", seconds: 60) { page.url != nil }
+        page.onEvent?(.message("Password", url: page.url, mainFrame: true))
+        try await waitUntil("asked") { user.questions.count == 1 }
+        XCTAssertEqual(user.questions[0].prompt.title, "Password")
+        XCTAssertEqual(store.task(task.id)?.state, .needsUser)
+        user.questions[0].answer(.object(["a": .string("b")]))
+        try await waitUntil("answered") { self.store.liveProgress[task.id]?.phase == "answered <nil>" }
+        XCTAssertEqual(store.task(task.id)?.engineState, .object(["a": .string("b")]))
+        coordinator.pause(task.id)
+        try await waitUntil("its page went with the run") { page.isEnded }
+
+        // Asked about a file, it reads it by its code; an address it takes as it is.
+        let folder = root.appendingPathComponent("picked"), copy = folder.appendingPathComponent("my.list")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("abcdefg".utf8).write(to: copy)
+        let plan = try await coordinator.workOut(EngineOffer(try PickedFile(copy, engine: plugin.engineRef!)))
+        XCTAssertEqual(plan.files.map(\.name), ["my.list", "cde"])
+        plan.release()
+        let plain = try await coordinator.workOut(EngineOffer(request))
+        XCTAssertNil(plain.answer.files)
+        engine.shutDown()
+    }
+
+    @MainActor private final class Asked: ProgramPrompter {
+        var questions: [ProgramQuestion] = []
+        nonisolated init() {}
+        func show(_ question: ProgramQuestion) { questions.append(question) }
+        func hide(_ question: ProgramQuestion) {}
+        func remind(_ question: ProgramQuestion) {}
+    }
+
+    @MainActor private final class Page: ProgramPage {
+        let id = "1", title = "", isLoading = false, isGiven = false, isMoved = false
+        var url: URL?, isEnded = false
+        var onEvent: ((ProgramPageEvent) -> Void)?
+        nonisolated init() {}
+        func navigate(_ url: URL, timeout: TimeInterval, until: PluginWebPageWaitUntil) async throws { self.url = url }
+        func perform(_ action: ProgramPageAction) {}
+        func evaluate(_ body: String, arg: JSHostValue) async throws -> JSHostValue { .null }
+        func addScript(_ source: String, atEnd: Bool) throws {}
+        func record(_ on: Bool) throws {}
+        func end() { isEnded = true }
+    }
+
+    /// A plugin of the test program `asker`.
+    private func installAsker() throws -> InstalledPlugin {
+        let dir = root.appendingPathComponent("src/asker"), pack = root.appendingPathComponent("asker")
+        for folder in [dir, pack.appendingPathComponent("opt")] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data(#"""
+        { "id": "asker", "name": "Asker", "version": "1", "type": "daemon",
+          "runtime": { "env": "linux", "image": "alpine:3.22.8", "overlay": "overlay.zip", "init": "/opt/asker", "port": 7311,
+                       "accepts": { "urls": ["*://a.test/*"] }, "parameters": ["url", "firewall", { "file": ["list"] }], "permissions": { "web": { "navigate": ["a.test"] } } } }
+        """#.utf8).write(to: dir.appendingPathComponent("plugin.json"))
+        func run(_ tool: String, _ arguments: [String], in folder: URL) throws -> Bool {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = [tool] + arguments
+            process.currentDirectoryURL = folder
+            process.environment = ProcessInfo.processInfo.environment.merging(["CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "arm64"]) { $1 }
+            process.environment?["PATH", default: "/usr/bin:/bin"] += ":/opt/homebrew/bin:/usr/local/go/bin"
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        }
+        guard try run("go", ["build", "-o", pack.appendingPathComponent("opt/asker").path, "."],
+                      in: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("asker")) else {
+            throw XCTSkip("the test program did not build (Go missing?)")
+        }
+        XCTAssertTrue(try run("zip", ["-qr", dir.appendingPathComponent("overlay.zip").path, "opt"], in: pack))
+        return try registry.install(from: dir, namespace: "local")
+    }
+
     /// Nothing to do for a while: the container is closed, and the next line starts it again, several times.
     func testItStartsAgainAfterItWasIdle() async throws {
         let server = try TestHTTPServer { _ in .init(headers: [("Content-Type", "application/octet-stream")], body: Data(count: 1000)) }
@@ -151,8 +240,8 @@ final class LinuxDaemonEngineTests: XCTestCase {
         for round in 1...4 {
             let request = TaskRequest(url: URL(string: "mfetch://127.0.0.1:\(server.port)/\(round).bin")!)
             do {
-                let resource = try await engine.add(request, options: [:])
-                XCTAssertEqual(resource?.resource.files.map(\.name), ["\(round).bin"])
+                let answer = try await engine.add(EngineOffer(request))
+                XCTAssertEqual(answer?.files?.map(\.name), ["\(round).bin"])
             } catch {
                 return XCTFail("round \(round): \(error.localizedDescription)\n" + log.all.suffix(20).joined(separator: "\n"))
             }

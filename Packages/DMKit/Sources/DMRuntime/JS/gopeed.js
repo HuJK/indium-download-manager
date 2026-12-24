@@ -28,6 +28,9 @@
   }
   expose('MessageError', MessageError);
 
+  // From here on this runtime's requests look like that browser's ('none': like nobody's in particular).
+  expose('__gopeed_setFingerprint', (name) => { host.call('fetch.fingerprint', { name: String(name ?? '') }); });
+
   const handlers = Object.create(null);
   let ctx = null;
   let taskControl = { continued: false };
@@ -98,7 +101,7 @@
     }
   }
 
-  // ------------------------------------------------------------ gopeed.runtime.ffmpeg (AVFoundation)
+  // ------------------------------------------------------------ gopeed.runtime.ffmpeg (the media core, MediaCore)
 
   // Streams returned by ffmpeg.merge carry this hook so the host can take the merged file directly
   // instead of reading it back through JS.
@@ -110,41 +113,23 @@
     return out;
   }
 
-  function checkDescriptor(input, name) {
+  function checkDescriptor(input, what, name) {
     if (!input || typeof input !== 'object' || typeof input.url !== 'string' || input.url === '') {
-      throw new TypeError(`ffmpeg.merge: ${name} must be { url, headers? }`);
+      throw new TypeError(`ffmpeg.${what}: ${name} must be { url, headers? } or a ReadableStream`);
     }
   }
 
-  function spoolInput(input, name, openID, signal) {
+  function spoolInput(input, what, name, openID, signal) {
     if (input instanceof ReadableStream) return spoolStream(input, openID, signal);
-    checkDescriptor(input, name);
+    checkDescriptor(input, what, name);
     return hostTask('media.download', { url: input.url, headers: headerObject(input.headers), open: openID }, signal);
   }
 
-  const SUPPORTED_FORMATS = ['mp4'];
-
-  function merge(options) {
-    if (options === null || typeof options !== 'object') throw new TypeError('ffmpeg.merge expects an options object');
-    const factory = options.inputs;
-    if (factory !== undefined) {
-      if (typeof factory !== 'function') throw new TypeError('ffmpeg.merge: inputs must be a function');
-      if (options.video !== undefined || options.audio !== undefined) {
-        throw new TypeError('ffmpeg.merge: inputs cannot be combined with video/audio');
-      }
-    } else {
-      checkDescriptor(options.video, 'video');
-      checkDescriptor(options.audio, 'audio');
-    }
-    const format = String(options.format ?? 'mp4').toLowerCase();
-    if (!SUPPORTED_FORMATS.includes(format)) {
-      throw new TypeError(`ffmpeg.merge: format "${format}" is not supported on iOS (only mp4)`);
-    }
-    const args = options.args === undefined ? [] : Array.from(options.args, String);
-    const external = options.signal;
+  // A stream of what FFmpeg makes, once somebody reads it. `gather` gives the inputs, by name (a missing one is left
+  // out); then the host makes a file of them with `op`.
+  function produced(what, op, gather, options, external) {
     let started = null;
-
-    // Runs once: gathers both inputs as host files, then merges them. Resolves to a file token.
+    // Runs once: gathers the inputs as host files, then makes the output. Resolves to a file token.
     const run = (openID, signal) => {
       if (started) return started;
       const controller = new AbortController();
@@ -159,17 +144,12 @@
       started = (async () => {
         let inputs;
         try {
-          inputs = factory ? await factory({ signal: inner }) : { video: options.video, audio: options.audio };
-          if (!inputs || typeof inputs !== 'object') throw new TypeError('ffmpeg.merge: inputs() must return { video, audio }');
-          const files = await Promise.all([
-            spoolInput(inputs.video, 'video', openID, inner),
-            spoolInput(inputs.audio, 'audio', openID, inner),
-          ]);
-          return await hostTask('media.merge', { video: files[0], audio: files[1], format, args, open: openID }, inner);
+          inputs = await gather(inner);
+          const names = Object.keys(inputs).filter((name) => inputs[name] !== undefined && inputs[name] !== null);
+          const files = await Promise.all(names.map((name) => spoolInput(inputs[name], what, name, openID, inner)));
+          return await hostTask(op, { ...options, ...Object.fromEntries(names.map((name, i) => [name, files[i]])), open: openID }, inner);
         } catch (e) {
-          if (inputs) {
-            for (const s of [inputs.video, inputs.audio]) if (s instanceof ReadableStream && !s.locked) s.cancel(e).catch(() => {});
-          }
+          for (const s of Object.values(inputs ?? {})) if (s instanceof ReadableStream && !s.locked) s.cancel(e).catch(() => {});
           throw e;
         } finally {
           // Like Gopeed, the signal handed to inputs() also aborts on completion.
@@ -179,10 +159,10 @@
       return started;
     };
 
-    // Either the host takes the merged file (HOST_FILE) or JS reads it back, not both.
+    // Either the host takes the file (HOST_FILE) or JS reads it back, not both.
     let owner = null;
     const claim = (who) => {
-      if (owner && owner !== who) throw new TypeError('the merge output was already consumed');
+      if (owner && owner !== who) throw new TypeError(`the ${what} output was already consumed`);
       owner = who;
     };
     let file = null;
@@ -214,7 +194,50 @@
     return stream;
   }
 
-  const ffmpeg = Object.freeze({ merge, supportsInputFactory: true, supportsProducerProgress: true });
+  const oneOf = (what, name, value, list) => {
+    if (!list.includes(value)) throw new TypeError(`ffmpeg.${what}: ${name} "${value}" is not supported (${list.join(', ')})`);
+    return value;
+  };
+  const argList = (args) => (args === undefined || args === null ? [] : Array.from(args, String));
+
+  function merge(options) {
+    if (options === null || typeof options !== 'object') throw new TypeError('ffmpeg.merge expects an options object');
+    const factory = options.inputs;
+    if (factory !== undefined) {
+      if (typeof factory !== 'function') throw new TypeError('ffmpeg.merge: inputs must be a function');
+      if (options.video !== undefined || options.audio !== undefined) {
+        throw new TypeError('ffmpeg.merge: inputs cannot be combined with video/audio');
+      }
+    } else {
+      for (const name of ['video', 'audio']) if (!(options[name] instanceof ReadableStream)) checkDescriptor(options[name], 'merge', name);
+    }
+    const format = oneOf('merge', 'format', String(options.format ?? 'mp4').toLowerCase(), ['mp4', 'mkv', 'webm', 'mpegts']);
+    return produced('merge', 'media.merge', async (signal) => {
+      const inputs = factory ? await factory({ signal }) : options;
+      if (!inputs || typeof inputs !== 'object') throw new TypeError('ffmpeg.merge: inputs() must return { video, audio }');
+      return { video: inputs.video, audio: inputs.audio, subtitle: inputs.subtitle ?? options.subtitle };
+    }, { format, args: argList(options.args) }, options.signal);
+  }
+
+  function convert(options) {
+    if (options === null || typeof options !== 'object') throw new TypeError('ffmpeg.convert expects an options object');
+    if (!(options.input instanceof ReadableStream)) checkDescriptor(options.input, 'convert', 'input');
+    const output = options.output ?? {};
+    const video = output.video === false || output.video === null ? {} : output.video ?? {};
+    const audio = output.audio === false || output.audio === null ? {} : output.audio ?? {};
+    const text = (v) => (v === undefined || v === null ? null : String(v));
+    const wanted = {
+      format: oneOf('convert', 'format', String(output.format ?? '').toLowerCase(), ['mp3', 'm4a', 'mp4', 'webm', 'mkv']),
+      videoCodec: video.codec == null ? null : oneOf('convert', 'video codec', String(video.codec).toLowerCase(), ['h264', 'hevc', 'vp8', 'vp9', 'copy']),
+      audioCodec: audio.codec == null ? null : oneOf('convert', 'audio codec', String(audio.codec).toLowerCase(), ['aac', 'mp3', 'opus', 'alac', 'flac', 'copy']),
+      videoBitrate: text(video.bitrate), audioBitrate: text(audio.bitrate), args: argList(options.args ?? output.args),
+    };
+    return produced('convert', 'media.convert', async () => ({ input: options.input }), wanted, options.signal);
+  }
+
+  const ffmpeg = Object.freeze({
+    merge, convert, supportsInputFactory: true, supportsProducerProgress: true, supportsSubtitleInput: true, supportsChapters: false,
+  });
 
   // ------------------------------------------------------------ gopeed.runtime.blob
 
@@ -290,7 +313,8 @@
       rawUrl: String(raw.rawUrl ?? raw.url),
       extra: { method: String(extra.method ?? 'GET'), header: { ...(extra.header ?? {}) } },
       labels: { ...(raw.labels ?? {}) },
-      proxy: { enable: false },
+      proxy: { mode: 'follow', ...(raw.proxy ?? {}) },
+      skipVerifyCert: raw.skipVerifyCert === true,
     };
     if (extra.body !== undefined && extra.body !== null) req.extra.body = String(extra.body);
     const ensureExtra = () => {

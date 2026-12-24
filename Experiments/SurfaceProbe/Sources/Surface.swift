@@ -74,7 +74,7 @@ final class DomainStrip: UIView {
         var host = url?.host ?? ""
         if host.hasPrefix("www.") { host.removeFirst(4) }
         if let scheme = url?.scheme, scheme != "https", scheme != "http" { host = "\(scheme)://\(host)" }
-        text.append(NSAttributedString(string: host.isEmpty ? "—" : host))
+        text.append(NSAttributedString(string: host.isEmpty ? "-" : host))
         label.attributedText = text
     }
 

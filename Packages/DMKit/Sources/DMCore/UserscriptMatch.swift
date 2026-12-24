@@ -1,7 +1,7 @@
 import Foundation
 
 /// A userscript `@match` / `@exclude-match` read the way Tampermonkey reads it (plan section 14,
-/// 對齊官方 Tampermonkey). Tampermonkey is looser than Chrome's match patterns (`MatchPattern`):
+/// matching the official Tampermonkey). Tampermonkey is looser than Chrome's match patterns (`MatchPattern`):
 ///   - scheme `http*` (http or https), like `*`;
 ///   - `*` anywhere in the host (`*.google.*`), and `.tld` at its end (any top-level domain);
 ///   - a port (`localhost:8080`, `localhost:*`); without one, any port.

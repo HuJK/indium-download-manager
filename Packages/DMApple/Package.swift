@@ -4,7 +4,7 @@ import PackageDescription
 // DMApple: the Apple adapter layer. It implements DMKit's platform ports with Apple frameworks:
 // - URLSessionEngine:  background URLSession transfer engine (DownloadEngine, HandOffSource)
 // - PluginWebPages:    WKWebView pages for `gopeed.runtime.webview` (PluginWebPageProvider)
-// - AVFoundationMuxer: `gopeed.runtime.ffmpeg.merge` with AVFoundation (MediaMuxer)
+// - AppleStreamTools:  what `builtin/hls` needs of the platform (StreamMediaTools), on the media core (DMMedia)
 // DMKit itself stays free of Apple-only frameworks so the core builds and tests on Linux too.
 let package = Package(
     name: "DMApple",
@@ -15,6 +15,8 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../DMKit"),
+        // The tests run the real FFmpeg (scripts/build-ffmpeg.sh); the library only knows the port.
+        .package(path: "../DMMedia"),
     ],
     targets: [
         .target(
@@ -33,6 +35,7 @@ let package = Package(
             dependencies: [
                 "DMApple",
                 "DMSniff",
+                .product(name: "DMMedia", package: "DMMedia"),
                 .product(name: "DMCore", package: "DMKit"),
                 .product(name: "DMRuntime", package: "DMKit"),
                 .product(name: "DMTestSupport", package: "DMKit"),

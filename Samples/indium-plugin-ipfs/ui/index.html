@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>IPFS 區塊庫</title>
+<title>IPFS Block Store</title>
 <style>
   :root { color-scheme: light dark; font: 16px -apple-system, system-ui, sans-serif; }
   body { margin: 0; padding: 16px; }
@@ -21,30 +21,43 @@
 </style>
 </head>
 <body>
-  <h2>新增</h2>
+  <h2>Add</h2>
   <div class="card">
-    <input id="input" placeholder="ipfs://bafy…、https://閘道/ipfs/…" autocapitalize="off" autocorrect="off">
-    <button id="add">下載</button>
-    <button id="collect" class="secondary">加到收藏</button>
+    <input id="input" placeholder="ipfs://bafy... or https://gateway/ipfs/..." autocapitalize="off" autocorrect="off">
+    <button id="add">Download</button>
+    <button id="collect" class="secondary">Add to Collection</button>
     <div id="message"></div>
   </div>
 
-  <p class="small">「加到收藏」把檔案放進同一個資料夾任務：第一次會問你，之後直接加。可以在任務頁收回。</p>
+  <p class="small">"Add to Collection" puts files into one folder task. You're asked the first time; after that they are just added. You can take this back on the task's page.</p>
 
-  <h2>區塊庫</h2>
+  <h2>Block Store</h2>
   <div class="card">
-    <div class="row"><span>區塊</span><span id="blocks">…</span></div>
-    <div class="row"><span>大小</span><span id="bytes">…</span></div>
-    <div class="row"><span>閘道</span><span id="gateway">…</span></div>
-    <button id="clear" class="secondary">清空區塊庫</button>
+    <div class="row"><span>Blocks</span><span id="blocks">...</span></div>
+    <div class="row"><span>Size</span><span id="bytes">...</span></div>
+    <div class="row"><span>Gateway</span><span id="gateway">...</span></div>
+    <button id="clear" class="secondary">Empty Block Store</button>
   </div>
-  <p class="small">每個區塊都用它的 CID 驗證過；同一個區塊只存一份，所有任務共用。</p>
+  <p class="small">Every block has been checked against its CID. Each is stored once and shared by all tasks.</p>
 
-  <h2>任務</h2>
-  <div class="card" id="tasks"><div class="small">沒有任務</div></div>
+  <h2>Tasks</h2>
+  <div class="card" id="tasks"><div class="small">No tasks</div></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
+
+// The texts are written in English; the program hands over those of locales/<language>.json (indium.texts).
+let texts = {};
+const t = (english, ...values) => (texts[english] || english).replace(/\{(\d)\}/g, (_, i) => values[i]);
+async function translate() {
+  const found = await api('/api/texts');
+  texts = found.texts;
+  document.documentElement.lang = found.language;
+  document.title = t(document.title);
+  $('input').placeholder = t($('input').placeholder);
+  for (const e of document.querySelectorAll('h2, button, p.small, .row span:first-child, #tasks .small')) e.textContent = t(e.textContent);
+}
+
 const size = (n) => n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
 
 async function api(path, body) {
@@ -63,27 +76,27 @@ async function refresh() {
     $('gateway').textContent = s.gateway;
     const list = $('tasks');
     list.textContent = '';
-    if (!s.tasks.length) list.innerHTML = '<div class="small">沒有任務</div>';
-    for (const t of s.tasks) {
+    if (!s.tasks.length) list.innerHTML = `<div class="small">${t('No tasks')}</div>`;
+    for (const task of s.tasks) {
       const div = document.createElement('div');
       div.className = 'task';
-      div.textContent = t.title;
+      div.textContent = task.title;
       const info = document.createElement('div');
       info.className = 'small';
-      info.textContent = `${t.state}・${size(t.received)}${t.expected ? ' / ' + size(t.expected) : ''}`;
+      info.textContent = `${task.state} \u00b7 ${size(task.received)}${task.expected ? ' / ' + size(task.expected) : ''}`;
       div.appendChild(info);
       list.appendChild(div);
     }
   } catch (e) {
-    $('message').textContent = '讀不到狀態：' + e.message;
+    $('message').textContent = t('Couldn\'t read the status: ') + e.message;
   }
 }
 
 $('add').onclick = async () => {
-  $('message').textContent = '解析中…';
+  $('message').textContent = t('Resolving...');
   try {
     const r = await api('/api/add', { input: $('input').value });
-    $('message').textContent = r.added ? `加入了 ${r.added} 個檔案` : '取消了';
+    $('message').textContent = r.added ? t('Files added: {0}', r.added) : t('Canceled');
     $('input').value = '';
   } catch (e) {
     $('message').textContent = e.message;
@@ -92,10 +105,10 @@ $('add').onclick = async () => {
 };
 
 $('collect').onclick = async () => {
-  $('message').textContent = '解析中…';
+  $('message').textContent = t('Resolving...');
   try {
     const r = await api('/api/collect', { input: $('input').value });
-    $('message').textContent = r.added ? `收藏了 ${r.added} 個檔案` : '取消了';
+    $('message').textContent = r.added ? t('Files collected: {0}', r.added) : t('Canceled');
     $('input').value = '';
   } catch (e) {
     $('message').textContent = e.message;
@@ -108,7 +121,7 @@ $('clear').onclick = async () => {
   refresh();
 };
 
-refresh();
+translate().finally(refresh);
 setInterval(refresh, 2000);
 </script>
 </body>

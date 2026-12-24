@@ -107,7 +107,7 @@ public struct MatchPattern: Hashable, Sendable, CustomStringConvertible {
 
 /// A userscript `@include` / `@exclude` rule, compared with the whole URL, ignoring case (as
 /// Tampermonkey and Violentmonkey do):
-///   - `/…/`: a regular expression;
+///   - `/.../`: a regular expression;
 ///   - anything else: a glob where `*` matches any run of characters and `.tld` any top-level
 ///     domain (`.com`, `.co.uk`); everything else is literal.
 public struct URLGlob: Hashable, Sendable, CustomStringConvertible {
@@ -182,23 +182,5 @@ public struct HostPattern: Hashable, Codable, Sendable, CustomStringConvertible 
             return host == domain || host.hasSuffix("." + domain)
         }
         return host == raw
-    }
-}
-
-/// Which hosts a plugin may reach over HTTP(S). Only http and https are ever allowed.
-public struct NetworkPolicy: Hashable, Codable, Sendable {
-    public var allowedHosts: [HostPattern]
-
-    public init(allowedHosts: [HostPattern]) { self.allowedHosts = allowedHosts }
-
-    public static let denyAll = NetworkPolicy(allowedHosts: [])
-    public static let allowAll = NetworkPolicy(allowedHosts: [HostPattern("*")])
-
-    public var allowsAll: Bool { allowedHosts.contains { $0.raw == "*" } }
-
-    public func allows(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host, !host.isEmpty else { return false }
-        return allowedHosts.contains { $0.matches(host: host) }
     }
 }

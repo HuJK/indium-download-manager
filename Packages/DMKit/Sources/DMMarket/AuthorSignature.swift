@@ -6,7 +6,7 @@ import Crypto
 import Foundation
 
 /// An author's release key: an SSH Ed25519 public key, as in `~/.ssh/id_ed25519.pub`
-/// ("ssh-ed25519 AAAA… comment"). Written in the registry entry, and remembered by the app.
+/// ("ssh-ed25519 AAAA... comment"). Written in the registry entry, and remembered by the app.
 public struct AuthorKey: Hashable, Sendable {
     /// The 32 raw bytes.
     public let raw: Data
@@ -32,10 +32,10 @@ public struct AuthorKey: Hashable, Sendable {
         guard reader.isAtEnd else { throw AuthorSignatureError.badKey }
     }
 
-    /// "ssh-ed25519 AAAA…" without a comment: the one form that is stored and compared.
+    /// "ssh-ed25519 AAAA..." without a comment: the one form that is stored and compared.
     public var openSSH: String { "ssh-ed25519 " + blob.base64EncodedString() }
 
-    /// As `ssh-keygen -lf` prints it: "SHA256:…".
+    /// As `ssh-keygen -lf` prints it: "SHA256:...".
     public var fingerprint: String {
         "SHA256:" + Data(SHA256.hash(data: blob)).base64EncodedString().replacingOccurrences(of: "=", with: "")
     }
@@ -60,7 +60,7 @@ public enum AuthorSignatureError: Error, Equatable, Sendable {
 extension AuthorSignatureError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case .badKey: return "The author key is not an SSH Ed25519 public key (\"ssh-ed25519 AAAA…\")."
+        case .badKey: return "The author key is not an SSH Ed25519 public key (\"ssh-ed25519 AAAA...\")."
         case .badCommit(let why): return "The release commit cannot be read: \(why)."
         case .wrongCommit(let expected, let found): return "The release commit is \(found), not \(expected)."
         case .unsigned: return "The release commit is not signed."
@@ -74,7 +74,7 @@ extension AuthorSignatureError: LocalizedError {
 }
 
 /// The git commit an author releases a plugin with (plan section 15): signed with their SSH key, its
-/// message names the bundle (`Bundle-Digest: sha256:…`). The signature covers the message, so a store
+/// message names the bundle (`Bundle-Digest: sha256:...`). The signature covers the message, so a store
 /// cannot put the author's name on another file.
 public struct ReleaseCommit: Sendable {
     public static let digestKey = "Bundle-Digest"

@@ -1,14 +1,15 @@
 {
   "id": "unpack",
-  "name": "下載後解壓縮",
+  "name": "Unpack After Download",
   "version": "0.1.0",
   "author": "Indium",
-  "summary": "下載 .zip、.tar.gz、.tgz、.gz 之後自動解開，檔案照壓縮檔裡的資料夾放好。WASM 環境的示範插件。",
+  "language": "en",
+  "summary": "Unpacks .zip, .tar.gz, .tgz and .gz by itself after downloading, keeping the archive's folders. A sample plug-in for the WASM runtime.",
   "type": "task",
-  "accepts": { "extensions": ["zip", "gz", "tgz", "tar"] },
   "engine": {
     "env": "wasm",
     "entry": "unpack.wasm",
-    "permissions": { "transfers": true }
+    "accepts": { "extensions": ["zip", "gz", "tgz", "tar"] },
+    "permissions": { "network": ["*"] }
   }
 }

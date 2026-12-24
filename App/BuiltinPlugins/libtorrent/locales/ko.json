@@ -1,0 +1,70 @@
+{
+  "summary": "토렌트와 마그넷 링크 다운로드",
+  "settings": {
+    "downloadLimit": {
+      "title": "다운로드 제한(KB/s)",
+      "description": "0 = 무제한."
+    },
+    "uploadLimit": {
+      "title": "업로드 제한(KB/s)",
+      "description": "0 = 무제한."
+    },
+    "seeding": {
+      "title": "다운로드 후 시딩",
+      "description": "앱이 열려 있는 동안에만 시딩합니다."
+    },
+    "shareRatio": {
+      "title": "시딩을 중단할 공유 비율",
+      "description": "업로드한 양 ÷ 파일 크기. 0 = 중단 안 함."
+    },
+    "activeDownloads": {
+      "title": "동시에 다운로드할 토렌트 수",
+      "description": "0 = libtorrent 기본값(3), -1 = 무제한."
+    },
+    "activeSeeds": {
+      "title": "동시에 시딩할 토렌트 수",
+      "description": "0 = libtorrent 기본값(5), -1 = 무제한."
+    },
+    "maxConnections": {
+      "title": "최대 연결 수",
+      "description": "0 = libtorrent 기본값(200)."
+    },
+    "port": {
+      "title": "수신 포트",
+      "description": "0 = 무작위."
+    },
+    "dht": {
+      "title": "DHT",
+      "description": "마그넷 링크에는 대개 필요합니다."
+    },
+    "natpmp": {
+      "title": "공유기에 포트 열기 요청(NAT-PMP)"
+    }
+  },
+  "taskOptions": {
+    "downloadLimit": {
+      "title": "이 작업의 다운로드 제한(KB/s)",
+      "description": "0 또는 빈칸 = 전체 제한만 적용."
+    },
+    "uploadLimit": {
+      "title": "이 작업의 업로드 제한(KB/s)",
+      "description": "0 또는 빈칸 = 전체 제한만 적용."
+    },
+    "sequential": {
+      "title": "순서대로 다운로드(다운로드하면서 보기)",
+      "description": "평소보다 느립니다."
+    },
+    "seeding": {
+      "title": "완료 시",
+      "options": {
+        "default": "설정 따름",
+        "on": "시딩 계속",
+        "off": "시딩 중단"
+      }
+    },
+    "trackers": {
+      "title": "트래커 추가",
+      "description": "http, https 또는 udp 주소를 공백, 쉼표 또는 줄 바꿈으로 구분하여 입력하십시오."
+    }
+  }
+}

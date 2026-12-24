@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>範例插件</title>
+<title>Sample Plug-in</title>
 <style>
   :root { color-scheme: light dark; font-family: -apple-system, system-ui, sans-serif; }
   body { margin: 0; padding: 20px; line-height: 1.5; }
@@ -11,7 +11,7 @@
   p { color: #888; margin: 0 0 16px; }
   .card { border: 1px solid #8884; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
   .card b { display: block; }
-  .card small { color: #888; word-break: break-all; }
+  .card small { color: #888; overflow-wrap: anywhere; }
   button { font: inherit; border: 0; border-radius: 10px; padding: 10px 14px; margin-top: 10px;
            background: #2e6bf2; color: white; width: 100%; }
   button.secondary { background: #8883; color: inherit; }
@@ -19,30 +19,41 @@
 </style>
 </head>
 <body>
-  <h1>範例插件</h1>
-  <p>這個頁面不能自己連網，只能請操作邏輯連線和建立下載任務。</p>
+  <h1>Sample Plug-in</h1>
+  <p>This page can't connect by itself; it asks the operation logic to connect and to make download tasks.</p>
 
   <div class="card">
-    <b>單一檔案</b>
-    <small>https://httpbin.org/bytes/1048576（1 MB 隨機資料）</small>
-    <button id="single">下載</button>
+    <b>One file</b>
+    <small>https://httpbin.org/bytes/1048576 (1 MB of random data)</small>
+    <button id="single">Download</button>
   </div>
 
   <div class="card">
-    <b>資料夾任務（兩個檔案）</b>
-    <small>httpbin.org 的 JSON 與 PNG，放進設定裡的資料夾名稱</small>
-    <button id="folder">下載資料夾</button>
+    <b>Folder task (two files)</b>
+    <small>JSON and PNG from httpbin.org, in a folder named as in the settings</small>
+    <button id="folder">Download Folder</button>
   </div>
 
   <div class="card">
-    <b>權限檢查</b>
-    <small>請操作邏輯連到沒有宣告的 example.com，應該被拒絕</small>
-    <button id="denied" class="secondary">測試</button>
+    <b>Permission check</b>
+    <small>Asks the operation logic to connect to example.com, which isn't declared; it should be refused</small>
+    <button id="denied" class="secondary">Test</button>
   </div>
 
   <div id="log"></div>
 
 <script>
+  // The texts are written in English; the program hands over those of locales/<language>.json (indium.texts).
+  let texts = {};
+  const t = (english, ...values) => (texts[english] || english).replace(/\{(\d)\}/g, (_, i) => values[i]);
+  const translate = async () => {
+    const found = await (await fetch('/api/texts')).json();
+    texts = found.texts;
+    document.documentElement.lang = found.language;
+    document.title = t(document.title);
+    for (const e of document.querySelectorAll('h1, p, b, small, button')) e.textContent = t(e.textContent);
+  };
+
   const log = (m) => { document.getElementById('log').textContent += m + '\n'; };
   const call = async (path) => {
     const r = await fetch('/api/' + path);
@@ -50,18 +61,19 @@
     if (!r.ok) throw new Error(data.error || 'HTTP ' + r.status);
     return data;
   };
-  const run = (fn) => async () => { try { await fn(); } catch (e) { log('錯誤：' + e.message); } };
+  const run = (fn) => async () => { try { await fn(); } catch (e) { log(t('Error: ') + e.message); } };
   const create = (path) => run(async () => {
     const { task } = await call(path);
-    log(task ? '已建立任務 ' + task : '已取消');
+    log(task ? t('Task made: ') + task : t('Canceled'));
   });
 
   document.getElementById('single').onclick = create('single');
   document.getElementById('folder').onclick = create('folder');
   document.getElementById('denied').onclick = run(async () => {
     await call('denied');
-    log('沒有被拒絕（不應該發生）');
+    log(t('Not refused (this shouldn\'t happen)'));
   });
+  translate();
 </script>
 </body>
 </html>

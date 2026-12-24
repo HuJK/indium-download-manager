@@ -1,0 +1,23 @@
+{
+  "name": "Web-Downloads",
+  "summary": "Dateien von Webseiten laden",
+  "settings": {
+    "attachments": {
+      "title": "Als Anhang markierte Dateien laden"
+    },
+    "unshowable": {
+      "title": "Dateien laden, die der Browser nicht anzeigen kann"
+    },
+    "largerThan": {
+      "title": "Dateien laden, die größer sind als (MB)",
+      "description": "0 = aus."
+    },
+    "extensions": {
+      "title": "Dateien mit diesen Endungen laden",
+      "description": "Zum Beispiel zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "Browser"
+  }
+}

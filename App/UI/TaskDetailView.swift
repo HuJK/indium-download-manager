@@ -5,6 +5,7 @@ struct TaskDetailView: View {
     @Environment(AppModel.self) private var model
     let taskID: UUID
     @State private var login: LoginRequest?
+    @State private var editMode = EditMode.inactive
 
     var body: some View {
         if let task = model.store.task(taskID) {
@@ -16,39 +17,54 @@ struct TaskDetailView: View {
                         Button {
                             login = model.loginRequest(plugin, account: account.isEmpty ? nil : account)
                         } label: {
-                            Label("登入「\(plugin.manifest.account(account)?.title ?? plugin.manifest.name)」", systemImage: "person.crop.circle.badge.exclamationmark")
+                            Label("Sign In to \"\(plugin.manifest.account(account)?.title ?? plugin.manifest.name)\"", systemImage: "person.crop.circle.badge.exclamationmark")
                         }
                         .disabled(plugin.manifest.account(account) == nil)
                     } footer: {
-                        Text(plugin.manifest.account(account) == nil ? "插件沒有宣告登入的網站，請到插件的畫面登入後再按繼續。"
-                             : "登入完成後任務自動繼續。")
+                        if plugin.manifest.account(account) == nil {
+                            Text("The plug-in doesn't declare a sign-in site. Sign in from the plug-in's own screen, then tap Resume.")
+                        }
                     }
                 }
-                Section {
-                    LabeledContent("狀態", value: task.state.label)
-                    if let rate = model.rateText([task]) { LabeledContent("速度", value: rate) }
-                    LabeledContent("引擎") { EngineBadge(engine: task.engine, state: task.state) }
-                    LabeledContent("類型", value: task.kind.label)
-                    if let group = task.groupID.flatMap({ model.store.group($0) }) {
-                        LabeledContent("所屬任務", value: group.title)
+                // What its program asks (`indium.prompt`); shown by itself while this page is open.
+                if let prompt = task.prompts?.first {
+                    Section {
+                        Button { model.pluginService.desk.present(task.id) } label: {
+                            Label(prompt.title, systemImage: "questionmark.bubble")
+                        }
+                    } header: {
+                        Text("Needs You")
+                    } footer: {
+                        // Not an engine of the app's own.
+                        let asker = prompt.plugin.hasPrefix("builtin/") ? nil : L("Asked by the plug-in \"\(model.plugins.plugin(prompt.plugin)?.manifest.name ?? prompt.plugin)\"")
+                        Text([prompt.message, asker].compactMap { $0 }.joined(separator: "\n"))
                     }
+                }
+                FileListSection(owner: task.id, editMode: $editMode)
+                Section("Details") {
+                    LabeledContent("Status", value: task.state.label)
+                    if let phase = model.store.liveProgress[task.id]?.phase, !phase.isEmpty, task.state == .downloading { LabeledContent("Stage", value: phase) }
+                    if let rate = model.rateText([task]) { LabeledContent("Speed", value: rate) }
+                    if task.engine == .ed2k, task.isActive, let connection = model.ed2kConnection { LabeledContent("Connections", value: connection) }
+                    LabeledContent("Engine") { EngineBadge(engine: task.engine) }
+                    LabeledContent("Type", value: task.kind.label)
                     if let plugin = task.source.pluginID {
-                        LabeledContent("來源插件", value: model.plugins.plugin(plugin)?.manifest.name ?? plugin)
+                        LabeledContent("From Plug-in", value: model.plugins.plugin(plugin)?.manifest.name ?? plugin)
                     }
                     if let origin = task.source.originURL {
-                        LabeledContent("來源網址") { Text(origin.absoluteString).lineLimit(2).textSelection(.enabled) }
+                        LabeledContent("From Address") { Text(LinkText.text(of: origin)).lineLimit(2).textSelection(.enabled) }
                     }
-                    LabeledContent("建立時間", value: task.createdAt.formatted(date: .abbreviated, time: .shortened))
+                    LabeledContent("Created", value: task.createdAt.formatted(date: .abbreviated, time: .shortened))
+                    if task.canMove { TaskFolderRow(task: task) }
                 }
-                if task.engine.id == EngineRef.recorder.id { RecordingSection(task: task) }
-                TaskPlacementSection(task: task)
+                if task.engine.id == EngineRef.webMSE.id { RecordingSection(task: task) }
                 // A daemon's handle (plan section 7): it adds files without asking; the user can take it back.
                 if let manager = task.managedBy {
                     Section {
-                        LabeledContent("管理", value: "由「\(model.plugins.plugin(manager)?.manifest.name ?? manager)」管理")
-                        Button("收回管理權", role: .destructive) { model.releaseHandle(of: task.id) }
+                        LabeledContent("Control", value: L("Managed by \"\(model.plugins.plugin(manager)?.manifest.name ?? manager)\""))
+                        Button("Take Back Control", role: .destructive) { model.releaseHandle(of: task.id) }
                     } footer: {
-                        Text("插件可以往這個任務加新檔案、暫停和繼續。收回後任務留著，插件不能再動它。")
+                        Text("If you take back control, the task stays and the plug-in can't touch it any more.")
                     }
                 }
                 #if HAS_BITTORRENT
@@ -64,110 +80,70 @@ struct TaskDetailView: View {
                         model.coordinator.update(task.id, .options([field.name: value]))
                     }
                 }
-                Section("檔案") {
-                    ForEach(task.entries) { entry in
-                        EntryRow(entry: entry)
-                    }
-                }
-                if let url = task.openURL(in: model.layout) {
+                let children = model.store.subtasks(of: task.id)
+                if !children.isEmpty {
                     Section {
-                        ShareLink(item: url) { Label("分享", systemImage: "square.and.arrow.up") }
+                        ForEach(children) { SubtaskRow(task: $0) }
+                    } header: {
+                        Text("Subtasks")
                     }
                 }
             }
-            .navigationTitle(task.title)
+            .environment(\.editMode, $editMode)
+            // The title's own menu renames the task.
+            .navigationTitle(Binding(get: { model.store.task(taskID)?.title ?? "" }, set: { try? model.coordinator.edit(taskID, TaskPlacement(title: $0, directory: task.directory)) }))
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let url = task.openURL(in: model.layout) {
+                    ToolbarItem(placement: .primaryAction) { ShareLink(item: url) }
+                }
+            }
             .sheet(item: $login) { LoginView(request: $0).environment(model) }
+            .onAppear { model.pluginService.desk.viewed = taskID }
+            .onDisappear { if model.pluginService.desk.viewed == taskID { model.pluginService.desk.viewed = nil } }
         } else {
-            ContentUnavailableView("任務已移除", systemImage: "trash")
+            ContentUnavailableView("Task Removed", systemImage: "trash")
         }
     }
 }
 
-private struct EntryRow: View {
-    let entry: TaskEntry
+private struct SubtaskRow: View {
+    let task: DownloadTask
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(displayName).lineLimit(2)
-            if entry.state != .completed, let total = entry.expectedBytes, total > 0 {
-                ProgressView(value: min(1, Double(entry.receivedBytes) / Double(total)))
-            }
             HStack {
-                Text(entry.state.label).foregroundStyle(entry.state.color)
-                Text(Bytes.string(entry.receivedBytes))
-                if let error = entry.error { Text(error).foregroundStyle(.red).lineLimit(1) }
+                Text(task.title).lineLimit(2)
+                Spacer()
+                EngineBadge(engine: task.engine)
+            }
+            if task.state != .completed, let done = task.fractionCompleted { ProgressView(value: done) }
+            HStack {
+                Text(task.state.label).foregroundStyle(task.state.color)
+                Text(Bytes.string(task.receivedBytes))
+                if let error = task.entries.lazy.compactMap(\.error).first { Text(error).foregroundStyle(.red).lineLimit(1) }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
         }
     }
-
-    private var displayName: String {
-        let name = entry.name.isEmpty ? (entry.request.url.lastPathComponent) : entry.name
-        return entry.path.isEmpty ? name : "\(entry.path)/\(name)"
-    }
 }
 
-/// The new-task window's two fixed fields, on the task's page (plan section 7): the title any time;
-/// the file's name and folder until the file is placed.
-private struct TaskPlacementSection: View {
+/// Where the file will be saved, until it is.
+private struct TaskFolderRow: View {
     @Environment(AppModel.self) private var model
     let task: DownloadTask
-    @State private var title = ""
-    @State private var name = ""
-    @State private var directory: String?
-    @State private var loaded = false
-    @State private var failure: String?
 
     var body: some View {
-        Section {
-            LabeledContent("任務名稱") {
-                TextField("任務名稱", text: $title).multilineTextAlignment(.trailing).onSubmit(save)
-            }
-            if task.canMove {
-                LabeledContent("檔名") {
-                    TextField("檔名", text: $name).multilineTextAlignment(.trailing)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().onSubmit(save)
-                }
-                NavigationLink {
-                    DocumentsFolderPicker(root: model.layout.downloadsRoot, owned: model.store.ownedFolders, selection: Binding(
-                        get: { directory }, set: { directory = $0; save() }))
-                } label: {
-                    LabeledContent("下載位置", value: directory.map { "Indium › " + $0.replacingOccurrences(of: "/", with: " › ") } ?? "Indium")
-                }
-            }
-        } header: {
-            Text("任務")
-        } footer: {
-            if let failure {
-                Text(failure).foregroundStyle(.red)
-            } else {
-                Text(task.canMove ? "檔案還沒存好之前，可以改檔名和存放的資料夾。" : "檔案已經存好（或任務是資料夾），只能改名稱。")
-            }
+        NavigationLink {
+            DocumentsFolderPicker(root: model.layout.downloadsRoot, owned: model.store.ownedFolders, selection: Binding(
+                get: { model.store.task(task.id)?.directory }, set: move))
+        } label: {
+            LabeledContent("Save In", value: task.directory.map { "Indium \u{203A} " + $0.replacingOccurrences(of: "/", with: " \u{203A} ") } ?? "Indium")
         }
-        .onAppear {
-            guard !loaded else { return }
-            loaded = true
-            title = task.title
-            name = task.finalName
-            directory = task.directory
-        }
-        .onDisappear(perform: save)
     }
 
-    private func save() {
-        let changedTitle = title != task.title
-        let changedName = task.canMove && name != task.finalName
-        let changedFolder = task.canMove && directory != task.directory
-        guard changedTitle || changedName || changedFolder else { return }
-        do {
-            try model.coordinator.edit(task.id, TaskPlacement(title: changedTitle ? title : nil, name: changedName ? name : nil,
-                                                              directory: task.canMove ? directory : task.directory))
-            failure = nil
-        } catch {
-            failure = error.localizedDescription
-            directory = task.directory
-        }
+    private func move(to directory: String?) {
+        do { try model.coordinator.edit(task.id, TaskPlacement(directory: directory)) } catch { model.showBanner(error.localizedDescription) }
     }
 }

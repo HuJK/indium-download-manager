@@ -76,6 +76,8 @@ public protocol TransferService: AnyObject {
     /// Where a finished transfer goes now. The app's container can move between launches, so the
     /// path saved with the job may be stale; the coordinator answers from the task and `file`.
     var resolveDestination: ((TransferJob) -> URL?)? { get set }
+    /// The rules of the task a transfer is for.
+    var resolvePolicy: ((TransferJob) -> NetworkPolicy?)? { get set }
     func start(_ job: TransferJob)
     func cancel(_ id: UUID)
     /// Cancels every transfer of a task (it was removed).
@@ -154,6 +156,7 @@ public final class TransferLedger {
 public final class HTTPTransferService: TransferService {
     public var onEvent: ((UUID, TransferEvent) -> Void)?
     public var resolveDestination: ((TransferJob) -> URL?)?
+    public var resolvePolicy: ((TransferJob) -> NetworkPolicy?)?
     public let ledger: TransferLedger
     private let transport: any HTTPTransport
     private let stagingDir: URL
@@ -182,7 +185,8 @@ public final class HTTPTransferService: TransferService {
     private func launch(_ job: TransferJob) {
         let partial = stagingDir.appendingPathComponent("transfer-\(job.id.uuidString).part")
         let resume = stagingDir.appendingPathComponent("transfer-\(job.id.uuidString).resume")
-        let work = Job(request: job.sentRequest, partial: partial, resumeFile: resume, transport: transport, timeout: timeout)
+        let work = Job(request: job.sentRequest, parts: FileParts(partial, record: resume), transport: transport, timeout: timeout,
+                       policy: resolvePolicy?(job))
         let id = job.id
         running[id] = Task { [weak self] in
             let outcome = await work.run { [weak self] received, expected in

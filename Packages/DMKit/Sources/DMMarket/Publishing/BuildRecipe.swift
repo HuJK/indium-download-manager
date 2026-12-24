@@ -1,12 +1,12 @@
 import Foundation
 
 /// How a plugin's source becomes its bundle: `indium-build.json` in the plugin's own repository, so the
-/// author and the store's CI run the very same thing (plan section 15, 插件怎麼上架). For a repository
+/// author and the store's CI run the very same thing (plan section 15, how a plugin is published). For a repository
 /// that cannot be changed (a ported extension) the registry entry's `build` says it instead.
 public struct BuildRecipe: Codable, Hashable, Sendable {
     public static let fileName = "indium-build.json"
 
-    /// Container image the command runs in, pinned by digest ("docker.io/library/node@sha256:…").
+    /// Container image the command runs in, pinned by digest ("docker.io/library/node@sha256:...").
     public var image: String?
     /// "linux/amd64" or "linux/arm64", when the result depends on it.
     public var platform: String?
@@ -72,7 +72,7 @@ public struct BuildRecipe: Codable, Hashable, Sendable {
         try check(platform == nil || ["linux/amd64", "linux/arm64"].contains(platform!), "platform must be linux/amd64 or linux/arm64")
         guard command != nil else { return }
         try check(image.map(Self.isPinned) ?? false,
-                  "a build command needs an \"image\" pinned by digest, e.g. docker.io/library/node@sha256:… (a tag can move)")
+                  "a build command needs an \"image\" pinned by digest, e.g. docker.io/library/node@sha256:... (a tag can move)")
         try check(!effectiveClean.isEmpty, "\"clean\" is required when outputDir is \".\" (committed output is never trusted)")
     }
 

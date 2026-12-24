@@ -76,6 +76,8 @@ public protocol PluginWebPageHandle: AnyObject, Sendable {
     func startListening()
     /// The next event, or nil once the page is closed and its `closed` event was delivered.
     func nextEvent() async -> PluginWebPageEvent?
+    /// Called once, when the page closes, whoever closes it.
+    func whenClosed(_ work: @escaping @MainActor () -> Void)
     /// Closes the page; `byUser` when the user dismissed a visible page.
     func close(byUser: Bool)
 }

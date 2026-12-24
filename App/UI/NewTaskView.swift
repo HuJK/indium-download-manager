@@ -2,786 +2,422 @@ import SwiftUI
 import DMCore
 import DMRuntime
 
-/// The new-task window (plan section 1.2): one download per line, the engine (「自動」 or one that
-/// takes every line), the chosen plugin's `newTask` fields, and an optional preview to pick files.
+/// The new-task window (plan section 1.2). Every task goes through it: it says that one is about to be made and shows all
+/// that its engine is given (user decision 2026-12-23).
 struct NewTaskView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State var text: String
-    /// What a browser saw for some of the lines (keyed by the line's text), and where they came from.
-    let prepared: [String: NewTaskLine]
-    let source: TaskSource?
-    @State private var engine: NewTaskEngine = .auto
-    @State private var fieldValues: [String: JSONValue] = [:]
-    /// The HTTP engine's own fields (Cookie, headers): they change the request, not the options.
-    @State private var requestValues: [String: JSONValue] = [:]
-    /// The two fixed fields (plan section 7): blank keeps the default (the file's name).
-    @State private var taskTitle = ""
-    @State private var fileName = ""
-    /// A folder under Documents; nil: Documents itself.
-    @State private var directory: String?
+    @State private var form: NewTaskForm
     /// The user picked the folder here: the engine's last one no longer replaces it.
     @State private var pickedDirectory = false
-    @State private var folderError: String?
-    @State private var previews: [String: LinePreview] = [:]
-    /// Picked file indices per previewed line (resolved files) or torrent task (libtorrent indices).
-    @State private var picks: [String: Set<Int>] = [:]
-    @State private var errors: [String: String] = [:]
-    @State private var working = false
-    /// Torrents added for a preview that 「下載」 kept; the others are removed when the window closes.
-    @State private var keptTorrents: Set<UUID> = []
-    /// Lines a plugin could not resolve until the user signs in or fills in its settings.
-    @State private var needs: [String: PluginNeedsUser] = [:]
     @State private var login: LoginRequest?
     @State private var settingsFor: InstalledPlugin?
-    /// What to run again once the user signed in (or closed the settings): the preview or the download.
-    @State private var retryDownload = false
+    /// Parameters with something unreadable in them (`RequestParameters`).
+    @State private var unreadable: Set<String> = []
     @FocusState private var editing: Bool
+    #if STORE_BUILD
+    @State private var buying: PurchaseNeed?
+    #endif
 
-    let onClose: (@MainActor () -> Void)?
-    /// A page's download the local proxy holds (plan section 10): 「下載」 under 「自動」 takes that very
-    /// response over, another engine requests it again, 「取消」 gives it back to the page.
-    let held: HeldResponse?
-    /// A plugin's files with their engines chosen (`tasks.create`): the user picks which and where.
-    let proposal: PluginResolution?
-    /// A daemon's `tasks.create`: the proposal is one folder task on one engine.
-    let single: SingleTaskProposal?
-    private static let proposalLine = "proposal"
-
-    init(text: String = "", prepared: [String: NewTaskLine] = [:], source: TaskSource? = nil,
-         held: HeldResponse? = nil, proposal: PluginResolution? = nil, title: String? = nil,
-         single: SingleTaskProposal? = nil, onClose: (@MainActor () -> Void)? = nil) {
-        self.single = single
-        _text = State(initialValue: text)
-        _taskTitle = State(initialValue: title ?? "")
-        self.proposal = proposal
-        if let proposal { _previews = State(initialValue: [Self.proposalLine: .plan(.resolved(proposal))]) }
-        // A page's file comes with its name: it starts filled in, ready to change.
-        let known = held.flatMap { $0.knowsName ? $0.name : nil } ?? (prepared.count == 1 ? prepared.values.first?.name : nil)
-        _fileName = State(initialValue: known ?? "")
-        self.prepared = prepared
-        self.source = source
-        self.held = held
-        self.onClose = onClose
-    }
-
-    /// The held response is taken over as it is (no engine of its own to pick).
-    private func takesHeld(_ line: String) -> Bool { held?.line == line && engine == .auto }
-
-    /// A line a plugin handed over (its browser, `tasks.create`) goes to the built-in engines under
-    /// 「自動」, never to another plugin (plan section 8); a typed line goes through the plugins.
-    private func plan(_ text: String, _ url: URL) async throws -> LinePlan {
-        if engine == .auto, source?.pluginID != nil, prepared[text] != nil { return try model.planBuiltin(line(text, url)) }
-        return try await model.plan(self.line(text, url), engine: engine, options: options)
-    }
-
-    private func line(_ text: String, _ url: URL) -> NewTaskLine {
-        AppModel.applying(requestValues, to: prepared[text] ?? NewTaskLine(TaskRequest(url: url)))
-    }
-
-    /// What the two fixed fields add up to: the name and title only when the window adds one thing.
-    private var placement: TaskPlacement {
-        let one = lines.count == 1
-        return TaskPlacement(title: one ? taskTitle : nil, name: one ? fileName : nil, directory: directory)
-    }
-
-    /// The engine whose last folder the window starts with (plan section 0): the one chosen, or the
-    /// one 「自動」 is about to pick for the first line.
-    private var folderKey: String {
-        if let proposal {
-            let builtin = proposal.resource.files.first.flatMap { model.engineChoices(for: [$0.request.url]).builtins.first?.id }
-            return single?.engine ?? proposal.engine(for: 0) ?? builtin ?? EngineRef.http.id
-        }
-        if openedFile != nil { return EngineRef.libtorrent.id }
-        switch engine {
-        case .plugin(let id), .builtin(let id): return id
-        case .auto:
-            if let held { return held.recording ? EngineRef.recorder.id : held.replayable ? EngineRef.http.id : EngineRef.webKit.id }
-            let choices = model.engineChoices(for: lines.prefix(1).compactMap(\.url))
-            let plugin = source?.pluginID == nil ? choices.plugins.first?.id : nil
-            return plugin ?? choices.builtins.first?.id ?? EngineRef.http.id
-        }
-    }
-
-    /// The name a line gets when the field is left blank.
-    private func defaultName(_ text: String, _ url: URL?) -> String {
-        if let held, held.line == text { return held.name }
-        if case .plan(.resolved(let resolution))? = previews[text] {
-            if let name = resolution.resource.name, !name.isEmpty { return name }
-            if resolution.resource.files.count == 1 { return resolution.resource.files[0].name }
-        }
-        if case .torrent(let id)? = previews[text], let task = model.store.task(id),
-           task.entries.contains(where: { model.torrentFileIndex($0) != nil }) {
-            return (task.kind == .folder ? task.folderName : task.entries.first?.name) ?? task.title
-        }
-        if let name = prepared[text]?.name { return name }
-        guard let url else { return "download" }
-        if url.scheme?.lowercased() == "magnet" {
-            let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "dn" }?.value
-            return name.flatMap { $0.isEmpty ? nil : FileNames.sanitize($0) } ?? "BitTorrent"
-        }
-        let name = FileNames.name(from: url) ?? url.host ?? "download"
-        // A torrent's own name is known once it is read; the file's is the closest until then.
-        return url.pathExtension.lowercased() == "torrent" ? (name as NSString).deletingPathExtension : name
-    }
-
-    /// A line that becomes a folder (a torrent, several resolved files) is named by its folder.
-    private func namesFolder(_ text: String) -> Bool {
-        if single != nil { return true }
-        switch previews[text] {
-        case .plan(.resolved(let resolution))?:
-            return resolution.resource.files.count > 1 || !(resolution.resource.name ?? "").isEmpty
-        case .torrent(let id)?: return model.store.task(id)?.kind != .file
-        case .plan(.torrent)?: return true
-        default: return false
-        }
-    }
-
-    private func taskSource(_ url: URL) -> TaskSource {
-        var s = source ?? TaskSource()
-        if s.originURL == nil, !url.isFileURL { s.originURL = url }
-        return s
-    }
-
-    enum LinePreview {
-        case loading
-        case plan(LinePlan)
-        /// A torrent added for the preview, waiting for its files to be picked.
-        case torrent(UUID)
-        case failed(String)
-    }
-
-    private var lines: [(line: String, url: URL?)] {
-        if let proposal { return [(Self.proposalLine, proposal.resource.files.first?.request.url)] }
-        // A held download is the one line, whatever its scheme (a page's `blob:` file, a script's bytes).
-        if let held { return [(held.line, URL(string: held.line) ?? URL(string: "about:blank"))] }
-        return AppModel.parseLines(text, schemes: model.pluginSchemes).map { line, url in
-            // What the app filled in itself (a .torrent file it was opened with) is not a link to check.
-            (line, url ?? prepared[line]?.request.url)
-        }
-    }
-
-    /// The name of the .torrent file the app was opened with, when that is what the window is about.
-    private var openedFile: String? {
-        guard lines.count == 1, let url = lines[0].url, model.openedTorrents[url] != nil else { return nil }
-        return url.lastPathComponent
-    }
-
-    /// The field values the plugin gets: what the user set, else each field's default.
-    private var options: [String: JSONValue] {
-        var all: [String: JSONValue] = [:]
-        for field in model.newTaskFields(engine) { all[field.name] = fieldValues[field.name] ?? field.value }
-        return all
-    }
+    init(_ request: NewTaskRequest, model: AppModel) { _form = State(initialValue: NewTaskForm(request, model: model)) }
 
     var body: some View {
-        let lines = self.lines
-        let choices = model.engineChoices(for: lines.compactMap(\.url))
         NavigationStack {
             Form {
-                if let held {
-                    HeldResponseSection(held: held)
-                } else if let proposal {
-                    Section {
-                        LabeledContent("提議的插件", value: proposal.plugin.manifest.name)
-                        if single?.managedBy != nil { LabeledContent("之後", value: "由這個插件管理") }
-                    } footer: {
-                        if single?.managedBy != nil {
-                            Text("這些檔案放進一個資料夾任務。同意後，「\(proposal.plugin.manifest.name)」可以往這個任務加新檔案、暫停和繼續，不用再問你；不能改名稱、搬位置或刪除。你可以在任務頁收回。")
-                        } else {
-                            Text("引擎由插件選好。按「下載」加入下載列表；不要的話按「取消」。")
-                        }
-                    }
-                } else if let openedFile {
-                    Section { LabeledContent("種子檔", value: openedFile) }
-                } else {
-                Section {
-                    HStack(alignment: .top) {
-                        TextField("https://", text: $text, axis: .vertical)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .lineLimit(2...8)
-                            .focused($editing)
-                        // PasteButton reads the clipboard without the system "Allow Paste" prompt.
-                        PasteButton(payloadType: String.self) { strings in
-                            let pasted = strings.joined(separator: "\n")
-                            text = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? pasted : text + "\n" + pasted
-                        }
-                        .labelStyle(.iconOnly)
-                    }
-                } header: {
-                    Text("連結（一行一個）")
-                } footer: {
-                    let bad = lines.filter { $0.url == nil }.map(\.line)
-                    if !bad.isEmpty {
-                        Text("不是可以下載的連結：\(bad.joined(separator: "、"))").foregroundStyle(.red)
-                    } else if lines.count > 1 {
-                        Text("\(lines.count) 個下載")
-                    }
-                }
-                }
-                taskSection(lines)
-                if proposal == nil, openedFile == nil, held?.recording != true {
-                Section {
-                    Picker("引擎", selection: $engine) {
-                        Text("自動").tag(NewTaskEngine.auto)
-                        ForEach(choices.plugins) { Text($0.manifest.name).tag(NewTaskEngine.plugin($0.id)) }
-                        ForEach(choices.builtins, id: \.id) { Text(Self.name(of: $0)).tag(NewTaskEngine.builtin($0.id)) }
-                    }
-                    .disabled(held?.replayable == false)
-                } footer: {
-                    if let held {
-                        Text(!held.replayable ? "只能下載網頁給的這一份，不能換引擎重新請求。"
-                             : engine == .auto ? "「自動」接手網頁已經收到的這個回應，不會再請求一次。"
-                             : "改用這個引擎會重新請求一次，網頁收到的回應就不用了。")
-                    } else {
-                        Text(engine == .auto && source?.pluginID != nil
-                             ? "「自動」用內建引擎下載，不會交給別的插件。"
-                             : engine == .auto
-                             ? "每一行各自選：先交給吃得下它的插件解析，沒有結果再選內建引擎。"
-                             : "每一行都交給這個引擎；清單只列出吃得下每一行的。")
-                    }
-                }
-                }
-                PluginFieldsSection(fields: model.newTaskFields(engine), values: fieldValues) { field, value in
-                    fieldValues[field.name] = value
-                    dropPreviews()
-                }
-                .id(engine)
-                PluginFieldsSection(fields: proposal == nil && held?.recording != true ? model.requestFields(engine, urls: lines.compactMap(\.url)) : [],
-                                    values: requestValues) { field, value in
-                    requestValues[field.name] = value
-                    dropPreviews()
-                }
-                .id("request-\(engine)")
-                if proposal == nil, openedFile == nil, held == nil || engine != .auto {
-                Section {
-                    Button {
-                        editing = false
-                        Task { await preview() }
-                    } label: {
-                        Label("預覽", systemImage: "list.bullet.rectangle")
-                    }
-                    .disabled(working || lines.compactMap(\.url).isEmpty)
-                } footer: {
-                    Text("先解析，列出檔案讓你勾選。也可以直接按「下載」。")
-                }
-                }
-                ForEach(lines.filter { $0.url != nil }, id: \.line) { item in
-                    if previews[item.line] != nil || errors[item.line] != nil {
-                        Section {
-                            previewRows(item.line)
-                            if let error = errors[item.line] {
-                                Text(error).font(.callout).foregroundStyle(.red)
-                            }
-                            if let need = needs[item.line] {
-                                Button(need.kind == .settings ? "打開「\(need.pluginName)」的設定" : "登入「\(need.pluginName)」") {
-                                    open(need)
-                                }
-                            }
-                        } header: {
-                            Text(proposal == nil && openedFile == nil ? item.line : "檔案").lineLimit(1).truncationMode(.middle).textCase(nil)
-                        }
-                    }
-                }
+                aboutSection
+                openLines
+                mergeSections
+                taskSection
+                fileSections
+                engineSection
+                parameterSections
             }
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("新增下載")
-            .navigationBarTitleDisplayMode(.inline)
+            .windowTitle("New Download||window")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("完成") { editing = false }
+                    // Whichever field has it.
+                    Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if working {
-                        ProgressView()
-                    } else {
-                        Button("下載") {
-                            editing = false
-                            Task { await download() }
-                        }
-                            .disabled(lines.isEmpty || lines.contains { $0.url == nil })
-                    }
+                    if form.isWorking { ProgressView() } else { confirmButton }
                 }
             }
-            // Its content is at hand: what is in it is shown right away.
-            .task { if openedFile != nil, previews.isEmpty { await preview() } }
-            .onChange(of: folderKey, initial: true) { _, key in
-                if !pickedDirectory { directory = model.lastDirectory(for: key) }
+            .onChange(of: form.lead?.id ?? EngineRef.http.id, initial: true) { _, engine in
+                if !pickedDirectory { form.directory = model.lastDirectory(for: engine) }
             }
-            .onChange(of: text) { dropPreviews(keeping: Set(self.lines.map(\.line))) }
-            .onChange(of: engine) {
-                fieldValues = [:]
-                requestValues = [:]
-                dropPreviews()
-            }
-            .onChange(of: choices.plugins.map(\.id) + choices.builtins.map(\.id)) {
-                if !isOffered(engine, choices) { engine = .auto }
-            }
+            .onChange(of: form.text) { form.changed() }
+            .onChange(of: form.draft?.request) { form.changed() }
+            .onChange(of: form.written) { form.changed() }
             .sheet(item: $login) { LoginView(request: $0).environment(model) }
-            .sheet(item: $settingsFor, onDismiss: retryAfterSettings) { PluginSettingsView(plugin: $0).environment(model) }
+            .sheet(item: $settingsFor, onDismiss: settingsClosed) { PluginSettingsView(plugin: $0).environment(model) }
+            #if STORE_BUILD
+            .sheet(item: $buying) { PurchaseView(need: $0).environment(model) }
+            #endif
         }
+        .onChange(of: form.givenPlan?.handle?.names) { _, names in if let names { form.rename(names) } }
+        .onAppear { form.begin() }
         // On the window, not on the form in it: the form also disappears behind the folder picker.
-        .onDisappear {
-            removeUnkeptTorrents()
-            // Closed without taking it (「取消」, a swipe): the page gets its response.
-            held?.decide(.page)
-            onClose?()
-        }
+        .onDisappear { form.close() }
         .presentationDetents([.large])
     }
 
-    // MARK: The two fixed fields
+    /// "Download", or "Buy" while the task limit is reached.
+    @ViewBuilder
+    private var confirmButton: some View {
+        #if STORE_BUILD
+        if let missing {
+            Button("Buy") {
+                editing = false
+                buying = missing
+            }
+        } else {
+            downloadButton
+        }
+        #else
+        downloadButton
+        #endif
+    }
+
+    private var downloadButton: some View {
+        Button("Download") {
+            editing = false
+            Task {
+                #if STORE_BUILD
+                // Asking the engines took a while: a task may have been resumed or failed since.
+                let isDone = await form.make { missing == nil }
+                #else
+                let isDone = await form.make()
+                #endif
+                if isDone { dismiss() }
+            }
+        }
+        .disabled(!form.canMake || !unreadable.isEmpty)
+    }
+
+    #if STORE_BUILD
+    /// What has to be unlocked before these can become tasks; nil: nothing. The only place the limit is asked: every new
+    /// task comes through this window.
+    private var missing: PurchaseNeed? {
+        let need = PurchaseNeed.tasks(unfinished: model.store.unfinishedCount, more: max(1, form.units.count))
+        return need.isMet(by: model.allowance) ? nil : need
+    }
+    #endif
+
+    private func pluginName(_ id: String?) -> String? { id.flatMap { model.plugins.plugin($0)?.manifest.name } }
+
+    // MARK: What it is about
 
     @ViewBuilder
-    private func taskSection(_ lines: [(line: String, url: URL?)]) -> some View {
-        let one = lines.count == 1 ? lines.first : nil
-        let name = one.map { defaultName($0.line, $0.url) } ?? ""
-        let folder = one.map { namesFolder($0.line) } ?? false
-        Section {
-            if one != nil {
-                LabeledContent("任務名稱") {
-                    TextField("任務名稱", text: $taskTitle, prompt: Text(fileName.isEmpty ? name : fileName))
-                        .multilineTextAlignment(.trailing)
-                }
-                LabeledContent(folder ? "資料夾名稱" : "檔名") {
-                    TextField(folder ? "資料夾名稱" : "檔名", text: $fileName, prompt: Text(name))
-                        .multilineTextAlignment(.trailing)
+    private var aboutSection: some View {
+        if form.isLinks {
+            Section {
+                HStack(alignment: .top) {
+                    TextField("https://", text: $form.text, axis: .vertical)
+                        .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .lineLimit(2...8)
+                        .focused($editing)
+                    // PasteButton reads the clipboard without the system "Allow Paste" prompt.
+                    PasteButton(payloadType: String.self) { strings in
+                        let pasted = strings.joined(separator: "\n")
+                        form.text = form.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? pasted : form.text + "\n" + pasted
+                    }
+                    .labelStyle(.iconOnly)
+                }
+            } header: {
+                Text("Links (One per Line)")
+            } footer: {
+                if !form.badLines.isEmpty {
+                    Text("Links that can't be downloaded: \(form.badLines.joinedAsList())").foregroundStyle(.red)
+                } else if form.units.count > 1 {
+                    Text("\(form.units.count) downloads")
+                }
+            }
+        } else if let file = form.file {
+            Section { LabeledContent("File", value: file.name) }
+        } else {
+            Section {
+                if let from = pluginName(form.source?.pluginID) { LabeledContent("Suggested By", value: from) }
+                if let page = form.source?.originURL?.host { LabeledContent("Page", value: page) }
+                if form.request.managedBy != nil { LabeledContent("Afterwards", value: L("Managed by this plug-in")) }
+            } footer: {
+                if let manager = pluginName(form.request.managedBy) {
+                    Text("\"\(manager)\" can add files to this task, pause it and resume it without asking you again. You can take this back on the task's page.")
+                } else if let note = form.givenPlan?.handle?.note ?? form.held?.note ?? (form.held == nil ? nil : L("Tap \"Cancel\" to give it back to the page.")) {
+                    Text(note)
+                }
+            }
+        }
+    }
+
+    /// What is still being asked, or got no answer.
+    @ViewBuilder
+    private var openLines: some View {
+        let slow = form.lines.filter(\.isSlow)
+        let stuck = form.lines.filter { $0.isFailed || $0.problem != nil }
+        if !slow.isEmpty || !stuck.isEmpty {
+            Section {
+                ForEach(stuck) { line in
+                    VStack(alignment: .leading, spacing: 4) {
+                        if form.lines.count > 1 { Text(line.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                        if case .failed(let message) = line.state { Text(message).foregroundStyle(.red) }
+                        if let problem = line.problem { Text(problem).foregroundStyle(.red) }
+                    }
+                    if let need = line.needs {
+                        Button(need.kind == .settings ? "Open \"\(need.pluginName)\" Settings" : "Sign In to \"\(need.pluginName)\"") { open(need) }
+                    } else if line.isFailed {
+                        Button("Try Again") { form.retry(line) }
+                    }
+                }
+                if !slow.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Getting the list of files...").foregroundStyle(.secondary)
+                    }
+                    Toggle("Let Me Choose When Listed", isOn: $form.choose)
+                }
+            }
+        }
+    }
+
+    // MARK: Several addresses, one task
+
+    @ViewBuilder
+    private var mergeSections: some View {
+        let groups = form.groups, isOnly = form.units.count == 1
+        ForEach(groups) { group in
+            if let engine = group.engine {
+                Section {
+                    Toggle("Merge into One Task", isOn: Binding(get: { form.merges(engine) }, set: { form.merge(engine, $0) }))
+                    // The only task's folder is named with the rest of it.
+                    if form.merges(engine), !isOnly {
+                        LabeledContent("Folder Name") {
+                            TextField("Folder Name", text: Binding(get: { form.folders[engine.id] ?? "" }, set: { form.folders[engine.id] = $0 }), prompt: Text(form.defaultName(group)))
+                                .multilineTextAlignment(.trailing)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                    }
+                } header: {
+                    if groups.count > 1 { Text("\(Self.name(of: engine)): \(group.lines.count)") }
+                }
+            }
+        }
+    }
+
+    // MARK: The task
+
+    private var taskSection: some View {
+        let units = form.units, one = units.count == 1 ? units.first : nil
+        let name = one.map(form.defaultName) ?? "", isFolder = one.map(form.isFolder) == true
+        return Section {
+            if one != nil {
+                LabeledContent("Task Name") {
+                    TextField("Task Name", text: $form.taskTitle, prompt: Text(form.fileName.isEmpty ? name : form.fileName))
+                        .multilineTextAlignment(.trailing)
+                }
+                // A list still on its way: nobody knows yet whether it is a file or a folder.
+                if !form.lines.contains(where: \.isSlow) {
+                    LabeledContent(isFolder ? "Folder Name" : "File Name") {
+                        TextField(isFolder ? "Folder Name" : "File Name", text: $form.fileName, prompt: Text(name))
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
                 }
             }
             NavigationLink {
                 DocumentsFolderPicker(root: model.layout.downloadsRoot, owned: model.store.ownedFolders, selection: Binding(
-                    get: { directory },
-                    set: { directory = $0; pickedDirectory = true; folderError = nil }))
+                    get: { form.directory },
+                    set: { form.directory = $0; pickedDirectory = true; form.folderError = nil }))
             } label: {
-                LabeledContent("下載位置", value: directory.map { "Indium › " + $0.replacingOccurrences(of: "/", with: " › ") } ?? "Indium")
+                LabeledContent("Save In", value: form.directory.map { "Indium \u{203A} " + $0.replacingOccurrences(of: "/", with: " \u{203A} ") } ?? "Indium")
+            }
+            NavigationLink {
+                FirewallView(owner: .task, rules: $form.firewall)
+            } label: {
+                LabeledContent("Firewall", value: form.firewall.summary)
             }
         } header: {
-            Text("任務")
+            Text("Task")
         } footer: {
-            if let folderError {
+            if let folderError = form.folderError {
                 Text(folderError).foregroundStyle(.red)
             } else if one != nil {
-                let shown = TaskPlacement(name: fileName.isEmpty ? name : fileName).cleanName ?? name
-                Text("下載路徑：檔案 App › 我的 iPhone › Indium › " + ((directory.map { $0.replacingOccurrences(of: "/", with: " › ") + " › " } ?? "") + shown)
-                    + (held?.recording == true ? "\n錄到多支影片時，會放進同名的資料夾。" : ""))
-            } else if lines.count > 1 {
-                Text("每一行用自己的檔名，都存到這個資料夾。")
+                let shown = TaskPlacement(name: form.fileName.isEmpty ? name : form.fileName).cleanName ?? name
+                let path = (form.directory.map { $0.replacingOccurrences(of: "/", with: " \u{203A} ") + " \u{203A} " } ?? "") + shown
+                Text(L("Saved to: Files app > On My \(UIDevice.current.model) > Indium > \(path)"))
             }
         }
     }
 
-    // MARK: The held response
+    // MARK: Its files
 
-    /// What the page received, before anyone decided: name, size, type, and whether it resumes.
-    private struct HeldResponseSection: View {
-        let held: HeldResponse
-
-        var body: some View {
-            if held.recording { recording } else { file }
-        }
-
-        private var recording: some View {
-            Section {
-                LabeledContent("影片", value: (held.name as NSString).deletingPathExtension)
-                Text(held.line).font(.caption).foregroundStyle(.secondary).lineLimit(3).truncationMode(.middle)
-            } header: {
-                Text("MSE 錄製")
-            } footer: {
-                Text("網頁會移到任務裡，在那裡把影片抓下來。按「取消」照原本的方式播放。")
-            }
-        }
-
-        private var file: some View {
-            Section {
-                LabeledContent("檔案", value: held.name)
-                if let size = held.size { LabeledContent("大小", value: Bytes.string(size)) }
-                if let type = held.type { LabeledContent("類型", value: type) }
-                LabeledContent("中斷後", value: held.resumable ? "可以續傳" : "不能續傳")
-                if held.replayable || held.line.hasPrefix("http") {
-                    Text(held.line).font(.caption).foregroundStyle(.secondary).lineLimit(3).truncationMode(.middle)
-                        .textSelection(.enabled)
-                }
-            } header: {
-                Text("網頁要下載的檔案")
-            } footer: {
-                Text(held.note ?? "按「下載」加入下載列表。不是要下載的話按「取消」，交回網頁：網頁顯示得了的就直接顯示。")
-            }
-        }
-    }
-
-    // MARK: Preview rows
-
-    @ViewBuilder
-    private func previewRows(_ line: String) -> some View {
-        switch previews[line] {
-        case .loading?:
-            HStack { ProgressView(); Text("解析中…").foregroundStyle(.secondary) }
-        case .failed(let message)?:
-            Text(message).font(.callout).foregroundStyle(.red)
-        case .plan(.resolved(let resolution))?:
-            LabeledContent("解析", value: resolution.plugin.manifest.name)
-            if let name = resolution.resource.name { LabeledContent("名稱", value: name) }
-            ForEach(Array(resolution.resource.files.enumerated()), id: \.offset) { index, file in
-                Toggle(isOn: pickBinding(line, index)) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(file.path.isEmpty ? file.name : file.path + "/" + file.name).lineLimit(2)
-                        Text(fileDetail(size: file.size, engine: resolution.engine(for: index), request: file.request))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-        case .plan(.direct(let line, let ref))?:
-            LabeledContent("檔案", value: line.name ?? FileNames.name(from: line.request.url) ?? line.request.url.lastPathComponent)
-            if let size = line.size { LabeledContent("大小", value: Bytes.string(size)) }
-            LabeledContent("引擎", value: Self.name(of: ref))
-        case .plan(.torrent)?:
-            Text("BitTorrent 種子").foregroundStyle(.secondary)
-        case .torrent(let id)?:
-            torrentRows(line, id)
-        case nil:
-            EmptyView()
-        }
-    }
-
-    @ViewBuilder
-    private func torrentRows(_ line: String, _ id: UUID) -> some View {
-        if let task = model.store.task(id) {
-            if task.entries.contains(where: { model.torrentFileIndex($0) == nil }) {
-                HStack { ProgressView(); Text("正在取得種子資訊…").foregroundStyle(.secondary) }
-                Text("可以先按「下載」，之後在任務裡選檔案。").font(.caption).foregroundStyle(.secondary)
-            } else {
-                LabeledContent("種子", value: task.title)
-                ForEach(task.entries) { entry in
-                    if let index = model.torrentFileIndex(entry) {
-                        Toggle(isOn: pickBinding(line, index, default: true)) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.path.isEmpty ? entry.name : entry.path + "/" + entry.name).lineLimit(2)
-                                if let size = entry.expectedBytes {
-                                    Text(Bytes.string(size)).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
+    private var fileSections: some View {
+        ForEach(form.lines.filter { $0.files != nil }) { line in
+            if let plan = line.plan, let files = plan.answer.files {
+                let title = form.lines.count > 1 ? line.id : files.count == 1 ? L("Parameters for the Engine") : L("Files")
+                Section {
+                    if files.count == 1 {
+                        if let size = files[0].size { LabeledContent("Size", value: Bytes.string(size)) }
+                        parameters(line, 0)
+                    } else {
+                        FileChoiceRows(files: files.map(OfferedFile.init), chosen: Binding(get: { line.keep ?? Set(files.indices) }, set: { line.keep = $0 })) { index in
+                            if hasOwnParameters(line, index) { DisclosureGroup("Parameters") { parameters(line, index) }.font(.callout) }
                         }
                     }
+                } header: {
+                    Text(title).lineLimit(1).truncationMode(.middle).textCase(nil)
                 }
             }
+        }
+    }
+
+    /// A file inside of what the user wrote has nothing of its own to say.
+    private func hasOwnParameters(_ line: NewTaskForm.Line, _ index: Int) -> Bool {
+        guard let plan = line.plan, let files = plan.answer.files else { return false }
+        return plan.answer.handles[index] != nil || form.givenPlan != nil || files[index].request.url != plan.offer.request.url
+    }
+
+    @ViewBuilder
+    private func parameters(_ line: NewTaskForm.Line, _ index: Int) -> some View {
+        if hasOwnParameters(line, index), let request = line.plan?.answer.files?[index].request {
+            if let handle = line.plan?.answer.handles[index] {
+                HandleParameter(title: handleTitle(handle), handle: handle)
+            } else {
+                RequestParameters(form: form.form(request), request: Binding(get: { line.plan?.answer.files?[index].request ?? request }, set: { line.plan?.answer.files?[index].request = $0 }),
+                                  login: pluginName(form.source?.pluginID ?? line.engine?.id), unreadable: $unreadable, key: "\(line.id)/\(index)")
+            }
+        }
+    }
+
+    // MARK: The engine, and what it is given
+
+    @ViewBuilder
+    private var engineSection: some View {
+        if let plan = form.givenPlan {
+            Section { LabeledContent("Engine", value: Self.name(of: plan.engine)) }
         } else {
-            Text("種子已從下載列表移除").foregroundStyle(.secondary)
-        }
-    }
-
-    private func fileDetail(size: Int64?, engine: String?, request: TaskRequest) -> String {
-        var parts: [String] = []
-        if let size { parts.append(Bytes.string(size)) }
-        if let engine {
-            parts.append(model.plugins.plugin(engine)?.manifest.name
-                         ?? EngineDeclaration.builtins.first { $0.ref.id == engine }?.ref.displayName ?? engine)
-        } else if AppModel.looksLikeTorrent(request) {
-            parts.append("BitTorrent")
-        }
-        return parts.joined(separator: "・")
-    }
-
-    /// Unpicked indices are kept in `picks`; a line with no entry yet has everything picked.
-    private func pickBinding(_ line: String, _ index: Int, default all: Bool = true) -> Binding<Bool> {
-        Binding(
-            get: { picks[line]?.contains(index) ?? all },
-            set: { on in
-                var set = picks[line] ?? allIndices(line)
-                if on { set.insert(index) } else { set.remove(index) }
-                picks[line] = set
-            })
-    }
-
-    private func allIndices(_ line: String) -> Set<Int> {
-        switch previews[line] {
-        case .plan(.resolved(let resolution))?: return Set(resolution.resource.files.indices)
-        case .torrent(let id)?:
-            return Set(model.store.task(id)?.entries.compactMap { model.torrentFileIndex($0) } ?? [])
-        default: return []
-        }
-    }
-
-    // MARK: Actions
-
-    private func preview() async {
-        working = true
-        defer { working = false }
-        for (line, url) in lines {
-            guard let url, previews[line] == nil else { continue }
-            errors[line] = nil
-            previews[line] = .loading
-            needs[line] = nil
-            do {
-                let plan = try await plan(line, url)
-                if case .torrent(let request) = plan {
-                    if let id = try await model.previewTorrent(request, source: taskSource(url)) {
-                        previews[line] = .torrent(id)
-                    } else {
-                        previews[line] = .failed("這個種子已經在下載列表")
-                    }
-                } else {
-                    previews[line] = .plan(plan)
+            Section {
+                Picker("Engine", selection: Binding(get: { form.engine }, set: { form.pick($0); unreadable = [] })) {
+                    Text(automaticTitle).tag(String?.none)
+                    ForEach(form.choices, id: \.id) { Text(Self.name(of: $0)).tag(String?.some($0.id)) }
                 }
-            } catch let need as PluginNeedsUser {
-                previews[line] = .failed(need.localizedDescription)
-                needs[line] = need
-            } catch {
-                previews[line] = .failed(error.localizedDescription)
+                .disabled(form.held?.replayable == false)
+            } footer: {
+                if let held = form.held {
+                    Text(!held.replayable ? "Only the copy the page gave can be downloaded."
+                         : form.takesHeld ? "To change the address, headers or cookies, choose an engine to request it again."
+                         : "It will be requested again, and the current download is dropped.")
+                }
             }
         }
-        askForNeeds(download: false)
     }
 
-    /// Adds every line; the ones that fail stay in the window with their error.
-    private func download() async {
-        working = true
-        defer { working = false }
-        do {
-            try model.coordinator.checkFolder(directory)
-        } catch {
-            folderError = error.localizedDescription
-            return
-        }
-        model.rememberDirectory(directory, for: folderKey)
-        var left: [String] = []
-        for (line, url) in lines {
-            guard let url else { left.append(line); continue }
-            errors[line] = nil
-            needs[line] = nil
-            if takesHeld(line) {
-                held?.decide(.take(placement))
-                continue
+    private var automaticTitle: String {
+        if form.held != nil { return L("Take over the current download") }
+        let engines = Set(form.lines.compactMap { $0.engine?.id })
+        guard form.engine == nil, engines.count == 1, let lead = form.lead else { return L("Automatic") }
+        return L("Automatic - \(Self.name(of: lead))")
+    }
+
+    @ViewBuilder
+    private var parameterSections: some View {
+        if let handle = form.givenPlan?.handle ?? (form.takesHeld ? form.held : nil) {
+            Section("Parameters for the Engine") { HandleParameter(title: handleTitle(handle), handle: handle) }
+        } else if let draft = form.draft {
+            Section("Parameters for the Engine") {
+                RequestParameters(form: form.form(draft.request), request: Binding(get: { form.draft?.request ?? draft.request }, set: { form.draft?.request = $0 }),
+                                  login: pluginName(form.source?.pluginID), unreadable: $unreadable, key: "request")
             }
-            do {
-                switch previews[line] {
-                case .plan(.resolved(let resolution))? where single != nil:
-                    try model.addFolderTask(resolution, keep: picks[line] ?? allIndices(line), single: single!,
-                                            source: taskSource(url), placement: placement)
-                case .plan(let plan)?:
-                    try await model.add(plan, keep: picks[line] ?? allIndices(line), options: options, source: taskSource(url),
-                                        placement: placement)
-                case .torrent(let id)?:
-                    keptTorrents.insert(id)
-                    model.placeTorrent(id, placement)
-                    let picked = picks[line] ?? allIndices(line)
-                    // Without the file list yet, the torrent waits and the files are picked in its task.
-                    if !picked.isEmpty, !model.selectTorrentFiles(id, indices: picked), model.store.task(id) == nil {
-                        throw UserFacingError("種子已從下載列表移除")
-                    }
-                case .failed?, .loading?, nil:
-                    let plan = try await plan(line, url)
-                    try await model.add(plan, options: options, source: taskSource(url), placement: placement)
-                }
-                // Another engine requested it again: the page's response is not needed.
-                if held?.line == line { held?.decide(.elsewhere) }
-            } catch let need as PluginNeedsUser {
-                errors[line] = need.localizedDescription
-                needs[line] = need
-                left.append(line)
-            } catch {
-                errors[line] = error.localizedDescription
-                left.append(line)
-            }
+            .id("parameters-\(form.engine ?? "")")
         }
-        if left.isEmpty {
-            dismiss()
-        } else {
-            text = left.joined(separator: "\n")
-            askForNeeds(download: true)
+        if !form.fields.isEmpty {
+            PluginFieldsSection(fields: form.fields, values: form.fieldValues) { form.set($0, $1) }
+                .id("fields-\(form.lead?.id ?? "")")
+        }
+        if !form.otherOptions.isEmpty {
+            Section { ReadOnlyParameter(title: L("Options"), text: form.otherOptions.sorted { $0.key < $1.key }.map { L("\($0.key): \($0.value.displayString)") }.joined(separator: "\n")) }
+        }
+        if let parameters = form.writtenForm {
+            Section {
+                RequestParameters(form: parameters, request: $form.written, login: nil, unreadable: $unreadable, key: "written")
+            } header: {
+                Text("Parameters for the Engine")
+            } footer: {
+                if form.lines.count > 1 { Text("Used for every line.") }
+            }
+            .id("written-\(form.engine ?? "")")
+        }
+    }
+
+    /// What the engine calls its handle.
+    private func handleTitle(_ handle: any TaskHandle) -> String {
+        model.coordinator.selector.declaration(for: handle.engine.id)?.form(with: handle.kind)?.parameters.first?.title ?? L("What's there now")
+    }
+
+    static func name(of ref: EngineRef) -> String {
+        switch ref.id {
+        case EngineRef.http.id: L("HTTP (background download)")
+        case EngineRef.libtorrent.id: "BitTorrent"
+        default: ref.displayName
         }
     }
 
     // MARK: Sign-in and settings (plan sections 1.7 and 7)
 
-    /// The first line that needs the user opens the login window (or the settings page) right away;
-    /// when it is done the preview or the download runs again.
-    private func askForNeeds(download: Bool) {
-        guard login == nil, settingsFor == nil, let need = needs.values.first else { return }
-        retryDownload = download
-        open(need)
-    }
-
     private func open(_ need: PluginNeedsUser) {
         guard let plugin = model.plugins.plugin(need.pluginID) else { return }
         switch need.kind {
-        case .settings:
-            settingsFor = plugin
+        case .settings: settingsFor = plugin
         case .login(let account):
-            guard let request = model.loginRequest(plugin, account: account, onSignedIn: { retry(plugin: need.pluginID) })
-            else {
-                // The plugin asked for a login but declared no site: its own screen has to do it.
-                for (line, n) in needs where n.pluginID == need.pluginID {
-                    errors[line] = "「\(need.pluginName)」需要登入，但沒有宣告登入的網站；請到插件的畫面登入。"
-                }
-                return
+            if let request = model.loginRequest(plugin, account: account, onSignedIn: { form.retry(plugin: need.pluginID) }) {
+                login = request
+            } else {
+                // It asked for a login but declared no site: its own screen has to do it.
+                model.showBanner(L("\"\(need.pluginName)\" needs you to sign in but doesn't declare a sign-in site. Sign in from the plug-in's own screen."))
             }
-            login = request
         }
     }
 
-    private func retry(plugin id: String) {
-        let lines = needs.filter { $0.value.pluginID == id }.map(\.key)
-        for line in lines {
-            needs[line] = nil
-            if case .failed? = previews[line] { previews[line] = nil }
-        }
-        Task {
-            // Let the login window go before the next one could open.
-            try? await Task.sleep(nanoseconds: 400_000_000)
-            if retryDownload { await download() } else { await preview() }
-        }
+    private func settingsClosed() {
+        guard let need = form.lines.lazy.compactMap(\.needs).first(where: { $0.kind == .settings }), model.plugins.missingSettings(for: need.pluginID).isEmpty else { return }
+        form.retry(plugin: need.pluginID)
     }
+}
 
-    private func retryAfterSettings() {
-        guard let need = needs.values.first(where: { $0.kind == .settings }),
-              model.plugins.missingSettings(for: need.pluginID).isEmpty else { return }
-        retry(plugin: need.pluginID)
-    }
+/// Files to tick: in the new-task window, or for a task whose list came later. `more` comes under each.
+struct FileChoiceRows<More: View>: View {
+    let files: [OfferedFile]
+    @Binding var chosen: Set<Int>
+    @ViewBuilder var more: (Int) -> More
 
-    /// Forgets previews of lines that are gone (all of them when the engine or fields changed);
-    /// a torrent added only for a preview is removed again.
-    private func dropPreviews(keeping lines: Set<String> = []) {
-        for (line, preview) in previews where !lines.contains(line) {
-            if case .torrent(let id) = preview, !keptTorrents.contains(id) { model.delete(id, deleteFiles: true) }
-            previews[line] = nil
-            picks[line] = nil
-            errors[line] = nil
+    var body: some View {
+        Toggle(isOn: Binding(get: { chosen.count == files.count }, set: { chosen = $0 ? Set(files.indices) : [] })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("All Files")
+                // Files whose size nobody knows yet: nothing to add up.
+                if chosen.allSatisfy({ files[$0].size != nil }) {
+                    Text("\(Bytes.string(chosen.reduce(0) { $0 + (files[$1].size ?? 0) })) selected").font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
-    }
-
-    private func removeUnkeptTorrents() {
-        for preview in previews.values {
-            if case .torrent(let id) = preview, !keptTorrents.contains(id) { model.delete(id, deleteFiles: true) }
-        }
-    }
-
-    private func isOffered(_ engine: NewTaskEngine, _ choices: (plugins: [InstalledPlugin], builtins: [EngineRef])) -> Bool {
-        switch engine {
-        case .auto: return true
-        case .plugin(let id): return choices.plugins.contains { $0.id == id }
-        case .builtin(let id): return choices.builtins.contains { $0.id == id }
-        }
-    }
-
-    static func name(of ref: EngineRef) -> String {
-        switch ref.id {
-        case EngineRef.http.id: return "HTTP（背景下載）"
-        case EngineRef.libtorrent.id: return "BitTorrent"
-        default: return ref.displayName
+        ForEach(files.indices, id: \.self) { index in
+            Toggle(isOn: Binding(get: { chosen.contains(index) }, set: { if $0 { chosen.insert(index) } else { chosen.remove(index) } })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(files[index].innerPath).lineLimit(2)
+                    if let size = files[index].size { Text(Bytes.string(size)).font(.caption).foregroundStyle(.secondary) }
+                }
+            }
+            more(index)
         }
     }
 }
 
-/// Picks a folder under Documents (the app's own space in the Files app): one level at a time,
-/// with a new folder made where the user is. The choice is relative to Documents. One screen for every
-/// level, so choosing goes straight back to where it was opened.
-/// A task's own folder is shown but cannot be entered: it goes when that task is deleted with its files.
-struct DocumentsFolderPicker: View {
-    let root: URL
-    let owned: OwnedFolders
-    @Binding var selection: String?
-    /// Where this level is, relative to `root` ("" for Documents itself).
-    @State private var path = ""
-    @Environment(\.dismiss) private var dismiss
-    @State private var folders: [String] = []
-    @State private var naming = false
-    @State private var newName = ""
-    @State private var failure: String?
-
-    private var here: URL { path.isEmpty ? root : root.appendingPathComponent(path, isDirectory: true) }
-
-    var body: some View {
-        List {
-            Section {
-                Button {
-                    selection = path.isEmpty ? nil : path
-                    dismiss()
-                } label: {
-                    Label(path.isEmpty ? "存在 Indium 最上層" : "存在這裡", systemImage: "checkmark.circle")
-                }
-            }
-            Section {
-                if !path.isEmpty {
-                    Button { path = (path as NSString).deletingLastPathComponent } label: {
-                        Label("上一層", systemImage: "arrow.up")
-                    }
-                }
-                ForEach(folders, id: \.self) { name in
-                    let inside = path.isEmpty ? name : path + "/" + name
-                    if let task = owned.owner(of: inside) {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(name).foregroundStyle(.secondary)
-                                Text("任務「\(task)」的資料夾，不能放別的下載").font(.caption).foregroundStyle(.tertiary)
-                            }
-                        } icon: {
-                            Image(systemName: "folder.badge.gearshape").foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Button { path = inside } label: {
-                            HStack {
-                                Label(name, systemImage: "folder")
-                                Spacer()
-                                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .tint(.primary)
-                    }
-                }
-                Button {
-                    newName = ""
-                    naming = true
-                } label: {
-                    Label("新增資料夾", systemImage: "folder.badge.plus")
-                }
-            } footer: {
-                if let failure { Text(failure).foregroundStyle(.red) }
-            }
-        }
-        .navigationTitle(path.isEmpty ? "Indium" : (path as NSString).lastPathComponent)
-        .onAppear {
-            // Where it was put last, if that is still there.
-            if let selection, owned.owner(of: selection) == nil,
-               FileManager.default.fileExists(atPath: root.appendingPathComponent(selection).path) { path = selection }
-            load()
-        }
-        .onChange(of: path) {
-            failure = nil
-            load()
-        }
-        .alert("新增資料夾", isPresented: $naming) {
-            TextField("名稱", text: $newName)
-            Button("取消", role: .cancel) {}
-            Button("新增") { make() }
-        }
-    }
-
-    private func load() {
-        let items = (try? FileManager.default.contentsOfDirectory(at: here, includingPropertiesForKeys: [.isDirectoryKey],
-                                                                  options: [.skipsHiddenFiles])) ?? []
-        folders = items.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-            .map(\.lastPathComponent)
-            .filter { !(path.isEmpty && $0 == "Inbox") }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
-
-    private func make() {
-        guard let name = TaskPlacement(name: newName).cleanName else { return }
-        do {
-            try FileManager.default.createDirectory(at: here.appendingPathComponent(name, isDirectory: true),
-                                                    withIntermediateDirectories: true)
-            failure = nil
-            // Made to be used: go in, one tap from 「存在這裡」.
-            path = path.isEmpty ? name : path + "/" + name
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
+extension FileChoiceRows where More == EmptyView {
+    init(files: [OfferedFile], chosen: Binding<Set<Int>>) { self.init(files: files, chosen: chosen) { _ in EmptyView() } }
 }

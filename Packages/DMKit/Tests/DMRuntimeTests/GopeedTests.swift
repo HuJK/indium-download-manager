@@ -104,6 +104,21 @@ final class GopeedTests: XCTestCase {
         }
     }
 
+    /// `__gopeed_setFingerprint`, `req.proxy` and `req.skipVerifyCert`: all of it is libcurl's.
+    func testAFingerprintAProxyAndAnyCertificate() async throws {
+        for name in ["plain", "chrome", "plain-again"] { StubTransport.stubJSON("https://api.example.test/\(name)", "{}") }
+        var link = TaskRequest(url: URL(string: "https://articles.example.test/1")!)
+        link.connection = ConnectionOptions(proxy: "socks5h://10.0.0.1:1080", skipVerify: true)
+        let files = try await makeHost("connection").resolve(link)?.files ?? []
+        // The user's proxy for this link is the extension's as well.
+        var asChrome = link.connection
+        asChrome.fingerprint = "chrome"
+        XCTAssertEqual(StubTransport.requests.map(\.connection), [link.connection, asChrome, link.connection])
+        XCTAssertEqual(files.map(\.request.connection), [
+            ConnectionOptions(proxy: "socks5h://me:p%40ss@127.0.0.1:9050"), ConnectionOptions(proxy: "none"), ConnectionOptions(skipVerify: true), link.connection])
+        XCTAssertEqual(try files.map { try EngineSelector().select(.auto, for: [$0.request]) }, Array(repeating: .chosen(.libcurl), count: 4))
+    }
+
     func testSettingsAndStorage() async throws {
         let storage = MemoryKeyValueStore(["stale": "x"])
         let host = try makeHost("settings-storage", storage: storage, overrides: ["token": DMCore.JSONValue.string("abc"), "unknown": 1])

@@ -1,0 +1,6 @@
+{
+  "name": "connection",
+  "title": "Connection fixture",
+  "version": "1.0.0",
+  "scripts": [{ "event": "onResolve", "match": { "urls": ["*://articles.example.test/*"] }, "entry": "index.js" }]
+}

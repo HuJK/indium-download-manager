@@ -22,7 +22,7 @@ final class ReviewedPermissionsTests: XCTestCase {
 
     func testEveryKindOfPermissionIsHeld() throws {
         let asked = try permissions("""
-        {"network":["*"],"cookies":"read","cookiesAdjustable":true,"transfers":true,"sockets":["tcp","udp"],"tasks":true,
+        {"network":["*"],"cookies":"read","cookiesAdjustable":true,"sockets":["tcp","udp"],"tasks":true,
          "engines":["market/x"],"storage":true,"web":{"navigate":["a.com","b.com"],"script":"page","sniff":["all"]}}
         """)
         XCTAssertEqual(asked.limited(to: asked), asked)
@@ -39,11 +39,11 @@ final class ReviewedPermissionsTests: XCTestCase {
         XCTAssertEqual(held.web?.sniff, ["hls"])
         XCTAssertEqual(held.sockets, ["tcp"])
         XCTAssertTrue(held.tasks)
-        XCTAssertFalse(held.transfers || held.storage)
+        XCTAssertFalse(held.storage)
         XCTAssertEqual(held.engines, [])
         XCTAssertEqual(held.beyond(reviewed), [])
         XCTAssertEqual(asked.beyond(reviewed), ["network: *", "cookies: read", "cookiesAdjustable", "web.navigate: b.com", "web.script: page",
-                                                "web.sniff: all", "transfers", "sockets: udp", "engines: market/x", "storage"])
+                                                "web.sniff: all", "sockets: udp", "engines: market/x", "storage"])
         XCTAssertNil(asked.limited(to: AreaPermissions()).web)
         XCTAssertEqual(try permissions(#"{"navigate":["a.com"]}"#).navigate, hosts(["a.com"]), "the first format")
     }
@@ -56,7 +56,7 @@ final class ReviewedPermissionsTests: XCTestCase {
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("""
         {"id":"demo","name":"Demo","version":"1.0","type":"task","operation":{"env":"js","entry":"a.js","permissions":{"network":["*"],"tasks":true,"storage":true}},
-         "engine":{"env":"js","entry":"e.js","permissions":{"network":["*"],"transfers":true}}}
+         "engine":{"env":"js","entry":"e.js","permissions":{"network":["*"]}}}
         """.utf8).write(to: source.appendingPathComponent("plugin.json"))
         let registry = PluginRegistry(layout: layout, builtinDirectory: nil)
         let reviewed = AreaPermissions(network: hosts(["a.com"]), tasks: true)

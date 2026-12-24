@@ -1,0 +1,23 @@
+# njMule's engine (GPL-3.0-or-later) behind the few C calls the app makes (Bridge/ed2kbridge.h). Built by
+# scripts/build-ed2k.sh, which puts the engine's source, with patch/ applied, at the path below.
+[package]
+name = "ed2kkit"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+njmule-engine = { path = "njmule/njmule-engine" }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
+panic = "abort"
+strip = "symbols"

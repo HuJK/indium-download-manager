@@ -1,0 +1,22 @@
+{
+  "name": "多連線下載（Linux 示範）",
+  "description": "在 Linux 環境裡跑的下載器：一個 HTTP 檔案分成幾段，用好幾條連線一起下載。示範 Linux 環境的守護進程型插件。",
+  "settings": {
+    "connections": {
+      "title": "連線數",
+      "description": "一個檔案同時用幾條連線（1 到 16）。伺服器不支援分段時只用一條。"
+    }
+  },
+  "texts": {
+    "Couldn't connect to %s: %v": "連不上 %s：%v",
+    "There is no file to download": "沒有要下載的檔案",
+    "Multi-Connection Download (Linux Sample)": "多連線下載（Linux 示範）",
+    "Multi-Connection Download": "多連線下載",
+    "Loading...": "讀取中…",
+    "Firewall Test": "防火牆測試",
+    "kernel {0}": "核心 {0}",
+    "tasks at start: {0}": "啟動時已有的任務 {0}",
+    "connections: {0}": "{0} 條連線",
+    "No tasks": "沒有任務"
+  }
+}

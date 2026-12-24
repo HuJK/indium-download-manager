@@ -1,16 +1,43 @@
 import DMCore
 import Foundation
+import Observation
 import WebKit
 
-/// Where a browser's pages report their media sources (`MediaSourceScript`): one recorder per web view.
+/// A page whose player may be recorded: a tab of a plugin's browser, or a page of a plugin's program.
+@MainActor
+protocol RecordablePage: AnyObject {
+    var webView: WKWebView? { get }
+    var title: String { get }
+    /// The page on screen, not where a navigation is going.
+    var pageURL: URL? { get }
+    /// Who hears that the page got another title.
+    var titled: [ObjectIdentifier: (String) -> Void] { get set }
+    /// It is still with whoever may hand it on.
+    var mayMove: Bool { get }
+    /// Asks whoever that is, and returns when they are through with it.
+    func offer(_ handle: MediaSourceHandle) async
+    /// A recording has the page now.
+    func handOver()
+    /// The recording is over: the page closes.
+    func taskEnded()
+}
+
+/// Where pages report their media sources (`MediaSourceScript`): one recorder per web view.
 @MainActor
 final class MediaSourceHook: NSObject, WKScriptMessageHandler {
     /// The handler's name and the page global the answers go through; random, so pages cannot look for it.
     let name = "indium" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
-    private weak var browser: RichBrowser?
+    private weak var model: AppModel?
+    private let page: @MainActor (WKWebView) -> (any RecordablePage)?
     private var recorders: [ObjectIdentifier: MediaSourceRecorder] = [:]
 
-    init(browser: RichBrowser) { self.browser = browser }
+    init(model: AppModel?, page: @escaping @MainActor (WKWebView) -> (any RecordablePage)?) {
+        self.model = model
+        self.page = page
+    }
+
+    /// Once for a controller; the script goes with the other user scripts.
+    func listen(on controller: WKUserContentController) { controller.add(self, contentWorld: .page, name: name) }
 
     var script: WKUserScript {
         WKUserScript(source: MediaSourceScript.source(name: name), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
@@ -21,8 +48,8 @@ final class MediaSourceHook: NSObject, WKScriptMessageHandler {
             guard let webView = message.webView, let body = message.body as? [String: Any], let kind = body["k"] as? String,
                   let id = body["s"] as? String, id.count < 100 else { return }
             let key = ObjectIdentifier(webView)
-            if recorders[key] == nil, let browser, let model = browser.model, let tab = browser.tabs.first(where: { $0.webView === webView }) {
-                recorders[key] = MediaSourceRecorder(browser: browser, tab: tab, name: name, folder: model.recordings.root)
+            if recorders[key] == nil, let model, let page = page(webView), page.mayMove {
+                recorders[key] = MediaSourceRecorder(page: page, name: name, folder: model.recordings.root) { [weak model] in model?.isInForeground == true }
             }
             recorders[key]?.receive(kind, id, body, message.frameInfo)
         }
@@ -38,41 +65,51 @@ final class MediaSourceHook: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// MSE 錄製 on one tab's page: keeps what its media sources were given on disk, asks the user before they
-/// open, and hands the tab over to the task (`RecordingEngine`).
+/// MSE recording on one tab's page: keeps what its media sources were given, a film each, and offers the page to the
+/// plugin's interface before they open (`MediaSourceHandle`). `RecordingEngine` takes it from there.
 @MainActor
 final class MediaSourceRecorder {
     private let name: String
-    /// What was recorded so far lies here: one folder per media source.
+    /// What was recorded so far lies here: one film per media source.
     private(set) var folder: URL
     private let root: URL
-    private weak var browser: RichBrowser?
-    private weak var tab: BrowserTab?
+    private weak var page: (any RecordablePage)?
+    private let isInForeground: @MainActor () -> Bool
 
-    private struct Source {
-        let folder: URL
-        let writer: MediaRecordingWriter
+    struct Source {
+        /// Its place among the page's media sources, and the file's name.
+        let number: Int
+        let file: RecordedFile
         /// The page's names for its buffers, as this source's numbers.
         var buffers: [String: Int] = [:]
         var bytes: Int64 = 0
         var ended = false
+        /// How long it is and what does not come, as the page's half says; and what is missing though it was asked for all.
+        var film: FilmTimes?
+        var missing: [Range<Double>] = []
+        /// The page's player has gone on to another one.
+        var isGone = false
+        /// Its film is finished: nothing more goes in.
+        var isDone = false
         var frame: WKFrameInfo
     }
 
-    private var sources: [String: Source] = [:]
+    private(set) var sources: [String: Source] = [:]
+    /// The media sources that wait for the answer, and what stands for them.
+    private var waiting: [String] = []
+    private weak var offered: MediaSourceHandle?
     private var made = 0
     /// The task this page belongs to, once the user said yes.
-    weak var task: RecordingSession?
+    private(set) weak var task: RecordingSession?
 
-    init(browser: RichBrowser, tab: BrowserTab, name: String, folder root: URL) {
-        self.browser = browser
+    init(page: any RecordablePage, name: String, folder root: URL, isInForeground: @escaping @MainActor () -> Bool) {
+        self.page = page
         self.name = name
-        self.tab = tab
         self.root = root
+        self.isInForeground = isInForeground
         folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
     }
 
-    var bytes: Int64 { sources.values.reduce(0) { $0 + $1.bytes } }
     /// A media source that has something and is not played to its end.
     var hasMore: Bool { sources.values.contains { $0.bytes > 0 && !$0.ended } }
 
@@ -83,19 +120,25 @@ final class MediaSourceRecorder {
     }
 
     func drop() {
-        let old = folder, writers = sources.values.map(\.writer)
+        let old = folder, files = sources.values.map(\.file)
         sources = [:]
+        waiting = []
+        // It stood for this page, not for the next one in the tab.
+        offered?.pageLeft()
         folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         Task.detached {
-            for writer in writers { await writer.close() }
+            for file in files { await file.close() }
             try? FileManager.default.removeItem(at: old)
         }
     }
 
     /// Everything is on disk after this.
     func close() async {
-        for source in sources.values { await source.writer.close() }
+        for source in sources.values { await source.file.close() }
     }
+
+    /// The film of a media source that is over.
+    func done(_ id: String) { sources[id]?.isDone = true }
 
     // MARK: From the page
 
@@ -106,29 +149,36 @@ final class MediaSourceRecorder {
             var source = source(id, frame)
             guard source.buffers.count < 32, source.buffers[buffer] == nil else { return }
             source.buffers[buffer] = source.buffers.count
-            source.writer.open(buffer: source.buffers[buffer]!, source: 0, type: String(type.prefix(200)))
+            source.file.open(buffer: source.buffers[buffer]!, type: String(type.prefix(200)))
             sources[id] = source
         case "data":
-            guard let source = sources[id], let buffer = (body["b"] as? String).flatMap({ source.buffers[$0] }),
+            guard let source = sources[id], !source.isDone, let buffer = (body["b"] as? String).flatMap({ source.buffers[$0] }),
                   let text = body["d"] as? String, let data = Data(base64Encoded: text) else { return }
-            source.writer.append(data, buffer: buffer, placement: .init(
+            source.file.append(data, buffer: buffer, placement: .init(
                 offset: body["o"] as? Double ?? 0, start: body["from"] as? Double ?? 0, end: body["to"] as? Double,
                 sequence: body["seq"] as? Bool ?? false))
             sources[id]!.bytes += Int64(data.count)
             task?.progressed()
         case "reset":
             guard let source = sources[id], let buffer = (body["b"] as? String).flatMap({ source.buffers[$0] }) else { return }
-            source.writer.reset(buffer: buffer)
+            source.file.reset(buffer: buffer)
         case "ask":
             _ = self.source(id, frame)
             Task { await ask(id, title: body["title"] as? String) }
         case "state":
             let name = body["n"] as? String
             if sources[id] == nil { _ = source(id, frame) }
+            let length = body["d"] as? Double ?? 0, isLive = body["live"] as? Bool ?? false
             sources[id]?.ended = body["ended"] as? Bool ?? false
-            task?.player(at: body["r"] as? Double ?? 0, of: body["d"] as? Double ?? 0, playing: !(body["paused"] as? Bool ?? true), event: name ?? "")
+            if !isLive { sources[id]?.file.lasts(length) }
+            sources[id]?.missing = Self.parts(body["m"])
+            // Of a broadcast nobody can look back in there is only what is recorded.
+            let span = isLive ? (body["w"] as? [Double]).flatMap { $0.count == 2 && $0[0] < $0[1] ? $0[0]..<$0[1] : nil } : length > 0 ? 0..<length : nil
+            sources[id]?.film = span.map { FilmTimes(span: $0, isLive: isLive, lost: Self.parts(body["l"])) }
+            task?.player(id, has: body["h"] as? Double ?? 0, of: length, playing: !(body["paused"] as? Bool ?? true), event: name ?? "")
         case "gone":
             sources[id]?.ended = true
+            sources[id]?.isGone = true
         case "locked":
             task?.locked()
         default:
@@ -136,57 +186,70 @@ final class MediaSourceRecorder {
         }
     }
 
+    private static func parts(_ value: Any?) -> [Range<Double>] {
+        (value as? [[Double]] ?? []).prefix(1000).compactMap { $0.count == 2 && $0[0] < $0[1] ? $0[0]..<$0[1] : nil }
+    }
+
     private func source(_ id: String, _ frame: WKFrameInfo) -> Source {
         if let source = sources[id] { return source }
         made += 1
-        let folder = folder.appendingPathComponent(String(made), isDirectory: true)
-        let source = Source(folder: folder, writer: MediaRecordingWriter(folder: folder) { [weak self] error in
+        let source = Source(number: made, file: RecordedFile(folder.appendingPathComponent("\(made).mp4")) { [weak self] error in
             Task { @MainActor in self?.task?.failed(error.localizedDescription) }
         }, frame: frame)
         sources[id] = source
         return source
     }
 
-    // MARK: The user's answer
+    // MARK: The answer
 
-    /// The page made a media source and gave it to a player: the new-task window, meanwhile it does not
-    /// open. 「取消」 gives the page a real one.
+    /// The page made a media source and gave it to a player, which waits. The plugin's interface makes a
+    /// create-task request of it, or leaves it alone; without a task the page gets a real one.
     private func ask(_ id: String, title: String?) async {
         guard task == nil else { return answer(id, record: true) }
-        guard let browser, let tab, let model = browser.model, model.isInForeground, browser.tabs.contains(where: { $0 === tab }) else {
-            return refuse(id)
-        }
-        let page = tab.pageURL
-        let known = [title, tab.title, page?.host].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
-        let name = FileNames.sanitize(known ?? "video", fallback: "video") + ".mp4"
-        let held = HeldResponse(line: page?.absoluteString ?? "about:blank", method: "GET", name: name, size: nil, type: nil,
-                                resumable: false, replayable: false, recording: true)
-        let source = TaskSource(pluginID: browser.plugin.id, originURL: page)
-        model.presentNewTask(NewTaskRequest(text: held.line, source: source, held: held))
-        guard case .take(let placement) = await held.wait() else { return refuse(id) }
-        // Closed, or gone to another page, while the window was up.
-        guard self.tab === tab, browser.tabs.contains(where: { $0 === tab }), sources[id] != nil else {
-            model.showBanner("網頁已經離開，沒有開始錄製")
-            return
-        }
-        model.recordings.begin(self, tab: tab, from: browser, name: name, source: source, placement: placement)
-        answer(id, record: true)
+        // One question for a page: the answer is for all its media sources (an ad's, and the video's).
+        waiting.append(id)
+        guard waiting.count == 1 else { return }
+        guard let page, page.mayMove, isInForeground() else { return refuse() }
+        let handle = MediaSourceHandle(self, page: page, title: title)
+        offered = handle
+        await page.offer(handle)
     }
 
-    private func refuse(_ id: String) {
-        if let source = sources.removeValue(forKey: id) {
+    /// "Cancel", or nobody wanted it: the page plays as it always did.
+    func refuse() {
+        for id in waiting {
+            guard let source = sources.removeValue(forKey: id) else { continue }
             Task.detached {
-                await source.writer.close()
-                try? FileManager.default.removeItem(at: source.folder)
+                await source.file.close()
+                try? FileManager.default.removeItem(at: source.file.url)
             }
             answer(id, record: false, in: source.frame)
         }
+        waiting = []
+    }
+
+    /// The task has the page now.
+    func accept(_ session: RecordingSession) {
+        task = session
+        for id in waiting { answer(id, record: true) }
+        waiting = []
     }
 
     private func answer(_ id: String, record: Bool, in frame: WKFrameInfo? = nil) {
-        guard let frame = frame ?? sources[id]?.frame, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == ":") }) else { return }
+        guard let frame = frame ?? sources[id]?.frame, Self.isPlain(id) else { return }
         call("answer('\(id)', \(record))", in: frame)
     }
+
+    private static func isPlain(_ id: String) -> Bool { id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == ":") } }
+
+    /// What somebody watches of a source, the most urgent first: the page's player is sent there.
+    func want(_ id: String, _ times: [Range<Double>]) {
+        guard let source = sources[id], !source.isDone, !source.isGone, Self.isPlain(id) else { return }
+        call("want('\(id)', [\(times.map { "[\($0.lowerBound), \($0.upperBound)]" }.joined(separator: ", "))])", in: source.frame)
+    }
+
+    /// Once more for what is missing.
+    func again() { frames.forEach { call("again()", in: $0) } }
 
     /// Goes on, or stops, wherever the page's players are. The app's calls count as the user's.
     func play() { frames.forEach { call("play()", in: $0) } }
@@ -199,5 +262,55 @@ final class MediaSourceRecorder {
 
     private func call(_ code: String, in frame: WKFrameInfo) {
         frame.webView?.evaluateJavaScript("window['\(name)']?.\(code)", in: frame, in: .page) { _ in }
+    }
+}
+
+/// The page that wants to play, as the parameter of a create-task request: only `RecordingEngine` can use it,
+/// and only while the page waits.
+@MainActor
+@Observable
+final class MediaSourceHandle: TaskHandle {
+    nonisolated let kind = TaskHandleKind.mediaSource, engine = EngineRef.webMSE
+    let note: String? = L("The page moves into the task, where the video is captured. Tap \"Cancel\" to play it the usual way.")
+    /// The page's title when it asked: often the last page's, or only the site's (YouTube). One that comes
+    /// later is better.
+    let title: String
+    private(set) var names: TaskNames?
+    @ObservationIgnored private var recorder: MediaSourceRecorder?
+    @ObservationIgnored private let page: any RecordablePage
+
+    init(_ recorder: MediaSourceRecorder, page: any RecordablePage, title: String?) {
+        self.recorder = recorder
+        self.page = page
+        self.title = [page.title, title, page.pageURL?.host].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? "video"
+        page.titled[ObjectIdentifier(self)] = { [weak self] in self?.names = TaskNames(title: $0, file: Self.file($0)) }
+    }
+
+    var request: TaskRequest { TaskRequest(url: page.pageURL ?? URL(string: "about:blank")!) }
+    func stringify() -> String {
+        [names?.title ?? title, L("A video waiting to play (MSE); the page moves into the task with it"), request.url.absoluteString].joined(separator: "\n")
+    }
+    static func file(_ title: String) -> String { FileNames.sanitize(title, fallback: "video") + ".mp4" }
+
+    var gone: String? { recorder != nil && page.mayMove ? nil : L("The page is gone, so it can't be recorded") }
+    func pageLeft() { end() }
+
+    /// For the engine: the page, once.
+    func take() -> (recorder: MediaSourceRecorder, page: any RecordablePage)? {
+        guard gone == nil, let recorder else { return nil }
+        end()
+        return (recorder, page)
+    }
+
+    /// The page plays as it always did.
+    func release() {
+        recorder?.refuse()
+        end()
+    }
+
+    private func end() {
+        recorder = nil
+        page.titled[ObjectIdentifier(self)] = nil
     }
 }

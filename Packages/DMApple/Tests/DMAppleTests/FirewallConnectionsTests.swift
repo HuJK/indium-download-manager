@@ -4,12 +4,12 @@ import DMCore
 import DMTestSupport
 import XCTest
 
-/// 防火牆設定 where the app's own connections are made: the browser proxy, the tunnel plugin requests
+/// Firewall settings where the app's own connections are made: the browser proxy, the tunnel plugin requests
 /// take, and downloads the system makes.
 final class FirewallConnectionsTests: XCTestCase {
     private struct Gate: WebProxyGate {
         var names: [String: [String]]
-        func addresses(for host: String, port: UInt16) async throws -> [String]? {
+        func addresses(for host: String, port: UInt16, uid: Int) async throws -> [String]? {
             guard let found = names[host] else { throw WebProxyRefused("no <\(host)>") }
             return found
         }
@@ -38,17 +38,42 @@ final class FirewallConnectionsTests: XCTestCase {
 
     func testTheGateAsksForNamesThenAddresses() async throws {
         let gate = FirewallGate()
-        var found = try await gate.addresses(for: "localhost", port: 80)
+        var found = try await gate.addresses(for: "localhost", port: 80, uid: 0)
         XCTAssertNil(found, "no rules: by name")
         Firewall.shared.apply(drop("10.0.0.0/8", "::1", names: "*.bad.test"))
-        found = try await gate.addresses(for: "localhost", port: 80)
+        found = try await gate.addresses(for: "localhost", port: 80, uid: 0)
         XCTAssertEqual(found, ["127.0.0.1"])
         for host in ["a.bad.test", "10.1.1.1", "::1"] {
             do {
-                _ = try await gate.addresses(for: host, port: 80)
+                _ = try await gate.addresses(for: host, port: 80, uid: 0)
                 XCTFail(host)
             } catch { XCTAssertTrue(error is WebProxyRefused, "\(error)") }
         }
+    }
+
+    /// Each of the proxy's users is held to its own rules besides the app's.
+    func testTheGateKnowsWhoAsks() async throws {
+        let plugin = NetworkPolicy(allowedHosts: [HostPattern("localhost")])
+        let gate = FirewallGate { $0 == 7 ? plugin : nil }
+        for (uid, host, ok) in [(7, "localhost", true), (7, "other.test", false), (8, "other.test", true)] {
+            do {
+                _ = try await gate.addresses(for: host, port: 80, uid: uid)
+                XCTAssertTrue(ok, "\(uid) \(host)")
+            } catch { XCTAssertFalse(ok, "\(uid) \(host): \(error)") }
+        }
+    }
+
+    /// Requests under different rules do not share a tunnel: it only hears where to, not who asks.
+    func testPluginRequestsKeepToTheirOwnRules() async throws {
+        let transport = FirewallTransport(URLSessionTransport.shared, byAddress: FirewallTunnelTransport())
+        let url = URL(string: "http://localhost:\(server.port)/")!
+        func reached(_ rules: FirewallRules) async -> Bool {
+            (try? await transport.send(HTTPRequest(url: url, policy: NetworkPolicy(layers: [rules])))) != nil
+        }
+        var ok = await reached(FirewallRules(hosts: [HostPattern("127.0.0.1"), HostPattern("::1")])); XCTAssertTrue(ok, "by its addresses")
+        ok = await reached(FirewallRules(hosts: [HostPattern("127.0.0.2")])); XCTAssertFalse(ok)
+        ok = await reached(FirewallRules(hosts: [HostPattern("127.0.0.1"), HostPattern("::1")])); XCTAssertTrue(ok)
+        ok = await reached(FirewallRules(hosts: [HostPattern("other.test")])); XCTAssertFalse(ok)
     }
 
     /// The tunnel connects to the address the gate gave, and the next one when that fails.
@@ -125,8 +150,7 @@ final class FirewallConnectionsTests: XCTestCase {
         let store = TaskStore(fileURL: layout.tasksFile)
         let engine = URLSessionEngine(store: store, layout: layout, identifier: "firewall", background: false)
         func run(_ url: String) async throws -> TaskEntry {
-            let task = DownloadTask.from(ResolvedResource(name: "x", files: [ResolvedFile(name: "x.txt", request: TaskRequest(url: URL(string: url)!))]),
-                                         engine: .http, source: TaskSource(), fallbackTitle: "x")
+            let task = DownloadTask.made(of: [ResolvedFile(name: "x.txt", request: TaskRequest(url: URL(string: url)!))])
             store.add(task)
             engine.start(task.id)
             for _ in 0..<200 {

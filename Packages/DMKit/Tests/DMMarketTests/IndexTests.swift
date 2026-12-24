@@ -151,13 +151,13 @@ final class IndexTests: XCTestCase {
 
         // The reason travels with the index and is only reported for revocations.
         var explained = pulled
-        explained.revocationReason = "發現惡意腳本"
+        explained.revocationReason = "malicious script found"
         var stray = plain
         stray.revocationReason = "ignored without a minimum version"
         let withReason = fixture.index(serial: 2, plugins: [fixed, explained, stray])
         XCTAssertNoThrow(try withReason.validate())
-        XCTAssertEqual(withReason.revocationReasons, ["b": "發現惡意腳本"])
-        XCTAssertEqual(try MarketIndex.decode(try withReason.encoded()).entry(id: "b")?.revocationReason, "發現惡意腳本")
+        XCTAssertEqual(withReason.revocationReasons, ["b": "malicious script found"])
+        XCTAssertEqual(try MarketIndex.decode(try withReason.encoded()).entry(id: "b")?.revocationReason, "malicious script found")
         explained.revocationReason = String(repeating: "x", count: 301)
         XCTAssertThrowsError(try fixture.index(serial: 2, plugins: [explained]).validate())
         XCTAssertTrue(PluginVersion.isBelow("2", minimum: "inf"))

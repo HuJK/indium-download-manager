@@ -557,7 +557,7 @@ final class Scenarios {
                               "loadMs": nowMs() - t0 - 600, "ui": await ui("return window.__probe.state()") ?? "nil",
                               "favicon": tab.faviconURL ?? ""]
         await host("navstate-slow")
-        // Back button in the UI → page.back() → canGoForward event → UI button enabled.
+        // Back button in the UI -> page.back() -> canGoForward event -> UI button enabled.
         _ = await load(tab, "probe://a.test/long.html")
         await sleep(400)
         let uiBefore = await ui("return window.__probe.state()")
@@ -624,7 +624,7 @@ final class Scenarios {
         rec.set("switch", ["showCallMs": Stats.of(times), "log": log, "background": vc.config.background])
     }
 
-    // MARK: scroll direction events from the page → toolbar collapse
+    // MARK: scroll direction events from the page -> toolbar collapse
 
     func scrollEvents() async {
         guard let tab = vc.current else { return }

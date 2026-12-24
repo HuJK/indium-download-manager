@@ -4,7 +4,7 @@ import DMCore
 import Foundation
 import dnssd
 
-/// The name server the Linux environment's containers get (防火牆設定 → L4): the emulator sends what
+/// The name server the Linux environment's containers get (Settings > Firewall, L4): the emulator sends what
 /// they ask on port 53, whichever server they meant, to these loopback sockets. A name the L4 rules
 /// drop does not exist (NXDOMAIN); the others are looked up by the system, so VPNs, DNS profiles and
 /// network changes work as in the rest of the app.
@@ -109,7 +109,7 @@ final class LinuxNameServer: @unchecked Sendable {
                 return
             }
             let query = Data(buffer[..<count]), peer = from, size = length
-            Self.answer(query, limit: DNSMessage.udpLimit(query)) { [weak self] reply in
+            Self.answer(query, limit: DNSMessage.udpLimit(query), asker: Self.asker(from, tcp: false)) { [weak self] reply in
                 guard let self, let reply else { return }
                 self.queue.async {
                     var peer = peer
@@ -151,10 +151,13 @@ final class LinuxNameServer: @unchecked Sendable {
             }
             return data
         }
+        var peer = sockaddr_storage(), length = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        _ = withUnsafeMutablePointer(to: &peer) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &length) } }
+        let asker = asker(peer, tcp: true)
         while let head = read(2), let query = read(Int(head[0]) << 8 | Int(head[1])) {
             let done = DispatchSemaphore(value: 0)
             let box = Box()
-            answer(query, limit: 65535) { box.data = $0; done.signal() }
+            answer(query, limit: 65535, asker: asker) { box.data = $0; done.signal() }
             done.wait()
             guard let reply = box.data else { return }
             let out = Data([UInt8(reply.count >> 8), UInt8(reply.count & 0xff)]) + reply
@@ -166,16 +169,38 @@ final class LinuxNameServer: @unchecked Sendable {
 
     // MARK: Answers
 
+    /// The rules of whoever asks, by the port the question came from.
+    struct Asker: Sendable {
+        var policy: NetworkPolicy?
+        var scopes: [Int32] = []
+    }
+
+    private static func asker(_ peer: sockaddr_storage, tcp: Bool) -> Asker {
+        var peer = peer, mark: UInt32 = 0
+        let port = withUnsafeBytes(of: &peer) { UInt16($0[2]) << 8 | UInt16($0[3]) }
+        let container = ilx_name_client(tcp ? 1 : 0, port, &mark)
+        guard container > 0 else { return Asker(policy: .denyAll) }
+        let rules = LinuxBackend.shared.rules(of: container, mark: mark)
+        return Asker(policy: rules.policy, scopes: rules.scopes)
+    }
+
     /// Calls back once, with nil for what is not a question.
-    static func answer(_ query: Data, limit: Int, firewall: Firewall = .shared, reply: @escaping @Sendable (Data?) -> Void) {
+    static func answer(_ query: Data, limit: Int, asker: Asker = Asker(), firewall: Firewall = .shared, reply: @escaping @Sendable (Data?) -> Void) {
         guard let question = DNSMessage.Question(query) else { return reply(DNSMessage.malformed(query)) }
         let name = question.name.lowercased()
         // The system looks `.local` up with mDNS, which the L3 rules may forbid.
         let multicast = name == "local" || name.hasSuffix(".local")
-        if !firewall.allows(name: name) || (multicast && !firewall.allows(IPAddress("224.0.0.251")!, port: 5353, transport: .udp)) {
+        if !firewall.allows(name: name) || asker.policy?.mayLookUp(name) == false || (multicast && !firewall.allows(IPAddress("224.0.0.251")!, port: 5353, transport: .udp)) {
             return reply(DNSMessage.reply(to: question, code: .noSuchName, records: [], limit: limit))
         }
         SystemLookup.run(question, multicast: multicast) { code, records in
+            // Connections to these addresses count as made to the name.
+            if asker.policy?.names(name) == true {
+                for record in records where [1, 28].contains(record.type) {
+                    guard let address = IPAddress(bytes: Array(record.data)) else { continue }
+                    asker.scopes.forEach { address.learn(scope: $0, seconds: Int32(clamping: record.ttl)) }
+                }
+            }
             reply(DNSMessage.reply(to: question, code: code, records: records, limit: limit))
         }
     }

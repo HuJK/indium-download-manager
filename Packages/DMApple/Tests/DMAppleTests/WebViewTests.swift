@@ -37,7 +37,7 @@ final class WebViewTests: XCTestCase {
         XCTAssertEqual((result["object"] as? [String: Any])?["list"] as? [AnyHashable], [1, "two"])
         XCTAssertEqual(result["init"] as? Int, 42, "addInitScript applies to the next document")
         XCTAssertEqual(result["agent"] as? String, "DMTest/1.0")
-        XCTAssertEqual(result["typed"] as? String, "héllo")
+        XCTAssertEqual(result["typed"] as? String, "h\u{E9}llo")
         XCTAssertEqual(result["late"] as? Bool, true)
         XCTAssertEqual(result["missing"] as? Bool, false)
         XCTAssertEqual(result["ready"] as? String, "ready")

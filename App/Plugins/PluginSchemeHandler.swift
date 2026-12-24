@@ -8,8 +8,8 @@ import DMRuntime
 final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "ext"
 
-    /// Plugin pages connect only to their own origin: `/api/…` goes to the plugin's operation logic
-    /// (plan section 6, HTTP 形式的接口), which has the declared network permission.
+    /// Plugin pages connect only to their own origin: `/api/...` goes to the plugin's operation logic
+    /// (plan section 6, the HTTP-shaped interface), which has the declared network permission.
     static let contentSecurityPolicy = [
         "default-src 'self' ext:",
         "script-src 'self' 'unsafe-inline' ext:",
@@ -22,15 +22,15 @@ final class PluginSchemeHandler: NSObject, WKURLSchemeHandler {
         "form-action 'none'",
     ].joined(separator: "; ")
 
-    /// Answers `/api/…`; nil for pages that have no operation logic to talk to.
+    /// Answers `/api/...`; nil for pages that have no operation logic to talk to.
     typealias API = @MainActor (PluginHTTPRequest) async -> PluginHTTPResponse
 
     private let root: URL
     private let api: API?
-    /// `/api/…` requests still waiting for the operation logic; the page may stop them first.
+    /// `/api/...` requests still waiting for the operation logic; the page may stop them first.
     private var pending: Set<ObjectIdentifier> = []
 
-    /// Every path goes to `api` (a daemon that serves its own pages), not only `/api/…`.
+    /// Every path goes to `api` (a daemon that serves its own pages), not only `/api/...`.
     private let allPaths: Bool
 
     init(root: URL, allPaths: Bool = false, api: API? = nil) {

@@ -1,4 +1,5 @@
 import DMCore
+import DMTestSupport
 @testable import DMRuntime
 import Foundation
 import XCTest
@@ -25,7 +26,6 @@ final class DocumentationExamplesTests: XCTestCase {
         layout = StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support"))
         store = TaskStore(fileURL: layout.tasksFile)
         coordinator = TaskCoordinator(store: store, layout: layout)
-        coordinator.transfers = HTTPTransferService(ledger: TransferLedger(fileURL: nil), transport: StubTransport(), stagingDir: layout.stagingDir)
         coordinator.register(HTTPDownloadEngine(store: store, layout: layout, transport: StubTransport()))
         registry = PluginRegistry(layout: layout, builtinDirectory: nil)
     }
@@ -36,27 +36,105 @@ final class DocumentationExamplesTests: XCTestCase {
 
     func testEveryExampleIsTested() throws {
         let names = try FileManager.default.contentsOfDirectory(atPath: Self.folder.path).filter { !$0.hasPrefix(".") }
-        XCTAssertEqual(names.sorted(), ["album", "bookmarks", "inbox", "parts", "pictures"])
+        XCTAssertEqual(names.sorted(), ["album", "bookmarks", "inbox", "locker", "parts", "pictures"])
+    }
+
+    /// The pages themselves: every `indium.*` they name is there, and every piece of plugin.json they show is
+    /// read whole, so that a renamed field or function cannot stay behind in the text.
+    func testThePagesNameWhatThereIs() async throws {
+        let pages = try FileManager.default.contentsOfDirectory(at: Self.folder.appendingPathComponent("../content/docs").standardizedFileURL, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "md" }
+        XCTAssertFalse(pages.isEmpty)
+        let runtime = JSRuntimeHost(configuration: JSRuntimeConfiguration(defaultTimeout: 10))
+        defer { runtime.close() }
+        _ = try await runtime.evaluate(try Prelude.source("indium"), filename: "indium.js")
+        var functions = 0, manifests = 0
+        for page in pages {
+            let text = try String(contentsOf: page, encoding: .utf8), name = page.lastPathComponent
+            for path in Set(text.matches(of: #/indium((?:\.[A-Za-z][A-Za-z0-9]*)+)/#).map { String($0.1.dropFirst()) }) {
+                if ["settings.", "js", "go"].contains(where: { path.hasPrefix($0) }) { continue } // a plugin's own values, file names
+                let there = try await runtime.evaluate("'\(path)'.split('.').reduce((at, key) => at == null ? at : at[key], indium) !== undefined", as: Bool.self)
+                XCTAssertTrue(there, "\(name): indium.\(path)")
+                functions += 1
+            }
+            for block in text.matches(of: #/(?s)```json\n(.*?)```/#).map({ String($0.1) }) {
+                if block.hasPrefix("{ \"op\"") || block.hasPrefix("{ \"type\"") { // messages, one a line
+                    for line in block.split(separator: "\n") { XCTAssertNoThrow(try JSONDecoder().decode(JSONValue.self, from: Data(line.utf8)), "\(name): \(line)") }
+                    continue
+                }
+                var shown = try XCTUnwrap(try? JSONDecoder().decode([String: JSONValue].self, from: Data((block.hasPrefix("{") ? block : "{\(block)}").utf8)), "\(name): \(block)")
+                if let rules = shown["firewall"] { shown = ["operation": .object(["permissions": .object(["firewall": rules])])] }
+                if let attach = shown["attach"] { shown = ["operation": .object(["browser": .object(["attach": attach])])] }
+                if name == "locales.md", shown["texts"] != nil { // a file of `locales`
+                    let read = try JSONDecoder().decode(PluginTexts.self, from: Data(block.utf8))
+                    XCTAssertEqual(try lost(.object(shown), read), [], name)
+                    continue
+                }
+                if let permissions = shown.removeValue(forKey: "permissions") { shown["operation"] = .object(["permissions": permissions]) } // a ported plugin's
+                shown["id"] = shown["id"] ?? .string("x")
+                let manifest = try JSONDecoder().decode(PluginManifest.self, from: JSONEncoder().encode(shown))
+                XCTAssertEqual(try lost(.object(shown), manifest), [], name)
+                manifests += 1
+            }
+        }
+        XCTAssertGreaterThan(functions, 40)
+        XCTAssertGreaterThan(manifests, 8)
+    }
+
+    /// The other way round: every function there is has a place in the pages, under its own name.
+    func testThePagesHaveEveryFunction() async throws {
+        let folder = Self.folder.appendingPathComponent("../content/docs").standardizedFileURL
+        let runtime = JSRuntimeHost(configuration: JSRuntimeConfiguration(defaultTimeout: 10))
+        defer { runtime.close() }
+        _ = try await runtime.evaluate(try Prelude.source("indium"), filename: "indium.js")
+        let all = try await runtime.evaluate("""
+        Object.entries(Object.getOwnPropertyDescriptors(indium)).flatMap(([name, { value }]) =>
+          value && typeof value === 'object' ? Object.keys(value).map((key) => name + '.' + key) : [name])
+        """, as: [String].self)
+        XCTAssertGreaterThan(all.count, 60)
+        var pages = ""
+        for page in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) where page.pathExtension == "md" {
+            pages += try String(contentsOf: page, encoding: .utf8)
+        }
+        for name in all {
+            let said = ["indium.\(name)(", "indium.\(name):", "new \(name)("].contains { pages.contains($0) }
+            XCTAssertTrue(said, "no signature of indium.\(name)")
+        }
+    }
+
+    /// What of `shown` is not in `read` any more: names nobody reads.
+    private func lost<T: Encodable>(_ shown: JSONValue, _ read: T) throws -> [String] {
+        func missing(_ a: JSONValue, _ b: JSONValue?, _ path: String) -> [String] {
+            guard let b else { return [path] }
+            if let object = a.objectValue { return object.flatMap { missing($0.value, b[$0.key], "\(path).\($0.key)") } }
+            if let list = a.arrayValue, let other = b.arrayValue, list.count == other.count { return zip(list, other).enumerated().flatMap { missing($1.0, $1.1, "\(path)[\($0)]") } }
+            return []
+        }
+        return missing(shown, try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(read)), "").sorted()
     }
 
     func testAlbum() async throws {
-        _ = try install("album")
+        try run(try install("album"))
         StubTransport.stubJSON("https://photos.example/api/album/42", """
-        { "title": "貓", "photos": [ { "name": "1.jpg", "large": "https://photos.example/l/1.jpg", "small": "https://photos.example/s/1.jpg" },
+        { "title": "Cats", "photos": [ { "name": "1.jpg", "large": "https://photos.example/l/1.jpg", "small": "https://photos.example/s/1.jpg" },
                                      { "name": "2.jpg", "large": "https://photos.example/l/2.jpg", "small": "https://photos.example/s/2.jpg" } ] }
         """)
         StubTransport.stub("https://photos.example/api/album/9", .init(status: 404))
-        let found = try await operations().resolve(TaskRequest(url: URL(string: "https://photos.example/album/42")!))
-        XCTAssertEqual(found?.resource.name, "貓")
-        XCTAssertEqual(found?.resource.files.map(\.request.url.absoluteString), ["https://photos.example/l/1.jpg", "https://photos.example/l/2.jpg"])
-        XCTAssertEqual(found?.resource.files.first?.request.headers["Referer"], "https://photos.example/album/42")
-        let small = try await operations().resolve(TaskRequest(url: URL(string: "https://photos.example/album/42")!), options: ["size": .string("small")])
-        XCTAssertEqual(small?.resource.files.first?.request.url.absoluteString, "https://photos.example/s/1.jpg")
+        for (name, text) in [("1", "one"), ("2", "two")] { StubTransport.stub("https://photos.example/l/\(name).jpg", .init(body: Data(text.utf8))) }
+        let address = URL(string: "https://photos.example/album/42")!, found = try await coordinator.workOut(EngineOffer(TaskRequest(url: address)))
+        XCTAssertEqual(found.answer.name, "Cats")
+        XCTAssertEqual(found.files.map(\.request.url.absoluteString), ["https://photos.example/l/1.jpg", "https://photos.example/l/2.jpg"])
+        XCTAssertEqual(found.files.first?.request.headers["Referer"], "https://photos.example/album/42")
+        let small = try await coordinator.workOut(EngineOffer(TaskRequest(url: address), options: ["size": .string("small")]))
+        XCTAssertEqual(small.files.first?.request.url.absoluteString, "https://photos.example/s/1.jpg")
+        let id = try await coordinator.make(EngineOffer(TaskRequest(url: address)))
+        try await waitUntil("the app gets the pictures") { self.store.task(id)?.state == .completed }
+        XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("Cats/2.jpg"), encoding: .utf8), "two")
         do {
-            _ = try await operations().resolve(TaskRequest(url: URL(string: "https://photos.example/album/9")!))
+            _ = try await coordinator.make("https://photos.example/album/9")
             XCTFail("expected the plugin's message")
         } catch let error as UserFacingError {
-            XCTAssertEqual(error.message, "找不到這本相簿，可能已經刪除了。")
+            XCTAssertEqual(error.message, "This album wasn't found. It may have been deleted.")
         }
     }
 
@@ -99,28 +177,85 @@ final class DocumentationExamplesTests: XCTestCase {
             }
         }
         host.create = { asked = $0; return .null }
-        let tab: JSHostValue = ["id": "t1", "url": "https://photos.example/page", "title": "貓", "active": .bool(true)]
+        let tab: JSHostValue = ["id": "t1", "url": "https://photos.example/page", "title": "Cats", "active": .bool(true)]
         _ = await host.post(plugin, "message", ["data": ["pictures": .number(2)], "tab": tab])?.value
         _ = await host.post(plugin, "toolbar", ["button": "grab", "tab": tab])?.value
         XCTAssertEqual(badge, "2")
-        XCTAssertEqual(asked?.resolution.resource.name, "貓")
-        XCTAssertEqual(asked?.resolution.resource.files.count, 2)
-        XCTAssertEqual(asked?.resolution.resource.files.first?.request.headers["Referer"], "https://photos.example/page")
+        XCTAssertEqual(asked?.name, "Cats")
+        XCTAssertEqual(asked?.files.count, 2)
+        XCTAssertEqual(asked?.files.first?.request.headers["Referer"], "https://photos.example/page")
     }
 
     func testParts() async throws {
         let plugin = try install("parts")
         StubTransport.stubJSON("https://files.example/split/7", #"{ "name": "big.txt", "parts": ["https://cdn.example/a", "https://cdn.example/b", "https://cdn.example/c"] }"#)
         for (name, text) in [("a", "one "), ("b", "two "), ("c", "three")] { StubTransport.stub("https://cdn.example/\(name)", .init(body: Data(text.utf8))) }
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
-        engine.coordinator = coordinator
-        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
-        let found = try await operations().resolve(TaskRequest(url: URL(string: "https://files.example/split/7")!))
-        let id = try add(try XCTUnwrap(found))
+        try run(plugin)
+        let id = try await coordinator.make("https://files.example/split/7")
         try await waitUntil("the file is joined") { self.store.task(id)?.entries.allSatisfy { [.completed, .failed].contains($0.state) } == true }
         XCTAssertEqual(store.task(id)?.entries.first?.state, .completed, store.task(id)?.entries.first?.error ?? "")
         XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("big.txt"), encoding: .utf8), "one two three")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: layout.downloadsRoot.path), ["big.txt"], "the parts are gone")
+    }
+
+    func testLocker() async throws {
+        let plugin = try install("locker"), file = "https://dl.locker.example/secret.zip"
+        StubTransport.stub(file, .init(body: Data("inside".utf8)))
+        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let desk = ProgramDesk(coordinator: coordinator), user = FakeUser(), page = FakePage()
+        var opened = 0
+        desk.prompter = user
+        desk.plugin = { [registry] in registry?.plugin($0) }
+        desk.openPage = { _ in
+            opened += 1
+            return page
+        }
+        coordinator.onTaskChange = { desk.taskChanged($0) }
+        engine.coordinator = coordinator
+        engine.desk = desk
+        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+        let request = TaskRequest(url: URL(string: "https://locker.example/f/1")!)
+        guard case .chosen(let ref) = try coordinator.select(.auto, for: [request]) else { return XCTFail("nobody takes the link") }
+        XCTAssertEqual(ref, plugin.engineRef)
+        let task = DownloadTask(title: "1", kind: .unknown, engine: ref, entries: [TaskEntry(name: "1", request: request)],
+                                descriptor: TaskDescriptor(engine: ref.id, requests: [.request(request)]))
+        coordinator.add(task)
+        try await waitUntil("it asks for the password") { user.shown.count == 1 }
+        XCTAssertEqual(page.url, request.url)
+        XCTAssertEqual(user.shown[0].prompt.missing(in: [:]).count, 1)
+        user.shown[0].answer(user.shown[0].prompt.answer(["password": .string("1234")]))
+        try await waitUntil("the task goes on") { self.store.task(task.id)?.prompts?.isEmpty != false }
+        page.onEvent?(.found(kind: "download", PluginRequestRef(request: TaskRequest(url: URL(string: file)!), name: "secret.zip"),
+                             details: ["name": "secret.zip", "url": .string(file)]))
+        try await waitUntil("the file is there") { [.completed, .failed].contains(self.store.task(task.id)?.state) }
+        XCTAssertEqual(store.task(task.id)?.state, .completed, store.task(task.id)?.entries.first?.error ?? "")
+        XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("secret.zip"), encoding: .utf8), "inside")
+        XCTAssertEqual(opened, 1)
+    }
+
+    /// Its program ended while the subtask went on: all it gets is another start.
+    func testLockerStartedAgain() async throws {
+        let plugin = try install("locker"), ref = plugin.engineRef!
+        let engine = ScriptEngine(ref: ref, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        engine.coordinator = coordinator
+        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+        for (state, error) in [(TaskState.completed, nil), (.failed, "HTTP 404")] as [(TaskState, String?)] {
+            let request = TaskRequest(url: URL(string: "https://locker.example/f/1")!)
+            let task = DownloadTask(title: "1", kind: .unknown, engine: ref, entries: [TaskEntry(name: "1", request: request)],
+                                    descriptor: TaskDescriptor(engine: ref.id, requests: [.request(request)]))
+            store.add(task)
+            var child = DownloadTask(title: "a.zip", kind: .file, engine: .http, entries: [TaskEntry(name: "a.zip", request: request)])
+            child.entries[0].state = state
+            child.entries[0].error = error
+            var start = coordinator.startMessage(for: task)
+            try FileManager.default.createDirectory(at: start.folder, withIntermediateDirectories: true)
+            if error == nil { try Data("inside".utf8).write(to: start.folder.appendingPathComponent("a.zip")) }
+            start.subtasks = [SubtaskStatus(child)]
+            engine.start(start)
+            try await waitUntil("it ends") { [.completed, .failed].contains(self.store.task(task.id)?.state) }
+            XCTAssertEqual(store.task(task.id)?.state, state)
+            XCTAssertEqual(store.task(task.id)?.entries.first?.error, error)
+        }
     }
 
     func testInbox() async throws {
@@ -130,10 +265,7 @@ final class DocumentationExamplesTests: XCTestCase {
         engine.idleTimeout = 0.3
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
-        let operations = operations()
-        operations.daemonAdd = { _, request, options in try await engine.add(request, options: options) }
-        let found = try await operations.resolve(TaskRequest(url: URL(string: "inbox://a.test/1.txt")!))
-        let single = try add(try XCTUnwrap(found))
+        let single = try await coordinator.make("inbox://a.test/1.txt")
         try await waitUntil("the typed link") { self.store.task(single)?.entries.allSatisfy { $0.state == .completed } == true }
 
         // Its page: the first link asks, the next one goes into the same folder task.
@@ -141,8 +273,7 @@ final class DocumentationExamplesTests: XCTestCase {
         var asked = 0
         host.create = { proposal in
             asked += 1
-            var task = DownloadTask.folder(named: proposal.resolution.resource.name ?? "x", files: proposal.resolution.resource.files,
-                                           engine: plugin.engineRef!, source: TaskSource(pluginID: plugin.id))
+            var task = DownloadTask.made(of: proposal.files, named: proposal.name, engine: plugin.engineRef!, source: TaskSource(pluginID: plugin.id))
             task.managedBy = plugin.id
             self.coordinator.add(task)
             return .object(["id": .string(task.id.uuidString), "managed": .bool(true)])
@@ -157,9 +288,9 @@ final class DocumentationExamplesTests: XCTestCase {
         }
         XCTAssertEqual(asked, 1)
         try await waitUntil("both files") {
-            self.store.tasks.contains { $0.title == "收件匣" && $0.entries.count == 2 && $0.entries.allSatisfy { $0.state == .completed } }
+            self.store.tasks.contains { $0.title == "Inbox" && $0.entries.count == 2 && $0.entries.allSatisfy { $0.state == .completed } }
         }
-        XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("收件匣/3.txt"), encoding: .utf8), "3")
+        XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("Inbox/3.txt"), encoding: .utf8), "3")
     }
 
     // MARK: Helpers
@@ -171,23 +302,13 @@ final class DocumentationExamplesTests: XCTestCase {
                             transport: StubTransport(), logger: logs.logger)
     }
 
-    private func operations() -> PluginOperations {
-        PluginOperations(registry: registry, gopeedHost: { _ in nil }, context: { self.context($0) })
+    private func run(_ plugin: InstalledPlugin) throws {
+        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        engine.coordinator = coordinator
+        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
     }
 
     private func host() -> OperationLogicHost { OperationLogicHost { self.context($0) } }
-
-    private func add(_ found: PluginResolution) throws -> UUID {
-        var batch = try TaskBatch.from(found.resource, source: TaskSource(pluginID: found.plugin.id), fallbackTitle: "x") { file in
-            guard case .chosen(let ref) = try self.coordinator.select(.named(found.engine(for: 0) ?? found.plugin.id), for: [file.request]) else {
-                throw EngineSelectionError.noEngine
-            }
-            return ref
-        }
-        for (index, options) in found.options.enumerated() where options != nil { batch.tasks[index].descriptor?.options = options! }
-        coordinator.add(batch)
-        return batch.tasks[0].id
-    }
 
     private func waitUntil(_ what: String, seconds: Double = 10, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(seconds)

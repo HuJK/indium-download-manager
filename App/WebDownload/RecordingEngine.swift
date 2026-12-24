@@ -10,31 +10,65 @@ import WebKit
 final class RecordingSession {
     let taskID: UUID
     let recorder: MediaSourceRecorder
-    let tab: BrowserTab
-    /// How far the page has loaded the video, and how long it is (0: unknown), in seconds.
-    private(set) var position = 0.0
+    let page: any RecordablePage
+    /// How much of the video is here, and how long it is (0: unknown), in seconds.
+    private(set) var recorded = 0.0
     private(set) var duration = 0.0
     private(set) var isPlaying = false
+    /// The page did not bring these parts, however often it was asked: the user tries again, or saves it without them.
+    private(set) var missing: [Range<Double>] = []
+    /// The media source the page's player is on.
+    @ObservationIgnored private(set) var source: String?
     @ObservationIgnored private weak var engine: RecordingEngine?
     @ObservationIgnored private var lastReport = Date.distantPast
     @ObservationIgnored private var ending: Task<Void, Never>?
+    @ObservationIgnored private var titles: RecordingTitles
 
-    init(taskID: UUID, recorder: MediaSourceRecorder, tab: BrowserTab, engine: RecordingEngine) {
+    init(taskID: UUID, recorder: MediaSourceRecorder, page: any RecordablePage, engine: RecordingEngine) {
         self.taskID = taskID
         self.recorder = recorder
-        self.tab = tab
+        self.page = page
         self.engine = engine
+        titles = RecordingTitles(page: page.pageURL)
+        page.titled[ObjectIdentifier(self)] = { [weak self] in self?.titled($0) }
     }
 
-    func player(at position: Double, of duration: Double, playing: Bool, event: String) {
-        self.position = position
+    private func titled(_ title: String) {
+        if let title = titles.page(is: title, at: page.pageURL) { engine?.titled(taskID, title) }
+    }
+
+    /// What the page's player says; `source`: which of its media sources it plays.
+    func player(_ source: String, has recorded: Double, of duration: Double, playing: Bool, event: String) {
+        if let title = titles.plays(source, length: max(recorded, duration), ended: event == "ended", at: page.pageURL) {
+            engine?.titled(taskID, title)
+        }
+        self.source = source
+        self.recorded = recorded
         self.duration = duration
         if playing != isPlaying {
             isPlaying = playing
             engine?.playingChanged(self)
         }
-        if playing { ending?.cancel(); ending = nil }
-        if event == "ended" { ended() }
+        if playing {
+            ending?.cancel()
+            ending = nil
+            if !missing.isEmpty { missing = [] }
+        }
+        if event == "ended" { ended() } else if event == "missing" { lacks() }
+    }
+
+    /// Whether something did not come. Of an ad the page has left behind, nobody can ask for it again.
+    @discardableResult private func lacks() -> Bool {
+        missing = recorder.sources.values.filter { !$0.isGone || $0.film?.span.upperBound ?? 0 >= 60 }.sorted { $0.number < $1.number }.flatMap(\.missing)
+        if !missing.isEmpty { engine?.lacks(self) }
+        return !missing.isEmpty
+    }
+
+    func again() {
+        // The page has left them all behind.
+        guard recorder.sources.values.contains(where: { !$0.missing.isEmpty && !$0.isGone }) else { return _ = lacks() }
+        missing = []
+        recorder.again()
     }
 
     /// Played to the end: the recording is done, unless the page goes on (an ad before the video).
@@ -49,7 +83,7 @@ final class RecordingSession {
                 // Something else is loaded but not playing yet: it gets a minute.
                 if !recorder.hasMore || waited >= 60 { break }
             } while true
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, !lacks() else { return }
             engine?.finish(taskID)
         }
     }
@@ -60,53 +94,47 @@ final class RecordingSession {
         engine?.progressed(self)
     }
 
-    func locked() { failed("這個影片有 DRM 保護，錄下來的內容無法播放") }
+    func locked() { failed(L("This video is protected by DRM; a recording of it can't be played")) }
     func failed(_ reason: String) { engine?.failed(taskID, reason) }
 
     /// The page's web view, kept in the window behind everything while nobody looks at it: out of the
     /// window WebKit slows its page down.
-    func park() {
-        guard let webView = tab.webView, let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-            .flatMap(\.windows).first(where: \.isKeyWindow) else { return }
-        webView.removeFromSuperview()
-        webView.translatesAutoresizingMaskIntoConstraints = true
-        webView.isUserInteractionEnabled = false
-        webView.accessibilityElementsHidden = true
-        webView.frame = window.bounds
-        window.insertSubview(webView, at: 0)
-    }
+    func park() { if let webView = page.webView { Screens.park(webView) } }
 
     fileprivate func end() {
+        page.titled[ObjectIdentifier(self)] = nil
         ending?.cancel()
         recorder.pause()
-        tab.tearDown()
+        page.taskEnded()
     }
 }
 
-/// `builtin/recorder`: MSE 錄製. A task holds the page itself; what its player loads is kept as it comes
-/// and put together into MP4 files at the end (`RecordedMovie`). The page cannot be opened again where it
-/// was, so after the app was ended only what is there can still be saved.
+/// `builtin/webmse`: MSE recording. A task holds the page itself; what its player loads goes into an MP4 as it comes
+/// (`RecordedFile`), one per media source: an ad and the video after it are two files of the task, and play while they
+/// grow. The page cannot be opened again where it was, so after the app was ended only what is there can still be saved.
 ///
 /// Nothing plays, so WebKit has nothing to pause behind other apps; the app itself needs iOS 26's permit to go
 /// on there (`BackgroundPermitProvider`). Without one the task waits until the app is in front again.
 @MainActor
 final class RecordingEngine: ForegroundOnlyEngine {
-    nonisolated let ref = EngineRef.recorder
+    nonisolated let ref = EngineRef.webMSE
     private let store: TaskStore
     private let layout: StorageLayout
     private weak var coordinator: TaskCoordinator?
     private var sessions: [UUID: RecordingSession] = [:]
     private var saving: [UUID: Task<Void, Never>] = [:]
+    /// The films of the files that are not in their place yet.
+    private var films: [UUID: RecordedFile] = [:]
 
     init(store: TaskStore, layout: StorageLayout, coordinator: TaskCoordinator) {
         self.store = store
         self.layout = layout
         self.coordinator = coordinator
-        let own = Set(store.tasks.filter { $0.engine.id == ref.id }.compactMap { Self.folderName($0) })
+        let own = Set(store.allTasks.filter { $0.engine.id == ref.id }.compactMap { Self.folderName($0) })
         for left in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where !own.contains(left) {
             try? FileManager.default.removeItem(at: root.appendingPathComponent(left))
         }
-        for task in store.tasks where task.engine.id == ref.id && task.state != .completed && task.state != .failed {
+        for task in store.allTasks where task.engine.id == ref.id && task.state != .completed && task.state != .failed {
             pageGone(task.id)
         }
     }
@@ -124,41 +152,118 @@ final class RecordingEngine: ForegroundOnlyEngine {
 
     // MARK: The page becomes a task
 
-    func begin(_ recorder: MediaSourceRecorder, tab: BrowserTab, from browser: RichBrowser, name: String, source: TaskSource,
-               placement: TaskPlacement) {
-        var entry = TaskEntry(name: name, request: TaskRequest(url: source.originURL ?? URL(string: "about:blank")!), expectedBytes: nil)
-        entry.state = .downloading
-        var task = DownloadTask(title: name, kind: ref.taskKind, engine: ref, source: source, entries: [entry])
-        task.directory = placement.cleanDirectory
-        task.place(name: placement.cleanName, title: placement.cleanTitle)
-        task.engineState = .object(["folder": .string(recorder.folder.lastPathComponent)])
-        store.add(task)
-        let session = RecordingSession(taskID: task.id, recorder: recorder, tab: tab, engine: self)
-        sessions[task.id] = session
-        recorder.task = session
-        browser.handOver(tab)
+    /// The user agreed: the page moves into the task.
+    func start(_ message: EngineStart) {
+        guard let handle = message.handle as? MediaSourceHandle else { return start(message.taskID) }
+        guard let (recorder, page) = handle.take() else { return set(message.taskID, .failed, L("The page is gone; recording didn't start")) }
+        store.update(message.taskID) { $0.engineState = Self.state(folder: recorder.folder.lastPathComponent, films: [:]) }
+        set(message.taskID, .downloading)
+        let session = RecordingSession(taskID: message.taskID, recorder: recorder, page: page, engine: self)
+        sessions[message.taskID] = session
+        page.handOver()
         session.park()
-        tab.webView?.configuration.preferences.inactiveSchedulingPolicy = .none // not slowed down out of sight
-        coordinator?.backgroundPermits?.requestPermit()
-        browser.capturedCount += 1
-        browser.model?.showBanner("開始錄製：\(task.title)")
+        page.webView?.configuration.preferences.inactiveSchedulingPolicy = .none // not slowed down out of sight
+        recorder.accept(session)
+    }
+
+    /// Names the user did not choose follow the page's.
+    func titled(_ taskID: UUID, _ title: String) {
+        _ = coordinator?.engine(taskID, fileName: MediaSourceHandle.file(title))
+        store.update(taskID) { if $0.titleChosen != true { $0.title = title } }
+        if let session = sessions[taskID] { list(session) }
     }
 
     func progressed(_ session: RecordingSession) {
-        let bytes = session.recorder.bytes, part = session.duration > 0 ? session.position / session.duration : 0
-        let expected = part > 0.02 ? max(bytes, Int64(Double(bytes) / min(1, part))) : nil
-        // A live stream has no size, also when an ad before it had one.
-        if expected == nil, let entry = store.task(session.taskID)?.entries.first, entry.expectedBytes != nil {
-            store.updateEntry(task: session.taskID, entry: entry.id) { $0.expectedBytes = nil }
+        list(session)
+        guard let task = store.task(session.taskID) else { return }
+        let part = session.duration > 0 ? session.recorded / session.duration : 0
+        for (id, source) in session.recorder.sources where !source.isDone {
+            guard let entry = task.entries.first(where: { films[$0.id] === source.file }) else { continue }
+            let bytes = source.file.contents.bytes
+            // How long it becomes is a guess; a live stream has no size, also when an ad before it had one.
+            let expected = id != session.source ? bytes : part > 0.02 ? max(bytes, Int64(Double(bytes) / min(1, part))) : nil
+            store.updateEntry(task: task.id, entry: entry.id) { ($0.receivedBytes, $0.expectedBytes, $0.isEstimate) = (bytes, expected, true) }
+            // The page has gone on to another one: this film is over.
+            if source.ended, session.recorder.sources.values.contains(where: { $0.number != source.number && !$0.ended && $0.bytes > 0 }) { finish(source.file, id, entry.id, session) }
         }
-        coordinator?.engine(session.taskID, progress: EngineProgress(receivedBytes: bytes, expectedBytes: expected))
+        guard let now = store.task(session.taskID) else { return }
+        coordinator?.engine(session.taskID, progress: EngineProgress(receivedBytes: now.receivedBytes, expectedBytes: now.expectedBytes, isEstimate: now.entries.contains { $0.isEstimate == true }))
+    }
+
+    /// Every media source is a file of the task, once there is a second of it: the first one takes the place the task began with.
+    private func list(_ session: RecordingSession) {
+        guard let task = store.task(session.taskID), let first = task.entries.first else { return }
+        let sources = session.recorder.sources.values.sorted { $0.number < $1.number }
+        for source in sources where source.file.contents.seconds >= 1 && !films.values.contains(where: { $0 === source.file }) {
+            if films[first.id] == nil { films[first.id] = source.file } else {
+                var entry = TaskEntry(name: "", path: first.path, request: first.request)
+                entry.state = first.state
+                films[entry.id] = source.file
+                store.update(task.id) { $0.entries.append(entry) }
+            }
+        }
+        name(task.id)
+        let own = store.task(task.id)?.entries.compactMap { entry in films[entry.id].map { (entry.id, $0.url.lastPathComponent) } } ?? []
+        let state = Self.state(folder: session.recorder.folder.lastPathComponent, films: Dictionary(uniqueKeysWithValues: own))
+        if store.task(task.id)?.engineState != state { store.update(task.id) { $0.engineState = state } }
+    }
+
+    /// The longest film is the video and has the task's name; an ad before it does not.
+    private func name(_ taskID: UUID) {
+        guard let task = store.task(taskID) else { return }
+        let base = FileNames.stem(task.finalName), known = task.entries.compactMap { entry in films[entry.id].map { (entry.id, $0.contents) } }
+        guard !known.isEmpty else { return }
+        let longest = known.max { $0.1.seconds < $1.1.seconds }!.0
+        var number = 1, names: [UUID: String] = [:]
+        for (id, contents) in known {
+            if id != longest { number += 1 }
+            names[id] = (id == longest ? base : "\(base) (\(number))") + (contents.hasVideo ? ".mp4" : ".m4a")
+        }
+        guard task.entries.contains(where: { names[$0.id] != nil && names[$0.id] != $0.name }) else { return }
+        store.update(taskID) { task in
+            // Its name is the task's, whatever the files are called.
+            if task.chosenName == nil, task.engineName == nil { task.engineName = task.finalName }
+            for i in task.entries.indices { if let name = names[task.entries[i].id] { task.entries[i].name = name } }
+        }
+    }
+
+    /// One of several films is over while the page goes on. All of it is there; it goes to its place with the others, and
+    /// until then the task is not done, however many of its files are.
+    private func finish(_ file: RecordedFile, _ source: String, _ entryID: UUID, _ session: RecordingSession) {
+        session.recorder.done(source)
+        Task {
+            guard let done = try? await file.finish() else { return }
+            store.updateEntry(task: session.taskID, entry: entryID) { ($0.receivedBytes, $0.expectedBytes, $0.isEstimate) = (done.bytes, done.bytes, nil) }
+        }
+    }
+
+    // MARK: Played on the way
+
+    var playsUnfinished: Bool { true }
+
+    func readable(_ taskID: UUID, _ entryID: UUID, from offset: Int64) -> ReadablePart? {
+        guard let film = films[entryID] else { return nil }
+        let bytes = film.contents.bytes - offset
+        return bytes > 0 ? ReadablePart(file: film.url, bytes: bytes) : nil
+    }
+
+    /// The page is sent to what is watched, and comes back for what it left out (`MediaSourceScript.js`).
+    func priority(_ taskID: UUID, _ files: [WantedFile]) {
+        guard let session = sessions[taskID] else { return }
+        for (id, source) in session.recorder.sources {
+            let file = files.first { films[$0.entry] === source.file && $0.rank == 1 }
+            session.recorder.want(id, file?.times ?? [])
+        }
+    }
+
+    func film(_ taskID: UUID, _ entryID: UUID) -> FilmTimes? {
+        guard let film = films[entryID] else { return nil }
+        return sessions[taskID]?.recorder.sources.values.first { $0.file === film }?.film
     }
 
     func playingChanged(_ session: RecordingSession) {
-        guard let task = store.task(session.taskID), let entry = task.entries.first, entry.state != .completed, entry.state != .failed else { return }
-        if session.isPlaying, entry.state != .downloading {
-            store.updateEntry(task: task.id, entry: entry.id) { $0.state = .downloading; $0.error = nil }
-        }
+        guard session.isPlaying, let task = store.task(session.taskID), ![.downloading, .completed, .failed].contains(task.state) else { return }
+        set(task.id, .downloading)
     }
 
     // MARK: Messages
@@ -167,6 +272,7 @@ final class RecordingEngine: ForegroundOnlyEngine {
         guard saving[taskID] == nil else { return }
         guard let session = sessions[taskID] else { return finish(taskID) } // the page is gone: what is there is saved
         set(taskID, .downloading)
+        if !session.missing.isEmpty { session.again() }
         session.recorder.play()
     }
 
@@ -178,6 +284,7 @@ final class RecordingEngine: ForegroundOnlyEngine {
 
     func cancel(_ taskID: UUID, deleteFiles: Bool) {
         saving.removeValue(forKey: taskID)?.cancel()
+        store.task(taskID)?.entries.forEach { films[$0.id] = nil }
         let session = sessions.removeValue(forKey: taskID)
         session?.end()
         let folder = store.task(taskID).flatMap(folder)
@@ -187,7 +294,7 @@ final class RecordingEngine: ForegroundOnlyEngine {
         }
         if deleteFiles, let task = store.task(taskID) {
             for case let saved? in task.entries.map(\.savedPath) {
-                try? FileManager.default.removeItem(at: layout.downloadsRoot.appendingPathComponent(saved))
+                try? FileManager.default.removeItem(at: layout.root(for: task).appendingPathComponent(saved))
             }
             if !task.worksApart, let coordinator { try? FileManager.default.removeItem(at: coordinator.folder(for: task)) }
         }
@@ -196,23 +303,21 @@ final class RecordingEngine: ForegroundOnlyEngine {
 
     // MARK: The end
 
-    /// Closes the page and makes the files. The recording itself stays until they are in place, so a
-    /// failure can be tried again.
+    /// Closes the page and finishes the films. They stay until they are in place, so a failure can be tried again.
     func finish(_ taskID: UUID) {
         guard saving[taskID] == nil, let task = store.task(taskID), let folder = folder(task), task.state != .completed else { return }
-        let session = sessions.removeValue(forKey: taskID)
-        session?.end()
+        let session = sessions[taskID]
+        if let session { list(session) }
+        sessions.removeValue(forKey: taskID)?.end()
         set(taskID, .downloading)
-        let output = layout.stagingDir.appendingPathComponent("recorded-\(taskID.uuidString)", isDirectory: true)
         saving[taskID] = Task { [weak self] in
             await session?.recorder.close()
-            let result = await Task.detached { Result { try Self.assemble(folder, into: output) } }.value
+            let result = await Task.detached { Result { try Self.finishAll(folder) } }.value
             guard let self, !Task.isCancelled else { return }
             saving[taskID] = nil
-            defer { try? FileManager.default.removeItem(at: output) }
             switch result {
-            case .success(let files):
-                place(files, of: taskID)
+            case .success(let made):
+                place(made, of: taskID)
                 try? FileManager.default.removeItem(at: folder)
             case .failure(let error):
                 set(taskID, .failed, error.localizedDescription)
@@ -220,44 +325,55 @@ final class RecordingEngine: ForegroundOnlyEngine {
         }
     }
 
-    /// One file per media source the page had; the short ones besides the video (a stub) are left out.
-    private nonisolated static func assemble(_ folder: URL, into output: URL) throws -> [URL] {
-        let parts = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).compactMap { Int($0) }.sorted()
-        var movies: [RecordedMovie] = [], problem: (any Error)?
-        for part in parts {
-            do { movies += try RecordedMovie.read(folder.appendingPathComponent(String(part))) } catch { problem = error }
+    /// The short ones besides the video (a stub) are left out.
+    private nonisolated static func finishAll(_ folder: URL) throws -> [(file: URL, contents: RecordedFile.Contents)] {
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        var made: [(file: URL, contents: RecordedFile.Contents)] = [], problem: (any Error)?
+        for name in names where name.hasSuffix(".mp4") {
+            let file = folder.appendingPathComponent(name)
+            do { made.append((file, try RecordedFile.finish(file))) } catch { problem = error }
         }
-        if let longest = movies.map(\.duration).max(), longest > 1 { movies.removeAll { $0.duration < 1 } }
-        guard !movies.isEmpty else { throw problem ?? RecordedMovie.Failure.nothing }
-        // The longest is the video and gets the task's name; an ad before it does not.
-        movies.sort { $0.duration > $1.duration }
-        return try movies.enumerated().map { i, movie in
-            let file = output.appendingPathComponent("\(i)." + (movie.hasVideo ? "mp4" : "m4a"))
-            try movie.write(to: file)
-            return file
+        if let longest = made.map(\.contents.seconds).max(), longest > 1 { made.removeAll { $0.contents.seconds < 1 } }
+        guard !made.isEmpty else { throw problem ?? RecordedFile.Failure.nothing }
+        return made
+    }
+
+    private func place(_ made: [(file: URL, contents: RecordedFile.Contents)], of taskID: UUID) {
+        guard let task = store.task(taskID), let first = task.entries.first, let coordinator else { return }
+        let known = films(task)
+        // Too short to have been listed while it was recorded, or listed under another name.
+        var taken: [UUID: Int] = [:]
+        for (i, film) in made.enumerated() { if let id = known.first(where: { $0.value == film.file.lastPathComponent })?.key { taken[id] = i } }
+        for i in made.indices where !taken.values.contains(i) {
+            if let free = task.entries.first(where: { taken[$0.id] == nil && known[$0.id] == nil }) { taken[free.id] = i } else {
+                let entry = TaskEntry(name: "", path: first.path, request: first.request)
+                store.update(taskID) { $0.entries.append(entry) }
+                taken[entry.id] = i
+            }
+        }
+        for (id, i) in taken { films[id] = RecordedFile(made[i].file, finished: made[i].contents) }
+        name(taskID)
+        store.update(taskID) { $0.engineState = nil }
+        // An ad came along: the files go in a folder of the video's name.
+        coordinator.decideKind(taskID, made: Set(taken.keys))
+        // The names so far ended in ".mp4" before anyone knew what it would be.
+        if taken.count == 1, let entry = store.task(taskID)?.entries.first {
+            let name = FileNames.stem(entry.name) + "." + (entry.name as NSString).pathExtension
+            store.update(taskID) { if $0.chosenName != nil { $0.chosenName = name } else if $0.engineName != nil { $0.engineName = name } }
+        }
+        for entry in store.task(taskID)?.entries ?? [] {
+            guard let i = taken[entry.id] else { continue }
+            store.placeFinishedFile(taskID: taskID, entryID: entry.id, staged: made[i].file, suggestedName: entry.name, layout: layout)
+            films[entry.id] = nil
         }
     }
 
-    private func place(_ files: [URL], of taskID: UUID) {
-        guard let task = store.task(taskID), let first = task.entries.first, let coordinator else { return }
-        let base = FileNames.stem(task.finalName)
-        store.update(taskID) { task in
-            for (i, file) in files.enumerated() {
-                let name = (i == 0 ? base : "\(base) (\(i + 1))") + "." + file.pathExtension
-                if i < task.entries.count { task.entries[i].name = name } else {
-                    task.entries.append(TaskEntry(name: name, path: first.path, request: first.request, expectedBytes: nil))
-                }
-            }
-            task.engineState = nil
-        }
-        // An ad came along: the files go in a folder of the video's name.
-        coordinator.decideKind(taskID, made: Set((store.task(taskID)?.entries ?? []).prefix(files.count).map(\.id)))
-        // The name in the window ended in ".mp4" before anyone knew what it would be.
-        if files.count == 1, task.chosenName != nil { store.update(taskID) { $0.chosenName = base + "." + files[0].pathExtension } }
-        for (entry, file) in zip(store.task(taskID)?.entries ?? [], files) {
-            store.placeFinishedFile(taskID: taskID, entryID: entry.id, staged: file, suggestedName: entry.name, layout: layout)
-        }
+    /// It is not whole. The page stays, for another try.
+    func lacks(_ session: RecordingSession) {
+        set(session.taskID, .needsUser, L("Missing: \(session.missing.prefix(3).map(Self.time).joined(separator: ", ") + (session.missing.count > 3 ? "..." : ""))"))
     }
+
+    static func time(_ part: Range<Double>) -> String { RecordingSection.time(part.lowerBound) + "-" + RecordingSection.time(part.upperBound) }
 
     func failed(_ taskID: UUID, _ reason: String) {
         sessions.removeValue(forKey: taskID)?.end()
@@ -267,12 +383,12 @@ final class RecordingEngine: ForegroundOnlyEngine {
     /// The page is no more (the app was ended, WebKit's process died): what is there can be saved.
     func pageGone(_ taskID: UUID) {
         sessions.removeValue(forKey: taskID)?.end()
-        set(taskID, .needsUser, "網頁已經關閉，不能再接著抓")
+        set(taskID, .needsUser, L("The page is closed, so capturing can't go on"))
     }
 
-    /// The tab's web process died.
-    func pageGone(tab: BrowserTab) {
-        if let session = sessions.values.first(where: { $0.tab === tab }) { pageGone(session.taskID) }
+    /// The page's web process died.
+    func pageGone(_ page: any RecordablePage) {
+        if let session = sessions.values.first(where: { $0.page === page }) { pageGone(session.taskID) }
     }
 
     // MARK: Behind other apps
@@ -306,4 +422,17 @@ final class RecordingEngine: ForegroundOnlyEngine {
     }
 
     private func folder(_ task: DownloadTask) -> URL? { Self.folderName(task).map { root.appendingPathComponent($0, isDirectory: true) } }
+
+    /// Where the recording is, and which film is which file of the task: the app may be ended before they are in place.
+    private static func state(folder: String, films: [UUID: String]) -> JSONValue {
+        .object(["folder": .string(folder), "films": .object(Dictionary(uniqueKeysWithValues: films.map { ($0.key.uuidString, .string($0.value)) }))])
+    }
+
+    private func films(_ task: DownloadTask) -> [UUID: String] {
+        guard case .object(let state)? = task.engineState, case .object(let films)? = state["films"] else { return [:] }
+        return Dictionary(uniqueKeysWithValues: films.compactMap { id, name in
+            guard let id = UUID(uuidString: id), case .string(let name) = name else { return nil }
+            return (id, name)
+        })
+    }
 }

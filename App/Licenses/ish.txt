@@ -1,5 +1,5 @@
-iSH（ish-arm64 分支）
-Linux 環境用的是 iSH 的 arm64 分支：使用者模式的 ARM64 模擬器和 Linux 系統呼叫層。上游：https://github.com/ish-app/ish 。這個分支（含 Indium 加上的容器、防火牆和 chroot 修正）的原始碼：https://github.com/HuJK/ish-arm64 ，分支 indium/platform-linux，commit 30a9d9ae2de0f9ccd22bf0dd681fedb31ab01f87。
+iSH (ish-arm64 branch)
+The Linux environment uses the arm64 branch of iSH: a user-mode ARM64 emulator and the Linux system call layer. Upstream: https://github.com/ish-app/ish . The source code of this branch (with the containers, firewall and chroot fixes Indium added): https://github.com/HuJK/ish-arm64 , branch indium/platform-linux, commit d672cc82a2b42d44c25cf32ab329e868a8e0ecc6.
 
 == LICENSE.md ==
 iSH is licensed under the [GPLv3][]. The additional terms in LICENSE.IOS also apply.
@@ -52,4 +52,4 @@ including its requirements to provide users with source code and the
 text of the license, we will not object to your distribution of the
 iSH app through the App Store.
 
-GNU GPL 第 3 版的全文見「Indium Download Manager」一項。
+The full text of the GNU GPL version 3 is under "Indium Download Manager".

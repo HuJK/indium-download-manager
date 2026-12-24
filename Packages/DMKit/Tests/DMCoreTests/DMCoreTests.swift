@@ -1,4 +1,5 @@
 import XCTest
+import DMTestSupport
 @testable import DMCore
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -66,17 +67,14 @@ final class FileNameTests: XCTestCase {
 }
 
 final class TaskModelTests: XCTestCase {
-    func testResourceToTask() {
+    @MainActor
+    func testFilesToATask() {
         let req = TaskRequest(url: URL(string: "https://h/a.bin")!)
-        let single = DownloadTask.from(ResolvedResource(files: [ResolvedFile(name: "a.bin", request: req)]),
-                                       engine: .http, source: TaskSource(), fallbackTitle: "x")
+        let single = DownloadTask.made(of: [ResolvedFile(name: "a.bin", request: req)])
         XCTAssertEqual(single.kind, .file)
         XCTAssertEqual(single.title, "a.bin")
 
-        let folder = DownloadTask.from(
-            ResolvedResource(name: "../Album", files: [ResolvedFile(name: "1.mp3", request: req),
-                                                      ResolvedFile(name: "2.mp3", path: "cd2", request: req)]),
-            engine: .http, source: TaskSource(), fallbackTitle: "x")
+        let folder = DownloadTask.made(of: [ResolvedFile(name: "1.mp3", request: req), ResolvedFile(name: "2.mp3", path: "cd2", request: req)], named: "../Album")
         XCTAssertEqual(folder.kind, .folder)
         XCTAssertEqual(folder.folderName, "_Album")
         XCTAssertEqual(folder.entries.count, 2)
@@ -117,7 +115,7 @@ final class PluginManifestTests: XCTestCase {
         XCTAssertEqual(manifest.id, "someone.twitter")
         XCTAssertTrue(manifest.isGopeedCompat)
         XCTAssertEqual(manifest.settings?.first?.name, "cookie")
-        XCTAssertTrue(manifest.permissions.networkPolicy.allowsAll)
+        XCTAssertTrue(NetworkPolicy(layers: [manifest.permissions.rules]).allows(URL(string: "https://any.example/")!))
     }
 }
 

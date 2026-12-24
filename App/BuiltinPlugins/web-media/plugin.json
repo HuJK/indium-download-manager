@@ -1,0 +1,37 @@
+{
+  "id": "web-media",
+  "name": "Web Media",
+  "version": "0.3.0",
+  "minAppVersion": "0.4",
+  "author": "built-in",
+  "language": "en",
+  "summary": "Download media from web pages",
+  "type": "task",
+  "settings": [
+    { "name": "attachments", "title": "Download files marked as attachments", "type": "boolean", "value": true },
+    { "name": "unshowable", "title": "Download files the browser can't show", "type": "boolean", "value": true },
+    { "name": "largerThan", "title": "Download files larger than (MB)", "description": "0 = off.", "type": "number", "value": 0 },
+    { "name": "extensions", "title": "Download files with these extensions", "description": "For example zip, iso, pdf", "type": "string", "value": "" }
+  ],
+  "operation": {
+    "env": "js",
+    "entry": "operation.js",
+    "browser": {
+      "title": "Web Media",
+      "home": "https://www.google.com",
+      "toolbar": [
+        { "id": "media", "icon": "film", "title": "Media on This Page", "panel": "ui/media.html" }
+      ]
+    },
+    "permissions": {
+      "web": {
+        "navigate": ["*"],
+        "downloads": { "page": "event", "user": "event" },
+        "linkMenu": ["download"],
+        "sniff": ["hls", "dash", "video", "audio", "mse"]
+      },
+      "tasks": true,
+      "engines": ["builtin/http", "builtin/hls", "builtin/webobj", "builtin/webmse"]
+    }
+  }
+}

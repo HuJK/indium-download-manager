@@ -9,7 +9,7 @@ public struct InstalledRelease: Codable, Hashable, Sendable {
     public var origin: MarketEntry.Release.Origin
     public var closedSource: Bool
     public var verifiedBy: String?
-    /// The author's key ("ssh-ed25519 AAAA…").
+    /// The author's key ("ssh-ed25519 AAAA...").
     public var authorKey: String
 
     /// Checks the author's signature on the entry's bundle; throws when it is not right.
@@ -25,7 +25,7 @@ public struct InstalledRelease: Codable, Hashable, Sendable {
     /// What is installed is known to come from the published source.
     public var matchesSource: Bool { origin == .build || (verifiedBy != nil && !closedSource) }
 
-    /// "SHA256:…", as `ssh-keygen -l` prints it.
+    /// "SHA256:...", as `ssh-keygen -l` prints it.
     public var authorFingerprint: String { (try? AuthorKey(openSSH: authorKey).fingerprint) ?? authorKey }
 
     public enum Refusal: Error, Equatable, Sendable {

@@ -84,7 +84,7 @@ extension PluginManifest {
 }
 
 /// A plugin's operation logic can't go on until the user does something the app knows how to ask
-/// for (plan section 7: resolve returns 「需要設定」): sign in, or fill in its settings. The new-task
+/// for (plan section 7: resolve returns "Setup Needed"): sign in, or fill in its settings. The new-task
 /// window opens the login window or the settings page, then tries again.
 public struct PluginNeedsUser: Error, LocalizedError, Sendable {
     public enum Kind: Hashable, Sendable {
@@ -109,8 +109,8 @@ public struct PluginNeedsUser: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         if let message, !message.isEmpty { return message }
         switch kind {
-        case .login: return "「\(pluginName)」需要登入"
-        case .settings: return "「\(pluginName)」需要設定"
+        case .login: return L("\"\(pluginName)\" needs you to sign in")
+        case .settings: return L("\"\(pluginName)\" needs to be set up")
         }
     }
 }

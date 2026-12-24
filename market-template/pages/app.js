@@ -3,6 +3,33 @@
 // textContent, and only http(s) links are made, because index content comes from plugin authors.
 'use strict';
 
+// The texts are written in English; locales/<language>.json next to this file has them in other languages.
+// A page written in one language (without data-translate on <html>) keeps this part in it too.
+const LANGUAGES = ['en', 'zh-Hant'];
+const GAP = '\u3000';
+const here = document.currentScript.src;
+let texts = {}, language = 'en';
+const t = (english, ...values) => (texts[english] || english).replace(/\{(\d)\}/g, (_, i) => values[i]);
+
+async function translate() {
+  const page = document.documentElement;
+  const own = 'translate' in page.dataset ? navigator.languages || [navigator.language || 'en'] : [page.lang];
+  language = bestLanguage(own, LANGUAGES) || 'en';
+  if (language !== 'en') {
+    try {
+      const response = await fetch(new URL(`locales/${language}.json`, here));
+      if (response.ok) texts = await response.json(); else language = 'en';
+    } catch { language = 'en'; }
+  }
+  if (!('translate' in page.dataset)) return;
+  page.lang = language;
+  document.title = t(document.title);
+  for (const e of document.querySelectorAll('[data-text]')) e.textContent = t(e.textContent);
+  const search = document.getElementById('search');
+  search.placeholder = t(search.placeholder);
+  search.setAttribute('aria-label', search.placeholder);
+}
+
 const el = (tag, cls, text) => {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -39,61 +66,93 @@ async function fingerprint(publicKey) {
 // What it may do, in the words the app uses when it asks. An empty list means it did not ask.
 function permissionTags(permissions) {
   const p = permissions || {}, web = p.web || {}, tags = [];
-  const hosts = (list) => (list.includes('*') ? '任何網站' : `${list.slice(0, 4).join('、')}${list.length > 4 ? '…' : ''}`);
+  const hosts = (list) => (list.includes('*') ? t('any website') : `${list.slice(0, 4).join(', ')}${list.length > 4 ? '...' : ''}`);
   const has = (list) => Array.isArray(list) && list.length > 0;
-  if (has(p.network)) tags.push(`連線：${hosts(p.network)}`);
-  if (has(web.navigate)) tags.push(`開啟網站：${hosts(web.navigate)}`);
-  if (has(web.sniff)) tags.push('偵測媒體');
-  if (web.script === 'page') tags.push('在網頁自己的環境裡執行程式');
-  if (p.cookies === 'read') tags.push('讀取登入資料');
-  else if (p.cookies === 'managed') tags.push('使用登入資料（由 app 附上）');
-  if (p.transfers) tags.push('在背景下載它指定的任何網址');
-  if (p.tasks) tags.push('建立下載任務');
-  if (p.storage) tags.push('儲存資料');
-  if (has(p.sockets)) tags.push(`連線（Linux）：${p.sockets.join('、')}`);
+  if (has(p.network)) tags.push(t('Connects to: {0}', hosts(p.network)));
+  if (has(web.navigate)) tags.push(t('Opens websites: {0}', hosts(web.navigate)));
+  if (has(web.sniff)) tags.push(t('Finds media'));
+  if (web.script === 'page') tags.push(t('Runs code in pages\' own environment'));
+  if (p.cookies === 'read') tags.push(t('Reads sign-in data'));
+  else if (p.cookies === 'managed') tags.push(t('Uses sign-in data (added by the app)'));
+  if (p.tasks) tags.push(t('Makes download tasks'));
+  if (p.storage) tags.push(t('Stores data'));
+  if (has(p.sockets)) tags.push(t('Connects (Linux): {0}', p.sockets.join(', ')));
   return tags;
 }
 
-// Opens the app on this plugin (the market screen, with its permissions); the user taps 安裝 there.
+// Opens the app on this plugin (the market screen, with its permissions); the user taps "Install" there.
 // Only markets already added in the app are accepted. Built from fixed parts, not from index text.
 function installLink(listURL, plugin) {
-  const a = el('a', 'install', '在 Indium 安裝');
+  const a = el('a', 'install', t('Install in Indium'));
   a.href = `indium://install?list=${encodeURIComponent(listURL)}&id=${encodeURIComponent(String(plugin.id))}`;
   return a;
 }
 
+// A plugin's languages, picked the way the app does (DMCore, LanguageTag): the reader's own in order (the very
+// same, the same script, the same language), then the plugin's default, then English, then as it was written.
+function tagParts(tag) {
+  const [language, ...rest] = String(tag).replace(/_/g, '-').toLowerCase().split('-');
+  let script = rest.find((part) => /^[a-z]{4}$/.test(part)) || '';
+  const region = rest.find((part) => /^([a-z]{2}|[0-9]{3})$/.test(part)) || '';
+  if (language === 'zh' && !script) script = ['tw', 'hk', 'mo'].includes(region) ? 'hant' : 'hans';
+  return { language, script, region };
+}
+
+function bestLanguage(preferred, available) {
+  const known = [...available].sort().map((tag) => ({ tag, ...tagParts(tag) }));
+  for (const wanted of preferred.map(tagParts)) {
+    const same = known.filter((one) => one.language === wanted.language);
+    const script = same.filter((one) => one.script === wanted.script);
+    const found = script.find((one) => one.region === wanted.region) || script.find((one) => !one.region) || script[0]
+      || same.find((one) => !one.region) || same[0];
+    if (found) return found.tag;
+  }
+  return null;
+}
+
+function localized(plugin) {
+  const locales = plugin.locales && typeof plugin.locales === 'object' ? plugin.locales : {};
+  const all = Object.keys(locales).concat(plugin.language || []);
+  const tag = bestLanguage(navigator.languages || [navigator.language || 'en'], all)
+    || (plugin.defaultLanguage ? bestLanguage([plugin.defaultLanguage], all) : plugin.language && bestLanguage(['en'], all));
+  const texts = (tag && tag !== plugin.language && locales[tag]) || {};
+  return { ...plugin, name: texts.name || plugin.name, summary: texts.summary || plugin.summary, description: texts.description || plugin.description };
+}
+
 function pluginCard(plugin, listURL) {
   const card = el('article', 'card');
-  card.dataset.search = [plugin.id, plugin.name, plugin.summary, plugin.author].join(' ').toLowerCase();
+  const names = Object.values(plugin.locales || {}).flatMap((texts) => [texts.name, texts.summary]);
+  card.dataset.search = [plugin.id, plugin.name, plugin.summary, plugin.author, ...names].join(' ').toLowerCase();
   const title = el('h3', null, plugin.name);
   title.append(el('span', 'ver', plugin.version));
   const head = el('div', 'head');
   head.append(title, installLink(listURL, plugin));
   card.append(head, el('p', null, plugin.summary));
   const meta = el('div', 'meta');
-  meta.append(`作者：${plugin.author}　`);
+  meta.append(t('Author: {0}', plugin.author), GAP);
   if (plugin.source && plugin.source.repo) {
     const repo = String(plugin.source.repo).replace(/\.git$/, '');
     const commit = String(plugin.source.commit || '');
     const tree = /^https:\/\/github\.com\//.test(repo) && /^[0-9a-f]{40}$/.test(commit) ? `${repo}/tree/${commit}` : repo;
-    meta.append(link(tree, plugin.release && plugin.release.closedSource ? '作者的說明' : `原始碼 ${commit.slice(0, 12)}`), '　');
+    meta.append(link(tree, plugin.release && plugin.release.closedSource ? t('The author\'s description') : t('Source {0}', commit.slice(0, 12))), GAP);
   }
-  if (plugin.homepage) meta.append(link(plugin.homepage, '首頁'), '　');
+  if (plugin.homepage) meta.append(link(plugin.homepage, t('Home page')), GAP);
   if (plugin.bundle && plugin.bundle.size) meta.append(formatSize(plugin.bundle.size));
   card.append(meta);
   const tags = el('div', 'tags');
-  for (const env of plugin.envs || []) tags.append(el('span', 'tag', `環境：${env}`));
+  for (const env of plugin.envs || []) tags.append(el('span', 'tag', t('Environment: {0}', env)));
+  if (plugin.type === 'daemon') tags.append(el('span', 'tag', t('Daemon')));
   const release = plugin.release || {};
-  if (release.origin === 'build') tags.append(el('span', 'tag', '從原始碼編譯'));
-  else if (release.closedSource) tags.append(el('span', 'tag warn', '作者提供的檔案，未公開原始碼'));
-  else if (release.verified) tags.append(el('span', 'tag', `作者提供的檔案，已由 ${release.verified.by} 核對原始碼`));
-  else tags.append(el('span', 'tag warn', '作者提供的檔案，未核對原始碼'));
-  if (plugin.compat) tags.append(el('span', 'tag', plugin.compat.startsWith('gopeed') ? 'Gopeed 擴充' : plugin.compat));
+  if (release.origin === 'build') tags.append(el('span', 'tag', t('Built from source')));
+  else if (release.closedSource) tags.append(el('span', 'tag warn', t('The author\'s file; source not public')));
+  else if (release.verified) tags.append(el('span', 'tag', t('The author\'s file; checked against the source by {0}', release.verified.by)));
+  else tags.append(el('span', 'tag warn', t('The author\'s file; not checked against the source')));
+  if (plugin.compat) tags.append(el('span', 'tag', plugin.compat.startsWith('gopeed') ? t('Gopeed extension') : plugin.compat));
   for (const text of permissionTags(plugin.permissions)) tags.append(el('span', 'tag', text));
   card.append(tags);
   if (plugin.description) {
     const details = el('details');
-    details.append(el('summary', null, '說明'), el('p', null, plugin.description));
+    details.append(el('summary', null, t('Details')), el('p', null, plugin.description));
     card.append(details);
   }
   return card;
@@ -116,27 +175,28 @@ async function showList(container, list, root) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const index = await response.json();
     // Delisted plugins stay in the signed list (so apps learn they were pulled) but are not shown.
-    const plugins = (index.plugins || []).filter((p) => p.minimumVersion !== 'inf' && p.bundle).sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-Hant'));
+    const plugins = (index.plugins || []).filter((p) => p.minimumVersion !== 'inf' && p.bundle).map(localized).sort((a, b) => String(a.name).localeCompare(String(b.name), language));
     meta.textContent = [
-      `${plugins.length} 個插件`,
-      `清單網址：${listURL}`,
-      print ? `公鑰指紋：${print}` : null,
-      index.generatedAt ? `更新於 ${new Date(index.generatedAt).toLocaleString('zh-TW')}` : null,
-    ].filter(Boolean).join('　');
+      t('Plug-ins: {0}', plugins.length),
+      t('List address: {0}', listURL),
+      print ? t('Public key fingerprint: {0}', print) : null,
+      index.generatedAt ? t('Updated {0}', new Date(index.generatedAt).toLocaleString(language)) : null,
+    ].filter(Boolean).join(GAP);
     // The app shows what is there and the key's fingerprint; the user adds it (full build only).
-    const add = el('a', null, '加入更新源');
+    const add = el('a', null, t('Add as Update Source'));
     add.href = `indium://source?url=${encodeURIComponent(`${listURL}#key=${encodeURIComponent(String(list.publicKey))}`)}`;
-    meta.append('　', add);
-    if (!plugins.length) section.append(el('p', 'muted', '這份清單目前沒有插件。'));
+    meta.append(GAP, add);
+    if (!plugins.length) section.append(el('p', 'muted', t('There are no plug-ins in this list yet.')));
     for (const plugin of plugins) section.append(pluginCard(plugin, listURL));
   } catch (error) {
-    meta.textContent = print ? `公鑰指紋：${print}` : '';
-    section.append(el('p', 'error', `讀不到 ${list.file}：${error.message}`));
+    meta.textContent = print ? t('Public key fingerprint: {0}', print) : '';
+    section.append(el('p', 'error', t('Couldn\'t read {0}: {1}', list.file, error.message)));
   }
 }
 
 // The container may say where lists.json is (data-root) and that only one list is meant (data-list).
 async function main() {
+  await translate();
   const container = document.getElementById('lists');
   const root = new URL(container.dataset.root || './', location.href);
   try {
@@ -151,7 +211,7 @@ async function main() {
     for (const list of lists) await showList(container, list, root);
   } catch (error) {
     container.textContent = '';
-    container.append(el('p', 'error', `讀不到 lists.json：${error.message}`));
+    container.append(el('p', 'error', t('Couldn\'t read {0}: {1}', 'lists.json', error.message)));
   }
   document.getElementById('search').addEventListener('input', (event) => {
     const query = event.target.value.trim().toLowerCase();

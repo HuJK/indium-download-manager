@@ -1,53 +1,104 @@
 import SwiftUI
 import DMCore
 
-/// 設定 → 防火牆設定 (user decision 2026-12-22): L3 rules look at addresses and ports, L4 rules at host
-/// names. The App Store build's fixed rule is shown first and cannot be changed.
+/// One firewall's rules: the app's, a plugin's or a task's, all in the same form (user decision 2026-12-23).
+/// L3 rules look at addresses and ports, L4 rules at host names; a connection must pass every firewall it
+/// goes through.
 struct FirewallView: View {
-    @Environment(AppModel.self) private var model
+    enum Owner {
+        /// Settings > Firewall. The App Store build's fixed rule is shown first and cannot be changed.
+        case app
+        /// What the plugin declared follows the user's rules, read-only; the rest is refused.
+        case plugin(declared: FirewallRules, name: String, pages: Bool)
+        /// Of a task about to be made.
+        case task
+    }
+
+    let owner: Owner
+    @Binding var rules: FirewallRules
     @State private var packet: FirewallRules.Packet?
     @State private var name: FirewallRules.Name?
+
+    private var fixed: [FirewallRules.Packet] { if case .app = owner { BuildFlavor.current.fixedFirewallRules } else { [] } }
+    private var declared: FirewallRules { if case .plugin(let rules, _, _) = owner { rules } else { FirewallRules() } }
+    private var refusesRest: Bool { declared.fallback == .drop }
 
     var body: some View {
         List {
             Section {
-                ForEach(BuildFlavor.current.fixedFirewallRules) { rule in
-                    HStack {
-                        PacketRow(rule: rule)
-                        Spacer()
-                        Image(systemName: "lock.fill").foregroundStyle(.secondary).accessibilityLabel("固定的規則")
-                    }
-                }
-                ForEach(model.firewall.packets) { rule in
+                ForEach(fixed) { rule in LockedRow(label: L("Fixed rule")) { PacketRow(rule: rule) } }
+                ForEach(rules.packets) { rule in
                     Button { packet = rule } label: { PacketRow(rule: rule) }.tint(.primary)
                 }
-                .onDelete { model.firewall.packets.remove(atOffsets: $0) }
-                .onMove { model.firewall.packets.move(fromOffsets: $0, toOffset: $1) }
-                Button("加入 L3 規則") { packet = FirewallRules.Packet(endpoints: []) }
+                .onDelete { rules.packets.remove(atOffsets: $0) }
+                .onMove { rules.packets.move(fromOffsets: $0, toOffset: $1) }
+                ForEach(declared.packets) { rule in LockedRow(label: L("Declared by the plug-in")) { PacketRow(rule: rule) } }
+                Button("Add L3 Rule") { packet = FirewallRules.Packet(endpoints: []) }
             } header: {
-                Text("L3 防火牆")
+                Text("L3 Firewall")
             } footer: {
-                Text("比對解析後的 IP 和埠。")
+                Text("Checks the resolved IP address and the port.")
             }
             Section {
-                ForEach(model.firewall.names) { rule in
+                ForEach(rules.names) { rule in
                     Button { name = rule } label: { NameRow(rule: rule) }.tint(.primary)
                 }
-                .onDelete { model.firewall.names.remove(atOffsets: $0) }
-                .onMove { model.firewall.names.move(fromOffsets: $0, toOffset: $1) }
-                Button("加入 L4 規則") { name = FirewallRules.Name(hosts: []) }
+                .onDelete { rules.names.remove(atOffsets: $0) }
+                .onMove { rules.names.move(fromOffsets: $0, toOffset: $1) }
+                ForEach(declared.names) { rule in LockedRow(label: L("Declared by the plug-in")) { NameRow(rule: rule) } }
+                Button("Add L4 Rule") { name = FirewallRules.Name(hosts: []) }
             } header: {
-                Text("L4 防火牆")
+                Text("L4 Firewall")
             } footer: {
-                Text("比對網域。由上往下，第一條符合的生效；都不符合就放行。")
+                Text("Checks the domain. The first match from the top applies. If either L3 or L4 blocks, the connection is blocked. If nothing matches: \(refusesRest ? L("Block") : L("Allow")).")
+            }
+            switch owner {
+            case .app: EmptyView()
+            case .plugin(_, let name, let pages):
+                Section {} footer: {
+                    Text([declared.isEmpty ? nil : L("Rules with a lock are declared by \"\(name)\"."),
+                          pages ? L("Pages in its browser follow only your rules; if nothing matches, they are allowed.") : nil].compactMap { $0 }.joined(separator: "\n"))
+                }
+            case .task:
+                Section {} footer: {
+                    Text("The app's own firewall has to allow the connection too.")
+                }
             }
         }
-        .navigationTitle("防火牆設定")
+        .navigationTitle("Firewall||settings")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { if model.firewall.packets.count + model.firewall.names.count > 0 { EditButton() } }
-        .sheet(item: $packet) { PacketEditor(rule: $0) }
-        .sheet(item: $name) { NameEditor(rule: $0) }
+        .toolbar { if !rules.isEmpty { EditButton() } }
+        .sheet(item: $packet) { rule in
+            PacketEditor(rule: rule) { rules.packets.put($0) }
+        }
+        .sheet(item: $name) { rule in
+            NameEditor(rule: rule) { rules.names.put($0) }
+        }
     }
+}
+
+private extension Array where Element: Identifiable {
+    /// In the place of the one with its id, else last.
+    mutating func put(_ element: Element) {
+        if let i = firstIndex(where: { $0.id == element.id }) { self[i] = element } else { append(element) }
+    }
+}
+
+private struct LockedRow<Content: View>: View {
+    let label: String
+    @ViewBuilder let content: Content
+    var body: some View {
+        HStack {
+            content
+            Spacer()
+            Image(systemName: "lock.fill").foregroundStyle(.secondary).accessibilityLabel(label)
+        }
+    }
+}
+
+extension FirewallRules {
+    /// "Unrestricted", or how many rules there are.
+    var summary: String { isEmpty ? L("Unrestricted") : L("\(count: packets.count + names.count) rules") }
 }
 
 private extension FirewallRules.Action {
@@ -116,12 +167,13 @@ private struct LinesField: View {
 }
 
 private struct PacketEditor: View {
-    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State var rule: FirewallRules.Packet
+    @State private var rule: FirewallRules.Packet
     @State private var text: String
+    private let save: (FirewallRules.Packet) -> Void
 
-    init(rule: FirewallRules.Packet) {
+    init(rule: FirewallRules.Packet, save: @escaping (FirewallRules.Packet) -> Void) {
+        self.save = save
         _rule = State(initialValue: rule)
         _text = State(initialValue: rule.endpoints.map(\.description).joined(separator: "\n"))
     }
@@ -148,24 +200,19 @@ private struct PacketEditor: View {
                     Text(rule.direction == .outbound ? "dst" : "src")
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
-                        if let bad = lines.bad { Text(verbatim: "看不懂「\(bad)」").foregroundStyle(.red) }
-                        Text(verbatim: "一行一個，例如 192.168.1.0/24、0.0.0.0/0:5353、[::/0]:5353、*:6881-6889。* 是所有 IPv4 和 IPv6。")
-                        if rule.direction == .inbound { Text("埠是這台裝置上被連的那個埠。") }
+                        if let bad = lines.bad { Text(verbatim: L("\"\(bad)\" can't be read")).foregroundStyle(.red) }
+                        Text(verbatim: L("One per line, for example 192.168.1.0/24, 0.0.0.0/0:5353, [::/0]:5353, *:6881-6889. * means all of IPv4 and IPv6."))
+                        if rule.direction == .inbound { Text("The port is the one on this device that is connected to.") }
                     }
                 }
             }
-            .navigationTitle("L3 規則")
-            .navigationBarTitleDisplayMode(.inline)
+            .windowTitle("L3 Rule")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("儲存") {
+                    Button("Save") {
                         rule.endpoints = lines.values
-                        if let i = model.firewall.packets.firstIndex(where: { $0.id == rule.id }) {
-                            model.firewall.packets[i] = rule
-                        } else {
-                            model.firewall.packets.append(rule)
-                        }
+                        save(rule)
                         dismiss()
                     }
                     .disabled(lines.values.isEmpty || lines.bad != nil)
@@ -176,12 +223,13 @@ private struct PacketEditor: View {
 }
 
 private struct NameEditor: View {
-    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State var rule: FirewallRules.Name
+    @State private var rule: FirewallRules.Name
     @State private var text: String
+    private let save: (FirewallRules.Name) -> Void
 
-    init(rule: FirewallRules.Name) {
+    init(rule: FirewallRules.Name, save: @escaping (FirewallRules.Name) -> Void) {
+        self.save = save
         _rule = State(initialValue: rule)
         _text = State(initialValue: rule.hosts.map(\.raw).joined(separator: "\n"))
     }
@@ -194,26 +242,21 @@ private struct NameEditor: View {
                 Section {
                     LinesField(text: $text, keyboard: .default)
                 } header: {
-                    Text("網域")
+                    Text("Domains")
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
-                        if let bad = lines.bad { Text(verbatim: "「\(bad)」不是網域").foregroundStyle(.red) }
-                        Text(verbatim: "一行一個，例如 example.com、*.example.com（包含 example.com 自己）、*。")
+                        if let bad = lines.bad { Text(verbatim: L("\"\(bad)\" isn't a domain")).foregroundStyle(.red) }
+                        Text(verbatim: L("One per line, for example example.com, *.example.com (includes example.com itself), *."))
                     }
                 }
             }
-            .navigationTitle("L4 規則")
-            .navigationBarTitleDisplayMode(.inline)
+            .windowTitle("L4 Rule")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("儲存") {
+                    Button("Save") {
                         rule.hosts = lines.values
-                        if let i = model.firewall.names.firstIndex(where: { $0.id == rule.id }) {
-                            model.firewall.names[i] = rule
-                        } else {
-                            model.firewall.names.append(rule)
-                        }
+                        save(rule)
                         dismiss()
                     }
                     .disabled(lines.values.isEmpty || lines.bad != nil)

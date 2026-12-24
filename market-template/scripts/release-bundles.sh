@@ -20,10 +20,10 @@ while IFS= read -r plugin; do
     continue
   fi
   notes="$(jq -r '
-    (if .release.origin == "build" then "從原始碼編譯"
-     elif .release.closedSource then "作者提供的檔案，未公開原始碼"
-     elif .release.verified then "作者提供的檔案，已由 \(.release.verified.by) 核對原始碼"
-     else "作者提供的檔案，未核對原始碼" end)
+    (if .release.origin == "build" then "Built from source"
+     elif .release.closedSource then "The author'"'"'s file; source not public"
+     elif .release.verified then "The author'"'"'s file; checked against the source by \(.release.verified.by)"
+     else "The author'"'"'s file; not checked against the source" end)
     + "\n\n- \(.source.repo) `\(.source.commit)`\n- sha256 `\(.bundle.sha256)`"' <<< "$plugin")"
   gh release create "$tag" "$bundles/$sha.tar" --title "$(jq -r '.name' <<< "$plugin") $version" --notes "$notes" --latest=false
   echo "released $tag" >&2

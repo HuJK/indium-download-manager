@@ -4,12 +4,11 @@ import Foundation
 /// folder, so nothing else may be put inside one. A folder no task owns (one the user made, or one a
 /// removed task left behind) is free to use as a category.
 public struct OwnedFolders: Sendable {
-    /// Folder (relative to the downloads root, folded) → the title of the task that owns it.
+    /// Folder (relative to the downloads root, folded) -> the title of the task that owns it.
     private var owners: [String: String] = [:]
 
-    public init(tasks: [DownloadTask], groups: [TaskGroup]) {
-        for group in groups { add(group.folderName, in: group.directory, title: group.title) }
-        for task in tasks where task.groupID == nil && task.kind == .folder {
+    public init(tasks: [DownloadTask]) {
+        for task in tasks where task.kind == .folder {
             if let folder = task.folderName { add(folder, in: task.directory, title: task.title) }
         }
     }
@@ -19,7 +18,7 @@ public struct OwnedFolders: Sendable {
         owners[Self.key((directory ?? "") + "/" + folder)] = title
     }
 
-    /// Two spellings of one folder: the disk may ignore case, and does not tell é from e + ´.
+    /// Two spellings of one folder: the disk may ignore case, and does not tell an accented letter from the letter + its accent.
     private static func key(_ path: String) -> String {
         FileNames.sanitizePath(path).precomposedStringWithCanonicalMapping.lowercased()
     }
@@ -43,10 +42,10 @@ public struct FolderOwnedError: LocalizedError, Equatable {
     public var owner: String
 
     public var errorDescription: String? {
-        "「\(folder)」是任務「\(owner)」的資料夾，刪除那個任務和檔案時會一起刪掉。請選別的資料夾。"
+        L("\"\(folder)\" is the folder of the task \"\(owner)\" and is deleted when that task and its files are. Choose another folder.")
     }
 }
 
 extension TaskStore {
-    public var ownedFolders: OwnedFolders { OwnedFolders(tasks: tasks, groups: groups) }
+    public var ownedFolders: OwnedFolders { OwnedFolders(tasks: tasks) }
 }

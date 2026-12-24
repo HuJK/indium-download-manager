@@ -8,17 +8,16 @@ import Foundation
 /// (`plugin.json`: id, reviewed permissions, fields the reviewer marked as `secret`, features this
 /// version does not have). Output:
 ///
-/// - `onResolve` becomes the operation logic's `resolve`; its `match.urls` become `accepts`.
-/// - `onStart`, `onError`, `onDone` become the engine area, driven by the `gopeed` module. The area
-///   takes the tasks the extension resolved itself, and inputs its task scripts' `match.urls` take.
+/// - `onResolve`, `onStart`, `onError` and `onDone` stay with the extension's scripts (`gopeed`): the app's own Task
+///   `builtin/gopeed` runs those of every extension a link or a task matches. The extension has no Task of its own.
 /// - `settings[]` become declared fields of the same format.
-/// - Both areas get the `gopeed` module, the reviewed network hosts and the key-value storage.
-///   Scripts that use `runtime.webview` get `web` (`script: "page"`; the engine area only pages that
-///   are not shown), and `cookies: "read"` when they use its cookie API.
+/// - The area its scripts run in gets the `gopeed` module, the reviewed network hosts and the key-value storage.
+///   Scripts that use `runtime.webview` get `web` (`script: "page"`), and `cookies: "read"` when they
+///   use its cookie API.
 public enum GopeedConversion {
     public static let compat = "gopeed@2"
     /// Bumped when the output changes, so cached conversions are made again.
-    public static let version = 1
+    public static let version = 4
 
     public static func convert(directory: URL, record: PluginManifest?) throws -> PluginManifest {
         let gopeed = try GopeedManifestSummary.load(from: directory)
@@ -44,31 +43,12 @@ public enum GopeedConversion {
         // record may connect anywhere: only the full build installs those.
         let reviewed = record?.operation?.permissions ?? record?.engine?.permissions
         let network = reviewed?.network ?? [HostPattern("*")]
-        func area(engine: Bool) -> PluginArea {
-            var permissions = AreaPermissions(network: network, storage: true)
-            if usesWebView {
-                permissions.web = WebPermissions(navigate: reviewed?.navigate.isEmpty == false ? reviewed!.navigate : network,
-                                                 script: "page", hiddenOnly: engine ? true : nil)
-                permissions.cookies = usesCookies ? .read : .none
-            }
-            if engine {
-                permissions.transfers = true
-            } else {
-                permissions.tasks = true
-            }
-            return PluginArea(env: "js", modules: ["gopeed"], permissions: permissions)
+        var permissions = AreaPermissions(network: network, tasks: true, storage: true)
+        if usesWebView {
+            permissions.web = WebPermissions(navigate: reviewed?.navigate.isEmpty == false ? reviewed!.navigate : network, script: "page")
+            permissions.cookies = usesCookies ? .read : .none
         }
-
-        let resolveScripts = scripts.filter { $0.event == "onResolve" }
-        let taskScripts = scripts.filter { GopeedCompat.taskEvents.contains($0.event) }
-        var engine: PluginArea?
-        if !taskScripts.isEmpty {
-            engine = area(engine: true)
-            let urls = Array(Set(taskScripts.flatMap(\.urls))).sorted()
-            if !urls.isEmpty { engine?.accepts = PluginAccepts(urls: urls) }
-        }
-        let resolveURLs = resolveScripts.flatMap(\.urls)
-        return PluginManifest(
+        var manifest = PluginManifest(
             id: record?.id ?? sanitizedID(gopeed.identity),
             name: record.map(\.name).flatMap { $0 == record?.id ? nil : $0 } ?? gopeed.title ?? gopeed.name,
             version: record?.version ?? gopeed.version ?? "0",
@@ -77,14 +57,18 @@ public enum GopeedConversion {
             icon: record?.icon ?? gopeed.icon,
             homepage: record?.homepage ?? gopeed.homepage,
             type: .task,
-            accepts: resolveURLs.isEmpty ? nil : PluginAccepts(urls: resolveURLs),
-            operation: resolveScripts.isEmpty ? nil : area(engine: false),
-            engine: engine,
+            operation: PluginArea(env: "js", modules: ["gopeed"], permissions: permissions),
             settings: fields(gopeed.settings ?? [], reviewed: record?.settings ?? []),
             compat: compat,
             gopeed: GopeedCompat(name: gopeed.name, author: gopeed.author, title: gopeed.title,
                                  version: gopeed.version, scripts: scripts),
             unsupported: record?.unsupported)
+        // Gopeed's format has no language, and more than half of the extensions out there are not in English:
+        // unknown unless whoever ported it said so.
+        manifest.language = record?.language
+        manifest.defaultLanguage = record?.defaultLanguage
+        manifest.locales = record?.locales
+        return manifest
     }
 
     /// Gopeed's settings, with the types the reviewer set (a pasted cookie or token becomes `secret`).
@@ -100,7 +84,7 @@ public enum GopeedConversion {
         }
     }
 
-    /// "author@name" → "author.name", keeping only characters a plugin id may have.
+    /// "author@name" -> "author.name", keeping only characters a plugin id may have.
     static func sanitizedID(_ identity: String) -> String {
         let mapped = identity.replacingOccurrences(of: "@", with: ".").unicodeScalars.map { scalar -> String in
             CharacterSet.alphanumerics.contains(scalar) || "-_.".unicodeScalars.contains(scalar) ? String(scalar) : "-"

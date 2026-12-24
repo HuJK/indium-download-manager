@@ -34,8 +34,16 @@ public final class LinuxEnvironment: @unchecked Sendable {
         }
     }
 
-    /// The app is in front again: running containers need their name server back.
-    public func resume() { Task { try? await backend.run { [backend] in backend.watchNetwork() } } }
+    /// The app is in front again: running containers need their name server back, and, if the app was suspended,
+    /// the sockets iOS may have taken back.
+    public func resume(afterSuspension: Bool = false) {
+        Task {
+            try? await backend.run { [backend] in
+                if afterSuspension { backend.socketsMayBeTakenBack() }
+                backend.watchNetwork()
+            }
+        }
+    }
 
     struct Stamp: Codable, Equatable {
         var image: String
@@ -80,7 +88,7 @@ public final class LinuxEnvironment: @unchecked Sendable {
         var stamp = Stamp(image: image.sha256, overlay: nil)
         if let overlay {
             guard FileManager.default.fileExists(atPath: overlay.path) else {
-                throw UserFacingError("插件少了 \(overlay.lastPathComponent)")
+                throw UserFacingError(L("The plug-in lacks \(overlay.lastPathComponent)"))
             }
             stamp.overlay = try LinuxImageStore.digest(overlay).1
         }

@@ -1,0 +1,29 @@
+{
+  "name": "Plugin di esempio",
+  "summary": "Mostra come è fatto un plugin",
+  "pages": {
+    "main": "Plugin di esempio"
+  },
+  "settings": {
+    "folder": {
+      "title": "Nome della cartella"
+    }
+  },
+  "texts": {
+    "Sample Plug-in": "Plugin di esempio",
+    "This page can't connect by itself; it asks the operation logic to connect and to make download tasks.": "Questa pagina non può connettersi da sola; chiede alla logica operativa di connettersi e di creare attività di download.",
+    "One file": "Un file",
+    "https://httpbin.org/bytes/1048576 (1 MB of random data)": "https://httpbin.org/bytes/1048576 (1 MB di dati casuali)",
+    "Download": "Scarica",
+    "Folder task (two files)": "Attività con cartella (due file)",
+    "JSON and PNG from httpbin.org, in a folder named as in the settings": "JSON e PNG da httpbin.org, in una cartella con il nome indicato nelle impostazioni",
+    "Download Folder": "Scarica cartella",
+    "Permission check": "Controllo dei permessi",
+    "Asks the operation logic to connect to example.com, which isn't declared; it should be refused": "Chiede alla logica operativa di connettersi a example.com, che non è dichiarato; dovrebbe essere rifiutato",
+    "Test": "Prova",
+    "Error: ": "Errore: ",
+    "Task made: ": "Attività creata: ",
+    "Canceled": "Annullato",
+    "Not refused (this shouldn't happen)": "Non rifiutato (non dovrebbe succedere)"
+  }
+}

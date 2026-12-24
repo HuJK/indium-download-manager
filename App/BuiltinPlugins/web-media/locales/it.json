@@ -1,0 +1,36 @@
+{
+  "name": "Media dal web",
+  "summary": "Scarica contenuti multimediali dalle pagine web",
+  "settings": {
+    "attachments": {
+      "title": "Scarica i file contrassegnati come allegati"
+    },
+    "unshowable": {
+      "title": "Scarica i file che il browser non può mostrare"
+    },
+    "largerThan": {
+      "title": "Scarica i file più grandi di (MB)",
+      "description": "0 = disattivato."
+    },
+    "extensions": {
+      "title": "Scarica i file con queste estensioni",
+      "description": "Ad esempio zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "Media dal web",
+    "toolbar": {
+      "media": "Media in questa pagina"
+    }
+  },
+  "texts": {
+    "Media on This Page": "Media in questa pagina",
+    "Refresh": "Aggiorna",
+    "Nothing found yet. Play it first.": "Ancora nulla. Avvia prima la riproduzione.",
+    "MSE Recording": "Registrazione MSE",
+    "Switching this reloads the page.": "Se cambi questa opzione, la pagina viene ricaricata.",
+    "Added": "Aggiunto",
+    "Download": "Scarica",
+    "Something went wrong: ": "Si è verificato un problema: "
+  }
+}

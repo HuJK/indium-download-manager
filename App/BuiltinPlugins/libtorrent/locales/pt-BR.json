@@ -1,0 +1,70 @@
+{
+  "summary": "Baixa torrents e links magnéticos",
+  "settings": {
+    "downloadLimit": {
+      "title": "Limite de download (KB/s)",
+      "description": "0 = sem limite."
+    },
+    "uploadLimit": {
+      "title": "Limite de upload (KB/s)",
+      "description": "0 = sem limite."
+    },
+    "seeding": {
+      "title": "Semear após o download",
+      "description": "Só é possível semear com o app aberto."
+    },
+    "shareRatio": {
+      "title": "Proporção para parar de semear",
+      "description": "Enviado / tamanho do arquivo. 0 = nunca parar."
+    },
+    "activeDownloads": {
+      "title": "Torrents baixando ao mesmo tempo",
+      "description": "0 = padrão do libtorrent (3), -1 = sem limite."
+    },
+    "activeSeeds": {
+      "title": "Torrents semeando ao mesmo tempo",
+      "description": "0 = padrão do libtorrent (5), -1 = sem limite."
+    },
+    "maxConnections": {
+      "title": "Máximo de conexões",
+      "description": "0 = padrão do libtorrent (200)."
+    },
+    "port": {
+      "title": "Porta de escuta",
+      "description": "0 = aleatória."
+    },
+    "dht": {
+      "title": "DHT",
+      "description": "Os links magnéticos geralmente precisam do DHT."
+    },
+    "natpmp": {
+      "title": "Pedir ao roteador para abrir a porta (NAT-PMP)"
+    }
+  },
+  "taskOptions": {
+    "downloadLimit": {
+      "title": "Limite de download desta tarefa (KB/s)",
+      "description": "0 ou vazio = só vale o limite geral."
+    },
+    "uploadLimit": {
+      "title": "Limite de upload desta tarefa (KB/s)",
+      "description": "0 ou vazio = só vale o limite geral."
+    },
+    "sequential": {
+      "title": "Baixar em ordem (assistir durante o download)",
+      "description": "Mais lento que a ordem normal."
+    },
+    "seeding": {
+      "title": "Ao terminar",
+      "options": {
+        "default": "Seguir os ajustes",
+        "on": "Continuar semeando",
+        "off": "Parar de semear"
+      }
+    },
+    "trackers": {
+      "title": "Adicionar trackers",
+      "description": "Endereços http, https ou udp, separados por espaços, vírgulas ou quebras de linha."
+    }
+  }
+}

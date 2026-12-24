@@ -1,17 +1,17 @@
 import Foundation
 import WebKit
+import DMApple
 import DMCore
 
 /// A plugin's page scripts as WebKit user scripts (plan section 10): the host browser's own
-/// `operation.scripts`, and those of the script plugins it lets run (plan section 14, 油猴腳本的相容).
+/// `operation.scripts`, and those of the script plugins it lets run (plan section 14, userscript compatibility).
 /// WebKit adds user scripts to every page of a web view, so each one checks its rules itself, with
 /// the same rules as `PluginPageScript.applies(to:)` (`MatchPattern`, `URLGlob`).
 enum BrowserScripts {
     /// The world the scripts run in: their own (the default), or the page's (`web.script: "page"`).
     /// Every plugin has its own world, so a host and the scripts it lets in cannot reach each other.
     static func world(for plugin: InstalledPlugin) -> WKContentWorld {
-        plugin.manifest.operation?.permissions.web?.script == "page"
-            ? .page : .world(name: "indium:" + plugin.id)
+        .plugin(plugin.id, plugin.manifest.operation?.permissions.web)
     }
 
     /// Whether a script talks to the app: grants that go through it, or, in its own world, messages
@@ -36,7 +36,7 @@ enum BrowserScripts {
         }
     }
 
-    /// A `@run-at context-menu` script, to run once on the page the 「腳本」 menu was opened on.
+    /// A `@run-at context-menu` script, to run once on the page the "Userscripts" menu was opened on.
     static func menuSource(for plugin: InstalledPlugin, channel: Channel?) -> String? {
         sources(for: plugin, channel: channel, menu: true).first { $0.script.runAt == "menu" }?.source
     }
@@ -109,7 +109,7 @@ enum BrowserScripts {
         return json(rules)
     }
 
-    /// The pinned `@resource` files (name → type and base64), up to `UserscriptRules.maxResourceBytes`.
+    /// The pinned `@resource` files (name -> type and base64), up to `UserscriptRules.maxResourceBytes`.
     static func resources(_ info: UserscriptCompat, read: (String) -> Data?) -> [String: [String: String]] {
         var out: [String: [String: String]] = [:]
         var total = 0
@@ -649,7 +649,7 @@ enum BrowserScripts {
         return handle;
       };
 
-      // GM_registerMenuCommand: items in the browser's 「腳本」 menu while this page is open.
+      // GM_registerMenuCommand: items in the browser's Userscripts menu while this page is open.
       const menus = create(null);
       let menuSeq = 0;
       handlers.menu = (ev) => { const f = menus[ev.id]; if (typeof f === 'function') f(); };

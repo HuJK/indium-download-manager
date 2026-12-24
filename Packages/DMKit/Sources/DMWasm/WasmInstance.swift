@@ -18,13 +18,14 @@ struct WasmStopped: Error, LocalizedError {
 }
 
 /// One instance of a plugin's module on a thread of its own (the interpreter back end of plan section
-/// 13 「WASM 環境」). The app talks to it with messages (`post`); the module answers through the
+/// 13 "WASM environment"). The app talks to it with messages (`post`); the module answers through the
 /// `indium` imports, which `onCall` handles on the instance's thread.
 final class WasmInstance: @unchecked Sendable {
     typealias CallHandler = @Sendable (JSONValue) throws -> JSONValue
 
     let moduleURL: URL
-    let folder: URL
+    /// `/task`; nil: there is no task yet.
+    let folder: URL?
     let arguments: [String]
     let memoryLimit: Int
     let logger: PluginLogger
@@ -33,8 +34,6 @@ final class WasmInstance: @unchecked Sendable {
     /// The module returned (its exit code) or trapped. Called on the instance's thread.
     var onExit: @Sendable (Result<UInt32, Error>) -> Void = { _ in }
 
-    /// The delegated transfers the module asked for. Main actor only.
-    @MainActor var transfers = Set<UUID>()
     /// The app is done with this instance (it finished, failed or was stopped). Main actor only.
     @MainActor var finished = false
 
@@ -51,7 +50,7 @@ final class WasmInstance: @unchecked Sendable {
     /// A message or answer that did not fit the module's buffer (instance thread only).
     private var pending: Data?
 
-    init(moduleURL: URL, folder: URL, arguments: [String], memoryLimit: Int, logger: @escaping PluginLogger) {
+    init(moduleURL: URL, folder: URL?, arguments: [String], memoryLimit: Int, logger: @escaping PluginLogger) {
         self.moduleURL = moduleURL
         self.folder = folder
         self.arguments = arguments
@@ -84,7 +83,13 @@ final class WasmInstance: @unchecked Sendable {
 
     func start() {
         let thread = Thread { [self] in
-            let result = Result { try self.run() }
+            // What a trap says of itself is no localized description. (Where it was goes into the log.)
+            let result = Result { try self.run() }.mapError { error -> Error in
+                guard let trap = error as? Trap else { return error }
+                let text = String(describing: trap)
+                self.logger(.error, "the module trapped: \(text)")
+                return WasmCallError(String(text.prefix { $0 != "\n" }.replacingOccurrences(of: "Trap: ", with: "")))
+            }
             self.onExit(result)
         }
         thread.name = "wasm \(arguments.first ?? "")"
@@ -109,9 +114,11 @@ final class WasmInstance: @unchecked Sendable {
             try? output.fileHandleForWriting.close()
             lines.flush()
         }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        EngineFolder.removeLinks(in: folder)
-        let wasi = try WASIBridgeToHost(args: arguments, environment: [:], preopens: ["/task": folder.path],
+        if let folder {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            EngineFolder.removeLinks(in: folder)
+        }
+        let wasi = try WASIBridgeToHost(args: arguments, environment: [:], preopens: folder.map { ["/task": $0.path] } ?? [:],
                                         stdin: null, stdout: out, stderr: out)
         let engine = Engine()
         let store = Store(engine: engine)

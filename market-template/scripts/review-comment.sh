@@ -3,7 +3,7 @@
 #
 # For every lists/<list>/plugins/*.json a PR changes: get the plugin's bundle the way publishing will,
 # then describe the change for reviewers. Writes:
-#   <out-dir>/comment.md              PR comment body (Markdown, Traditional Chinese)
+#   <out-dir>/comment.md              PR comment body (Markdown)
 #   <out-dir>/bundles/<list>-<id>.tar the bundles, so reviewers can download and inspect them
 #   <out-dir>/status                  "ok", or "failed" if any plugin did not pass
 #
@@ -26,14 +26,14 @@ cell() { tr -d '\n\r`|<>' | cut -c1-200; }
 details() { say "<details><summary>$1</summary>"; say ""; say '```'"$2"; cat >> "$md"; say '```'; say "</details>"; say ""; }
 
 say "<!-- market-review -->"
-say "## 插件審查報告"
+say "## Plug-in review report"
 say ""
-say "審查的 commit：\`$head\`。"
+say "Commit reviewed: \`$head\`."
 say ""
 
 others="$(git diff --name-only "$base...$head" | grep -vE '^lists/[a-z0-9]+/plugins/[^/]+\.json$' || true)"
 if [[ -n "$others" ]]; then
-  say "> **注意：這個 PR 還修改了下列檔案。改到 \`scripts/\`、\`.github/\`、\`pages/\` 或 \`market.json\` 的話，這份報告就是 PR 自己的程式產生的，不可信任，請人工逐行審查。**"
+  say "> **Careful: this PR also changes the files below. If \`scripts/\`, \`.github/\`, \`pages/\` or \`market.json\` are among them, this report was made by the PR's own code and can't be trusted. Review them by hand, line by line.**"
   while IFS= read -r file; do say "> - \`$file\`"; done <<< "$others"
   say ""
 fi
@@ -48,8 +48,8 @@ while IFS=$'\t' read -r change file; do
   key="$list-$id"
   if [[ "$change" == D ]]; then
     status=failed
-    say "### \`$list/$id\`：刪除（不允許）"
-    say "上架過的插件不能刪除登錄檔。要下架請加上 \`\"minimumVersion\": \"inf\"\`（可以加 \`revocationReason\` 寫原因）：不能再安裝，已安裝的 app 會提醒使用者。"
+    say "### \`$list/$id\`: removed (not allowed)"
+    say "The record of a published plug-in can't be deleted. To take it down, add \`\"minimumVersion\": \"inf\"\` (and the reason in \`revocationReason\`, if you like): it can't be installed any more, and apps that have it tell their users."
     say ""
     continue
   fi
@@ -63,16 +63,16 @@ while IFS=$'\t' read -r change file; do
   # Revocation: "minimumVersion" pulls every older version ("inf" pulls all of them).
   minimum="$(jq -r '.minimumVersion // empty' "$file")"
   if [[ "$minimum" != "$(jq -r '.minimumVersion // empty' <<< "$old")" ]]; then
-    reason="$(jq -r '.revocationReason // "沒有寫"' "$file" | cell)"
+    reason="$(jq -r '.revocationReason // "not given"' "$file" | cell)"
     if [[ "$minimum" == inf ]]; then
-      say "### \`$list/$id\`：下架"
-      say "所有版本都不能再安裝，已安裝的照常能用，app 會提醒。使用者看到的原因：$reason"
+      say "### \`$list/$id\`: taken down"
+      say "No version can be installed any more. Installed ones keep working, and the app tells the user. The reason users see: $reason"
     elif [[ -n "$minimum" ]]; then
-      say "### \`$list/$id\`：撤銷 $(cell <<< "$minimum") 以前的版本"
-      say "已安裝的照常能用，app 會提醒更新。使用者看到的原因：$reason"
+      say "### \`$list/$id\`: versions before $(cell <<< "$minimum") revoked"
+      say "Installed ones keep working, and the app asks to update. The reason users see: $reason"
     else
-      say "### \`$list/$id\`：取消撤銷"
-      say "之前撤銷的版本又能安裝，請確認這是要的結果。"
+      say "### \`$list/$id\`: no longer revoked"
+      say "The versions revoked before can be installed again. Please make sure this is what is wanted."
     fi
     say ""
   fi
@@ -80,8 +80,8 @@ while IFS=$'\t' read -r change file; do
 
   if ! "$here/build-plugin.sh" "$list" "$id" "$out/work/$list" "$out/previous" "$out/work/$key.userscript.md" 2> "$out/work/$key.log"; then
     status=failed
-    say "### \`$list/$id\`：沒有通過"
-    tail -n 40 "$out/work/$key.log" | details "原因（紀錄的最後 40 行）" ""
+    say "### \`$list/$id\`: did not pass"
+    tail -n 40 "$out/work/$key.log" | details "Reason (last 40 lines of the log)" ""
     continue
   fi
   listing="$out/work/$list/$id.listing.json"
@@ -91,49 +91,61 @@ while IFS=$'\t' read -r change file; do
 
   # Anything beyond "the same author, nothing new asked for, built from source" gets a full review.
   reasons=()
-  [[ "$old" == null ]] && reasons+=("新插件")
+  [[ "$old" == null ]] && reasons+=("new plug-in")
   origin="$(get '.release.origin')"
   if [[ "$origin" == prebuilt ]]; then
-    reasons+=("作者自己編譯的檔案")
-    if [[ "$(was '.release.origin')" == build ]]; then reasons+=("**從原始碼編譯改成作者編譯**"); fi
+    reasons+=("a file built by the author")
+    if [[ "$(was '.release.origin')" == build ]]; then reasons+=("**built from source before, now by the author**"); fi
   fi
   if [[ "$old" != null ]]; then
-    [[ "$(get '.source.repo')" != "$(was '.source.repo')" ]] && reasons+=("換了 repo")
-    [[ "$(jq -cS '.permissions' "$listing")" != "$(jq -cS '.permissions' <<< "$old")" ]] && reasons+=("權限變更")
-    [[ "$(jq -cS '.envs' "$listing")" != "$(jq -cS '.envs' <<< "$old")" ]] && reasons+=("執行環境變更")
+    [[ "$(get '.source.repo')" != "$(was '.source.repo')" ]] && reasons+=("another repository")
+    [[ "$(jq -cS '.permissions' "$listing")" != "$(jq -cS '.permissions' <<< "$old")" ]] && reasons+=("permissions changed")
+    [[ "$(jq -cS '.envs' "$listing")" != "$(jq -cS '.envs' <<< "$old")" ]] && reasons+=("environments changed")
   fi
+  daemon="$(get '.type // empty')"
+  [[ "$daemon" == daemon ]] && reasons+=("daemon: check that it keeps to each task's firewall")
   warnings=0
   if [[ -s "$out/work/$key.userscript.md" ]]; then
     warnings="$(sed -n '1s/^<!-- userscript-warnings: \([0-9]*\) -->$/\1/p' "$out/work/$key.userscript.md")"
-    (( ${warnings:-1} > 0 )) && reasons+=("使用者腳本報告有 ${warnings:-?} 項要注意")
+    (( ${warnings:-1} > 0 )) && reasons+=("userscript report: ${warnings:-?} to look at")
   fi
 
-  if [[ "$old" == null ]]; then say "### \`$list/$id\`：新插件「$(get '.name')」$(get '.version')"
-  else say "### \`$list/$id\`：「$(get '.name')」$(was '.version') → $(get '.version')"; fi
+  if [[ "$old" == null ]]; then say "### \`$list/$id\`: new plug-in \"$(get '.name')\" $(get '.version')"
+  else say "### \`$list/$id\`: \"$(get '.name')\" $(was '.version') -> $(get '.version')"; fi
   if (( ${#reasons[@]} > 0 )); then
     joined=""
-    for reason in "${reasons[@]}"; do joined+="${joined:+、}$reason"; done
-    say "**審查等級：完整審查**（$joined）"
+    for reason in "${reasons[@]}"; do joined+="${joined:+, }$reason"; done
+    say "**Review: full** ($joined)"
   else
-    say "**審查等級：輕量審查**（同一位作者、從原始碼編譯、沒有新的權限）"
+    say "**Review: light** (the same author, built from source, no new permissions)"
   fi
   if [[ "$origin" == prebuilt ]]; then
     say ""
-    say "> **這個插件包沒有重新編譯，合併就代表選擇相信作者。** 請看下面的插件包內容和作者是誰。"
+    say "> **This bundle was not rebuilt: merging means trusting the author.** See below what is in it and who the author is."
+  fi
+  if [[ "$daemon" == daemon ]]; then
+    say ""
+    say "> **This is a daemon plug-in. The app can't tell which task a connection of it belongs to, so only the plug-in itself can keep to each task's firewall.** Go through its code as the README's section on daemons and task firewalls says."
   fi
   say ""
-  say "| 項目 | 內容 |"
+  say "| Item | Content |"
   say "|---|---|"
   case "$origin:$(get '.release.closedSource // false'):$(get '.release.verified.by // empty')" in
-    build:*) say "| 上架方式 | 從原始碼編譯 |" ;;
-    prebuilt:true:*) say "| 上架方式 | 作者提供的檔案，**未公開原始碼** |" ;;
-    prebuilt:false:) say "| 上架方式 | 作者提供的檔案，未核對原始碼 |" ;;
-    *) say "| 上架方式 | 作者提供的檔案；$(get '.release.verified.by') 說重新編譯出同一個檔案，請確認 |" ;;
+    build:*) say "| Published as | built from source |" ;;
+    prebuilt:true:*) say "| Published as | the author's file, **source not public** |" ;;
+    prebuilt:false:) say "| Published as | the author's file, not checked against the source |" ;;
+    *) say "| Published as | the author's file; $(get '.release.verified.by') says a rebuild gives the same file, please confirm |" ;;
   esac
-  say "| 作者簽章 | 已驗證：\`$(get '.release.authorKey')\` |"
-  say "| 摘要 | $(get '.summary') |"
-  where="原始碼"
-  if [[ "$(get '.release.closedSource // false')" == true ]]; then where="發佈用 repo（沒有原始碼）"; fi
+  say "| Author's signature | verified: \`$(get '.release.authorKey')\` |"
+  say "| Summary | $(get '.summary') |"
+  # Every name people may see: a translation can say something else than the original.
+  names="$(jq -r '(.locales // {}) | to_entries | map("\(.key): \(.value.name // "(as the original)") - \(.value.summary // "(as the original)")") | join("; ")' "$listing" | cell)"
+  if [[ -n "$names" ]]; then
+    say "| Language | original $(get '.language // "not given"'), default $(get '.defaultLanguage // "not given"') |"
+    say "| Other languages | $names |"
+  fi
+  where="Source"
+  if [[ "$(get '.release.closedSource // false')" == true ]]; then where="Publishing repository (no source)"; fi
   web="$(get '.source.repo')"; web="${web%.git}"
   commit="$(get '.source.commit')"
   if [[ "$old" != null && "$web" == https://github.com/* && "$(get '.source.repo')" == "$(was '.source.repo')" ]]; then
@@ -141,9 +153,9 @@ while IFS=$'\t' read -r change file; do
   else
     say "| $where | [${commit:0:12}]($web/tree/$commit) |"
   fi
-  say "| 插件包 | $(get '.bundle.size') bytes，sha256 \`$(get '.bundle.sha256')\`$(grep -qx 'reused=true' "$out/work/$list/$id.info" && echo "（已經發佈過的同一個檔案）") |"
+  say "| Bundle | $(get '.bundle.size') bytes, sha256 \`$(get '.bundle.sha256')\`$(grep -qx 'reused=true' "$out/work/$list/$id.info" && echo " (the same file as published before)") |"
   say ""
-  { diff -u --label "現在" --label "這個 PR" <(jq -S "$about" <<< "$old") <(jq -S "$about" "$listing") || true; } | details "插件資料和權限的差異" diff
+  { diff -u --label "now" --label "this PR" <(jq -S "$about" <<< "$old") <(jq -S "$about" "$listing") || true; } | details "Changes to the plug-in's record and permissions" diff
 
   # Without a source diff to read, the bundle itself is what there is to look at.
   new_files="$out/work/$key.new"; old_files="$out/work/$key.old"
@@ -155,10 +167,10 @@ while IFS=$'\t' read -r change file; do
       tar -xf "$out/work/$key.old.tar" -C "$old_files"
     fi
   fi
-  (cd "$new_files" && find . -type f -exec wc -c {} + | sed 's/^ *//' | head -n 200) | tr -d '`' | details "插件包裡的檔案" ""
+  (cd "$new_files" && find . -type f -exec wc -c {} + | sed 's/^ *//' | head -n 200) | tr -d '`' | details "Files in the bundle" ""
   if [[ "$old" != null ]]; then
     { diff -ruN "$old_files" "$new_files" || true; } | sed "s#$out/work/$key\.##g" | cut -c1-300 | head -n 400 | tr -d '`' \
-      | details "插件包內容的差異（最多 400 行）" diff
+      | details "Changes in the bundle (400 lines at most)" diff
   fi
   if [[ -s "$out/work/$key.userscript.md" ]]; then
     cat "$out/work/$key.userscript.md" >> "$md"
@@ -169,6 +181,6 @@ done < <(git diff --name-status --no-renames "$base...$head" -- 'lists/*/plugins
 # GitHub rejects comments over 65536 characters.
 if (( $(wc -c < "$md") > 60000 )); then
   head -c 60000 "$md" > "$md.tmp" && mv "$md.tmp" "$md"
-  printf '\n```\n</details>\n\n…（內容過長已截斷，完整內容請下載 workflow artifact）\n' >> "$md"
+  printf '\n```\n</details>\n\n... (cut because it is too long; the workflow artifact has all of it)\n' >> "$md"
 fi
 echo "$status" > "$out/status"

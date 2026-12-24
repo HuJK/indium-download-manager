@@ -4,11 +4,12 @@ import CryptoKit
 import Crypto
 #endif
 import DMCore
+import DMTestSupport
 @testable import DMRuntime
 import Foundation
 import XCTest
 
-/// Daemon plugins (`type: "daemon"`, plan sections 4–5): one runtime for the whole plugin that adds
+/// Daemon plugins (`type: "daemon"`, plan sections 4-5): one runtime for the whole plugin that adds
 /// tasks, runs them all and answers its pages; ended when idle and started again with `tasks`.
 @MainActor
 final class DaemonEngineTests: XCTestCase {
@@ -25,14 +26,105 @@ final class DaemonEngineTests: XCTestCase {
         layout = StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support"))
         store = TaskStore(fileURL: layout.tasksFile)
         coordinator = TaskCoordinator(store: store, layout: layout)
-        coordinator.transfers = HTTPTransferService(ledger: TransferLedger(fileURL: nil), transport: StubTransport(),
-                                                    stagingDir: layout.stagingDir)
         coordinator.register(HTTPDownloadEngine(store: store, layout: layout, transport: StubTransport()))
-        registry = PluginRegistry(layout: layout, builtinDirectory: nil)
+        registry = PluginRegistry(layout: layout, builtinDirectory: nil, languages: ["en"])
     }
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: root)
+    }
+
+    /// Options changed while a task is paused are there at its next start; nothing is started to hear of them.
+    func testOptionsOfAPausedTaskWaitForItsNextStart() async throws {
+        let dir = root.appendingPathComponent("src/options")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(#"{ "id": "options", "name": "O", "version": "1", "engine": { "env": "js", "entry": "e.js" } }"#.utf8).write(to: dir.appendingPathComponent("plugin.json"))
+        try Data("""
+        indium.log('loaded');
+        indium.engine.onStart((start) => { indium.log('start ' + start.descriptor.options.size); indium.progress({ phase: 'started' }); });
+        indium.engine.onUpdate((update) => indium.log('update ' + update.options.size));
+        """.utf8).write(to: dir.appendingPathComponent("e.js"))
+        let plugin = try registry.install(from: dir, namespace: "local")
+        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        engine.coordinator = coordinator
+        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+        let task = DownloadTask(title: "a", kind: .unknown, engine: plugin.engineRef!, entries: [TaskEntry(name: "a", request: TaskRequest(url: URL(string: "https://a.test/")!))])
+        coordinator.add(task)
+        func said() -> [String] { logs.entries.map(\.1) }
+        try await waitUntil("it started") { said().contains { $0.contains("start undefined") } }
+        coordinator.update(task.id, .options(["size": .string("small")]))
+        try await waitUntil("it heard of it") { said().contains { $0.contains("update small") } }
+        coordinator.pause(task.id)
+        coordinator.update(task.id, .options(["size": .string("large")]))
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(said().filter { $0.contains("loaded") }.count, 1)
+        coordinator.resume(task.id)
+        try await waitUntil("it started again") { said().contains { $0.contains("start large") } }
+        XCTAssertFalse(said().contains { $0.contains("update large") })
+    }
+
+    /// "saving tells both sides, if they asked to be told": interface, engine and daemon, while they run.
+    func testTheUserSavesTheSettings() async throws {
+        let listen = "indium.on('settings', ({ settings, changed }) => { indium.log('WHO heard ' + changed.join() + ' ' + settings.quality + ' ' + indium.settings.speed); DONE });"
+        func install(_ id: String, _ manifest: String, _ files: [String: String]) throws -> InstalledPlugin {
+            let dir = root.appendingPathComponent("src/\(id)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("""
+            { "id": "\(id)", "name": "N", "version": "1.0.0", \(manifest),
+              "settings": [ { "name": "quality", "title": "Q", "type": "string", "value": "720" }, { "name": "speed", "title": "S", "type": "number", "value": 1 } ] }
+            """.utf8).write(to: dir.appendingPathComponent("plugin.json"))
+            for (name, text) in files { try Data(text.utf8).write(to: dir.appendingPathComponent(name)) }
+            return try registry.install(from: dir, namespace: "local")
+        }
+        let operations = OperationLogicHost { self.context($0) }
+        var engines: [String: DownloadEngine] = [:]
+        registry.onSettingChange = { [registry] id, change in
+            if let plugin = registry?.plugin(id) { operations.settingsChanged(plugin, change) }
+            engines[id]?.settingsChanged(change)
+        }
+        func save(_ plugin: InstalledPlugin, _ values: [String: JSONValue]) { registry.saveSettings(values, for: plugin.id) }
+        func said() -> [String] { logs.entries.map(\.1).filter { $0.contains(" heard ") }.sorted() }
+
+        // A task plugin: two pieces of code apart from each other, and each is told.
+        let task = try install("both", #""type": "task", "operation": { "env": "js", "entry": "o.js" }, "engine": { "env": "js", "entry": "e.js" }"#, [
+            "o.js": listen.replacingOccurrences(of: "WHO", with: "interface").replacingOccurrences(of: "DONE", with: "")
+                + "indium.operation.onRequest(async () => indium.settings.quality);",
+            "e.js": "indium.engine.onStart(async () => { indium.progress({ phase: 'ready ' + indium.settings.quality }); });"
+                + listen.replacingOccurrences(of: "WHO", with: "engine").replacingOccurrences(of: "DONE", with: "indium.state('completed')"),
+        ])
+        let engine = ScriptEngine(ref: task.engineRef!, area: task.manifest.engine!, store: store) { self.context(task) }
+        engine.coordinator = coordinator
+        engines[task.id] = engine
+        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(task)))
+        // Nobody runs: nobody is started for it.
+        save(task, ["speed": .number(2)])
+        XCTAssertFalse(operations.isRunning(task.id))
+        let first = await operations.request(task, PluginHTTPRequest(path: "/api/x"))
+        XCTAssertEqual(String(decoding: first.body, as: UTF8.self), #""720""#)
+        let request = TaskRequest(url: URL(string: "https://names.example.test/a")!)
+        let made = DownloadTask(title: "a", kind: .unknown, engine: task.engineRef!, entries: [TaskEntry(name: "a", request: request)])
+        coordinator.add(made)
+        for _ in 0..<200 where store.liveProgress[made.id]?.phase == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(store.liveProgress[made.id]?.phase, "ready 720")
+        XCTAssertEqual(said(), [])
+        save(task, ["quality": .string("1080"), "speed": .number(3)])
+        for _ in 0..<200 where said().count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(said(), ["engine heard quality,speed 1080 3", "interface heard quality,speed 1080 3"])
+
+        // A daemon is one program: told once.
+        let daemon = try install("one", #""type": "daemon", "runtime": { "env": "js", "entry": "d.js", "parameters": ["firewall"] }"#, [
+            "d.js": listen.replacingOccurrences(of: "WHO", with: "daemon").replacingOccurrences(of: "DONE", with: "")
+                + "indium.operation.onRequest(async () => indium.settings.quality);",
+        ])
+        let own = DaemonEngine(plugin: daemon, ref: daemon.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(daemon) }
+        own.coordinator = coordinator
+        engines[daemon.id] = own
+        _ = await own.request(PluginHTTPRequest(path: "/api/x"))
+        save(daemon, ["quality": .string("4K")])
+        for _ in 0..<200 where said().count < 3 { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(said().first, "daemon heard quality 4K 1")
+        let after = await own.request(PluginHTTPRequest(path: "/api/x"))
+        XCTAssertEqual(String(decoding: after.body, as: UTF8.self), #""4K""#)
     }
 
     /// A folder task without a name works apart until the engine names it; then its folder moves under
@@ -42,7 +134,7 @@ final class DaemonEngineTests: XCTestCase {
         onStart(async (start) => {
           const t = TASK;
           t.fs.writeText('start.json', JSON.stringify([start.kind, start.name]));
-          t.setFileName('我的訂閱');
+          t.setFileName('My feed');
           for (let i = 1; i <= 50; i++) t.fs.writeText('parts/' + i + '.txt', 'part ' + i);
           await new Promise((r) => setTimeout(r, 200));
           t.fs.appendText('parts/1.txt', '!');
@@ -54,7 +146,7 @@ final class DaemonEngineTests: XCTestCase {
                                      ("names-task", "task", "engine", "indium.engine." + script.replacingOccurrences(of: "TASK", with: "indium"))] {
             let dir = root.appendingPathComponent("src/\(id)")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try Data(#"{ "id": "\#(id)", "name": "N", "version": "1.0.0", "type": "\#(type)", "accepts": { "urls": ["*://names.example.test/*"] }, "\#(area)": { "env": "js", "entry": "a.js" } }"#.utf8)
+            try Data(#"{ "id": "\#(id)", "name": "N", "version": "1.0.0", "type": "\#(type)", "\#(area)": { "env": "js", "entry": "a.js"\#(type == "daemon" ? #", "parameters": ["firewall"]"# : "") } }"#.utf8)
                 .write(to: dir.appendingPathComponent("plugin.json"))
             try Data(js.utf8).write(to: dir.appendingPathComponent("a.js"))
             let plugin = try registry.install(from: dir, namespace: "local"), ref = try XCTUnwrap(plugin.engineRef)
@@ -69,9 +161,9 @@ final class DaemonEngineTests: XCTestCase {
                 engine = own
             }
             coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
-            for chosen in [nil, "使用者取的-" + id] as [String?] {
+            for chosen in [nil, "chosen-" + id] as [String?] {
                 let file = ResolvedFile(name: "feed", request: TaskRequest(url: URL(string: "https://names.example.test/feed")!))
-                var task = DownloadTask.folder(named: "x", files: [file], engine: ref, source: TaskSource())
+                var task = DownloadTask.made(of: [file], named: "x", engine: ref)
                 task.folderName = nil
                 task.place(name: chosen, title: nil)
                 coordinator.add(task)
@@ -82,7 +174,7 @@ final class DaemonEngineTests: XCTestCase {
                 XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("parts/1.txt"), encoding: .utf8), "part 1!")
                 XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("start.json"), encoding: .utf8),
                                chosen.map { #"["folder","\#($0)"]"# } ?? #"["folder",null]"#)
-                XCTAssertTrue(done.folderName!.hasPrefix(chosen ?? "我的訂閱"), done.folderName!)
+                XCTAssertTrue(done.folderName!.hasPrefix(chosen ?? "My feed"), done.folderName!)
                 XCTAssertFalse(FileManager.default.fileExists(atPath: layout.stagingDir.appendingPathComponent("tasks/\(task.id.uuidString)").path))
             }
         }
@@ -93,11 +185,12 @@ final class DaemonEngineTests: XCTestCase {
         let dir = root.appendingPathComponent("src/daemon")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data("""
-        { "id": "daemon", "name": "守護", "version": "1.0.0", "type": "daemon",
-          "accepts": { "urls": ["*://daemon.example.test/*"], "schemes": ["demo"] },
+        { "id": "daemon", "name": "Daemon", "version": "1.0.0", "type": "daemon",
           "runtime": { "env": "js", "entry": "daemon.js",
-                       "pages": [ { "id": "main", "title": "狀態", "entry": "ui/index.html" } ],
-                       "permissions": { "network": ["daemon.example.test"], "transfers": true } } }
+                       "accepts": { "urls": ["*://daemon.example.test/*"], "schemes": ["demo"] },
+                       "pages": [ { "id": "main", "title": "Status", "entry": "ui/index.html" } ],
+                       "parameters": ["firewall", "headers"],
+                       "permissions": { "network": ["daemon.example.test", "files.example.test"] } } }
         """.utf8).write(to: dir.appendingPathComponent("plugin.json"))
         try Data("""
         let starts = 0;
@@ -106,9 +199,9 @@ final class DaemonEngineTests: XCTestCase {
           starts += 1;
           indium.fs.writeText('seen.json', JSON.stringify(tasks.map((t) => [t.title, t.state])));
         });
-        indium.daemon.onAdd(async (input, options) => {
-          if (input.endsWith('/bad')) throw new MessageError('這個不行');
-          indium.fs.writeText('shared.txt', 'from ' + input);
+        indium.engine.onAdd(async (request, options) => {
+          if (request.url.endsWith('/bad')) throw new MessageError('Not this one');
+          indium.fs.writeText('shared.txt', 'from ' + request.url);
           return { name: 'pack', files: [
             { name: 'a.bin', request: 'https://files.example.test/data.bin' },
             { name: 'b.txt', size: 4 },
@@ -117,48 +210,36 @@ final class DaemonEngineTests: XCTestCase {
         indium.engine.onStart(async (start) => {
           const t = indium.task(start.task);
           running.add(start.task);
-          if (start.descriptor.name === 'b.txt') {
-            t.fs.writeText('b.txt', indium.fs.readText('shared.txt'));
-            t.files([{ path: 'b.txt', size: 4, received: 4 }]);
-            t.state('completed');
-            running.delete(start.task);
-            return;
-          }
-          if (start.transfers.some((x) => x.phase === 'finished')) { t.state('completed'); return; }
-          await t.transfer({ request: start.descriptor.requests[0], file: 'a.bin' });
+          if (start.children.some((x) => x.state === 'completed')) { t.state('completed'); return; }
+          t.fs.writeText('b.txt', indium.fs.readText('shared.txt'));
+          t.files([{ path: 'b.txt', size: 4, received: 4 }]);
+          await t.create({ files: [{ name: 'a.bin', request: start.descriptor.requests[0] }] });
         });
-        indium.engine.onTransfer(async (e) => {
+        indium.engine.onChild(async (e) => {
           if (e.type === 'finished') { indium.task(e.task).state('completed'); running.delete(e.task); }
         });
         indium.operation.onRequest(async (req) => ({ path: req.path, starts, running: running.size }));
         """.utf8).write(to: dir.appendingPathComponent("daemon.js"))
         let plugin = try registry.install(from: dir, namespace: "local")
         XCTAssertEqual(plugin.engineRef?.id, plugin.id)
-        XCTAssertTrue(PluginOperations.canResolve(plugin.manifest))
 
         let engine = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store,
                                   dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
         engine.idleTimeout = 0.3
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
-        let operations = PluginOperations(registry: registry, gopeedHost: { _ in nil }, context: { self.context($0) })
-        operations.daemonAdd = { _, request, options in try await engine.add(request, options: options) }
-        XCTAssertEqual(operations.accepting(URL(string: "demo:thing")!).map(\.id), [plugin.id])
+        XCTAssertEqual(coordinator.engines(for: TaskRequest(url: URL(string: "demo:thing")!)).map(\.ref.id), [plugin.id])
 
         do {
-            _ = try await add("https://daemon.example.test/bad", operations)
+            _ = try await coordinator.make("https://daemon.example.test/bad")
             XCTFail("expected the plugin's message")
         } catch let error as UserFacingError {
-            XCTAssertEqual(error.message, "這個不行")
+            XCTAssertEqual(error.message, "Not this one")
         }
 
-        let ids = try await add("https://daemon.example.test/page", operations)
-        XCTAssertEqual(ids.count, 2)
-        for id in ids {
-            let task = try await finished(id)
-            XCTAssertEqual(task.engine.id, plugin.id)
-            XCTAssertEqual(task.entries[0].state, .completed, task.entries[0].error ?? "")
-        }
+        let task = try await finished(try await coordinator.make("https://daemon.example.test/page"))
+        XCTAssertEqual(task.engine.id, plugin.id)
+        XCTAssertEqual(task.entries.map(\.state), [.completed, .completed], task.entries.compactMap(\.error).joined())
         XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("pack/a.bin"), encoding: .utf8), "binary")
         XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("pack/b.txt"), encoding: .utf8),
                        "from https://daemon.example.test/page", "the task read the daemon's own folder")
@@ -174,26 +255,25 @@ final class DaemonEngineTests: XCTestCase {
         XCTAssertEqual(status["starts"], .number(1), "a fresh runtime")
         XCTAssertEqual(status["running"], .number(0))
         let seen = try String(contentsOf: root.appendingPathComponent("data/seen.json"), encoding: .utf8)
-        XCTAssertTrue(seen.contains(#"["a.bin","completed"]"#) && seen.contains(#"["b.txt","completed"]"#), seen)
+        XCTAssertEqual(seen, #"[["pack","completed"]]"#)
         try await waitUntil("idle daemon ends again") { !engine.isRunning }
     }
 
-    func testADaemonTaskWaitingForATransferLetsTheRuntimeEndAndContinuesFromStart() async throws {
+    func testADaemonTaskWaitingForASubtaskLetsTheRuntimeEndAndContinuesFromStart() async throws {
         let dir = root.appendingPathComponent("src/slow")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try Data("""
-        { "id": "slow", "name": "慢", "version": "1.0.0", "type": "daemon",
-          "accepts": { "schemes": ["slow"] },
-          "runtime": { "env": "js", "entry": "daemon.js", "permissions": { "network": ["files.example.test"], "transfers": true } } }
+        { "id": "slow", "name": "Slow", "version": "1.0.0", "type": "daemon",
+          "runtime": { "env": "js", "entry": "daemon.js", "accepts": { "schemes": ["slow"] }, "parameters": ["firewall"], "permissions": { "network": ["files.example.test"] } } }
         """.utf8).write(to: dir.appendingPathComponent("plugin.json"))
         try Data("""
-        indium.daemon.onAdd(async (input) => [{ name: 'x.bin', request: 'https://files.example.test/x.bin' }]);
+        indium.engine.onAdd(async () => ({ files: [{ name: 'x.bin', request: 'https://files.example.test/x.bin' }] }));
         indium.engine.onStart(async (start) => {
           const t = indium.task(start.task);
-          const done = start.transfers.find((x) => x.phase === 'finished');
-          if (done) { t.files([{ path: 'x.bin', size: 1, received: 1 }]); t.state('completed'); return; }
-          if (start.transfers.length) return;
-          await t.transfer({ request: start.descriptor.requests[0], file: 'x.bin' });
+          const [child] = start.children;
+          if (child && child.state === 'completed') { t.files(child.files); t.state('completed'); return; }
+          if (child) return;
+          await t.create({ files: [{ name: 'x.bin', request: start.descriptor.requests[0] }] });
         });
         """.utf8).write(to: dir.appendingPathComponent("daemon.js"))
         let plugin = try registry.install(from: dir, namespace: "local")
@@ -201,22 +281,144 @@ final class DaemonEngineTests: XCTestCase {
                                   dataFolder: root.appendingPathComponent("data2")) { self.context(plugin) }
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
-        let operations = PluginOperations(registry: registry, gopeedHost: { _ in nil }, context: { self.context($0) })
-        operations.daemonAdd = { _, request, options in try await engine.add(request, options: options) }
 
         StubTransport.stub("https://files.example.test/x.bin", .init(body: Data("x".utf8), delay: 0.5))
-        let ids = try await add("slow:one", operations)
-        try await waitUntil("transfer started") { !(self.coordinator.transfers?.statuses(taskID: ids[0]).isEmpty ?? true) }
+        let id = try await coordinator.make("slow:one")
+        try await waitUntil("subtask started") { !self.store.subtasks(of: id).isEmpty }
         engine.enterBackground()
-        XCTAssertFalse(engine.isRunning, "only waiting for a transfer: the runtime ends")
+        XCTAssertFalse(engine.isRunning, "only waiting for a subtask: the runtime ends")
         engine.enterForeground()
-        let task = try await finished(ids[0])
+        let task = try await finished(id)
         XCTAssertEqual(task.entries[0].state, .completed, task.entries[0].error ?? "")
         XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("x.bin"), encoding: .utf8), "x")
     }
 
+    /// What somebody plays, told to an engine at its start and while it runs; what it says is there can be read.
+    func testAnEngineHearsWhatIsPlayed() async throws {
+        let script = """
+        const heard = [];
+        onStart(async (start) => {
+          const t = TASK;
+          heard.push(start.priority);
+          t.fs.writeText('b.mp4', '0123456789');
+          t.files([{ path: 'a.mp4', size: 10, received: 0, ready: [] }, { path: 'b.mp4', size: 20, received: 10, ready: [[2, 10]] }]);
+        });
+        indium.engine.onPriority(async (event) => {
+          heard.push(event.files);
+          if (event.files.length) return;
+          const t = EVENTTASK;
+          t.fs.writeText('heard.json', JSON.stringify(heard));
+          t.state('completed');
+        });
+        """
+        for (id, type, area, start, event) in [("plays-daemon", "daemon", "runtime", "indium.task(start.task)", "indium.task(event.task)"),
+                                               ("plays-task", "task", "engine", "indium", "indium")] {
+            let dir = root.appendingPathComponent("src/\(id)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data(#"{ "id": "\#(id)", "name": "N", "version": "1.0.0", "type": "\#(type)", "\#(area)": { "env": "js", "entry": "a.js"\#(type == "daemon" ? #", "parameters": ["firewall"]"# : "") } }"#.utf8)
+                .write(to: dir.appendingPathComponent("plugin.json"))
+            let js = script.replacingOccurrences(of: "EVENTTASK", with: event).replacingOccurrences(of: "TASK", with: start)
+                .replacingOccurrences(of: "\nonStart", with: "\nindium.engine.onStart")
+            try Data(js.utf8).write(to: dir.appendingPathComponent("a.js"))
+            let plugin = try registry.install(from: dir, namespace: "local"), ref = try XCTUnwrap(plugin.engineRef)
+            let engine: ForegroundOnlyEngine
+            if type == "daemon" {
+                let daemon = DaemonEngine(plugin: plugin, ref: ref, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
+                daemon.coordinator = coordinator
+                engine = daemon
+            } else {
+                let own = ScriptEngine(ref: ref, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+                own.coordinator = coordinator
+                engine = own
+            }
+            coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+            let files = ["a.mp4", "b.mp4"].map { ResolvedFile(name: $0, request: TaskRequest(url: URL(string: "https://plays.example.test/" + $0)!)) }
+            let task = DownloadTask.made(of: files, named: id, engine: ref), (a, b) = (task.entries[0].id, task.entries[1].id)
+            coordinator.add(task)
+            try await waitUntil("what is there is told") { self.coordinator.playsUnfinished(b, in: task.id) }
+            guard case .here(let file, 6?) = coordinator.bytes(of: b, in: task.id, at: 4) else { return XCTFail("\(coordinator.bytes(of: b, in: task.id, at: 4))") }
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "0123456789")
+            guard case .notYet = coordinator.bytes(of: b, in: task.id, at: 0) else { return XCTFail("not there yet") }
+            coordinator.want([(task.id, b), (task.id, a)])
+            coordinator.want([])
+            let done = try await finished(task.id)
+            XCTAssertEqual(done.state, .completed, done.entries.compactMap(\.error).joined())
+            let heard = layout.downloadsRoot.appendingPathComponent(try XCTUnwrap(done.folderName)).appendingPathComponent("heard.json")
+            let list = try JSONDecoder().decode([[[String: JSONValue]]].self, from: Data(contentsOf: heard))
+            XCTAssertEqual(list, [[], [["path": .string("b.mp4"), "rank": .number(1), "ranges": .array([.array([.number(0), .number(20)])]), "times": .array([])], ["path": .string("a.mp4"), "rank": .number(2), "ranges": .array([.array([.number(0), .number(10)])]), "times": .array([])]], []], id)
+        }
+    }
+
+    /// One program, several tasks, each with rules of its own: what is fetched for a task is held to that task's.
+    func testAFetchForATaskIsHeldToTheTasksRules() async throws {
+        let dir = root.appendingPathComponent("src/rules")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("""
+        { "id": "rules", "name": "R", "version": "1.0.0", "type": "daemon",
+          "runtime": { "env": "js", "entry": "daemon.js", "accepts": { "schemes": ["rules"] }, "parameters": ["firewall"], "permissions": { "network": ["*.example.test"] } } }
+        """.utf8).write(to: dir.appendingPathComponent("plugin.json"))
+        try Data("""
+        const reach = async (get, host) => { try { return await (await get(`https://${host}.example.test/`)).text(); } catch (e) { return 'refused'; } };
+        indium.engine.onStart(async (start) => {
+          const t = indium.task(start.task);
+          t.save([start.descriptor.firewall.length, await reach(t.fetch, 'a'), await reach(t.fetch, 'b'), await reach(fetch, 'b'),
+                  await reach(indium.task('00000000-0000-4000-8000-000000000000').fetch, 'a')]);
+          t.state({ failed: 'done' });
+        });
+        """.utf8).write(to: dir.appendingPathComponent("daemon.js"))
+        for host in ["a", "b"] { StubTransport.stub("https://\(host).example.test/", .init(body: Data(host.utf8))) }
+        let plugin = try registry.install(from: dir, namespace: "local")
+        let engine = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data3")) { self.context(plugin) }
+        engine.coordinator = coordinator
+        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+        var task = DownloadTask(title: "x", kind: .file, engine: plugin.engineRef!, entries: [TaskEntry(name: "x", request: TaskRequest(url: URL(string: "rules:x")!))])
+        task.hold(to: FirewallRules(names: [.init(hosts: [HostPattern("b.example.test")])]))
+        coordinator.add(task)
+        let done = try await finished(task.id)
+        XCTAssertEqual(done.engineState, .array([.number(1), .string("a"), .string("refused"), .string("b"), .string("refused")]))
+    }
+
     /// The IPFS demo (Samples/indium-plugin-ipfs) against a stub trustless gateway serving the
     /// fixtures its make-fixtures.py builds: a folder of two files, one chunked over raw leaves.
+    /// `indium.task(id).ffmpeg` works in that task's folder, under the plugin's rules and the task's.
+    func testFFmpegForATaskWorksInItsFolderUnderItsRules() async throws {
+        let dir = root.appendingPathComponent("src/film")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(#"{ "id": "film", "name": "F", "version": "1", "type": "daemon", "runtime": { "env": "js", "entry": "d.js", "parameters": ["firewall"], "permissions": { "network": ["a.test", "b.test"] } } }"#.utf8)
+            .write(to: dir.appendingPathComponent("plugin.json"))
+        try Data("""
+        indium.engine.onStart(async (start) => {
+          const task = indium.task(start.task), said = [];
+          task.fs.writeText('in.txt', 'four');
+          await task.ffmpeg(['-i', 'in.txt', 'out.txt'], { onProgress: (p) => said.push(p.frame) });
+          await task.ffmpeg(['-i', 'in.txt', 'later', 'late.txt']); // longer than the program's time, which stands still
+          try { await task.ffmpeg(['-i', 'in.txt', 'fail', 'x']); } catch (e) { said.push(e.message); }
+          const streams = (await task.ffprobe('out.txt')).streams.length;
+          try { await indium.ffmpeg(['x']); } catch (e) { said.push(e.name); }
+          task.save({ said, streams });
+          task.files([{ path: 'out.txt', size: 4, received: 4 }]);
+          task.state('completed');
+        });
+        """.utf8).write(to: dir.appendingPathComponent("d.js"))
+        let plugin = try registry.install(from: dir, namespace: "local")
+        let engine = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
+        engine.coordinator = coordinator
+        engine.timeout = 1.5
+        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+        var task = DownloadTask(title: "out.txt", kind: .file, engine: plugin.engineRef!, entries: [TaskEntry(name: "out.txt", request: TaskRequest(url: URL(string: "https://a.test/")!))])
+        var only = FirewallRules(names: [.init(hosts: [HostPattern("b.test")], action: .allow)])
+        only.fallback = .drop
+        task.hold(to: only)
+        coordinator.add(task)
+        let done = try await finished(task.id)
+        XCTAssertEqual(done.state, .completed, done.entries[0].error ?? "")
+        XCTAssertEqual(done.engineState?["said"], .array([.number(3), .string("Invalid data found"), .string("TypeError")]))
+        XCTAssertEqual(done.engineState?["streams"], .number(2))
+        let job = try XCTUnwrap(media.jobs.first)
+        XCTAssertFalse(job.policy.allows(URL(string: "https://a.test/")!), "the task's rules")
+        XCTAssertTrue(job.policy.allows(URL(string: "https://b.test/")!))
+    }
+
     func testTheIPFSSampleVerifiesBlocksSharesThemAndRebuildsTheFolder() async throws {
         let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../Samples/indium-plugin-ipfs").standardizedFileURL
@@ -250,28 +452,21 @@ final class DaemonEngineTests: XCTestCase {
         engine.idleTimeout = 0.2
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
-        let operations = PluginOperations(registry: registry, gopeedHost: { _ in nil }, context: { self.context($0) })
-        operations.daemonAdd = { _, request, options in try await engine.add(request, options: options) }
 
-        let ids = try await add("ipfs://\(info.root)", operations)
-        XCTAssertEqual(ids.count, 2)
-        for id in ids {
-            let task = try await finished(id)
-            XCTAssertEqual(task.entries[0].state, .completed, task.entries[0].error ?? "")
-        }
+        let whole = try await finished(try await coordinator.make("ipfs://\(info.root)"))
+        XCTAssertEqual(whole.entries.map(\.state), [.completed, .completed], whole.entries.compactMap(\.error).joined())
         func sha(_ path: String) throws -> String {
             let bytes = try Data(contentsOf: layout.downloadsRoot.appendingPathComponent(path))
             return SHA256Hex.of(bytes)
         }
         XCTAssertEqual(try sha("\(info.root)/hello.txt"), info.hello.sha256)
-        XCTAssertEqual(try sha("\(info.root)/相片/photo.raw"), info.photo.sha256)
+        XCTAssertEqual(try sha("\(info.root)/\u{76F8}\u{7247}/photo.raw"), info.photo.sha256)
         let blocks = try FileManager.default.contentsOfDirectory(atPath: data.appendingPathComponent("blocks").path)
         XCTAssertEqual(blocks.count, 7, "root, hello, the sub-folder, the file node and its three leaves: once each")
 
         // The same file again (a gateway link, by its own CID): every block is already there.
         let before = StubTransport.requests.count
-        let again = try await add("https://ipfs.example.test/ipfs/\(info.photo.cid)?filename=copy.raw", operations)
-        let copy = try await finished(again[0])
+        let copy = try await finished(try await coordinator.make("https://ipfs.example.test/ipfs/\(info.photo.cid)?filename=copy.raw"))
         XCTAssertEqual(copy.entries[0].state, .completed, copy.entries[0].error ?? "")
         XCTAssertEqual(try sha("copy.raw"), info.photo.sha256)
         XCTAssertEqual(StubTransport.requests.count, before, "nothing fetched")
@@ -281,7 +476,7 @@ final class DaemonEngineTests: XCTestCase {
         host.create = { proposal in
             XCTAssertEqual(proposal.engine, plugin.id)
             XCTAssertFalse(proposal.folder)
-            let id = try await self.addResolution(proposal.resolution)[0]
+            let id = try await self.coordinator.make(EngineOffer(proposal.files[0].request, name: proposal.files[0].name), with: OpenOffer(engine: proposal.engine))
             return .object(["id": .string(id.uuidString), "managed": .bool(false)])
         }
         engine.operations = host
@@ -294,15 +489,14 @@ final class DaemonEngineTests: XCTestCase {
         }
         XCTAssertEqual(try sha("again.txt"), info.hello.sha256)
 
-        // 「加到收藏」 (plan section 7, task handles): the first link makes one folder task through
+        // "Add to favorites" (plan section 7, task handles): the first link makes one folder task through
         // the new-task window and the daemon gets its handle; later links go in without asking.
         var asked = 0
         host.create = { proposal in
             asked += 1
             XCTAssertTrue(proposal.folder)
             XCTAssertEqual(proposal.engine, plugin.id)
-            var task = DownloadTask.folder(named: proposal.resolution.resource.name ?? "x", files: proposal.resolution.resource.files,
-                                           engine: plugin.engineRef!, source: TaskSource(pluginID: plugin.id))
+            var task = DownloadTask.made(of: proposal.files, named: proposal.name, engine: plugin.engineRef!, source: TaskSource(pluginID: plugin.id))
             task.managedBy = plugin.id
             self.coordinator.add(task)
             return .object(["id": .string(task.id.uuidString), "managed": .bool(true)])
@@ -332,7 +526,7 @@ final class DaemonEngineTests: XCTestCase {
         let folder = try XCTUnwrap(store.task(collection)?.folderName)
         XCTAssertEqual(try sha("\(folder)/one.txt"), info.hello.sha256)
         XCTAssertEqual(try sha("\(folder)/\(info.root)/hello.txt"), info.hello.sha256)
-        XCTAssertEqual(try sha("\(folder)/\(info.root)/相片/photo.raw"), info.photo.sha256)
+        XCTAssertEqual(try sha("\(folder)/\(info.root)/\u{76F8}\u{7247}/photo.raw"), info.photo.sha256)
         // The same name again gets a number instead of overwriting.
         _ = try await collect("ipfs://\(info.hello.cid)?filename=one.txt")
         try await waitUntil("the renamed copy") {
@@ -357,10 +551,10 @@ final class DaemonEngineTests: XCTestCase {
         try FileManager.default.removeItem(at: data.appendingPathComponent("blocks/\(info.hello.cid)"))
         StubTransport.stub("https://gw.example.test/ipfs/\(info.hello.cid)?format=car&dag-scope=block", .init(body: bad))
         do {
-            _ = try await add("ipfs://\(info.hello.cid)", operations)
+            _ = try await coordinator.make("ipfs://\(info.hello.cid)")
             XCTFail("expected the check to fail")
         } catch let error as UserFacingError {
-            XCTAssertTrue(error.message.contains("區塊驗證失敗"), error.message)
+            XCTAssertTrue(error.message.contains("Block check failed"), error.message)
         }
     }
 
@@ -368,38 +562,9 @@ final class DaemonEngineTests: XCTestCase {
 
     private func context(_ plugin: InstalledPlugin) -> PluginScriptContext {
         PluginScriptContext(plugin: plugin, settings: registry.settingValues(for: plugin.id),
-                            storage: registry.storage(for: plugin.id), transport: StubTransport(), logger: logs.logger)
+                            storage: registry.storage(for: plugin.id), transport: StubTransport(), logger: logs.logger, media: media)
     }
-
-    private func add(_ url: String, _ operations: PluginOperations) async throws -> [UUID] {
-        let request = TaskRequest(url: URL(string: url)!)
-        let resolved = try await operations.resolve(request)
-        let resolution = try XCTUnwrap(resolved)
-        let batch = try TaskBatch.from(resolution.resource, source: TaskSource(pluginID: resolution.plugin.id, originURL: request.url),
-                                       fallbackTitle: "x") { file in
-            let index = resolution.resource.files.firstIndex(of: file) ?? 0
-            guard case .chosen(let ref) = try self.coordinator.select(.named(resolution.engine(for: index)!), for: [file.request]) else {
-                throw EngineSelectionError.noEngine
-            }
-            return ref
-        }
-        coordinator.add(batch)
-        return batch.tasks.map(\.id)
-    }
-
-    private func addResolution(_ resolution: PluginResolution) async throws -> [UUID] {
-        let batch = try TaskBatch.from(resolution.resource, source: TaskSource(pluginID: resolution.plugin.id),
-                                       fallbackTitle: "x") { file in
-            let index = resolution.resource.files.firstIndex(of: file) ?? 0
-            let named = resolution.engine(for: index) ?? resolution.plugin.id
-            guard case .chosen(let ref) = try self.coordinator.select(.named(named), for: [file.request]) else {
-                throw EngineSelectionError.noEngine
-            }
-            return ref
-        }
-        coordinator.add(batch)
-        return batch.tasks.map(\.id)
-    }
+    private let media = RecordingMedia()
 
     private func finished(_ id: UUID) async throws -> DownloadTask {
         try await waitUntil("task finishes") {

@@ -3,7 +3,7 @@ import XCTest
 @testable import DMSniff
 import DMTestSupport
 
-/// The proxy keeps HttpOnly cookies (plan section 9, 託管搬到代理層): the rules of
+/// The proxy keeps HttpOnly cookies (plan section 9, cookie custody in the proxy): the rules of
 /// `WebProxyCookieVault`, then a client through the real proxy.
 final class WebProxyCookieTests: XCTestCase {
     private func request(_ url: String, _ fields: [(String, String)] = [], method: String = "GET") -> WebProxyRequest {

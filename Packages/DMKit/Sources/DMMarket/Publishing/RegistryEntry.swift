@@ -25,7 +25,7 @@ public struct RegistryEntry: Hashable, Sendable {
     /// See `MarketEntry.minimumVersion`: raise it to revoke older versions, "inf" to delist.
     /// Delisting is how a plugin leaves the market; its file is never deleted.
     public var minimumVersion: String?
-    /// Why (shown to users with the warning), e.g. "發現惡意腳本"; only with `minimumVersion`.
+    /// Why (shown to users with the warning), e.g. "malicious script found"; only with `minimumVersion`.
     public var revocationReason: String?
     /// For someone else's extension that has no `plugin.json` of ours.
     public var port: Port?
@@ -54,10 +54,15 @@ public struct RegistryEntry: Hashable, Sendable {
         public var minAppVersion: String?
         /// In place of an `indium-build.json` in the repository.
         public var build: BuildRecipe?
-        /// A userscript's `@require` / `@resource` files: URL as written in the script → sha256 (hex) of
+        /// A userscript's `@require` / `@resource` files: URL as written in the script -> sha256 (hex) of
         /// the file the reviewer saw. The publish build refuses a file that is not pinned here or by its
         /// own `#sha256=` (`UserscriptPacker`).
         public var pins: [String: String]?
+        /// The language of the texts (the extension's own and those above), the one for users who read none of
+        /// the plugin's, and translations: as in `plugin.json` and `locales/<language>.json`.
+        public var language: String?
+        public var defaultLanguage: String?
+        public var locales: [String: PluginTexts]?
 
         public init(compat: String, permissions: MarketJSON, name: String? = nil, summary: String? = nil, author: String? = nil,
                     homepage: String? = nil, minAppVersion: String? = nil, build: BuildRecipe? = nil, pins: [String: String]? = nil) {
@@ -181,7 +186,7 @@ public struct RegistryEntry: Hashable, Sendable {
         }
         guard !isDelisted else { return } // whatever else it says no longer matters
         try check(authorKey.map { (try? AuthorKey(openSSH: $0)) != nil } ?? false,
-                  "authorKey must be the SSH Ed25519 public key the release commit is signed with (\"ssh-ed25519 AAAA…\")")
+                  "authorKey must be the SSH Ed25519 public key the release commit is signed with (\"ssh-ed25519 AAAA...\")")
         if let prebuilt {
             try check(MarketValidation.isHTTPS(prebuilt), "prebuilt must be the https URL of the bundle")
             try check(port == nil, "a port is built by the store, not prebuilt")
@@ -238,7 +243,7 @@ public struct RegistryEntry: Hashable, Sendable {
         func fail(_ reason: String) -> MarketError { .invalidRegistryEntry(file: "\(id).json", reason: reason) }
         func file(_ name: String) -> Data? { files.first { $0.path == name && $0.kind == .file }?.data }
         guard let data = file("plugin.json") else { throw fail("the bundle has no plugin.json at its top") }
-        let manifest: PluginManifest
+        var manifest: PluginManifest
         struct More: Decodable { var description: String?; var minAppVersion: String? }
         let more: More
         do {
@@ -248,6 +253,14 @@ public struct RegistryEntry: Hashable, Sendable {
             throw fail("plugin.json cannot be read: \(error)")
         }
         guard manifest.id == id else { throw fail("plugin.json is for \"\(manifest.id)\"") }
+        do {
+            if port == nil, let texts = try PluginTexts.read(files: files.filter { $0.kind == .file }.map { ($0.path, $0.data) }) {
+                manifest.locales = (manifest.locales ?? [:]).merging(texts) { _, file in file }
+            }
+            try manifest.checkLanguages()
+        } catch {
+            throw fail(error.localizedDescription)
+        }
         if let port, port.compat == GopeedConversion.compat {
             guard let data = file("manifest.json"), let theirs = try? JSONDecoder().decode(GopeedManifestSummary.self, from: data) else {
                 throw fail("the bundle has no readable manifest.json (a Gopeed extension)")
@@ -255,31 +268,39 @@ public struct RegistryEntry: Hashable, Sendable {
             guard theirs.version == manifest.version else { throw fail("manifest.json says version \(theirs.version ?? "none"), plugin.json \(manifest.version)") }
             return try listing(name: port.name ?? theirs.title ?? theirs.name, version: manifest.version,
                                summary: port.summary ?? theirs.description, author: port.author ?? theirs.author,
-                               homepage: port.homepage ?? theirs.homepage, envs: ["js"], port: port)
+                               homepage: port.homepage ?? theirs.homepage, envs: ["js"], port: port, texts: manifest)
         }
         if let port {
             let script = files.first { $0.path.hasSuffix(".user.js") && !$0.path.contains("/") }
                 .flatMap { UserscriptMetadata.parse(String(decoding: $0.data, as: UTF8.self)) }
+            // `@name:ja` and the like, unless the store has its own.
+            if let script { manifest.addTranslations(of: script, name: port.name == nil, summary: port.summary == nil) }
             return try listing(name: port.name ?? script?.first("name") ?? id, version: manifest.version,
                                summary: port.summary ?? script?.first("description"), author: port.author ?? script?.first("author"),
-                               homepage: port.homepage, envs: ["js"], port: port)
+                               homepage: port.homepage, envs: ["js"], port: port, texts: manifest)
         }
         var entry = try listing(name: manifest.name, version: manifest.version, summary: manifest.summary, author: manifest.author,
-                                homepage: manifest.homepage, envs: Array(Set(manifest.requiredEnvs)).sorted(), port: nil)
+                                homepage: manifest.homepage, envs: Array(Set(manifest.requiredEnvs)).sorted(), port: nil, texts: manifest)
         entry.description = more.description
         entry.minAppVersion = more.minAppVersion
         entry.compat = manifest.compat
+        entry.type = manifest.type == .daemon ? "daemon" : nil
         entry.permissions = try JSONDecoder().decode(MarketJSON.self, from: JSONEncoder().encode(manifest.allPermissions))
         return entry
     }
 
     private func listing(name: String, version: String, summary: String?, author: String?, homepage: String?, envs: [String],
-                         port: Port?) throws -> MarketEntry {
+                         port: Port?, texts: PluginManifest) throws -> MarketEntry {
         guard !name.isEmpty, !version.isEmpty, version != "0", !version.contains(where: \.isWhitespace) else {
             throw MarketError.invalidRegistryEntry(file: "\(id).json", reason: "the plugin needs a name and a version")
         }
-        return MarketEntry(id: id, name: name, version: version, summary: summary ?? "", author: author ?? "",
-                           homepage: homepage.flatMap { MarketValidation.isHTTPS($0) ? $0 : nil }, envs: envs, compat: port?.compat,
-                           minAppVersion: port?.minAppVersion, permissions: port?.permissions ?? .object([:]), source: source, bundle: nil)
+        var entry = MarketEntry(id: id, name: name, version: version, summary: summary ?? "", author: author ?? "",
+                                homepage: homepage.flatMap { MarketValidation.isHTTPS($0) ? $0 : nil }, envs: envs, compat: port?.compat,
+                                minAppVersion: port?.minAppVersion, permissions: port?.permissions ?? .object([:]), source: source, bundle: nil)
+        entry.language = texts.language
+        entry.defaultLanguage = texts.defaultLanguage
+        // A language without a name or summary of its own stays: it says that the plugin has it.
+        entry.locales = texts.locales?.mapValues { .init(name: $0.name, summary: $0.summary, description: $0.description) }
+        return entry
     }
 }

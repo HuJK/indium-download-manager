@@ -5,8 +5,8 @@ import Network
 /// server, with the name the client gave.
 public protocol WebProxyGate: Sendable {
     /// The addresses to connect to, in order; nil to connect by name, as without a gate. Throws
-    /// `WebProxyRefused` when there is no way.
-    func addresses(for host: String, port: UInt16) async throws -> [String]?
+    /// `WebProxyRefused` when there is no way. `uid`: the proxy's client (0 for the tunnel's).
+    func addresses(for host: String, port: UInt16, uid: Int) async throws -> [String]?
 }
 
 /// The gate's no. The client gets a 403 with the message.
@@ -29,10 +29,10 @@ public struct WebProxyRefused: Error, LocalizedError, Sendable {
 enum WebProxyDial {
     /// Opens a connection to `host`, or to the addresses the gate gives for it, one after another.
     /// `track` keeps the connection for the owner to end; false when the owner has stopped.
-    static func open(_ host: String, port: UInt16, parameters: NWParameters, gate: (any WebProxyGate)?,
+    static func open(_ host: String, port: UInt16, parameters: NWParameters, gate: (any WebProxyGate)?, uid: Int = 0,
                      name: String? = nil, queue: DispatchQueue, track: (NWConnection) -> Bool) async throws -> WebProxyStream {
         // `name`: what the client asked, when `host` stands in for it (tests).
-        let addresses = try await gate?.addresses(for: name ?? host, port: port)
+        let addresses = try await gate?.addresses(for: name ?? host, port: port, uid: uid)
         let targets = name != nil && name != host ? [host] : addresses ?? [host]
         if targets.count > 1, let tcp = parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
             tcp.connectionTimeout = 8

@@ -25,7 +25,7 @@ Task { @MainActor in
             let probe = DivertProbe()
             probe.attach = { window.contentView = $0 }
             probe.detach = { _ in window.contentView = nil }
-            probe.progress = { FileHandle.standardError.write(Data("… \($0)\n".utf8)) }
+            probe.progress = { FileHandle.standardError.write(Data("... \($0)\n".utf8)) }
             let report = try await probe.run()
             print(describe(report))
             if let path = arguments.dropFirst().first {
@@ -43,7 +43,7 @@ Task { @MainActor in
         let probe = try await Probe.make()
         probe.attach = { window.contentView = $0 }
         probe.detach = { _ in window.contentView = nil }
-        probe.progress = { FileHandle.standardError.write(Data("… \($0)\n".utf8)) }
+        probe.progress = { FileHandle.standardError.write(Data("... \($0)\n".utf8)) }
         let results = await probe.runAll(ProbeItem.matching(arguments.dropFirst(2).first), seconds: seconds)
         print(describe(results))
         if let path = arguments.first {

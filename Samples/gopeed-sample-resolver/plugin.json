@@ -1,9 +1,21 @@
 {
   "id": "sample-resolver",
-  "name": "範例解析器（Gopeed 相容）",
+  "name": "Sample Resolver (Gopeed Compatible)",
   "version": "0.1.0",
   "author": "samples",
-  "summary": "示範 gopeed@2：把 localhost:8765/album/<名稱> 解析成資料夾任務。",
+  "language": "en",
+  "summary": "Shows gopeed@2: resolves localhost:8765/album/<name> into a folder task.",
   "compat": "gopeed@2",
-  "permissions": { "network": ["localhost", "127.0.0.1"], "tasks": true }
+  "permissions": { "network": ["localhost", "127.0.0.1"], "tasks": true },
+  "locales": {
+    "zh-Hant": {
+      "name": "\u7bc4\u4f8b\u89e3\u6790\u5668\uff08Gopeed \u76f8\u5bb9\uff09",
+      "summary": "\u793a\u7bc4 gopeed@2\uff1a\u628a localhost:8765/album/<\u540d\u7a31> \u89e3\u6790\u6210\u8cc7\u6599\u593e\u4efb\u52d9\u3002",
+      "settings": {
+        "prefix": {
+          "title": "\u6a94\u540d\u524d\u7db4"
+        }
+      }
+    }
+  }
 }

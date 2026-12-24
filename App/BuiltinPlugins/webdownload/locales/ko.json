@@ -1,0 +1,23 @@
+{
+  "name": "웹 다운로드",
+  "summary": "웹 페이지의 파일 다운로드",
+  "settings": {
+    "attachments": {
+      "title": "첨부 파일로 표시된 파일 다운로드"
+    },
+    "unshowable": {
+      "title": "브라우저에서 표시할 수 없는 파일 다운로드"
+    },
+    "largerThan": {
+      "title": "이 크기보다 큰 파일 다운로드(MB)",
+      "description": "0 = 끔."
+    },
+    "extensions": {
+      "title": "이 확장자의 파일 다운로드",
+      "description": "예: zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "브라우저"
+  }
+}

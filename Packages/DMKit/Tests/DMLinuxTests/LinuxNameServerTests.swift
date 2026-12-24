@@ -55,8 +55,29 @@ final class LinuxNameServerTests: XCTestCase {
         }
     }
 
-    func testTheSystemAnswersTheOthers() throws {
-        let reply = [UInt8](try ask(query("localhost")))
+    /// What a container asks, under its plugin's rules.
+    private func answer(_ name: String, _ policy: NetworkPolicy?) async -> [UInt8] {
+        await withCheckedContinuation { done in
+            LinuxNameServer.answer(query(name), limit: 512, asker: .init(policy: policy)) { done.resume(returning: [UInt8]($0 ?? Data())) }
+        }
+    }
+
+    func testAPluginLooksUpWhatItMayReach() async {
+        var reply = await answer("localhost", NetworkPolicy(allowedHosts: [HostPattern("example.com")]))
+        XCTAssertEqual(reply[3] & 0x0f, 3)
+        reply = await answer("localhost", NetworkPolicy(allowedHosts: [HostPattern("localhost")]))
+        XCTAssertEqual(Array(reply.suffix(4)), [127, 0, 0, 1])
+        // Some address may be reached: which one is told when connecting.
+        reply = await answer("localhost", NetworkPolicy(allowedHosts: [HostPattern("10.0.0.5")]))
+        XCTAssertEqual(Array(reply.suffix(4)), [127, 0, 0, 1])
+    }
+
+    func testOnlyContainersAreAnswered() throws {
+        XCTAssertEqual([UInt8](try ask(query("localhost")))[3] & 0x0f, 3)
+    }
+
+    func testTheSystemAnswersTheOthers() async throws {
+        let reply = await answer("localhost", nil)
         XCTAssertEqual(reply[3] & 0x0f, 0)
         XCTAssertEqual(reply[7], 1)
         XCTAssertEqual(Array(reply.suffix(4)), [127, 0, 0, 1])

@@ -1,6 +1,6 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>A 測試站</title><link rel="icon" href="/favicon.png">
+<title>Test site A</title><link rel="icon" href="/favicon.png">
 <style>
 * { box-sizing: border-box; }
 body { font: 16px -apple-system; margin: 0; padding: 12px 14px; background: #fffdf4; color: #222; }
@@ -10,19 +10,19 @@ input { width: 100%; font-size: 16px; padding: 8px; border: 1px solid #999; bord
 p.filler { color: #555; }
 </style></head>
 <body>
-<h3 style="margin:4px 0">A 測試站（a.test）</h3>
-<input id="pageinput" placeholder="網頁裡的輸入框">
-<button id="openpop" onclick="openPopup()">window.open 彈出視窗（b.test）</button>
-<a id="blank" class="btn" href="probe://b.test/popup.html?via=blank" target="_blank">target=_blank 連結</a>
+<h3 style="margin:4px 0">Test site A (a.test)</h3>
+<input id="pageinput" placeholder="A text field in the page">
+<button id="openpop" onclick="openPopup()">window.open popup (b.test)</button>
+<a id="blank" class="btn" href="probe://b.test/popup.html?via=blank" target="_blank">target=_blank link</a>
 <a id="blankopener" class="btn" href="probe://b.test/popup.html?via=blank-opener" target="_blank" rel="opener">target=_blank rel=opener</a>
 <form id="postform" method="POST" action="probe://b.test/echo" target="_blank">
   <input type="hidden" name="greeting" value="hello">
   <input type="hidden" name="token" value="abc123">
-  <button id="postbtn" type="submit">target=_blank 的 POST 表單</button>
+  <button id="postbtn" type="submit">POST form with target=_blank</button>
 </form>
-<button id="openlater" onclick="setTimeout(() => window.open('probe://b.test/popup.html?via=late', 'late'), 1500)">1.5 秒後 window.open（沒有使用者操作）</button>
+<button id="openlater" onclick="setTimeout(() => window.open('probe://b.test/popup.html?via=late', 'late'), 1500)">window.open after 1.5 s (no user action)</button>
 <button id="noopener" onclick="window.open('probe://b.test/popup.html?via=noopener', '_blank', 'noopener')">window.open noopener</button>
-<a class="btn" href="probe://a.test/long.html">一般連結：長頁面</a>
+<a class="btn" href="probe://a.test/long.html">Plain link: long page</a>
 <div id="log"></div>
 <script>
 window.__received = [];
@@ -37,10 +37,10 @@ addEventListener('message', (e) => {
   if (e.source) e.source.postMessage({ reply: 'hi popup' }, '*');
 });
 </script>
-<h4>長內容（測捲動）</h4>
+<h4>Long content (for scrolling)</h4>
 <div id="filler"></div>
 <script>
 const f = document.getElementById('filler');
-for (let i = 1; i <= 80; i++) { const p = document.createElement('p'); p.className = 'filler'; p.textContent = i + '. 這是用來捲動的段落。The quick brown fox jumps over the lazy dog.'; f.append(p); }
+for (let i = 1; i <= 80; i++) { const p = document.createElement('p'); p.className = 'filler'; p.textContent = i + '. A paragraph to scroll. The quick brown fox jumps over the lazy dog.'; f.append(p); }
 </script>
 </body></html>

@@ -55,8 +55,8 @@ final class AccountTests: XCTestCase {
     func testRequiredAccountsAndTheAccountByID() throws {
         let manifest = try JSONDecoder().decode(PluginManifest.self, from: Data("""
         { "id": "p", "name": "P", "version": "1", "type": "task",
-          "settings": [ { "name": "login", "title": "帳號", "type": "account", "account": "b", "required": true },
-                        { "name": "other", "title": "另一個", "type": "account", "account": "a" } ],
+          "settings": [ { "name": "login", "title": "Account", "type": "account", "account": "b", "required": true },
+                        { "name": "other", "title": "Another", "type": "account", "account": "a" } ],
           "accounts": [ { "id": "a", "type": "web", "start": "https://a.example/" },
                         { "id": "b", "type": "web", "start": "https://b.example/", "doneWhenCookie": "s" } ] }
         """.utf8))
@@ -67,9 +67,9 @@ final class AccountTests: XCTestCase {
     }
 
     func testTheNeedsUserErrorSaysWhatIsMissing() {
-        XCTAssertEqual(PluginNeedsUser(pluginID: "p", pluginName: "站", kind: .login(nil)).localizedDescription, "「站」需要登入")
-        XCTAssertEqual(PluginNeedsUser(pluginID: "p", pluginName: "站", kind: .settings).localizedDescription, "「站」需要設定")
-        XCTAssertEqual(PluginNeedsUser(pluginID: "p", pluginName: "站", kind: .settings, message: "先填 API key").localizedDescription,
-                       "先填 API key")
+        XCTAssertEqual(PluginNeedsUser(pluginID: "p", pluginName: "Site", kind: .login(nil)).localizedDescription, "\"Site\" needs you to sign in")
+        XCTAssertEqual(PluginNeedsUser(pluginID: "p", pluginName: "Site", kind: .settings).localizedDescription, "\"Site\" needs to be set up")
+        XCTAssertEqual(PluginNeedsUser(pluginID: "p", pluginName: "Site", kind: .settings, message: "Fill in the API key first").localizedDescription,
+                       "Fill in the API key first")
     }
 }

@@ -1,8 +1,8 @@
 import Foundation
 
 /// `operation.browser.attach`: which script plugins may run in this browser (user decision
-/// 2026-12-21, plan section 14 油猴腳本的相容). A host lists them as loading by themselves (`auto`)
-/// or only after the user ticks them in the browser's 「腳本」 menu (`manual`):
+/// 2026-12-21, plan section 14 userscript compatibility). A host lists them as loading by themselves (`auto`)
+/// or only after the user ticks them in the browser's "Userscripts" menu (`manual`):
 ///
 /// ```json
 /// "attach": { "auto": ["official/yt-tweaks"], "manual": "*" }
@@ -68,7 +68,7 @@ public enum AttachList: Codable, Hashable, Sendable {
     }
 }
 
-/// A script plugin a host browser lets run, as the 「腳本」 menu lists it.
+/// A script plugin a host browser lets run, as the "Userscripts" menu lists it.
 public struct AttachableScript: Identifiable, Hashable, Sendable {
     public var plugin: InstalledPlugin
     /// What the host declared.

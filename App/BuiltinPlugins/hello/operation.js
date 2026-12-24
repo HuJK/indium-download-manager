@@ -1,6 +1,8 @@
-// 範例插件的操作邏輯：頁面用 fetch('/api/…') 找它，它才有網路和建立任務的權限。
+// The sample plug-in's operation logic: the page finds it with fetch('/api/...'); only it has the network and may make tasks.
 indium.operation.onRequest(async (req) => {
   switch (req.path) {
+    case '/api/texts':
+      return { language: indium.language, texts: indium.texts };
     case '/api/single': {
       const task = await indium.tasks.create({
         files: [{ url: 'https://httpbin.org/bytes/1048576', name: 'random-1MB.bin' }],
@@ -9,7 +11,7 @@ indium.operation.onRequest(async (req) => {
     }
     case '/api/folder': {
       const task = await indium.tasks.create({
-        name: indium.settings.folder || '範例下載',
+        name: indium.settings.folder || 'Indium sample',
         files: [
           { url: 'https://httpbin.org/json', name: 'sample.json' },
           { url: 'https://httpbin.org/image/png', name: 'pig.png', path: 'images' },

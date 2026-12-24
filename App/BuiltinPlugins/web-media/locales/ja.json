@@ -1,0 +1,36 @@
+{
+  "name": "Webメディア",
+  "summary": "Webページのメディアをダウンロード",
+  "settings": {
+    "attachments": {
+      "title": "添付ファイル指定のものをダウンロード"
+    },
+    "unshowable": {
+      "title": "ブラウザで表示できないファイルをダウンロード"
+    },
+    "largerThan": {
+      "title": "これより大きいファイルをダウンロード（MB）",
+      "description": "0 = オフ。"
+    },
+    "extensions": {
+      "title": "この拡張子のファイルをダウンロード",
+      "description": "例: zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "Webメディア",
+    "toolbar": {
+      "media": "このページのメディア"
+    }
+  },
+  "texts": {
+    "Media on This Page": "このページのメディア",
+    "Refresh": "更新",
+    "Nothing found yet. Play it first.": "まだ見つかっていません。先に再生してください。",
+    "MSE Recording": "MSE録画",
+    "Switching this reloads the page.": "切り替えると、ページが再読み込みされます。",
+    "Added": "追加済み",
+    "Download": "ダウンロード",
+    "Something went wrong: ": "問題が起きました: "
+  }
+}

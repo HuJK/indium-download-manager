@@ -17,23 +17,23 @@ struct MarketInstallView: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("名稱", value: manifest.name)
-                    LabeledContent("版本", value: manifest.version)
-                    LabeledContent("作者", value: prepared.entry.author)
+                    LabeledContent("Name", value: manifest.name)
+                    LabeledContent("Version", value: manifest.version)
+                    LabeledContent("Author", value: prepared.entry.author)
                     #if !STORE_BUILD
-                    LabeledContent("更新源", value: prepared.source.name)
+                    LabeledContent("Source", value: prepared.source.name)
                     #endif
                 }
                 Section {
                     ReleaseRows(release: prepared.release)
                     if let url = URL(string: prepared.entry.source.repo) {
-                        Link(prepared.release.closedSource ? "作者的說明" : "原始碼", destination: url)
+                        Link(prepared.release.closedSource ? "From the Author" : "Source Code", destination: url)
                     }
                 } header: {
-                    Text("來源")
+                    Text("Origin")
                 } footer: {
                     if prepared.isWeaker {
-                        Text("裝著的版本出自公開的原始碼，這一版沒有人核對過。不同意的話，現在的版本繼續用。").foregroundStyle(.orange)
+                        Text("The version you have comes from public source code; nobody has checked this one.").foregroundStyle(.orange)
                     } else {
                         Text(prepared.release.explanation)
                     }
@@ -42,24 +42,19 @@ struct MarketInstallView: View {
                     Section {
                         ForEach(additions, id: \.self) { Text(Self.readable($0)) }
                     } header: {
-                        Text("這個版本多要的權限")
-                    } footer: {
-                        Text("不同意的話，現在的版本繼續用。")
+                        Text("More Permissions in This Version")
                     }
                 }
                 Section {
                     Text(manifest.type == .script ? manifest.allPermissions.scriptSummary : manifest.allPermissions.summary)
                 } header: {
-                    Text(isUpdate ? "更新後的全部權限" : "它可以做的事")
-                } footer: {
-                    Text("插件只拿得到審查過的這些權限。安裝後可以在插件的設定頁再看。")
+                    Text(isUpdate ? "All Permissions After the Update" : "What It Can Do")
                 }
             }
-            .navigationTitle(isUpdate ? "更新插件" : "安裝插件")
-            .navigationBarTitleDisplayMode(.inline)
+            .windowTitle(isUpdate ? "Update Plug-in" : "Install Plug-in")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button(isUpdate ? "更新" : "安裝") { install() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(isUpdate ? "Update" : "Install") { install() } }
             }
         }
         // All of it at once: where it comes from and what it may do are what the user agrees to.
@@ -69,9 +64,9 @@ struct MarketInstallView: View {
     private func install() {
         do {
             try model.markets.finish(prepared)
-            model.showBanner("\(isUpdate ? "已更新" : "已安裝")：\(manifest.name)")
+            model.showBanner(isUpdate ? L("Updated: \(manifest.name)") : L("Installed: \(manifest.name)"))
         } catch {
-            model.showBanner("安裝失敗：\(error.marketText)")
+            model.showBanner(L("Installation failed: \(error.marketText)"))
         }
         dismiss()
     }
@@ -79,22 +74,21 @@ struct MarketInstallView: View {
     /// `AreaPermissions.beyond` names permissions as the manifest writes them.
     private static func readable(_ line: String) -> String {
         let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-        let value = parts.count > 1 ? parts[1].replacingOccurrences(of: ", ", with: "、") : ""
-        let hosts = value == "*" ? "任何網站" : value
+        let value = parts.count > 1 ? parts[1].replacingOccurrences(of: ", ", with: L(", ")) : ""
+        let hosts = value == "*" ? L("any site") : value
         switch parts.first {
-        case "network": return "連線：\(hosts)"
-        case "cookies": return value == "read" ? "讀取登入資料" : "使用登入資料（由 app 附上）"
-        case "cookiesAdjustable": return "登入資料的託管可以在設定裡關掉"
-        case "web": return "瀏覽網頁"
-        case "web.navigate": return "開啟網站：\(hosts)"
-        case "web.script": return value == "page" ? "在網頁自己的環境裡執行程式" : "在網頁裡執行程式"
-        case "web.sniff": return "偵測媒體"
-        case "web.hiddenOnly": return "開看得到的頁面"
-        case "transfers": return "在背景下載它指定的任何網址"
-        case "sockets": return "通訊端：\(value)"
-        case "tasks": return "加入下載任務"
-        case "engines": return "交給其他引擎：\(value)"
-        case "storage": return "儲存資料"
+        case "network": return L("Connect to: \(hosts)")
+        case "cookies": return value == "read" ? L("Read logins") : L("Use logins (attached by the app)")
+        case "cookiesAdjustable": return L("Management of logins can be turned off in settings")
+        case "web": return L("Browse web pages")
+        case "web.navigate": return L("Open sites: \(hosts)")
+        case "web.script": return value == "page" ? L("Run code in the page's own context") : L("Run code in pages")
+        case "web.sniff": return L("Detect media")
+        case "web.hiddenOnly": return L("Open visible pages")
+        case "sockets": return L("Sockets: \(value)")
+        case "tasks": return L("Add download tasks")
+        case "engines": return L("Hand over to other engines: \(value)")
+        case "storage": return L("Store data")
         default: return line
         }
     }
@@ -105,9 +99,9 @@ struct ReleaseRows: View {
     let release: InstalledRelease
 
     var body: some View {
-        LabeledContent("插件包", value: release.label)
-        if release.closedSource { LabeledContent("原始碼", value: "未公開") }
-        LabeledContent("作者簽章") {
+        LabeledContent("Package", value: release.label)
+        if release.closedSource { LabeledContent("Source Code", value: L("Not public")) }
+        LabeledContent("Author Signature") {
             Text(release.authorFingerprint).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
         }
     }
@@ -115,16 +109,16 @@ struct ReleaseRows: View {
 
 extension InstalledRelease {
     var label: String {
-        if origin == .build { return "從原始碼編譯" }
-        if closedSource { return "作者提供" }
-        return matchesSource ? "作者提供，已核對原始碼" : "作者提供，未核對原始碼"
+        if origin == .build { return L("Built from source") }
+        if closedSource { return L("Provided by the author") }
+        return matchesSource ? L("Provided by the author, checked against the source code") : L("Provided by the author, not checked against the source code")
     }
 
     var explanation: String {
-        if origin == .build { return "從公開的原始碼重新編譯，和作者簽章的是同一個檔案。" }
-        if closedSource { return "作者自己編譯的檔案，沒有公開原始碼，別人沒辦法核對它做了什麼。簽章證明是作者發的、沒有被改過。" }
-        if let verifiedBy, matchesSource { return "作者自己編譯的檔案；\(verifiedBy) 從原始碼重新編譯，得到同一個檔案。" }
-        return "作者自己編譯的檔案。簽章證明是作者發的、沒有被改過，但沒有人核對它和原始碼是不是一致。"
+        if origin == .build { return L("Built again from the public source code; it's the same file the author signed.") }
+        if closedSource { return L("Built by the author without publishing the source code, so nobody else can check what it does.") }
+        if let verifiedBy, matchesSource { return L("Built by the author; \(verifiedBy) built it again from the source code and got the same file.") }
+        return L("Built by the author; nobody has checked that it matches the source code.")
     }
 }
 
@@ -132,7 +126,7 @@ extension MarketEntry {
     /// For the list: only what is less than "built from source" needs saying.
     var releaseChip: String? {
         guard release.origin == .prebuilt else { return nil }
-        if release.closedSource { return "未公開原始碼" }
-        return release.matchesSource ? "已核對原始碼" : "未核對原始碼"
+        if release.closedSource { return L("Source not public") }
+        return release.matchesSource ? L("Source checked") : L("Source not checked")
     }
 }

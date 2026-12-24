@@ -4,17 +4,17 @@ import DMCore
 import DMSniff
 import DMApple
 
-/// The web area's local proxy (plan section 10, 嗅探 and 代理接手): plugins that declare downloads
+/// The web area's local proxy (plan section 10, sniffing and takeover by the proxy): plugins that declare downloads
 /// (not all `off`) or sniffing get it on their website data store, so every request of their pages
 /// goes through it. The app sees each response (sniffing) and can take a download over without
 /// sending the request again. One proxy for the app; each plugin connects as its own proxy user.
 ///
 /// iOS takes a suspended app's sockets back: the proxy fails then and starts again (same key and
 /// credential, a new port) when the app is active, and the data stores get the new port. While it
-/// is down, pages load without it and downloads use the fallback (退路): WebKit saves forms, GETs are
+/// is down, pages load without it and downloads use the fallback (fallback): WebKit saves forms, GETs are
 /// sent again.
 ///
-/// Cookie custody (plan section 9, 託管搬到代理層): a plugin whose code may not read its login
+/// Cookie custody (plan section 9, cookie custody in the proxy): a plugin whose code may not read its login
 /// (`cookies` is `none` or `managed`) always goes through the proxy, which keeps its HttpOnly
 /// cookies (`WebProxyCookieVault`) so its web views never have them. Such a plugin's pages do not
 /// load while the proxy is down: going direct would hand the cookies to WebKit.
@@ -23,20 +23,20 @@ final class WebProxyService {
     private let key: WebProxyKey?
     private let credential = WebProxyCredential()
     private let handler = Handler()
-    /// The background route (plan section 10, 代理的兩條路): which browsers' next navigation goes to
+    /// The background route (plan section 10, the proxy's two routes): which browsers' next navigation goes to
     /// the background session, and which URLs have a response to give back.
     let routes = BackgroundRoutes()
     private var server: WebProxyServer?
     private var starting = false
     private var checking = false
     private var uids: [String: Int] = [:]
-    /// The application's own requests for a plugin's pages (a script's `GM_xmlhttpRequest`).
-    private var ownUIDs: [String: Int] = [:]
+    private var ownUIDs: [Own: Int] = [:]
     private var pluginIDs: [Int: String] = [:]
     private var stores: [String: WKWebsiteDataStore] = [:]
     private var vaults: [String: WebProxyCookieVault] = [:]
+    private let policies = ProxyPolicies()
     /// Why the proxy is not running (shown where the fallback matters); nil while it runs.
-    private(set) var problem: String? = "本機代理還沒啟動"
+    private(set) var problem: String? = L("The local proxy hasn't started yet")
     weak var model: AppModel?
 
     init() {
@@ -56,9 +56,9 @@ final class WebProxyService {
     /// Starts the proxy when it is not running.
     func start() {
         guard server == nil, !starting else { return }
-        guard let key else { problem = "無法產生本機代理的金鑰"; return }
+        guard let key else { problem = L("Couldn't make the local proxy's key"); return }
         starting = true
-        let server = WebProxyServer(key: key, credential: credential, handler: handler, gate: FirewallGate())
+        let server = WebProxyServer(key: key, credential: credential, handler: handler, gate: FirewallGate { [policies] in policies.of($0) })
         server.failed = { [weak self] in
             Task { @MainActor in self?.lost() }
         }
@@ -69,7 +69,7 @@ final class WebProxyService {
                 self.problem = nil
                 for (pluginID, store) in self.stores { self.configure(store, pluginID: pluginID) }
             } catch {
-                self.problem = "本機代理無法啟動：\(error.localizedDescription)"
+                self.problem = L("The local proxy couldn't start: \(error.localizedDescription)")
                 NSLog("[proxy] cannot start: \(error)")
             }
             self.starting = false
@@ -96,7 +96,7 @@ final class WebProxyService {
 
     private func lost() {
         server = nil
-        problem = "本機代理停了（app 在背景時系統收回了連線），回到前景會重新啟動"
+        problem = L("The local proxy stopped (the system took its connections back while the app was in the background); it starts again when you return to the app")
         // Pages go direct meanwhile, except where the proxy keeps the cookies or there are firewall
         // rules (they wait for it).
         for (pluginID, store) in stores where !waits(pluginID) { store.proxyConfigurations = [] }
@@ -116,11 +116,11 @@ final class WebProxyService {
             // It may read its login now: what the proxy kept goes back to WebKit.
             let kept = vaults.removeValue(forKey: plugin.id)
             if kept != nil {
-                for uid in [uids[plugin.id], ownUIDs[plugin.id]].compactMap({ $0 }) { server?.keepCookies(nil, for: uid) }
+                for uid in proxyUsers(of: plugin.id) { server?.keepCookies(nil, for: uid) }
             }
             returnKeptCookies(of: plugin.id, from: kept, to: store)
         }
-        guard custody || Firewall.shared.hasCustomRules || plugin.manifest.operation?.permissions.web?.usesProxy == true else {
+        guard custody || hasRules(plugin) || plugin.manifest.operation?.permissions.web?.usesProxy == true else {
             // Neither any more: its pages go direct.
             if stores.removeValue(forKey: plugin.id) != nil { store.proxyConfigurations = [] }
             return
@@ -140,7 +140,12 @@ final class WebProxyService {
     }
 
     /// Whether a plugin's pages must not go around the proxy while it is down.
-    private func waits(_ pluginID: String) -> Bool { vaults[pluginID] != nil || Firewall.shared.hasCustomRules }
+    private func waits(_ pluginID: String) -> Bool { vaults[pluginID] != nil || hasRules(model?.plugins.plugin(pluginID)) }
+
+    /// Rules of the user's, the app's or the plugin's: only the proxy can hold web pages to them.
+    private func hasRules(_ plugin: InstalledPlugin?) -> Bool {
+        Firewall.shared.hasCustomRules || plugin?.userFirewall.isEmpty == false
+    }
 
     private func configure(_ store: WKWebsiteDataStore, pluginID: String) {
         guard let server else {
@@ -153,6 +158,7 @@ final class WebProxyService {
             return
         }
         let uid = uid(for: pluginID)
+        policies.set(model?.plugins.plugin(pluginID)?.pagePolicy, for: uid)
         server.keepCookies(vaults[pluginID], for: uid)
         store.proxyConfigurations = [server.configuration(uid: uid)]
     }
@@ -171,7 +177,7 @@ final class WebProxyService {
         vaults[pluginID]?.removeAll()
         vaults[pluginID] = nil
         stores[pluginID] = nil
-        for uid in [uids[pluginID], ownUIDs[pluginID]].compactMap({ $0 }) { server?.keepCookies(nil, for: uid) }
+        for uid in proxyUsers(of: pluginID) { server?.keepCookies(nil, for: uid) }
         try? FileManager.default.removeItem(at: Self.vaultFile(for: pluginID))
     }
 
@@ -216,24 +222,32 @@ final class WebProxyService {
         case unavailable
     }
 
-    /// - Parameter plugin: nil for a request without the plugin's login.
-    func route(for plugin: InstalledPlugin?) -> Route {
-        guard let plugin, let vault = vault(for: plugin) else {
-            guard Firewall.shared.hasCustomRules else { return .direct }
-            guard let server, let key else { return .unavailable }
-            // Nobody's proxy user: nothing is kept and nothing is sniffed.
-            return .proxy(server.configuration(uid: 9_999), key)
-        }
+    /// - Parameters:
+    ///   - login: the plugin whose pages' login goes along; nil for a request without one.
+    ///   - policy: the rules it is held to besides the app's.
+    func route(login plugin: InstalledPlugin?, under policy: NetworkPolicy) -> Route {
+        let vault = plugin.flatMap(vault(for:))
+        if vault == nil, !Firewall.shared.hasCustomRules, policy.layers.isEmpty { return .direct }
         guard let server, let key else { return .unavailable }
+        // One proxy user for each login under each set of rules; without a login nothing is kept.
+        let who = Own(login: vault == nil ? nil : plugin?.id, policy: policy)
         let uid: Int
-        if let own = ownUIDs[plugin.id] {
+        if let own = ownUIDs[who] {
             uid = own
         } else {
             uid = 60_000 + ownUIDs.count
-            ownUIDs[plugin.id] = uid
+            ownUIDs[who] = uid
         }
-        server.keepCookies(vault, for: uid, firstParty: true)
+        policies.set(policy, for: uid)
+        server.keepCookies(vault, for: uid, firstParty: vault != nil)
         return .proxy(server.configuration(uid: uid), key)
+    }
+
+    /// The application's own requests for a plugin's pages (a script's `GM_xmlhttpRequest`).
+    private struct Own: Hashable { var login: String?; var policy: NetworkPolicy }
+
+    private func proxyUsers(of pluginID: String) -> [Int] {
+        (uids[pluginID].map { [$0] } ?? []) + ownUIDs.filter { $0.key.login == pluginID }.map(\.value)
     }
 
     func uid(for pluginID: String) -> Int {
@@ -276,7 +290,7 @@ final class WebProxyService {
     // MARK: From the proxy
 
     fileprivate func proceed(_ request: WebProxyRequest, certificate: Data, error: Int) -> Bool {
-        guard let pluginID = pluginIDs[request.uid] ?? ownUIDs.first(where: { $0.value == request.uid })?.key,
+        guard let pluginID = pluginIDs[request.uid] ?? ownUIDs.first(where: { $0.value == request.uid })?.key.login,
               let url = URL(string: request.url), let host = url.host, let model else { return false }
         return model.certificates.allows(certificate, error: error, host: host, port: url.port ?? 443, pluginID: pluginID)
     }
@@ -334,6 +348,14 @@ final class WebProxyService {
     }
 }
 
+/// The rules of each of the proxy's users besides the app's own; read on the proxy's queue.
+private final class ProxyPolicies: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [Int: NetworkPolicy] = [:]
+    func set(_ policy: NetworkPolicy?, for uid: Int) { lock.withLock { all[uid] = policy } }
+    func of(_ uid: Int) -> NetworkPolicy? { lock.withLock { all[uid] } }
+}
+
 /// A taken-over response's body on its way into the URLSession engine's partial file.
 final class ProxyDownloadSink: WebProxySink, @unchecked Sendable {
     let transfer: AdoptedTransfer
@@ -343,7 +365,7 @@ final class ProxyDownloadSink: WebProxySink, @unchecked Sendable {
     func finish(_ error: (any Error)?) { transfer.finish(error) }
 }
 
-/// The background route's state the proxy reads on its own queue (plan section 10, 代理的兩條路).
+/// The background route's state the proxy reads on its own queue (plan section 10, the proxy's two routes).
 final class BackgroundRoutes: @unchecked Sendable {
     private let lock = NSLock()
     /// Proxy users (a plugin's pages) whose next navigation goes to the background session, until when.

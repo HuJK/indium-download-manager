@@ -18,9 +18,13 @@ public struct TaskRequest: Codable, Hashable, Sendable {
     /// (plan section 9, `managed`), so the task record never holds them and a renewed login is used
     /// when the download goes on.
     public var cookies: String?
+    /// A proxy, a browser's fingerprint, any certificate. Written as `proxy`, `fingerprint` and `skipVerify` beside the rest.
+    public var connection: ConnectionOptions
 
     public init(url: URL, method: String = "GET", headers: [String: String] = [:],
-                body: String? = nil, labels: [String: String] = [:], rawURL: URL? = nil, cookies: String? = nil) {
+                body: String? = nil, labels: [String: String] = [:], rawURL: URL? = nil, cookies: String? = nil,
+                connection: ConnectionOptions = ConnectionOptions()) {
+        self.connection = connection
         self.url = url
         self.method = method
         self.headers = headers
@@ -45,10 +49,27 @@ public struct TaskRequest: Codable, Hashable, Sendable {
                   body: try c.decodeIfPresent(String.self, forKey: .body),
                   labels: try c.decodeIfPresent([String: String].self, forKey: .labels) ?? [:],
                   rawURL: try c.decodeIfPresent(URL.self, forKey: .rawURL),
-                  cookies: try c.decodeIfPresent(String.self, forKey: .cookies))
+                  cookies: try c.decodeIfPresent(String.self, forKey: .cookies),
+                  connection: try ConnectionOptions(readingProxy: try c.decodeIfPresent(String.self, forKey: .proxy),
+                                                    fingerprint: try c.decodeIfPresent(String.self, forKey: .fingerprint),
+                                                    skipVerify: try c.decodeIfPresent(Bool.self, forKey: .skipVerify)))
     }
 
-    private enum CodingKeys: String, CodingKey { case url, method, headers, body, labels, rawURL, cookies }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(url, forKey: .url)
+        try c.encode(method, forKey: .method)
+        try c.encode(headers, forKey: .headers)
+        try c.encodeIfPresent(body, forKey: .body)
+        try c.encode(labels, forKey: .labels)
+        try c.encodeIfPresent(rawURL, forKey: .rawURL)
+        try c.encodeIfPresent(cookies, forKey: .cookies)
+        try c.encodeIfPresent(connection.proxy, forKey: .proxy)
+        try c.encodeIfPresent(connection.fingerprint, forKey: .fingerprint)
+        if connection.skipVerify { try c.encode(true, forKey: .skipVerify) }
+    }
+
+    private enum CodingKeys: String, CodingKey { case url, method, headers, body, labels, rawURL, cookies, proxy, fingerprint, skipVerify }
 }
 
 /// One file produced by a resolver.

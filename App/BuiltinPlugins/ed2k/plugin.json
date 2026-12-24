@@ -1,0 +1,19 @@
+{
+  "id": "ed2k",
+  "name": "ed2k",
+  "version": "0.1.0",
+  "author": "built-in",
+  "language": "en",
+  "summary": "Download ed2k links",
+  "settings": [
+    { "name": "downloadLimit", "title": "Download limit (KB/s)", "type": "number", "value": 0,
+      "description": "0 = unlimited." },
+    { "name": "uploadLimit", "title": "Upload limit (KB/s)", "type": "number", "value": 0,
+      "description": "0 = unlimited. A low limit slows downloads too." },
+    { "name": "maxConnections", "title": "Maximum connections", "type": "number", "value": 200 },
+    { "name": "port", "title": "Listening port", "type": "number", "value": 0,
+      "description": "0 = the engine chooses." },
+    { "name": "kad", "title": "Kad", "type": "boolean", "value": true,
+      "description": "Finds sources without a server. A change applies the next time the engine starts." }
+  ]
+}

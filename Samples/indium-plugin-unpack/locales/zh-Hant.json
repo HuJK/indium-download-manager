@@ -1,0 +1,19 @@
+{
+  "name": "下載後解壓縮",
+  "summary": "下載 .zip、.tar.gz、.tgz、.gz 之後自動解開，檔案照壓縮檔裡的資料夾放好。WASM 環境的示範插件。",
+  "texts": {
+    "There is no download address": "沒有下載網址",
+    "Download failed: %s": "下載失敗：%s",
+    "Downloading": "下載中",
+    "Not a valid zip: %v": "不是有效的 zip：%v",
+    "Not a valid gzip: %v": "不是有效的 gzip：%v",
+    "Unknown kind of archive (.gz, .tar.gz, .tgz, .tar and .zip are supported)": "看不出是哪一種壓縮檔（支援 .gz、.tar.gz、.tgz、.tar、.zip）",
+    "The archive is damaged: %v": "壓縮檔損壞：%v",
+    "Too many files in the archive": "壓縮檔裡的檔案太多",
+    "Couldn't read %s: %v": "讀不出 %s：%v",
+    "The archive is empty": "壓縮檔是空的",
+    "Unpacking failed: %v": "解壓縮失敗：%v",
+    "Stopped: more than 8 GB after unpacking": "解壓縮後超過 8 GB，停止",
+    "Unpacking": "解壓縮中"
+  }
+}

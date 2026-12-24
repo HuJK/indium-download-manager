@@ -1,9 +1,10 @@
 import DMCore
+import DMTestSupport
 @testable import DMRuntime
 import Foundation
 import XCTest
 
-/// The operation logic behind a plugin's pages (plan section 6, HTTP 形式的接口) and
+/// The operation logic behind a plugin's pages (plan section 6, the HTTP-shaped interface) and
 /// `indium.tasks.create` / `mine` (plan section 7).
 @MainActor
 final class OperationLogicHostTests: XCTestCase {
@@ -41,6 +42,25 @@ final class OperationLogicHostTests: XCTestCase {
 
     private func json(_ response: PluginHTTPResponse) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+    }
+
+    func testTheCodeKnowsWhatTheUserReads() async throws {
+        let script = "indium.operation.onRequest(async () => ({ languages: indium.languages, language: indium.language, hi: indium.texts.Hi ?? null, frozen: Object.isFrozen(indium.languages) && Object.isFrozen(indium.texts) }));"
+        var plugin = try install("reader", tasks: false, script: script)
+        plugin.languages = ["ja-JP", "en"]
+        var got = try json(await host().request(plugin, PluginHTTPRequest(path: "/api/x")))
+        XCTAssertEqual(got["languages"] as? [String], ["ja-JP", "en"])
+        XCTAssertTrue(got["language"] is NSNull, "nobody said what plugin.json is in")
+        XCTAssertEqual(got["frozen"] as? Bool, true)
+
+        XCTAssertTrue(got["hi"] is NSNull)
+        var texts = PluginTexts(name: "Reader")
+        texts.texts = ["Hi": "Hello"]
+        plugin.manifest.locales = ["en": texts]
+        plugin.manifest = plugin.manifest.localized(for: plugin.languages)
+        got = try json(await host().request(plugin, PluginHTTPRequest(path: "/api/x")))
+        XCTAssertEqual(got["language"] as? String, "en")
+        XCTAssertEqual(got["hi"] as? String, "Hello")
     }
 
     func testPagesTalkToOneOperationLogicThatKeepsItsState() async throws {
@@ -126,10 +146,9 @@ final class OperationLogicHostTests: XCTestCase {
         let plugin = try install("proposer", tasks: true, script: """
         indium.operation.onRequest(async (req) => {
           if (req.path === '/api/add') return { task: await indium.tasks.create({
-            name: 'Album', engine: req.query || undefined, origin: 'https://site.test/album',
+            name: 'Album', engine: req.query || undefined, origin: 'https://site.test/album', options: { quality: 'high' },
             files: [ { name: 'a.jpg', request: 'https://site.test/a.jpg' },
-                     { name: 'b.jpg', path: 'sub', request: { url: '/b.jpg', headers: { Referer: 'https://site.test/' }, cookies: 'jar' },
-                       engine: 'builtin/http', options: { quality: 'high' } } ] }) };
+                     { name: 'b.jpg', path: 'sub', request: { url: '/b.jpg', headers: { Referer: 'https://site.test/' }, cookies: 'jar' } } ] }) };
           if (req.path === '/api/one') return { task: await indium.tasks.create({ files: ['https://site.test/a.jpg'] }) };
           if (req.path === '/api/two') return { task: await indium.tasks.create({ folder: false, files: ['https://site.test/a', 'https://site.test/b'] }) };
           if (req.path === '/api/mine') return indium.tasks.mine();
@@ -152,14 +171,13 @@ final class OperationLogicHostTests: XCTestCase {
         XCTAssertNil(proposal.engine)
         XCTAssertTrue(proposal.folder, "several files are a folder")
         XCTAssertEqual(proposal.origin, URL(string: "https://site.test/album"))
-        XCTAssertEqual(proposal.resolution.resource.name, "Album")
-        XCTAssertEqual(proposal.resolution.resource.files.map(\.name), ["a.jpg", "b.jpg"])
-        XCTAssertEqual(proposal.resolution.resource.files[1].request.url.absoluteString, "https://site.test/b.jpg",
+        XCTAssertEqual(proposal.name, "Album")
+        XCTAssertEqual(proposal.files.map(\.name), ["a.jpg", "b.jpg"])
+        XCTAssertEqual(proposal.files[1].request.url.absoluteString, "https://site.test/b.jpg",
                        "relative URLs resolve against the origin")
-        XCTAssertEqual(proposal.resolution.resource.files[1].request.cookies, TaskRequest.jar)
-        XCTAssertEqual(proposal.resolution.resource.files[1].request.headers["Referer"], "https://site.test/")
-        XCTAssertEqual(proposal.resolution.engines, [nil, "builtin/http"])
-        XCTAssertEqual(proposal.resolution.options[1]?["quality"], .string("high"))
+        XCTAssertEqual(proposal.files[1].request.cookies, TaskRequest.jar)
+        XCTAssertEqual(proposal.files[1].request.headers["Referer"], "https://site.test/")
+        XCTAssertEqual(proposal.options, ["quality": .string("high")])
 
         let named = try json(await host.request(plugin, PluginHTTPRequest(path: "/api/add", query: "builtin/http")))
         XCTAssertTrue(named["task"] is NSNull, "cancelled")
@@ -216,14 +234,17 @@ final class OperationLogicHostTests: XCTestCase {
         got = try await seen()
         XCTAssertEqual(got, ["mine:completed:10/10", "mine:removed:10/10"])
 
-        // A folder task whose files are on engines of their own is one task to the plugin too.
-        let files = ["1", "2"].map { ResolvedFile(name: $0, path: "", size: 10, request: TaskRequest(url: URL(string: "https://a.test/\($0)")!)) }
-        let batch = TaskBatch.from(ResolvedResource(name: "pack", files: files), source: TaskSource(pluginID: plugin.id), fallbackTitle: "x") { _ in .http }
-        store.add(batch)
-        for task in batch.tasks { store.update(task.id) { $0.entries[0].state = .downloading } }
-        store.update(batch.tasks[0].id) { $0.entries[0].state = .completed; $0.entries[0].receivedBytes = 10 }
-        store.update(batch.tasks[1].id) { $0.entries[0].state = .completed; $0.entries[0].receivedBytes = 10 }
-        store.removeGroup(try XCTUnwrap(batch.group).id)
+        // A folder task is one, whatever its files do.
+        let files = ["1", "2"].map { ResolvedFile(name: $0, size: 10, request: TaskRequest(url: URL(string: "https://a.test/\($0)")!)) }
+        var pack = DownloadTask.made(of: files, named: "pack", source: TaskSource(pluginID: plugin.id))
+        store.add(pack)
+        for i in [0, 1] { pack.entries[i].state = .downloading }
+        store.update(pack.id) { $0 = pack }
+        for i in [0, 1] {
+            (pack.entries[i].state, pack.entries[i].receivedBytes) = (.completed, 10)
+            store.update(pack.id) { $0 = pack }
+        }
+        store.remove(pack.id)
         got = Array(try await seen().dropFirst(2))
         XCTAssertEqual(got, ["pack:downloading:0/20", "pack:completed:20/20", "pack:removed:20/20"])
     }
@@ -248,8 +269,8 @@ final class OperationLogicHostTests: XCTestCase {
         var during: (() -> Void)?
         host.create = { proposal in
             folders.append(proposal.folder)
-            XCTAssertEqual(proposal.resolution.resource.name, "Feed")
-            XCTAssertEqual(proposal.resolution.resource.files.map(\.name), ["1.mp3"])
+            XCTAssertEqual(proposal.name, "Feed")
+            XCTAssertEqual(proposal.files.map(\.name), ["1.mp3"])
             XCTAssertTrue(host.isWaitingForUser(plugin.id), "waiting for the user does not count as idle")
             during?()
             return answer
@@ -393,12 +414,90 @@ final class OperationLogicHostTests: XCTestCase {
         host.create = { proposal in proposed.append(proposal); return .object(["id": .string(UUID().uuidString), "managed": .bool(false)]) }
         let answer = await host.dispatch(plugin, "download", .object(["ref": .string("r_1"), "url": .string("https://example.com/export")]))
         XCTAssertEqual(answer?.stringValue, "second: request r_1 is gone (answered already) or cannot be made again")
-        let file = try XCTUnwrap(proposed.first?.resolution.resource.files.first)
+        let file = try XCTUnwrap(proposed.first?.files.first)
         XCTAssertEqual(file.request.url.absoluteString, "https://example.com/export")
         XCTAssertEqual(file.request.headers["Cookie"], "sid=1")
         XCTAssertEqual(file.name, "mine.zip")
         XCTAssertEqual(file.size, 99)
         XCTAssertTrue(kept.isEmpty)
+    }
+
+    /// `{ ref }` of something only the app has (a page's media source): one task takes it, else it goes back.
+    func testARefMayCarryAHandle() async throws {
+        let plugin = try install("page", tasks: true, browser: true, script: """
+        indium.on('mediaSource', async (e) => {
+          const files = [{ ref: e.ref, name: 'x.mp4' }];
+          const draft = { ok: { name: 'x', files }, cancel: { files }, folder: { files, folder: true },
+            two: { files: [files[0], 'https://example.com/b'] }, both: { files: [{ ref: e.ref, url: 'https://example.com/a' }] }, other: { files, engine: 'builtin/http' } }[e.how];
+          try { return await indium.tasks.create(draft) ? 'made' : 'cancelled'; } catch (error) { return error.message; }
+        });
+        """)
+        let host = host()
+        for (how, answered, released) in [("ok", "made", 0), ("cancel", "cancelled", 1), ("folder", "one file, no folder", 1),
+                                          ("two", "one file, no folder", 1), ("other", "task of its own on builtin/webmse", 1), ("both", "either a ref or a url", 0)] {
+            let handle = Handle()
+            host.takeRequest = { _, _ in
+                PluginRequestRef(request: TaskRequest(url: URL(string: "https://example.com/watch")!), name: "page.mp4",
+                                 engine: EngineRef.webMSE.id, handle: handle, reissue: false)
+            }
+            host.create = { proposal in
+                XCTAssertTrue(proposal.handle === handle, how)
+                XCTAssertEqual(proposal.engine, "builtin/webmse", how)
+                guard how == "ok" else { return .null }
+                handle.taken = true
+                return .object(["id": .string(UUID().uuidString), "managed": .bool(false)])
+            }
+            let answer = await host.dispatch(plugin, "mediaSource", .object(["ref": .string("m_1"), "how": .string(how)]))
+            XCTAssertTrue(answer?.stringValue?.contains(answered) == true, "\(how): \(answer?.stringValue ?? "nil")")
+            XCTAssertEqual(handle.released, released, how)
+        }
+        // An answer that is arriving: the request does without it, so other tasks may have it, too.
+        for (how, given, end) in [("ok", true, "discarded"), ("two", false, "discarded"), ("other", false, "discarded"), ("cancel", true, "released")] {
+            let handle = Handle()
+            host.takeRequest = { _, _ in PluginRequestRef(request: TaskRequest(url: URL(string: "https://example.com/a")!), handle: handle) }
+            host.create = { proposal in
+                XCTAssertEqual(proposal.handle != nil, given, how)
+                return how == "cancel" ? .null : .object(["id": .string(UUID().uuidString), "managed": .bool(false)])
+            }
+            _ = await host.dispatch(plugin, "mediaSource", .object(["ref": .string("m_1"), "how": .string(how)]))
+            XCTAssertEqual([handle.released, handle.discarded], end == "released" ? [1, 0] : [0, 1], how)
+        }
+    }
+
+    private final class Handle: TaskHandle {
+        nonisolated let kind = TaskHandleKind.mediaSource, engine = EngineRef.webMSE
+        let request = TaskRequest(url: URL(string: "https://a.test/watch")!)
+        func stringify() -> String { "a page" }
+        var gone: String?, taken = false, released = 0
+        func release() { if !taken { released += 1 } }
+        var discarded = 0
+        func discard() { if !taken { discarded += 1 } }
+    }
+
+    /// `{ webview: tab }`: the app has the page, the plugin's own engine takes it.
+    func testCreateMovesATabIntoATask() async throws {
+        let plugin = try install("tabs", tasks: true, browser: true, script: """
+        indium.on('toolbar', async (e) => {
+          try { return await indium.tasks.create({ files: [{ webview: e.tab }], engine: e.engine }) ? 'made' : 'cancelled'; } catch (error) { return error.message; }
+        });
+        """)
+        let host = host(), handle = Handle()
+        var asked: [String] = [], proposed: [PluginTaskProposal] = []
+        host.takeRequest = { _, ref in
+            asked.append(ref)
+            if ref != "tab:T-1" { throw JSHostError("MessageError", "the tab is closed") }
+            return PluginRequestRef(request: TaskRequest(url: URL(string: "https://example.com/watch")!), name: "Page", engine: EngineRef.webMSE.id, handle: handle, reissue: false)
+        }
+        host.create = { proposed.append($0); return .null }
+        func press(_ tab: String) async -> String? {
+            await host.dispatch(plugin, "toolbar", .object(["button": "b", "tab": .object(["id": .string(tab)])]))?.stringValue
+        }
+        let first = await press("T-1"), second = await press("T-2")
+        XCTAssertEqual([first, second], ["cancelled", "the tab is closed"])
+        XCTAssertEqual(asked, ["tab:T-1", "tab:T-2"])
+        XCTAssertTrue(proposed.first?.handle === handle)
+        XCTAssertEqual(proposed.first?.files.first?.name, "Page")
+        XCTAssertEqual(handle.released, 1, "the user cancelled: the page stays")
     }
 
     func testEventsPostedInTurnKeepTheirOrderWhileTheRuntimeStarts() async throws {

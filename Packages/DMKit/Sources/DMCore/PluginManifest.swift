@@ -6,12 +6,12 @@ import Foundation
 ///   needed) and an engine area (a runtime per task, ended with the task). Either may be missing.
 /// - **daemon** (`type: "daemon"`): one `runtime` for the whole plugin.
 /// - **script** (`type: "script"`): scripts attached to other plugins' browsers (plan section 14,
-///   油猴腳本的相容). It has no browser of its own: its operation area holds the `scripts` and the
+///   userscript compatibility). It has no browser of its own: its operation area holds the `scripts` and the
 ///   permissions; a host browser that declares `browser.attach` runs them. A userscript becomes one
 ///   through `UserscriptConversion`.
 ///
-/// Declared fields (`settings`, `newTask`, `taskOptions`, `taskInfo`) and `accounts` sit at the top
-/// level for both types. A Gopeed extension becomes a task plugin through `GopeedConversion`.
+/// What it takes (`accepts`, `parameters`, `newTask`) is said in the area that runs its tasks: `engine`, or a daemon's
+/// `runtime`. The other declared fields (`settings`, `taskOptions`, `taskInfo`) and `accounts` sit at the top level. A Gopeed extension becomes a task plugin through `GopeedConversion`.
 public struct PluginManifest: Hashable, Sendable {
     public var id: String
     public var name: String
@@ -22,14 +22,11 @@ public struct PluginManifest: Hashable, Sendable {
     public var icon: String?
     public var homepage: String?
     public var type: PluginKind
-    /// What the new-task window may hand this plugin (plan section 4: only the input string is compared).
-    public var accepts: PluginAccepts?
     public var operation: PluginArea?
     public var engine: PluginArea?
     /// A daemon's one runtime.
     public var runtime: PluginArea?
     public var settings: [PluginField]?
-    public var newTask: [PluginField]?
     public var taskOptions: [PluginField]?
     /// Read-only fields the engine fills in (plan section 5, a proposal).
     public var taskInfo: [PluginField]?
@@ -43,11 +40,22 @@ public struct PluginManifest: Hashable, Sendable {
     /// Features the plugin uses that this version does not have (marked by the market's reviewer or
     /// found by the conversion), shown on the plugin's page.
     public var unsupported: [String]?
+    /// The language this manifest's texts are in (BCP 47, any language). Nil: nobody said, as for every
+    /// Gopeed extension.
+    public var language: String?
+    /// The language for users none of whose languages the plugin has.
+    public var defaultLanguage: String?
+    /// The texts in more languages: the plugin's `locales/<language>.json` files, or what a store's record adds.
+    public var locales: [String: PluginTexts]?
+    /// The language the texts are in now (`localized(for:)`); not in the file.
+    public var textLanguage: String?
+    /// The plugin's own texts in that language, for its programs (`PluginTexts.texts`); not in the file.
+    public var programTexts: [String: String] = [:]
 
     public init(id: String, name: String, version: String, author: String? = nil, summary: String? = nil,
-                icon: String? = nil, homepage: String? = nil, type: PluginKind = .task, accepts: PluginAccepts? = nil,
+                icon: String? = nil, homepage: String? = nil, type: PluginKind = .task,
                 operation: PluginArea? = nil, engine: PluginArea? = nil, runtime: PluginArea? = nil,
-                settings: [PluginField]? = nil, newTask: [PluginField]? = nil, taskOptions: [PluginField]? = nil,
+                settings: [PluginField]? = nil, taskOptions: [PluginField]? = nil,
                 taskInfo: [PluginField]? = nil, accounts: [PluginAccount]? = nil, compat: String? = nil,
                 gopeed: GopeedCompat? = nil, unsupported: [String]? = nil,
                 userscript: UserscriptCompat? = nil) {
@@ -59,12 +67,10 @@ public struct PluginManifest: Hashable, Sendable {
         self.icon = icon
         self.homepage = homepage
         self.type = type
-        self.accepts = accepts
         self.operation = operation
         self.engine = engine
         self.runtime = runtime
         self.settings = settings
-        self.newTask = newTask
         self.taskOptions = taskOptions
         self.taskInfo = taskInfo
         self.accounts = accounts
@@ -79,6 +85,11 @@ public struct PluginManifest: Hashable, Sendable {
 
     /// The scripts a script plugin attaches to host browsers.
     public var attachedScripts: [PluginPageScript] { type == .script ? (operation?.scripts ?? []) : [] }
+
+    /// The area that makes and runs the plugin's tasks.
+    public var taskArea: PluginArea? { type == .daemon ? runtime : engine }
+    /// What the new-task window may hand this plugin (only the address is compared).
+    public var accepts: PluginAccepts? { taskArea?.accepts }
 
     /// The operation area's permissions: what the plugin's pages and operation logic may do (and,
     /// for a daemon, its runtime's).
@@ -118,7 +129,7 @@ public struct PluginManifest: Hashable, Sendable {
     public func fields(_ place: PluginFieldPlace) -> [PluginField] {
         switch place {
         case .settings: return settings ?? []
-        case .newTask: return newTask ?? []
+        case .newTask: return taskArea?.newTask ?? []
         case .taskOptions: return taskOptions ?? []
         case .taskInfo: return taskInfo ?? []
         }
@@ -128,7 +139,7 @@ public struct PluginManifest: Hashable, Sendable {
 public enum PluginKind: String, Codable, Hashable, Sendable {
     case task
     case daemon
-    /// Scripts for other plugins' browsers (plan section 14, 油猴腳本的相容).
+    /// Scripts for other plugins' browsers (plan section 14, userscript compatibility).
     case script
 }
 
@@ -176,8 +187,15 @@ public struct PluginArea: Codable, Hashable, Sendable {
     /// The operation area's pages.
     public var pages: [PluginPage]?
     public var permissions: AreaPermissions
-    /// Engine area: the requests it takes besides its own plugin's tasks (plan section 5).
+    /// Engine area (a daemon's runtime): the addresses it is asked about, besides its own plugin's tasks.
     public var accepts: PluginAccepts?
+    /// Engine area (a daemon's runtime): which of a request's own parameters it takes (`url` or `url[]`, `method`,
+    /// `headers`, `cookie`, `body`, `proxy`, `fingerprint`, `skipVerify`); one address and all but the last three when left out.
+    /// A daemon says which, `firewall` among them. With the `newTask` fields that is what the new-task window shows and the
+    /// engine gets. `{ "file": [endings] }` and `webview`: a file, or a page of the plugin's browser, instead of an address.
+    public var parameters: [PluginParameter]?
+    /// Engine area (a daemon's runtime): more fields for the new-task window; their values are the task's options.
+    public var newTask: [PluginField]?
     /// Operation area: the plugin's browser, drawn by the app (RichWebview, plan section 10 point 8).
     public var browser: PluginBrowser?
     /// Operation area: scripts put into every external page of the plugin (its browser tabs, pages
@@ -192,7 +210,8 @@ public struct PluginArea: Codable, Hashable, Sendable {
     public var ui: JSONValue?
 
     public init(env: String, entry: String? = nil, modules: [String]? = nil, pages: [PluginPage]? = nil,
-                permissions: AreaPermissions = AreaPermissions(), accepts: PluginAccepts? = nil) {
+                permissions: AreaPermissions = AreaPermissions(), accepts: PluginAccepts? = nil, newTask: [PluginField]? = nil) {
+        self.newTask = newTask
         self.env = env
         self.entry = entry
         self.modules = modules
@@ -209,6 +228,11 @@ public struct PluginArea: Codable, Hashable, Sendable {
         pages = try c.decodeIfPresent([PluginPage].self, forKey: .pages)
         permissions = try c.decodeIfPresent(AreaPermissions.self, forKey: .permissions) ?? AreaPermissions()
         accepts = try c.decodeIfPresent(PluginAccepts.self, forKey: .accepts)
+        parameters = try c.decodeIfPresent([PluginParameter].self, forKey: .parameters)
+        if let parameters, parameters.contains(.name(EngineParameter.url.name)), parameters.contains(.name(PluginParameter.addresses)) {
+            throw DecodingError.dataCorruptedError(forKey: .parameters, in: c, debugDescription: "either \"url\" (one address per task) or \"url[]\" (several)")
+        }
+        newTask = try c.decodeIfPresent([PluginField].self, forKey: .newTask)
         browser = try c.decodeIfPresent(PluginBrowser.self, forKey: .browser)
         scripts = try c.decodeIfPresent([PluginPageScript].self, forKey: .scripts)
         image = try c.decodeIfPresent(String.self, forKey: .image)
@@ -258,9 +282,9 @@ public struct PluginPage: Codable, Hashable, Sendable {
     }
 }
 
-/// What one area may do (plan section 4, 「權限和模組一覽」).
+/// What one area may do (plan section 4, "permissions").
 public struct AreaPermissions: Codable, Hashable, Sendable {
-    /// Hosts the area's code may connect to.
+    /// Hosts the area's code may connect to: the short form of `firewall`.
     public var network: [HostPattern]
     /// How the code uses the plugin's login data: none, managed (the app attaches cookies) or read.
     public var cookies: CookieAccess
@@ -269,10 +293,10 @@ public struct AreaPermissions: Codable, Hashable, Sendable {
     public var cookiesAdjustable: Bool
     /// The web area (RichWebview, pages that are not shown).
     public var web: WebPermissions?
-    /// The engine may use delegated transfers.
-    public var transfers: Bool
-    /// Raw sockets ("tcp", "udp").
+    /// Raw sockets ("tcp", "udp"), and whether others may connect to it ("listen").
     public var sockets: [String]
+    /// What `network` and `sockets` cannot say: addresses, ports, exceptions. In the form of the app's own rules.
+    public var firewall: FirewallRules?
     /// May hand tasks to the downloader (field name is a proposal, plan section 18).
     public var tasks: Bool
     /// Engines it may hand tasks to; empty means the built-in HTTP engine only.
@@ -281,13 +305,13 @@ public struct AreaPermissions: Codable, Hashable, Sendable {
     public var storage: Bool
 
     public init(network: [HostPattern] = [], cookies: CookieAccess = .none, cookiesAdjustable: Bool = false,
-                web: WebPermissions? = nil, transfers: Bool = false, sockets: [String] = [], tasks: Bool = false,
-                engines: [String] = [], storage: Bool = false) {
+                web: WebPermissions? = nil, sockets: [String] = [], tasks: Bool = false,
+                engines: [String] = [], storage: Bool = false, firewall: FirewallRules? = nil) {
+        self.firewall = firewall
         self.network = network
         self.cookies = cookies
         self.cookiesAdjustable = cookiesAdjustable
         self.web = web
-        self.transfers = transfers
         self.sockets = sockets
         self.tasks = tasks
         self.engines = engines
@@ -300,16 +324,20 @@ public struct AreaPermissions: Codable, Hashable, Sendable {
         cookies = try c.decodeIfPresent(CookieAccess.self, forKey: .cookies) ?? .none
         cookiesAdjustable = try c.decodeIfPresent(Bool.self, forKey: .cookiesAdjustable) ?? false
         web = try c.decodeIfPresent(WebPermissions.self, forKey: .web)
-        transfers = try c.decodeIfPresent(Bool.self, forKey: .transfers) ?? false
         sockets = try c.decodeIfPresent([String].self, forKey: .sockets) ?? []
         tasks = try c.decodeIfPresent(Bool.self, forKey: .tasks) ?? false
         engines = try c.decodeIfPresent([String].self, forKey: .engines) ?? []
         storage = try c.decodeIfPresent(Bool.self, forKey: .storage) ?? false
+        firewall = try c.decodeIfPresent(FirewallRules.self, forKey: .firewall)
     }
 
     /// Hosts its web views may navigate to.
     public var navigate: [HostPattern] { web?.navigate ?? [] }
-    public var networkPolicy: NetworkPolicy { NetworkPolicy(allowedHosts: network) }
+    /// The firewall these declare: what is not in it is dropped.
+    public var rules: FirewallRules {
+        let short = FirewallRules(hosts: network, sockets: sockets)
+        return firewall.map { short.after($0) } ?? short
+    }
 }
 
 public enum CookieAccess: String, Codable, Hashable, Sendable {
@@ -354,7 +382,7 @@ public struct WebPermissions: Codable, Hashable, Sendable {
         downloads?[source.rawValue].flatMap(WebDownloadHandling.init(rawValue:)) ?? .on
     }
 
-    /// Whether the long-press menu has the built-in 「下載連結」.
+    /// Whether the long-press menu has the built-in "Download Link".
     public var offersLinkDownload: Bool { linkMenu?.contains { $0.id == "download" } ?? false }
 
     /// The web area goes through the local proxy (plan section 10): it declared downloads that are
@@ -380,9 +408,10 @@ public enum WebDownloadSource: String, Sendable {
 public enum WebDownloadHandling: String, Sendable {
     /// No download; the page stays where it is.
     case off
-    /// The new-task window, filled in; the user agrees or gives it back to the page.
+    /// The app does what every browser does: what a page cannot show, or is marked as an attachment (`PageResponse.isFile`),
+    /// opens the new-task window; the user agrees or gives it back to the page.
     case on
-    /// The operation logic hears about it first (`download` event) and may say it is no download.
+    /// The operation logic says what is a download, and asks for its task (`download` event).
     case event
 }
 
@@ -433,7 +462,7 @@ public struct PluginBrowser: Codable, Hashable, Sendable {
     /// Buttons next to the address bar.
     public var toolbar: [PluginToolbarItem]?
     /// Which script plugins may run in this browser, and whether they load by themselves or only
-    /// after the user ticks them in the 「腳本」 menu (user decision 2026-12-21). Missing: none.
+    /// after the user ticks them in the "Userscripts" menu (user decision 2026-12-21). Missing: none.
     public var attach: BrowserAttach?
 
     public init(title: String? = nil, home: String? = nil, toolbar: [PluginToolbarItem]? = nil,
@@ -470,7 +499,7 @@ public struct PluginPageScript: Codable, Hashable, Sendable {
     /// JS file inside the plugin folder.
     public var file: String
     /// "start" (before the page's own scripts, the default) or "end" (after the document loaded).
-    /// Userscripts also have "menu" (`@run-at context-menu`): never by itself; the browser's 「腳本」
+    /// Userscripts also have "menu" (`@run-at context-menu`): never by itself; the browser's "Userscripts"
     /// menu runs it on the page.
     public var runAt: String?
     /// "main" (the default) or "all" (frames too).
@@ -478,9 +507,9 @@ public struct PluginPageScript: Codable, Hashable, Sendable {
     /// More pages, as userscript `@include` globs or `/regular expressions/` over the whole URL
     /// (see `URLGlob`). A page runs the script when it matches `matches` or `includes`.
     public var includes: [String]?
-    /// Pages it never runs in: globs or `/regular expressions/` (`@exclude`)…
+    /// Pages it never runs in: globs or `/regular expressions/` (`@exclude`)...
     public var excludes: [String]?
-    /// …and match patterns (`@exclude-match`).
+    /// ...and match patterns (`@exclude-match`).
     public var excludeMatches: [String]?
     /// JS files inside the plugin folder that run first, in the same scope (`@require`, fetched and
     /// pinned by the market).
@@ -523,7 +552,7 @@ public struct PluginField: Codable, Hashable, Sendable, Identifiable {
     public var options: [Option]?
     /// `account` fields: the id of the entry in `accounts`.
     public var account: String?
-    /// Folded under 「顯示詳細資料」 until the user opens it (a required field left empty never is).
+    /// Folded under "Show Details" until the user opens it (a required field left empty never is).
     public var advanced: Bool?
 
     public var id: String { name }
@@ -667,14 +696,18 @@ public struct GopeedCompat: Codable, Hashable, Sendable {
     }
 
     public static let taskEvents: Set<String> = ["onStart", "onError", "onDone"]
+    public static let resolveEvent = "onResolve"
 }
 
 // MARK: - Reading plugin.json
 
 extension PluginManifest: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, version, author, summary, icon, homepage, type, accepts, operation, engine, runtime
-        case settings, newTask, taskOptions, taskInfo, accounts, compat, gopeed, unsupported, userscript
+        case id, name, version, author, summary, icon, homepage, type, operation, engine, runtime
+        // They belong to an area.
+        case accepts, newTask
+        case settings, taskOptions, taskInfo, accounts, compat, gopeed, unsupported, userscript
+        case language, defaultLanguage, locales
         // A Gopeed extension's or userscript's market record: one set of permissions, no areas.
         case permissions
     }
@@ -689,7 +722,6 @@ extension PluginManifest: Codable {
         icon = try c.decodeIfPresent(String.self, forKey: .icon)
         homepage = try c.decodeIfPresent(String.self, forKey: .homepage)
         settings = try c.decodeIfPresent([PluginField].self, forKey: .settings)
-        newTask = try c.decodeIfPresent([PluginField].self, forKey: .newTask)
         taskOptions = try c.decodeIfPresent([PluginField].self, forKey: .taskOptions)
         taskInfo = try c.decodeIfPresent([PluginField].self, forKey: .taskInfo)
         accounts = try c.decodeIfPresent([PluginAccount].self, forKey: .accounts)
@@ -697,9 +729,14 @@ extension PluginManifest: Codable {
         userscript = try c.decodeIfPresent(UserscriptCompat.self, forKey: .userscript)
         unsupported = try c.decodeIfPresent([String].self, forKey: .unsupported)
         compat = try c.decodeIfPresent(String.self, forKey: .compat)
+        language = try c.decodeIfPresent(String.self, forKey: .language)
+        defaultLanguage = try c.decodeIfPresent(String.self, forKey: .defaultLanguage)
+        locales = try c.decodeIfPresent([String: PluginTexts].self, forKey: .locales)
 
         type = try c.decodeIfPresent(PluginKind.self, forKey: .type) ?? .task
-        accepts = try c.decodeIfPresent(PluginAccepts.self, forKey: .accepts)
+        for key in [CodingKeys.accepts, .newTask] where c.contains(key) {
+            throw DecodingError.dataCorruptedError(forKey: key, in: c, debugDescription: "\"\(key.rawValue)\" goes into \(type == .daemon ? "\"runtime\"" : "\"engine\"")")
+        }
         operation = try c.decodeIfPresent(PluginArea.self, forKey: .operation)
         engine = try c.decodeIfPresent(PluginArea.self, forKey: .engine)
         runtime = try c.decodeIfPresent(PluginArea.self, forKey: .runtime)
@@ -725,12 +762,10 @@ extension PluginManifest: Codable {
         try c.encodeIfPresent(icon, forKey: .icon)
         try c.encodeIfPresent(homepage, forKey: .homepage)
         try c.encode(type, forKey: .type)
-        try c.encodeIfPresent(accepts, forKey: .accepts)
         try c.encodeIfPresent(operation, forKey: .operation)
         try c.encodeIfPresent(engine, forKey: .engine)
         try c.encodeIfPresent(runtime, forKey: .runtime)
         try c.encodeIfPresent(settings, forKey: .settings)
-        try c.encodeIfPresent(newTask, forKey: .newTask)
         try c.encodeIfPresent(taskOptions, forKey: .taskOptions)
         try c.encodeIfPresent(taskInfo, forKey: .taskInfo)
         try c.encodeIfPresent(accounts, forKey: .accounts)
@@ -738,18 +773,34 @@ extension PluginManifest: Codable {
         try c.encodeIfPresent(gopeed, forKey: .gopeed)
         try c.encodeIfPresent(userscript, forKey: .userscript)
         try c.encodeIfPresent(unsupported, forKey: .unsupported)
+        try c.encodeIfPresent(language, forKey: .language)
+        try c.encodeIfPresent(defaultLanguage, forKey: .defaultLanguage)
+        try c.encodeIfPresent(locales, forKey: .locales)
     }
 }
 
 extension PluginManifest {
-    /// Reads a plugin folder: `plugin.json`, converted when it is a Gopeed extension or a userscript
-    /// (with or without a market record next to its `manifest.json` / `.user.js`).
+    /// The parameter every daemon must take: the rules of the one task (`TaskDescriptor.firewall`). The app sees
+    /// only that the daemon connects, not for which task, so it keeps to them by itself.
+    public static let firewallParameter = "firewall"
+
+    /// Reads a plugin folder: `plugin.json` and its `locales/`, converted when it is a Gopeed extension or a
+    /// userscript (with or without a market record next to its `manifest.json` / `.user.js`). The texts are as
+    /// written; `localized(for:)` makes them the user's.
     public static func load(from directory: URL) throws -> PluginManifest {
         let ours = directory.appendingPathComponent("plugin.json")
         if FileManager.default.fileExists(atPath: ours.path) {
-            let manifest = try JSONDecoder().decode(PluginManifest.self, from: Data(contentsOf: ours))
+            var manifest = try JSONDecoder().decode(PluginManifest.self, from: Data(contentsOf: ours))
+            // A ported extension's folder is its author's; a `locales` in there is not ours to read.
+            if !manifest.isGopeedCompat, !manifest.isUserscriptCompat, let more = try PluginTexts.read(from: directory) {
+                manifest.locales = (manifest.locales ?? [:]).merging(more) { _, file in file }
+            }
+            try manifest.checkLanguages()
             if manifest.isUserscriptCompat, manifest.userscript == nil {
                 return try UserscriptConversion.convert(directory: directory, record: manifest)
+            }
+            if manifest.type == .daemon, manifest.runtime?.parameters?.contains(.name(firewallParameter)) != true {
+                throw UserFacingError(L("A daemon plug-in's runtime.parameters must include \"\(firewallParameter)\": one program handles all tasks, so it has to follow each task's firewall rules itself"))
             }
             guard manifest.isGopeedCompat, manifest.gopeed == nil else { return manifest }
             return try GopeedConversion.convert(directory: directory, record: manifest)

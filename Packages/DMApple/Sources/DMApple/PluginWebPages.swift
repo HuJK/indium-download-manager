@@ -31,17 +31,31 @@ public final class PluginWebPages {
     public init() {}
 
     public func open(profile: UUID, network: NetworkPolicy, options: PluginWebPageOptions) -> PluginWebPage {
-        counter += 1
         let store = WKWebsiteDataStore(forIdentifier: profile)
         prepare?(profile, store)
-        let page = PluginWebPage(id: "page-\(counter)", store: store, network: network, options: options)
+        return open(profile: profile, store: store, options: options) { url in
+            do {
+                try await Firewall.shared.check(url, within: network)
+            } catch {
+                throw JSHostError("NotAllowedError", "\(url.host ?? url.absoluteString) is not in the plugin's network permissions")
+            }
+        }
+    }
+
+    /// - Parameters:
+    ///   - attach: false: whoever opens it puts it on screen.
+    ///   - check: throws when a whole page may not go there. WebKit connects by itself, so it is asked here.
+    func open(profile: UUID, store: WKWebsiteDataStore, options: PluginWebPageOptions, agentSuffix: String? = nil, attach: Bool = true,
+              check: @escaping @MainActor (URL) async throws -> Void) -> PluginWebPage {
+        counter += 1
+        let page = PluginWebPage(id: "page-\(counter)", store: store, options: options, agentSuffix: agentSuffix, check: check)
         page.trust = { [weak self] in self?.trust?($0) }
         open[ObjectIdentifier(page)] = (profile, page)
         page.onClosed = { [weak self] page in
             self?.open[ObjectIdentifier(page)] = nil
             self?.presenter?.remove(page)
         }
-        if options.headless { presenter?.attachHidden(page) } else { presenter?.show(page) }
+        if attach { if options.headless { presenter?.attachHidden(page) } else { presenter?.show(page) } }
         return page
     }
 
@@ -57,6 +71,15 @@ extension PluginWebPages: PluginWebPageProvider {
     }
 }
 
+/// Who decides about what a page wants saved (the app). Without one, pages save nothing.
+@MainActor
+public protocol PluginWebPageDownloads: AnyObject {
+    /// `.allow`: it is no download.
+    func decide(_ action: WKNavigationAction, in webView: WKWebView) async -> WKNavigationActionPolicy
+    func decide(_ response: WKNavigationResponse, in webView: WKWebView) async -> WKNavigationResponsePolicy
+    func began(_ download: WKDownload)
+}
+
 /// One WKWebView driven by a plugin. Main actor only.
 @MainActor
 public final class PluginWebPage: NSObject, PluginWebPageHandle {
@@ -68,18 +91,22 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
     public var currentURL: URL? { webView.url }
     public private(set) var isClosed = false
     var onClosed: ((PluginWebPage) -> Void)?
+    private var closers: [@MainActor () -> Void] = []
     var trust: ((URLAuthenticationChallenge) -> URLCredential?)?
+    public weak var downloads: (any PluginWebPageDownloads)?
+    /// `committed`, `finished`, or `failed` and why.
+    var onNavigation: ((String, String?) -> Void)?
+    /// Its web process died.
+    var onDied: (() -> Void)?
+    public private(set) var wasClosedByUser = false
+    /// Where the page was last sent, before WebKit says where it is.
+    public private(set) var requestedURL: URL?
 
-    private let network: NetworkPolicy
+    private let check: @MainActor (URL) async throws -> Void
     /// Our own scripts run here, out of the page's reach.
     private static let world = WKContentWorld.world(name: "dm-webview")
 
-    private struct LoadWaiter {
-        var id: UUID
-        var waitUntil: WaitUntil
-        var continuation: CheckedContinuation<Void, Error>
-    }
-    private var loadWaiter: LoadWaiter?
+    private let loading = PageLoadWaiter()
 
     private var listening = false
     private var events: [PluginWebPageEvent] = []
@@ -90,12 +117,14 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
     private var lastURL: URL?
     private var urlObservation: NSKeyValueObservation?
 
-    init(id: String, store: WKWebsiteDataStore, network: NetworkPolicy, options: PluginWebPageOptions) {
+    init(id: String, store: WKWebsiteDataStore, options: PluginWebPageOptions, agentSuffix: String? = nil,
+         check: @escaping @MainActor (URL) async throws -> Void) {
         self.id = id
         self.options = options
-        self.network = network
+        self.check = check
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
+        config.applicationNameForUserAgent = agentSuffix
         #if os(iOS)
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = .all
@@ -105,9 +134,7 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
         super.init()
         let controller = config.userContentController
         controller.add(ScriptMessageProxy(self), contentWorld: Self.world, name: "dm")
-        controller.addUserScript(WKUserScript(
-            source: "window.webkit.messageHandlers.dm.postMessage('domcontentloaded')",
-            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.world))
+        controller.addUserScript(Self.loadedScript)
         if let agent = options.userAgent, !agent.isEmpty { webView.customUserAgent = agent }
         if #available(iOS 16.4, macOS 13.3, *) { webView.isInspectable = options.debug }
         webView.navigationDelegate = self
@@ -115,6 +142,16 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
         urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.urlChanged() }
         }
+    }
+
+    private static let loadedScript = WKUserScript(source: "window.webkit.messageHandlers.dm.postMessage('domcontentloaded')",
+                                                   injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world)
+
+    /// These instead of the scripts it has, for every later document.
+    func setScripts(_ scripts: [WKUserScript]) {
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        ([Self.loadedScript] + scripts).forEach(controller.addUserScript)
     }
 
     // MARK: Plugin API
@@ -131,26 +168,17 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
         try checkOpen()
         switch url.scheme?.lowercased() {
         case "http", "https":
-            guard network.allows(url) else { throw Self.notAllowed(url) }
+            try await check(url)
+            try checkOpen()
         case "about":
             break // about:blank, e.g. to read navigator.userAgent
         default:
             throw JSHostError.typeError("only http, https and about: pages can be opened: \(url.absoluteString)")
         }
-        finishWaiter(nil, .failure(JSHostError("AbortError", "navigation was replaced by another goto()")))
-        let waiterID = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                loadWaiter = LoadWaiter(id: waiterID, waitUntil: waitUntil, continuation: continuation)
-                provisional = true // load() changes `url` right away
-                webView.load(URLRequest(url: url))
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: UInt64(max(timeout, 0.1) * 1_000_000_000))
-                    self?.finishWaiter(waiterID, .failure(JSHostError("TimeoutError", "loading \(url.absoluteString) timed out")))
-                }
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in self?.finishWaiter(waiterID, .failure(CancellationError())) }
+        try await loading.wait(for: url, timeout: timeout, until: waitUntil) {
+            provisional = true // load() changes `url` right away
+            requestedURL = url
+            webView.load(URLRequest(url: url))
         }
     }
 
@@ -219,11 +247,14 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
         }
     }
 
+    public func whenClosed(_ work: @escaping @MainActor () -> Void) { closers.append(work) }
+
     /// Closes the page; `byUser` when the user dismissed a visible page.
     public func close(byUser: Bool = false) {
         guard !isClosed else { return }
         isClosed = true
-        finishWaiter(nil, .failure(JSHostError("AbortError", "the page was closed")))
+        wasClosedByUser = byUser
+        loading.finish(.failure(JSHostError("AbortError", "the page was closed")))
         urlObservation = nil
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -235,13 +266,15 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
             waiter.resume(returning: nil)
         }
         onClosed?(self)
+        closers.forEach { $0() }
+        closers = []
     }
 
     // MARK: Internals
 
     private var cookieStore: WKHTTPCookieStore { webView.configuration.websiteDataStore.httpCookieStore }
 
-    private func checkOpen() throws {
+    func checkOpen() throws {
         if isClosed { throw JSHostError("InvalidStateError", "the webview page is closed") }
     }
 
@@ -256,13 +289,6 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
         }
     }
 
-    /// Resumes the pending goto(); `id` nil resumes whichever is pending.
-    private func finishWaiter(_ id: UUID?, _ result: Result<Void, Error>) {
-        guard let waiter = loadWaiter, id == nil || waiter.id == id else { return }
-        loadWaiter = nil
-        waiter.continuation.resume(with: result)
-    }
-
     private func urlChanged() {
         guard !isClosed, !provisional, let url = webView.url, url != lastURL else { return }
         lastURL = url
@@ -270,9 +296,7 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
     }
 
     fileprivate func didReceive(_ body: Any) {
-        if body as? String == "domcontentloaded", loadWaiter?.waitUntil == .domcontentloaded {
-            finishWaiter(nil, .success(()))
-        }
+        if body as? String == "domcontentloaded", loading.until == .domcontentloaded { loading.finish(.success(())) }
     }
 
     private func failed(_ error: Error) {
@@ -280,17 +304,19 @@ public final class PluginWebPage: NSObject, PluginWebPageHandle {
         let nsError = error as NSError
         // Replaced by another navigation: not a failure of the page.
         if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
+        // Not a page after all: what it is went to `downloads`.
+        if downloads != nil, nsError.domain == "WebKitErrorDomain" {
+            return loading.finish(.failure(JSHostError("AbortError", "this address is a download, not a page")))
+        }
         let url = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url
         let message = Self.message(of: error)
         emit("load-error", ["url": .string(url?.absoluteString ?? ""), "message": .string(message)])
-        finishWaiter(nil, .failure(JSHostError("NetworkError", message)))
-    }
-
-    private static func notAllowed(_ url: URL) -> JSHostError {
-        JSHostError("NotAllowedError", "\(url.host ?? url.absoluteString) is not in the plugin's network permissions")
+        onNavigation?("failed", message)
+        loading.finish(.failure(JSHostError("NetworkError", message)))
     }
 
     static func message(of error: Error) -> String {
+        if let error = error as? JSHostError { return error.message }
         let info = (error as NSError).userInfo
         return info["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
     }
@@ -308,28 +334,46 @@ extension PluginWebPage: WKNavigationDelegate, WKUIDelegate {
     }
 
     public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard action.targetFrame?.isMainFrame ?? true, let url = action.request.url else { return .allow }
+        guard let url = action.request.url else { return .allow }
+        let isWhole = action.targetFrame?.isMainFrame ?? true
         switch url.scheme?.lowercased() {
         case "http", "https":
-            guard network.allows(url) else {
-                emit("load-error", ["url": .string(url.absoluteString), "message": .string(Self.notAllowed(url).message)])
-                finishWaiter(nil, .failure(Self.notAllowed(url)))
+            guard isWhole else { break }
+            do { try await check(url) } catch {
+                let message = Self.message(of: error)
+                emit("load-error", ["url": .string(url.absoluteString), "message": .string(message)])
+                onNavigation?("failed", message)
+                loading.finish(.failure(error))
                 return .cancel
             }
-            navigationAllowed(to: url)
-            return .allow
-        case "about", "blob", "data":
-            navigationAllowed(to: url)
-            return .allow
+        case "about", "blob", "data": break
         default:
-            return .cancel // app links (intent:, itms-apps:, ...) never leave the page
+            guard isWhole else { break }
+            // App links (intent:, itms-apps:, ...) never leave the page; some are something to download (magnet:).
+            _ = await downloads?.decide(action, in: webView)
+            return .cancel
         }
+        let policy = await downloads?.decide(action, in: webView) ?? .allow
+        if isWhole, policy == .allow { navigationAllowed(to: url) }
+        return policy
+    }
+
+    public func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        await downloads?.decide(response, in: webView) ?? (response.canShowMIMEType ? .allow : .cancel)
+    }
+
+    public func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { began(download) }
+    public func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { began(download) }
+
+    private func began(_ download: WKDownload) {
+        if let downloads { downloads.began(download) } else { download.cancel { _ in } }
     }
 
     /// WebKit may change `url` before it reports the navigation, so a navigation to another document
     /// counts as started from here: that URL change is not a same-document one.
     private func navigationAllowed(to url: URL) {
         if !Self.sameDocument(url, webView.url) { provisional = true }
+        requestedURL = url
     }
 
     /// A link to a fragment of the current document.
@@ -347,11 +391,13 @@ extension PluginWebPage: WKNavigationDelegate, WKUIDelegate {
         provisional = false
         lastURL = webView.url
         emit("url-changed", ["url": .string(webView.url?.absoluteString ?? ""), "sameDocument": .bool(false)])
+        onNavigation?("committed", nil)
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         emit("load", ["url": .string(webView.url?.absoluteString ?? "")])
-        if loadWaiter?.waitUntil == .load { finishWaiter(nil, .success(())) }
+        onNavigation?("finished", nil)
+        if loading.until == .load { loading.finish(.success(())) }
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -364,6 +410,7 @@ extension PluginWebPage: WKNavigationDelegate, WKUIDelegate {
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         failed(NSError(domain: "PluginWebPage", code: 1, userInfo: [NSLocalizedDescriptionKey: "the page's web process stopped"]))
+        onDied?()
     }
 
     /// window.open and target=_blank load in the same page: a plugin drives one page at a time.

@@ -50,17 +50,17 @@ struct CertificateProblem: Equatable {
 
     var explanation: String {
         switch reason {
-        case .untrusted where isSelfSigned: "這個網站用的是自己簽發的憑證，沒有受信任的機構證明它的身分。路由器、NAS 這類區域網路裝置常常是這樣。"
-        case .untrusted: "簽發這張憑證的機構不受這台裝置信任。"
-        case .expired: "這個網站的憑證已經過期。也請確認這台裝置的日期和時間正確。"
-        case .notYetValid: "這個網站的憑證還沒生效。請確認這台裝置的日期和時間正確。"
-        case .wrongHost: "這張憑證是給別的網站用的，不是 \(host)。"
-        case .revoked: "這個網站的憑證已經被撤銷。"
+        case .untrusted where isSelfSigned: L("This site uses a certificate it signed itself, so no trusted authority vouches for its identity. Devices on a local network, such as routers and NAS boxes, are often like this.")
+        case .untrusted: L("The authority that issued this certificate isn't trusted by this device.")
+        case .expired: L("This site's certificate has expired. Also check that this device's date and time are right.")
+        case .notYetValid: L("This site's certificate isn't valid yet. Check that this device's date and time are right.")
+        case .wrongHost: L("This certificate is for another site, not \(host).")
+        case .revoked: L("This site's certificate has been revoked.")
         }
     }
 
     private var parsed: SecCertificate? { SecCertificateCreateWithData(nil, certificate as CFData) }
-    var name: String { parsed.flatMap { SecCertificateCopySubjectSummary($0) as String? } ?? "（沒有名稱）" }
+    var name: String { parsed.flatMap { SecCertificateCopySubjectSummary($0) as String? } ?? L("(no name)") }
     var isSelfSigned: Bool {
         guard let parsed, let issuer = SecCertificateCopyNormalizedIssuerSequence(parsed), let subject = SecCertificateCopyNormalizedSubjectSequence(parsed) else { return false }
         return issuer as Data == subject as Data
@@ -160,15 +160,15 @@ struct CertificateWarningView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 44)).foregroundStyle(.red)
-                Text("你的連線不是私人連線").font(.title2.weight(.semibold))
-                Text("可能有人想從 \(Text(verbatim: problem.host).bold()) 竊取你的資訊，例如密碼、訊息或信用卡號碼。")
+                Text("Your Connection Isn't Private").font(.title2.weight(.semibold))
+                Text("Someone may be trying to steal your information from \(Text(verbatim: problem.host).bold()), such as passwords, messages or credit card numbers.")
                 if problem.changed {
-                    Text("這張憑證和你之前允許的不一樣。如果你沒有重設或更新這台裝置，請不要繼續。").bold().foregroundStyle(.red)
+                    Text("This certificate isn't the one you allowed before. If you haven't reset or updated this device, don't continue.").bold().foregroundStyle(.red)
                 }
                 Text(verbatim: problem.explanation).foregroundStyle(.secondary)
-                Button(action: back) { Text("返回").frame(maxWidth: .infinity) }
+                Button(action: back) { Text("Go Back").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                Button(expanded ? "隱藏詳細資料" : "進階") { withAnimation { expanded.toggle() } }
+                Button(expanded ? "Hide Details" : "Advanced") { withAnimation { expanded.toggle() } }
                     .frame(maxWidth: .infinity)
                 if expanded { details }
             }
@@ -183,20 +183,20 @@ struct CertificateWarningView: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
-                row("憑證名稱", problem.name)
-                if let date = problem.validUntil { row("有效期限", date.formatted(date: .numeric, time: .omitted)) }
-                row("SHA-256 指紋", Self.grouped(problem.fingerprint), mono: true)
+                row(L("Certificate Name"), problem.name)
+                if let date = problem.validUntil { row(L("Valid Until"), date.formatted(date: .numeric, time: .omitted)) }
+                row(L("SHA-256 Fingerprint"), Self.grouped(problem.fingerprint), mono: true)
             }
             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
             if problem.canProceed {
-                Text("確定這就是你要連的裝置，才繼續。這張憑證會記住 7 天；網站換了憑證會再問你。").font(.footnote).foregroundStyle(.secondary)
+                Text("Continue only if you're sure this is the device you want to reach. The certificate is remembered for 7 days; if the site changes it, you'll be asked again.").font(.footnote).foregroundStyle(.secondary)
                 Button(role: .destructive, action: proceed) {
-                    Text("繼續前往 \(problem.host)（不安全）").frame(maxWidth: .infinity)
+                    Text("Continue to \(problem.host) (not secure)").frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
             } else {
-                Text(problem.reason == .revoked ? "憑證已經被撤銷，所以不能繼續前往。" : "這個網站要求一定要用安全連線，所以不能繼續前往。")
+                Text(problem.reason == .revoked ? "The certificate has been revoked, so you can't continue." : "This site requires a secure connection, so you can't continue.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

@@ -3,7 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// The HTTP client port (docs/architecture-next.md, 「HTTP 引擎」). One request per call: no redirect
+/// The HTTP client port (docs/architecture-next.md, "HTTP engines"). One request per call: no redirect
 /// following, no cookie jar, no cache. Plugin `fetch`, media downloads and the market client use it.
 /// Implementations: `URLSessionTransport` (Apple platforms) and `CurlTransport` (Packages/DMCurl).
 public protocol HTTPTransport: Sendable {
@@ -31,9 +31,15 @@ public struct HTTPRequest: Sendable {
     public var body: Data?
     /// Seconds without progress (while connecting, or between two reads) before the request fails.
     public var timeout: TimeInterval
+    /// The rules of whoever asks, which the app's firewall looks at besides its own (`FirewallTransport`).
+    public var policy: NetworkPolicy?
+    /// Only for a transport that can (`ConnectionTransport`).
+    public var connection: ConnectionOptions?
 
     public init(url: URL, method: String = "GET", headers: [HTTPHeader] = [], body: Data? = nil,
-                timeout: TimeInterval = 60) {
+                timeout: TimeInterval = 60, policy: NetworkPolicy? = nil, connection: ConnectionOptions? = nil) {
+        self.connection = connection
+        self.policy = policy
         self.url = url
         self.method = method
         self.headers = headers
@@ -89,7 +95,7 @@ public struct HTTPResponse: Sendable {
         return last.isEmpty || last == "/" ? nil : last
     }
 
-    /// `filename*=UTF-8''…` wins over `filename="…"`.
+    /// `filename*=UTF-8''...` wins over `filename="..."`.
     static func filename(fromContentDisposition value: String) -> String? {
         var plain: String?
         for part in value.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) {

@@ -22,12 +22,13 @@ public struct MediaProgress: Sendable, Equatable {
 ///   read {file, offset, length}         -> {data, eof}    read back (JS consumers of merge output)
 ///   release {file}                                         delete
 ///   download {url, headers, open}       -> token (async)  HTTP GET checked against the NetworkPolicy
-///   merge {video, audio, format, args, open} -> token (async)   the platform's MediaMuxer, no re-encoding
+///   merge {video, audio, subtitle, format, args, open} -> token (async)   one file of them, nothing encoded again
+///   convert {input, format, videoCodec, audioCodec, ..., args, open} -> token (async)
 final class MediaWorkspace: @unchecked Sendable {
     let directory: URL
     private let network: NetworkPolicy
     private let transport: any HTTPTransport
-    private let muxer: (any MediaMuxer)?
+    private let media: (any MediaCore)?
     private let logger: PluginLogger
 
     private let lock = NSLock()
@@ -49,12 +50,12 @@ final class MediaWorkspace: @unchecked Sendable {
         }
     }
 
-    init(root: URL, network: NetworkPolicy, transport: any HTTPTransport, muxer: (any MediaMuxer)?,
+    init(root: URL, network: NetworkPolicy, transport: any HTTPTransport, media: (any MediaCore)?,
          logger: @escaping PluginLogger) {
         directory = root.appendingPathComponent("session-\(UUID().uuidString)", isDirectory: true)
         self.network = network
         self.transport = transport
-        self.muxer = muxer
+        self.media = media
         self.logger = logger
     }
 
@@ -134,6 +135,13 @@ final class MediaWorkspace: @unchecked Sendable {
             }
             return self.merge(args, completion: completion)
         }
+        runtime.registerAsyncOp("media.convert") { [weak self] args, completion in
+            guard let self else {
+                completion(.failure(Self.closed))
+                return nil
+            }
+            return self.convert(args, completion: completion)
+        }
     }
 
     private static let closed = JSHostError.typeError("the media workspace is closed")
@@ -141,8 +149,7 @@ final class MediaWorkspace: @unchecked Sendable {
     private func newFile() throws -> String {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let token = UUID().uuidString.lowercased()
-        // AVFoundation picks a parser by extension; inputs are MP4 family or fail anyway.
-        let url = directory.appendingPathComponent("\(token).mp4")
+        let url = directory.appendingPathComponent(token)
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
             throw JSHostError.typeError("media: cannot create a temporary file")
         }
@@ -164,7 +171,7 @@ final class MediaWorkspace: @unchecked Sendable {
         try handle.write(contentsOf: data)
     }
 
-    /// Closes the write handle so readers (AVFoundation) see every byte.
+    /// Closes the write handle so readers (FFmpeg) see every byte.
     private func finishWriting(_ token: String) {
         lock.withLock { try? handles.removeValue(forKey: token)?.close() }
     }
@@ -202,7 +209,7 @@ final class MediaWorkspace: @unchecked Sendable {
             return nil
         }
         let open = args["open"]?.stringValue
-        var request = HTTPRequest(url: url)
+        var request = HTTPRequest(url: url, policy: network)
         for (name, value) in args["headers"]?.objectValue ?? [:] {
             if let value = value.stringValue { request.setHeader(name, value) }
         }
@@ -229,47 +236,66 @@ final class MediaWorkspace: @unchecked Sendable {
         return { job.cancel() }
     }
 
-    // MARK: merge
+    // MARK: merge and convert
 
-    private func merge(_ args: JSHostValue, completion: @escaping JSAsyncCompletion) -> (() -> Void)? {
-        guard let muxer else {
-            completion(.failure(JSHostError("NotSupportedError", "ffmpeg.merge is not available on this platform")))
+    /// Runs `work` with the inputs' files and the output's; the inputs go once it is done, the output when it fails.
+    private func produce(_ args: JSHostValue, inputs names: [String], completion: @escaping JSAsyncCompletion,
+                         work: @escaping @Sendable (any MediaCore, [String: URL], URL) async throws -> Void) -> (() -> Void)? {
+        guard let media else {
+            completion(.failure(JSHostError("NotSupportedError", "ffmpeg is not available on this platform")))
             return nil
         }
-        guard let videoToken = args["video"]?.stringValue, let audioToken = args["audio"]?.stringValue,
-              let video = file(videoToken), let audio = file(audioToken) else {
-            completion(.failure(JSHostError.typeError("media.merge: unknown input file")))
+        var tokens: [String: String] = [:], files: [String: URL] = [:]
+        for name in names {
+            guard let token = args[name]?.stringValue else { continue }
+            finishWriting(token)
+            tokens[name] = token
+            files[name] = file(token)
+        }
+        guard !files.isEmpty, files.count == tokens.count else {
+            completion(.failure(JSHostError.typeError("ffmpeg: unknown input file")))
             return nil
         }
-        finishWriting(videoToken)
-        finishWriting(audioToken)
-        let options = (args["args"]?.arrayValue ?? []).compactMap(\.stringValue)
-        let output: String
-        do { output = try newFile() } catch {
+        do {
+            let output = try newFile(), target = file(output)!, inputs = files, done = tokens.values.map { $0 }
+            let run = Task { [weak self] in
+                do {
+                    try await work(media, inputs, target)
+                    for token in done { if let url = self?.take(token) { try? FileManager.default.removeItem(at: url) } }
+                    completion(.success(.string(output)))
+                } catch {
+                    if let url = self?.take(output) { try? FileManager.default.removeItem(at: url) }
+                    completion(.failure(error is CancellationError || error is JSHostError ? error : JSHostError("Error", error.localizedDescription)))
+                }
+            }
+            return { run.cancel() }
+        } catch {
             completion(.failure(error))
             return nil
         }
-        guard let outputURL = file(output) else {
-            completion(.failure(Self.closed))
-            return nil
-        }
-        try? FileManager.default.removeItem(at: outputURL) // muxers may refuse to overwrite (AVAssetExportSession does)
-        let logger = self.logger
-        let work = Task { [weak self] in
-            do {
-                try await muxer.merge(video: video, audio: audio, output: outputURL, args: options, logger: logger)
-                // Inputs are no longer needed.
-                for token in [videoToken, audioToken] {
-                    if let url = self?.take(token) { try? FileManager.default.removeItem(at: url) }
-                }
-                completion(.success(.string(output)))
-            } catch {
-                if let url = self?.take(output) { try? FileManager.default.removeItem(at: url) }
-                completion(.failure(error))
-            }
-        }
-        return { work.cancel() }
     }
+
+    private var log: @Sendable (String, Bool) -> Void { { [logger] line, isError in logger(isError ? .warn : .debug, line) } }
+
+    /// Nothing is encoded again, except subtitles into what the container can hold.
+    private func merge(_ args: JSHostValue, completion: @escaping JSAsyncCompletion) -> (() -> Void)? {
+        let format = args["format"]?.stringValue ?? "mp4", more = (args["args"]?.arrayValue ?? []).compactMap(\.stringValue), log = log
+        return produce(args, inputs: ["video", "audio", "subtitle"], completion: completion) { media, files, output in
+            let inputs = [("video", "v:0"), ("audio", "a:0"), ("subtitle", "s:0")].compactMap { name, stream in files[name].map { MediaInput($0, [stream]) } }
+            try await media.join(inputs, to: output, format: format, arguments: more, log: log)
+        }
+    }
+
+    /// `convert`: another container, other codecs. The system's encoders where it has them.
+    private func convert(_ args: JSHostValue, completion: @escaping JSAsyncCompletion) -> (() -> Void)? {
+        let more = (args["args"]?.arrayValue ?? []).compactMap(\.stringValue), format = args["format"]?.stringValue ?? "", log = log
+        let wanted = MediaConversion(format: format, video: args["videoCodec"]?.stringValue, audio: args["audioCodec"]?.stringValue,
+                                     videoBitrate: args["videoBitrate"]?.stringValue, audioBitrate: args["audioBitrate"]?.stringValue)
+        return produce(args, inputs: ["input"], completion: completion) { media, files, output in
+            try await media.convert(files["input"]!, to: output, wanted, arguments: more, log: log)
+        }
+    }
+
 }
 
 /// One HTTP GET streamed to disk. Every redirect hop is checked against the NetworkPolicy first.

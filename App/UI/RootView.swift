@@ -8,13 +8,13 @@ struct RootView: View {
         @Bindable var model = model
         TabView(selection: $model.selectedTab) {
             DownloadsView()
-                .tabItem { Label("下載", systemImage: "arrow.down.circle") }
+                .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
                 .tag(AppTab.downloads)
             PluginsView()
-                .tabItem { Label("插件", systemImage: "puzzlepiece.extension") }
+                .tabItem { Label("Plug-ins", systemImage: "puzzlepiece.extension") }
                 .tag(AppTab.plugins)
             SettingsView()
-                .tabItem { Label("設定", systemImage: "gearshape") }
+                .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(AppTab.settings)
         }
         .banner(offset: 64)
@@ -86,9 +86,9 @@ private struct NewTaskSheet: ViewModifier {
     func body(content: Content) -> some View {
         content.sheet(item: Binding(get: { active ? model.newTask : nil }, set: { value in
             if let value { model.newTask = value } else { model.newTaskClosed() }
-        })) { request in
-            NewTaskView(text: request.text, prepared: request.prepared, source: request.source, held: request.held,
-                        proposal: request.proposal, title: request.title, single: request.single, onClose: request.onClose)
+        }), onDismiss: { model.openQueuedNewTask() }) { request in
+            NewTaskView(request, model: model)
+                .id(request.id)
                 .environment(model)
         }
     }

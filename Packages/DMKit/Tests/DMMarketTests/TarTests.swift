@@ -11,7 +11,7 @@ final class TarTests: XCTestCase {
             .file("dist/index.js", Data(repeating: UInt8(ascii: "x"), count: 1500)),
             .file("bin/run.sh", Data("#!/bin/sh\n".utf8), executable: true),
             .file("empty.txt", Data()),
-            .file("中文/名稱.txt", Data("ok".utf8)),
+            .file("\u{4E2D}\u{6587}/\u{540D}\u{7A31}.txt", Data("ok".utf8)),
             .file(longPath, Data("long".utf8)),
         ]
     }
@@ -43,7 +43,7 @@ final class TarTests: XCTestCase {
         let packed = try TarArchive.pack(directory: source)
         let paths = try TarArchive.read(packed).map(\.path)
         XCTAssertFalse(paths.contains { $0.hasPrefix(".git") || $0 == ".DS_Store" })
-        XCTAssertTrue(paths.contains("中文"), "intermediate directories are archived too")
+        XCTAssertTrue(paths.contains("\u{4E2D}\u{6587}"), "intermediate directories are archived too")
 
         let target = try makeTemporaryDirectory()
         try TarArchive.extract(packed, to: target)

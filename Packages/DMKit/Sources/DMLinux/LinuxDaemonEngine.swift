@@ -4,13 +4,18 @@ import Foundation
 
 /// A daemon plugin whose runtime is the Linux environment (`runtime.env: "linux"`, plan section 13):
 /// starting the daemon starts its container, ending it ends the container. It takes the same
-/// messages as a QuickJS daemon (section 5 守護進程型), as JSON lines over the port it declared:
+/// messages as a QuickJS daemon (section 5 daemon plugins), as JSON lines over the port it declared:
 ///
-/// - app → daemon: `{"type":"hello","token","version":0}` first, then `tasks`, `event`
-///   (`start`, `stop`, `update`, `transfer`; the payloads a QuickJS daemon gets, and `start` adds
-///   `folder`: where the task's folder is in the container), `call` (`add`, `request`) and `reply`.
-/// - daemon → app: `op` (`progress`, `files`, `state`, `save`, `cancelTransfer`, with the
-///   arguments `indium.*` takes), `call` (`transfer`), `reply` and `log`.
+/// - app -> daemon: `{"type":"hello","token","version":0,"languages","language","texts"}` first (what the user reads, the
+///   plugin's own language the app shows or null, and the `texts` of its `locales` file), then `tasks`, `event`
+///   (`start`, `stop`, `update`, `child`, `priority`; the payloads a QuickJS daemon gets, and `start` adds
+///   `folder`: where the task's folder is in the container, and `mark`: a number to put on the task's
+///   sockets with SO_MARK, so that the app holds them to the task's `firewall`), `call` and `reply`. The calls: `add` {request,
+///   options}, before there is a task, what `indium.engine.onAdd` gets and answers; `request`, a page's.
+/// - daemon -> app: `op` (`progress`, `files`, `state`, `save`, with the arguments `indium.*`
+///   takes), `call` (`create`: a subtask, `child`: one of them, with an `action`; `web`, `handle` and `prompt`, with what a
+///   wasm module sends and the `task`, or without one for the daemon itself), `reply` and `log`.
+/// - A web page's events come as the event `page`, with what `indium.engine.onPage` gets.
 ///
 /// The container sees `/indium/data` (the plugin's own folder) and, while a task runs,
 /// `/indium/tasks/<task id>` (its folder). The token is in `INDIUM_TOKEN`; the daemon should
@@ -25,13 +30,13 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
     public var prepareTimeout: TimeInterval = 900
     /// Ended after this long with no running task and no request.
     public var idleTimeout: TimeInterval = 30
-    /// Wall-clock limit of one page request or `add`.
+    /// Wall-clock limit of one page request.
     public var requestTimeout: TimeInterval = 900
     /// After the connection is closed, how long until the container is killed.
     public var stopTimeout: TimeInterval = 5
     public var maxBodySize = 8 << 20
 
-    private let plugin: InstalledPlugin
+    private var plugin: InstalledPlugin
     private let area: PluginArea
     private let store: TaskStore
     private let environment: LinuxEnvironment
@@ -47,24 +52,36 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
         var channel: LinuxChannel?
         var exited = false
         var failed: Error?
-        var calls: [Int: (Result<JSHostValue, Error>) -> Void] = [:]
+        var calls: [Int: @MainActor (Result<JSHostValue, Error>) -> Void] = [:]
         var nextCall = 1
         var busy = 0
         var idle: Task<Void, Never>?
         /// Work in order: starting, then each message (a task's folder is mounted before its start).
         var pipeline: Task<Void, Never>?
         var mounted: [UUID: String] = [:]
+        /// SO_MARK numbers of the running tasks' sockets (`LinuxBackend.mark`).
+        var marks: [UUID: UInt32] = [:]
         let token = (0..<4).map { _ in String(format: "%08x", UInt32.random(in: .min ... .max)) }.joined()
     }
     private var container: Container?
-    /// Tasks started on the daemon and not ended, with their delegated transfers.
-    private var active: [UUID: Set<UUID>] = [:]
-    /// Transfers of tasks whose daemon was ended while they ran.
-    private var waiting: [UUID: Set<UUID>] = [:]
+    /// Tasks started on the daemon and not ended.
+    private var active: Set<UUID> = [] {
+        didSet {
+            for id in oldValue.subtracting(active) { seats.removeValue(forKey: id)?.end() }
+        }
+    }
     private var isForeground = true
+    private var seats: [UUID: ProgramSeat] = [:]
+    /// The daemon's own place, for what is about no task (an `add` that asks the user).
+    private var ownSeat: ProgramSeat?
+    /// Web pages and questions (`web`, `prompt`).
+    public weak var desk: ProgramDesk?
+
+    private let settings: @MainActor () -> [String: JSONValue]
 
     public init(plugin: InstalledPlugin, ref: EngineRef, store: TaskStore, environment: LinuxEnvironment,
-                stateFolder: URL, logger: @escaping PluginLogger) {
+                stateFolder: URL, settings: @escaping @MainActor () -> [String: JSONValue] = { [:] }, logger: @escaping PluginLogger) {
+        self.settings = settings
         self.plugin = plugin
         self.area = plugin.manifest.runtime ?? PluginArea(env: "linux")
         self.ref = ref
@@ -76,43 +93,25 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
 
     package var host: EngineHost? { coordinator }
 
+    static func hello(to plugin: InstalledPlugin, token: String) -> JSHostValue {
+        ["type": "hello", "token": .string(token), "version": 0,
+         "languages": .array(plugin.languages.map { .string($0) }),
+         "language": plugin.manifest.textLanguage.map { .string($0) } ?? .null,
+         "texts": .object(plugin.manifest.programTexts.mapValues { .string($0) })]
+    }
+
     /// Whether the container is running now.
     public var isRunning: Bool { container != nil }
 
     // MARK: The daemon's own messages
 
-    /// `add`: one line of the new-task window. Every file it answers goes to this daemon.
-    public func add(_ request: TaskRequest, options: [String: JSONValue] = [:]) async throws -> PluginResolution? {
-        let input = (request.rawURL ?? request.url).absoluteString
-        let value = try await call("add", ["input": .string(input), "options": EngineOps.json(options)], timeout: requestTimeout)
-        guard var resolution = try PluginOperations.resolution(from: Self.normalizedAdd(value, input: input),
-                                                               plugin: plugin, base: request) else { return nil }
-        resolution.engines = resolution.resource.files.map { _ in ref.id }
-        return resolution
-    }
-
-    /// What `__indium_add` makes of a QuickJS daemon's answer: `files` (or `tasks`, or a bare list),
-    /// each a name or an object; a file without a request gets the input, a request may be a link,
-    /// `path` defaults to "".
-    static func normalizedAdd(_ value: JSHostValue, input: String) -> JSHostValue {
-        if value.isNull { return .null }
-        let list = value.arrayValue ?? value["files"]?.arrayValue ?? value["tasks"]?.arrayValue ?? []
-        let tasks: [JSHostValue] = list.map { item in
-            let file = item.objectValue ?? ["name": item]
-            let request = file["request"] ?? file["url"] ?? .string(input)
-            return .object([
-                "name": .string(file["name"]?.stringValue ?? ""),
-                "path": .string(file["path"]?.stringValue ?? ""),
-                "size": file["size"]?.doubleValue.map { .number($0) } ?? .null,
-                "request": request.stringValue.map { ["url": .string($0)] } ?? request,
-                "engine": file["engine"] ?? .null,
-                "options": file["options"] ?? .null,
-            ])
-        }
-        var result: [String: JSHostValue] = ["name": value.arrayValue == nil ? (value["name"] ?? .null) : .null,
-                                             "tasks": .array(tasks)]
-        for key in ["needs", "account", "message"] { if let field = value[key] { result[key] = field } }
-        return .object(result)
+    public func add(_ offer: EngineOffer) async throws -> EngineAnswer? {
+        // The container, and its place at the desk, are there before the arguments are.
+        _ = container ?? launch()
+        let seat = ownSeat
+        defer { if let file = offer.file { seat?.takeBack(file) } }
+        let value = try await EngineAdd.wait { ask("add", .object(EngineAdd.params(offer, seat)), timeout: EngineAdd.patience, done: $0) }
+        return try EngineAdd.answer(value, to: offer, of: plugin)
     }
 
     /// `request`: a page's request (every path when the plugin's `ui.serve` is "runtime").
@@ -127,11 +126,18 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
         }
     }
 
+    /// The user changed the plugin's firewall: its container is held to the new rules at once.
+    public func firewallChanged(_ rules: FirewallRules) {
+        plugin.userFirewall = rules
+        guard let container, container.number > 0 else { return }
+        environment.backend.setPolicy(plugin.firewall, for: container.number)
+    }
+
     /// Ends the container (the plugin was turned off, removed or updated). Its running tasks are
     /// started again by the next engine registered for them.
     public func shutDown() {
-        for id in Array(active.keys) { setEntries(id, .queued) }
-        active = [:]
+        for id in active { setEntries(id, .queued) }
+        active = []
         closeContainer()
     }
 
@@ -139,27 +145,23 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
 
     public func start(_ message: EngineStart) {
         guard store.task(message.taskID) != nil else { return }
+        desk?.receive(message)
         guard isForeground else {
             setEntries(message.taskID, .needsForeground)
             return
         }
         host?.engine(message.taskID, state: .running)
-        if active[message.taskID] == nil { active[message.taskID] = waiting.removeValue(forKey: message.taskID) ?? [] }
+        active.insert(message.taskID)
         let id = message.taskID
-        let values: [String: JSHostValue] = [
-            "task": .string(id.uuidString),
-            "descriptor": EngineOps.json(message.descriptor),
-            "saved": message.savedState.map { EngineOps.json($0) } ?? .null,
-            "transfers": EngineOps.json(message.transfers),
-            "options": EngineOps.json(message.pendingOptions),
-            "files": EngineOps.files(of: store.task(id)),
-            "folder": .string("/indium/tasks/\(id.uuidString)"),
-        ]
-        let payload = JSHostValue.object(values.merging(EngineOps.naming(of: store.task(id))) { $1 })
-        let folder = message.folder
+        let seat = seats[id] ?? desk?.seat(.task(id), plugin: plugin, area: area, tell: tell)
+        seats[id] = seat
+        seat?.folder = { [weak self] in self?.store.task(id).flatMap { self?.coordinator?.folder(for: $0) } }
+        var values = EngineOps.start(message, store.task(id), seat)
+        values["folder"] = .string("/indium/tasks/\(id.uuidString)")
+        let started = values, folder = message.folder, rules = message.descriptor.firewall
         let container = self.container ?? launch()
         enqueue(container) { [weak self] in
-            guard let self, container.failed == nil, self.active[id] != nil else { return }
+            guard let self, container.failed == nil, self.active.contains(id) else { return }
             if container.mounted[id] == nil {
                 let guest = "\(container.root)/indium/tasks/\(id.uuidString)"
                 do {
@@ -169,12 +171,20 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
                         try backend.mount(folder, at: guest)
                     }
                     container.mounted[id] = guest
+                    container.marks[id] = self.environment.backend.mark(rules, for: container.number)
                 } catch {
-                    self.fail(id, "掛載任務資料夾失敗：\(error.localizedDescription)")
+                    self.fail(id, L("Couldn't mount the task's folder: \(error.localizedDescription)"))
                     return
                 }
             }
-            container.channel?.send(["type": "event", "event": "start", "payload": payload])
+            guard let mark = container.marks[id] else {
+                self.fail(id, L("This plug-in is running too many tasks at once"))
+                return
+            }
+            // The program marks the task's sockets with it (SO_MARK): the app holds those to the task's rules.
+            var values = started
+            values["mark"] = .number(Double(mark))
+            container.channel?.send(["type": "event", "event": "start", "payload": .object(values)])
         }
     }
 
@@ -190,13 +200,18 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
     }
 
     public func update(_ taskID: UUID, _ message: EngineUpdate) {
-        guard active[taskID] != nil else { return }
+        guard active.contains(taskID) else { return }
         var payload: [String: JSHostValue] = ["task": .string(taskID.uuidString)]
         switch message {
         case .options(let values): payload["options"] = EngineOps.json(values)
         case .descriptor(let descriptor): payload["descriptor"] = EngineOps.json(descriptor)
         }
         event("update", .object(payload))
+    }
+
+    public func priority(_ taskID: UUID, _ files: [WantedFile]) {
+        guard active.contains(taskID) else { return }
+        event("priority", ["task": .string(taskID.uuidString), "files": EngineOps.json(WantedFile.json(files))])
     }
 
     public func stop(_ taskID: UUID, reason: EngineStopReason, deadline: Date) {
@@ -206,11 +221,10 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
         case .background: name = "background"
         case .cancel: name = "cancel"
         }
-        if active.removeValue(forKey: taskID) != nil, container != nil {
+        if active.remove(taskID) != nil, container != nil {
             event("stop", ["task": .string(taskID.uuidString), "reason": .string(name)])
             unmount(taskID)
         }
-        for id in waiting.removeValue(forKey: taskID) ?? [] { host?.engine(taskID, cancelTransfer: id) }
         switch reason {
         case .pause: setEntries(taskID, .paused)
         case .background: setEntries(taskID, .needsForeground)
@@ -228,65 +242,50 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
         scheduleIdle()
     }
 
-    public func transferEvent(_ taskID: UUID, _ event: TransferEvent) {
+    public func subtaskEvent(_ taskID: UUID, _ event: SubtaskEvent) {
         guard store.task(taskID) != nil else { return }
-        let running = container != nil && active[taskID] != nil
-        var payload: [String: JSHostValue] = ["task": .string(taskID.uuidString)]
-        switch event {
-        case .progress(let id, let received, let expected):
-            // Progress alone does not start the container.
-            guard running else {
-                host?.engine(taskID, progress: EngineProgress(receivedBytes: received, expectedBytes: expected))
-                return
-            }
-            payload.merge(["type": "progress", "id": .string(id.uuidString), "received": .number(Double(received)),
-                           "expected": expected.map { .number(Double($0)) } ?? .null]) { $1 }
-        case .finished(let id, let file):
-            payload.merge(["type": "finished", "id": .string(id.uuidString), "file": .string(file)]) { $1 }
-            active[taskID]?.remove(id)
-            waiting[taskID]?.remove(id)
-        case .failed(let id, let file, let message):
-            payload.merge(["type": "failed", "id": .string(id.uuidString), "file": .string(file),
-                           "message": .string(message)]) { $1 }
-            active[taskID]?.remove(id)
-            waiting[taskID]?.remove(id)
+        guard container != nil, active.contains(taskID) else {
+            // Progress alone does not start the container; the rest it reads in the next `start`.
+            if event.kind == .progress { EngineOps.reportSubtasks(taskID, store, host) } else if event.kind != .state { start(taskID) }
+            return
         }
-        // A task whose container was ended hears how its transfers went in its next `start`.
-        guard running else { return start(taskID) }
-        self.event("transfer", .object(payload))
+        self.event("child", .object(EngineOps.child(event).merging(["task": .string(taskID.uuidString)]) { $1 }))
     }
 
     // MARK: Foreground
 
     public func enterBackground() {
         isForeground = false
-        for (id, transfers) in active {
-            if transfers.isEmpty {
-                setEntries(id, .needsForeground)
-            } else {
-                // Only waiting for transfers: they go on, the container does not.
-                waiting[id, default: []].formUnion(transfers)
-            }
-        }
+        // Subtasks go on; the container does not.
+        for id in active where host?.subtasksGoOn(id) != true { setEntries(id, .needsForeground) }
         guard container != nil else { return }
-        for id in active.keys { event("stop", ["task": .string(id.uuidString), "reason": "background"]) }
-        active = [:]
+        for id in active { event("stop", ["task": .string(id.uuidString), "reason": "background"]) }
+        active = []
         closeContainer()
     }
 
     public func enterForeground() {
         isForeground = true
-        for task in store.tasks where task.engine.id == ref.id && active[task.id] == nil
+        for task in store.tasks where task.engine.id == ref.id && task.runsOnEngine && !active.contains(task.id)
             && task.entries.contains(where: { $0.state == .needsForeground }) {
             start(task.id)
         }
     }
 
-    public func needsForeground(_ taskID: UUID) -> Bool { active[taskID] != nil && active[taskID]?.isEmpty == true }
+    public func needsForeground(_ taskID: UUID) -> Bool { active.contains(taskID) && host?.subtasksGoOn(taskID) != true }
 
     // MARK: Container
 
     /// Runs `work` after everything queued before it on this container.
+    /// `{"type": "settings", settings, changed}`: also the first thing after hello, with nothing changed.
+    public func settingsChanged(_ change: SettingsChange) {
+        guard let container else { return }
+        enqueue(container) {
+            container.channel?.send(["type": "settings", "settings": EngineOps.json(change.settings),
+                                     "changed": .array(change.changed.map { .string($0) })])
+        }
+    }
+
     private func enqueue(_ container: Container, _ work: @escaping @MainActor () async -> Void) {
         let previous = container.pipeline
         container.busy += 1
@@ -304,51 +303,69 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
         enqueue(container) { container.channel?.send(["type": "event", "event": .string(name), "payload": payload]) }
     }
 
+    /// A page's event, for a task or for the daemon. It does not say when it is through with it: a code lasts a while.
+    private func tell(_ event: JSHostValue, _ done: @escaping @MainActor () -> Void) {
+        guard container != nil else { return done() }
+        self.event("page", event)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: ProgramSeat.codeLifetime)
+            done()
+        }
+    }
+
     private func call(_ method: String, _ params: JSHostValue, timeout: TimeInterval) async throws -> JSHostValue {
+        try await withCheckedThrowingContinuation { continuation in ask(method, params, timeout: timeout) { continuation.resume(with: $0) } }
+    }
+
+    /// What it gives back ends the wait for the answer.
+    @discardableResult
+    private func ask(_ method: String, _ params: JSHostValue, timeout: TimeInterval, done: @escaping @MainActor (Result<JSHostValue, Error>) -> Void) -> @MainActor () -> Void {
         let container = self.container ?? launch()
         container.busy += 1
         container.idle?.cancel()
-        defer {
-            container.busy -= 1
-            scheduleIdle()
-        }
         let id = container.nextCall
         container.nextCall += 1
-        return try await withCheckedThrowingContinuation { continuation in
-            var resumed = false
-            let finish: (Result<JSHostValue, Error>) -> Void = { result in
-                guard !resumed else { return }
-                resumed = true
-                container.calls[id] = nil
-                continuation.resume(with: result)
-            }
-            container.calls[id] = finish
-            enqueue(container) {
-                if let failed = container.failed { return finish(.failure(failed)) }
-                container.channel?.send(["type": "call", "id": .number(Double(id)), "method": .string(method), "params": params])
-            }
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: UInt64(max(timeout, 0) * 1_000_000_000))
-                finish(.failure(UserFacingError("Linux 插件沒有在時間內回應 \(method)")))
-            }
+        var isDone = false, limit: Task<Void, Never>?
+        let finish: @MainActor (Result<JSHostValue, Error>) -> Void = { [weak self] result in
+            guard !isDone else { return }
+            isDone = true
+            limit?.cancel()
+            container.calls[id] = nil
+            container.busy -= 1
+            done(result)
+            self?.scheduleIdle()
         }
+        container.calls[id] = finish
+        enqueue(container) {
+            if let failed = container.failed { return finish(.failure(failed)) }
+            guard !isDone else { return }
+            container.channel?.send(["type": "call", "id": .number(Double(id)), "method": .string(method), "params": params])
+        }
+        limit = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(max(timeout, 0) * 1_000_000_000))
+            finish(.failure(UserFacingError(L("The Linux plug-in didn't answer \(method) in time"))))
+        }
+        return { finish(.failure(CancellationError())) }
     }
 
     private var networkFlags: LinuxBackend.NetworkFlags {
         var flags: LinuxBackend.NetworkFlags = []
-        let permissions = area.permissions
-        if permissions.network.contains(where: { $0.raw == "*" }) { flags.insert(.anyHost) }
-        // Without `sockets`, a plugin allowed every host may use TCP and UDP.
-        let sockets = permissions.sockets.isEmpty && flags.contains(.anyHost) ? ["tcp", "udp"] : permissions.sockets
-        if sockets.contains("tcp") { flags.insert(.tcp) }
-        if sockets.contains("udp") { flags.insert(.udp) }
-        if sockets.contains("listen") { flags.insert(.listen) }
+        // Where to, and who may connect to it, is the firewall's to say (the container's scope): the user may
+        // change that while it runs. Here only the kinds of socket, for a plugin that declares some.
+        flags = [.anyHost, .tcp, .udp, .listen]
+        let kinds = area.permissions.sockets.filter { $0 != "listen" }
+        if !kinds.isEmpty, plugin.userFirewall.isEmpty {
+            if !kinds.contains("tcp") { flags.remove(.tcp) }
+            if !kinds.contains("udp") { flags.remove(.udp) }
+        }
         return flags
     }
 
     private func launch() -> Container {
         let container = Container()
         self.container = container
+        ownSeat?.end()
+        ownSeat = desk?.seat(.interface(UUID()), plugin: plugin, area: area, tell: tell)
         let tasks = JSHostValue.array(store.tasks.filter { $0.engine.id == ref.id }.map { task in
             [
                 "task": .string(task.id.uuidString),
@@ -362,12 +379,13 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
             guard let self else { return }
             do {
                 try await self.boot(container)
-                container.channel?.send(["type": "hello", "token": .string(container.token), "version": 0])
+                container.channel?.send(Self.hello(to: self.plugin, token: container.token))
+                container.channel?.send(["type": "settings", "settings": EngineOps.json(self.settings()), "changed": .array([])])
                 container.channel?.send(["type": "tasks", "tasks": tasks])
             } catch {
                 container.failed = error
                 self.logger(.error, "Linux daemon failed to start: \(error.localizedDescription)")
-                for id in Array(self.active.keys) { self.fail(id, error.localizedDescription) }
+                for id in self.active { self.fail(id, error.localizedDescription) }
                 if self.container === container { self.closeContainer() }
             }
         }
@@ -376,20 +394,21 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
 
     /// Builds the root, starts the init and connects.
     private func boot(_ container: Container) async throws {
-        guard LinuxBackend.isAvailable else { throw UserFacingError("這個平台沒有 Linux 環境") }
+        guard LinuxBackend.isAvailable else { throw UserFacingError(L("This platform has no Linux environment")) }
         guard let initPath = area.`init`, let port = area.port, let image = area.image else {
-            throw UserFacingError("Linux 插件要宣告 image、init 和 port")
+            throw UserFacingError(L("A Linux plug-in must declare image, init and port"))
         }
         let backend = environment.backend
         await environment.waitUntilClosed(key: key)
-        guard self.container === container else { throw UserFacingError("Linux 插件結束了") }
-        guard let number = backend.allocate() else { throw UserFacingError("同時執行的 Linux 插件太多了") }
+        guard self.container === container else { throw UserFacingError(L("The Linux plug-in ended")) }
+        guard let number = backend.allocate() else { throw UserFacingError(L("Too many Linux plug-ins are running at once")) }
         container.number = number
+        backend.setPolicy(plugin.firewall, for: number)
         backend.onExit(number) { status in
             DispatchQueue.main.async { MainActor.assumeIsolated { [weak self] in self?.exited(container, status) } }
         }
         let overlay = area.overlay.map { plugin.directory.appendingPathComponent($0) }
-        let root = try await withTimeout(prepareTimeout, "準備 Linux 環境逾時") { [environment, key, stateFolder] in
+        let root = try await withTimeout(prepareTimeout, L("Preparing the Linux environment took too long")) { [environment, key, stateFolder] in
             try await environment.prepareRoot(key: key, image: image, overlay: overlay,
                                               stamp: stateFolder.appendingPathComponent("linux-root.json"))
         }
@@ -435,7 +454,7 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
         }
         guard self.container === container, !container.exited else {
             channel.close()
-            throw UserFacingError("Linux 插件結束了")
+            throw UserFacingError(L("The Linux plug-in ended"))
         }
         container.channel = channel
         channel.receive(message: { [weak self, weak container] value in
@@ -467,7 +486,7 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
         switch value["type"]?.stringValue {
         case "op":
             guard let name = value["op"]?.stringValue, let args = value["args"],
-                  let taskID = args["task"]?.stringValue.flatMap(UUID.init(uuidString:)), active[taskID] != nil else { return }
+                  let taskID = args["task"]?.stringValue.flatMap(UUID.init(uuidString:)), active.contains(taskID) else { return }
             do {
                 let report = try EngineReport(name, args)
                 report.apply(taskID, self)
@@ -477,12 +496,9 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
         case "call":
             guard let id = value["id"] else { return }
             let reply: JSHostValue
-            switch value["method"]?.stringValue {
-            case "transfer":
-                reply = transfer(value["params"] ?? .null)
-            default:
-                reply = ["error": "unknown method"]
-            }
+            let method = value["method"]?.stringValue ?? ""
+            if ProgramSeat.names.contains(method) { return ask(method, value["params"] ?? .null, id, container) }
+            reply = SubtaskCall.names.contains(method) ? subtask(method, value["params"] ?? .null) : ["error": "unknown method"]
             var message: [String: JSHostValue] = ["type": "reply", "id": id]
             for (k, v) in reply.objectValue ?? [:] { message[k] = v }
             container.channel?.send(.object(message))
@@ -501,18 +517,28 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
         }
     }
 
-    private func transfer(_ params: JSHostValue) -> JSHostValue {
-        guard area.permissions.transfers else { return ["error": "this plugin did not declare transfers"] }
-        guard let taskID = params["task"]?.stringValue.flatMap(UUID.init(uuidString:)), active[taskID] != nil, let host else {
-            return ["error": "no transfer service for this task"]
+    /// `web`, `handle` and `prompt`: the reply may be a while.
+    private func ask(_ method: String, _ params: JSHostValue, _ id: JSHostValue, _ container: Container) {
+        func reply(_ result: Result<JSHostValue, Error>) {
+            var message: [String: JSHostValue] = ["type": "reply", "id": id]
+            switch result {
+            case .success(let value): message["result"] = value
+            case .failure(let error): message["error"] = .string((error as? JSHostError)?.message ?? error.localizedDescription)
+            }
+            container.channel?.send(.object(message))
         }
-        do {
-            let id = try host.engine(taskID, transfer: try EngineReport.transferOrder(params))
-            transferStarted(taskID, id)
-            return ["result": .string(id.uuidString)]
-        } catch {
-            return ["error": .string(error.localizedDescription)]
+        let task = params["task"]?.stringValue
+        guard let seat = task == nil ? ownSeat : task.flatMap(UUID.init(uuidString:)).flatMap({ seats[$0] }) else {
+            return reply(.failure(UserFacingError("the task is not running here")))
         }
+        seat.run({ try await $0.call(method, params) }, reply)
+    }
+
+    private func subtask(_ method: String, _ params: JSHostValue) -> JSHostValue {
+        guard let taskID = params["task"]?.stringValue.flatMap(UUID.init(uuidString:)), active.contains(taskID) else {
+            return ["error": "the task is not running here"]
+        }
+        do { return ["result": try SubtaskCall(method, params).apply(taskID, self)] } catch { return ["error": .string(error.localizedDescription)] }
     }
 
     // MARK: Ending
@@ -520,32 +546,27 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
     private func exited(_ container: Container, _ status: Int32) {
         container.exited = true
         let code = (status >> 8) & 0xff, signal = status & 0x7f
-        let how = signal != 0 ? "信號 \(signal)" : "狀態 \(code)"
+        let how = signal != 0 ? L("signal \(signal)") : L("status \(code)")
         // Closed by the app (idle, turned off): a signal is how it ends.
         let expected = self.container !== container
         logger(!expected && (signal != 0 || code != 0) ? .error : .info, "the Linux daemon ended (\(how))")
         guard self.container === container else { return }
-        // Ended by itself: its running tasks fail, unless they only wait for transfers.
-        for (id, transfers) in active {
-            if transfers.isEmpty {
-                fail(id, "Linux 插件結束了（\(how)）")
-            } else {
-                waiting[id, default: []].formUnion(transfers)
-            }
-        }
-        active = [:]
+        // Ended by itself: its running tasks fail, unless they wait for their subtasks.
+        for id in active where host?.waitsForSubtasks(id) != true { fail(id, L("The Linux plug-in ended (\(how))")) }
+        active = []
         closeContainer()
     }
 
     private func closeContainer() {
         guard let container else { return }
         self.container = nil
+        ownSeat?.end()
+        ownSeat = nil
         container.idle?.cancel()
         container.channel?.close()
         container.channel = nil
-        let error = container.failed ?? UserFacingError("Linux 插件結束了")
+        let error = container.failed ?? UserFacingError(L("The Linux plug-in ended"))
         for finish in Array(container.calls.values) { finish(.failure(error)) }
-        for (id, transfers) in active where !transfers.isEmpty { waiting[id, default: []].formUnion(transfers) }
         let backend = environment.backend, number = container.number, wait = stopTimeout
         let mounts = Array(container.mounted.values) + (container.root.isEmpty ? [] : ["\(container.root)/indium/data"])
         guard number != 0 else { return }
@@ -566,8 +587,10 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
     }
 
     private func unmount(_ taskID: UUID) {
-        guard let container, let guest = container.mounted.removeValue(forKey: taskID) else { return }
+        guard let container else { return }
         let backend = environment.backend
+        if let mark = container.marks.removeValue(forKey: taskID) { backend.forget(mark: mark) }
+        guard let guest = container.mounted.removeValue(forKey: taskID) else { return }
         enqueue(container) { _ = try? await backend.run { backend.unmount(guest) } }
     }
 
@@ -583,7 +606,7 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
     }
 
     private func fail(_ taskID: UUID, _ message: String) {
-        guard active.removeValue(forKey: taskID) != nil else { return }
+        guard active.remove(taskID) != nil else { return }
         unmount(taskID)
         host?.engine(taskID, state: .failed(message))
         scheduleIdle()
@@ -600,12 +623,11 @@ public final class LinuxDaemonEngine: ForegroundOnlyEngine {
 
 extension LinuxDaemonEngine: EngineReportOwner {
     package func end(_ taskID: UUID) {
-        guard active.removeValue(forKey: taskID) != nil else { return }
+        guard active.remove(taskID) != nil else { return }
         unmount(taskID)
         scheduleIdle()
     }
-    package func transferStarted(_ taskID: UUID, _ id: UUID) { active[taskID]?.insert(id) }
-    package func transferCancelled(_ taskID: UUID, _ id: UUID) { active[taskID]?.remove(id) }
+    package func seat(_ taskID: UUID) -> ProgramSeat? { seats[taskID] }
     /// The container goes on in the same folder (it holds it open), under the same path.
     package func moveFolder(_ taskID: UUID, _ move: () -> URL?) {
         guard let folder = move(), let container, let guest = container.mounted[taskID] else { return }

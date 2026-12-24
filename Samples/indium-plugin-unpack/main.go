@@ -1,5 +1,5 @@
-// 下載後解壓縮: an engine area in WebAssembly (GOOS=wasip1 GOARCH=wasm). The app fetches the archive
-// with a delegated transfer (so it keeps downloading in the background); this module then unpacks
+// Unpack After Download: an engine area in WebAssembly (GOOS=wasip1 GOARCH=wasm). The app fetches the archive
+// as a subtask (so it keeps downloading in the background); this module then unpacks
 // it into the task folder (/task, WASI preview 1) and reports the files.
 //
 // .gz (one file), .tar.gz / .tgz, .tar and .zip. Entries keep their folders; when an archive does
@@ -28,6 +28,17 @@ const (
 
 var errStopped = errors.New("stopped")
 
+// The texts of locales/<language>.json, by the English in the code.
+var texts map[string]string
+
+// t is a text in the user's language.
+func t(english string) string {
+	if text := texts[english]; text != "" {
+		return text
+	}
+	return english
+}
+
 func main() {
 	for {
 		m := Next()
@@ -37,6 +48,10 @@ func main() {
 				Failed(err.Error())
 			}
 			return
+		case "call":
+			// Asked about an address before there is a task: it is taken as it is.
+			Reply(m.ID, true)
+			return
 		case "stop":
 			return
 		}
@@ -44,30 +59,27 @@ func main() {
 }
 
 func run(start Message) error {
+	texts = start.Texts
 	name := start.Descriptor.Name
 	if name == "" {
 		name = "download"
 	}
 	if len(start.Descriptor.Requests) == 0 {
-		return errors.New("沒有下載網址")
+		return errors.New(t("There is no download address"))
 	}
-	// A transfer from an earlier run that finished: unpack what it fetched.
+	// The subtask of an earlier run, if there was one: when it is done, unpack what it fetched.
 	done := false
-	for _, t := range start.Transfers {
-		if t.File == archiveFile && t.Phase == "finished" {
+	for _, child := range start.Children {
+		if child.State == "completed" {
 			done = true
 		}
-		if t.File == archiveFile && t.Phase == "failed" {
-			return fmt.Errorf("下載失敗：%s", t.Error)
+		if child.State == "failed" {
+			return fmt.Errorf(t("Download failed: %s"), child.Error)
 		}
 	}
 	if !done {
-		running := false
-		for _, t := range start.Transfers {
-			running = running || (t.File == archiveFile && t.Phase == "running")
-		}
-		if !running {
-			if _, err := Transfer(start.Descriptor.Requests[0], archiveFile); err != nil {
+		if len(start.Children) == 0 {
+			if _, err := Create(start.Descriptor.Requests[0], archiveFile); err != nil {
 				return err
 			}
 		}
@@ -76,18 +88,18 @@ func run(start Message) error {
 			switch m.Type {
 			case "stop":
 				return errStopped
-			case "transfer":
+			case "child":
 				switch m.Event {
 				case "progress":
 					expected := int64(-1)
-					if m.Expected != nil {
-						expected = *m.Expected
+					if m.Child.Expected != nil {
+						expected = *m.Child.Expected
 					}
-					Progress(m.Received, expected, "下載中")
+					Progress(m.Child.Received, expected, t("Downloading"))
 				case "finished":
 					done = true
 				case "failed":
-					return fmt.Errorf("下載失敗：%s", m.Error)
+					return fmt.Errorf(t("Download failed: %s"), m.Child.Error)
 				}
 			}
 		}
@@ -129,7 +141,7 @@ func unpack(file, archiveName string) ([]File, error) {
 		}
 		zr, err := zip.NewReader(f, info.Size())
 		if err != nil {
-			return nil, fmt.Errorf("不是有效的 zip：%v", err)
+			return nil, fmt.Errorf(t("Not a valid zip: %v"), err)
 		}
 		var entries []entry
 		for _, zf := range zr.File {
@@ -149,7 +161,7 @@ func unpack(file, archiveName string) ([]File, error) {
 	case bytes.HasPrefix(head, []byte{0x1f, 0x8b}):
 		zr, err := gzip.NewReader(bufio.NewReaderSize(f, 1<<20))
 		if err != nil {
-			return nil, fmt.Errorf("不是有效的 gzip：%v", err)
+			return nil, fmt.Errorf(t("Not a valid gzip: %v"), err)
 		}
 		br := bufio.NewReaderSize(zr, 1<<20)
 		peek, _ := br.Peek(262)
@@ -165,7 +177,7 @@ func unpack(file, archiveName string) ([]File, error) {
 	case isTar(head):
 		return writeTar(tar.NewReader(bufio.NewReaderSize(f, 1<<20)), base)
 	}
-	return nil, errors.New("看不出是哪一種壓縮檔（支援 .gz、.tar.gz、.tgz、.tar、.zip）")
+	return nil, errors.New(t("Unknown kind of archive (.gz, .tar.gz, .tgz, .tar and .zip are supported)"))
 }
 
 func isTar(head []byte) bool { return len(head) >= 262 && string(head[257:262]) == "ustar" }
@@ -182,7 +194,7 @@ func writeTar(tr *tar.Reader, base string) ([]File, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("壓縮檔損壞：%v", err)
+			return nil, fmt.Errorf(t("The archive is damaged: %v"), err)
 		}
 		if h.Typeflag != tar.TypeReg {
 			continue
@@ -192,7 +204,7 @@ func writeTar(tr *tar.Reader, base string) ([]File, error) {
 			continue
 		}
 		if len(files) >= maxEntries {
-			return nil, errors.New("壓縮檔裡的檔案太多")
+			return nil, errors.New(t("Too many files in the archive"))
 		}
 		size, err := save(staging+"/"+name, tr, &total)
 		if err != nil {
@@ -208,7 +220,7 @@ func writeTar(tr *tar.Reader, base string) ([]File, error) {
 
 func write(entries []entry, base string) ([]File, error) {
 	if len(entries) > maxEntries {
-		return nil, errors.New("壓縮檔裡的檔案太多")
+		return nil, errors.New(t("Too many files in the archive"))
 	}
 	var files []File
 	var total int64
@@ -220,7 +232,7 @@ func write(entries []entry, base string) ([]File, error) {
 		}
 		r, done, err := e.open()
 		if err != nil {
-			return nil, fmt.Errorf("讀不出 %s：%v", e.name, err)
+			return nil, fmt.Errorf(t("Couldn't read %s: %v"), e.name, err)
 		}
 		size, err := save(staging+"/"+name, r, &total)
 		done()
@@ -239,7 +251,7 @@ func write(entries []entry, base string) ([]File, error) {
 // has no single top folder of its own.
 func place(files []File, staging, base string) ([]File, error) {
 	if len(files) == 0 {
-		return nil, errors.New("壓縮檔是空的")
+		return nil, errors.New(t("The archive is empty"))
 	}
 	prefix := ""
 	if base != "" && !oneTopFolder(files) {
@@ -289,12 +301,12 @@ func save(target string, r io.Reader, total *int64) (int64, error) {
 	n, err := io.Copy(out, io.LimitReader(r, maxTotal-*total+1))
 	*total += n
 	if err != nil {
-		return n, fmt.Errorf("解壓縮失敗：%v", err)
+		return n, fmt.Errorf(t("Unpacking failed: %v"), err)
 	}
 	if *total > maxTotal {
-		return n, errors.New("解壓縮後超過 8 GB，停止")
+		return n, errors.New(t("Stopped: more than 8 GB after unpacking"))
 	}
-	Progress(*total, -1, "解壓縮中")
+	Progress(*total, -1, t("Unpacking"))
 	return n, nil
 }
 

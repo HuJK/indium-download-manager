@@ -1,0 +1,24 @@
+{
+  "summary": "ed2k 링크 다운로드",
+  "settings": {
+    "downloadLimit": {
+      "title": "다운로드 제한(KB/s)",
+      "description": "0 = 무제한."
+    },
+    "uploadLimit": {
+      "title": "업로드 제한(KB/s)",
+      "description": "0 = 무제한. 낮게 설정하면 다운로드도 느려집니다."
+    },
+    "maxConnections": {
+      "title": "최대 연결 수"
+    },
+    "port": {
+      "title": "수신 포트",
+      "description": "0 = 엔진이 선택."
+    },
+    "kad": {
+      "title": "Kad",
+      "description": "서버 없이 소스를 찾습니다. 변경 사항은 다음에 엔진이 시작될 때 적용됩니다."
+    }
+  }
+}

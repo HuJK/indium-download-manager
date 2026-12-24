@@ -11,17 +11,17 @@
 │ 下載 │ 插件（+ 開市場）│ 設定             │
 ├───────────────────────────────────────┤
 │ AppModel：插件、市場、PluginService      │
-│ TaskCoordinator：任務、選引擎、委託傳輸    │
+│ TaskCoordinator：任務、選引擎、子任務      │
 ├──────────┬──────────┬─────────────────┤
 │ 插件網頁  │ 操作邏輯  │ 插件的瀏覽器      │
 │ WKWebView │ QuickJS  │ RichBrowser     │
 │ ext://    │ resolve  │ （分頁、攔截下載）│
 ├──────────┴──────────┴─────────────────┤
 │ 引擎：URLSession（背景）                 │
-│       WebKit・libtorrent（前景）          │
-│       插件的引擎：Gopeed 轉換的、JS、WASM  │
+│       libcurl・WebKit・libtorrent・ed2k  │
+│       插件的引擎：共用的 Gopeed、JS、WASM  │
 │       守護進程：QuickJS、Linux 容器         │
-│       （等傳輸時不用前景）                 │
+│       （等子任務時不用前景）               │
 └───────────────────────────────────────┘
 ```
 
@@ -32,19 +32,127 @@
     插件格式第二版和 Gopeed 轉換（`GopeedConversion`）；
     傳輸引擎的接口（`DownloadEngine`、只能前景的 `ForegroundOnlyEngine`）；
     HTTP 用戶端接口（`HTTPTransport`，見下面「HTTP 用戶端接口」）和它的 URLSession 實作；以接口為底的下載引擎（`HTTPDownloadEngine`）
-  - `CQuickJS` + `DMRuntime`：JS 執行環境、插件的操作邏輯（`PluginOperations`）和引擎（`GopeedEngine`、`ScriptEngine`）、
+  - `CQuickJS` + `DMRuntime`：JS 執行環境、插件的操作邏輯（`OperationLogicHost`）和引擎（`GopeedEngine`、`ScriptEngine`）、
     守護進程型插件（`DaemonEngine`）、Gopeed 相容層；網頁的接口（`PluginWebPageProvider`）、媒體的接口（`MediaMuxer`）
   - `DMWasm`：WASM 環境（`WasmEngine`），用 WasmKit 0.2.2 直譯 WASI preview 1 模組
   - `DMLinux`：Linux 環境（`LinuxDaemonEngine`、`LinuxEnvironment`），底下是 ish-arm64 分支編成的
     `Binaries/IndiumLinux.xcframework`（`Linux/build.sh` 產生，只有 iOS 和 macOS）
   - `DMMarket`：市場索引、簽章、插件包。簽章在 Apple 上用 CryptoKit，其他平台用 swift-crypto。
   - `DMTestSupport`：只給測試用的本機 HTTP 伺服器，和 HTTP 用戶端接口、下載引擎的共用測試案例（DMKit 和 DMCurl 都跑同一套）。
-- `Packages/DMCurl`：HTTP 用戶端接口的 libcurl 實作（`CurlTransport`），給 Android、Windows、Linux 用。iOS app 不連它；
-  它在 macOS 上也能編譯（SDK 有 libcurl），方便測試。
+- `Packages/DMCurl`：HTTP 用戶端接口的 libcurl 實作（`CurlTransport`）。Android、Windows、Linux 上是主要的 HTTP 用戶端，用系統的 libcurl；
+  iOS 上給帶代理、指紋或略過憑證檢查的請求用，連的是 `Vendor/IndiumCurl.xcframework`（見「iOS 上的 libcurl」）。
 - `Packages/DMApple`：Apple 轉接層，用 Apple 的框架實作上面的接口：背景 URLSession 引擎（`URLSessionEngine`）、
-  WKWebView 頁面（`PluginWebPages`）、AVFoundation 合併（`AVFoundationMuxer`）、Keychain（`KeychainSecrets`）。
+  WKWebView 頁面（`PluginWebPages`）、HLS 用的解密（`AppleStreamTools`）、Keychain（`KeychainSecrets`）。
 - `Packages/TorrentKit`：BitTorrent 引擎（libtorrent），見 [TorrentKit/README.md](../Packages/TorrentKit/README.md)。
+- `Packages/DMMedia`：媒體核心，FFmpeg 的 ffmpeg 和 ffprobe（見「媒體核心」）。兩個版本都有。
+- `Packages/Ed2kKit`：ed2k 引擎（njMule 的 `njmule-engine`，Rust），見「ed2k」。只有完整版。
+- `Packages/NativeGate`：自己開檔、自己連線的函式庫和 app 之間的關卡，見「開檔關卡」。
 - `App/`：iOS 介面、WKWebView 插件執行、插件的瀏覽器（`App/Browser`）。
+
+## 插件的四區
+
+所有插件都照這個模型（使用者 2026-12-23 定，設計見 architecture-next.md 第 0 節）。
+
+```
+ UI 邏輯 ───「創建任務」請求───→ 新建任務視窗 ───使用者同意───→ Task 邏輯
+ （畫面、瀏覽器、解析）              ↑                       （下載、回報、存檔）
+     │                        使用者自己新建                         │
+     └────────────── 設定（key/value，兩邊都能存取，存檔時通知）──────────────┘
+```
+
+| 區 | 做什麼 | 誰呼叫誰 | 插件裡的位置 |
+|---|---|---|---|
+| Task | 宣告認得什麼、要收的參數；回答一個網址或檔案要不要收、裡面有哪些檔案；處理任務 | 插件 → app：回報進度、檔案、狀態。app → 插件：創建、暫停、繼續、刪除 | `engine`（守護進程是 `runtime`），沒寫就交給內建引擎或別的插件的 |
+| UI | 給使用者操作，產生「創建任務」請求。宣告用 webview 或 richwebview | 插件 → app：控制瀏覽器、創建任務。app → 插件：瀏覽器事件、頁面的請求 | `operation`（操作邏輯、介面的網頁、瀏覽器） |
+| Setting | 宣告要使用者填的欄位 | 兩邊都能讀，存檔時通知有註冊的那邊 | `settings`；插件自己的狀態放 `indium.storage` |
+| UserScript | 宣告要放進網頁的腳本 | 腳本在網頁裡跑，`GM_*` 呼叫 app | `operation.scripts`；只有這一區的是 BrowserScript（`type: "script"`），相容油猴的腳本 |
+
+- Task 的後端可以是 native、quickjs、wasm、linux。native 只有 app 內建的引擎，插件不能帶。
+- 任務型插件的各區是互相隔離的程式碼。守護進程型是三條路徑（Task、UI、設定）都交給它，由它自己分配。
+- 請求不管是哪個插件或使用者送的，都經過同一個視窗；`GM_download` 也是。
+
+### Task 的沙盒
+
+Task 邏輯是沙盒裡的程式，圖靈完全，在沙盒內做什麼都可以。和沙盒外的互動只有五種（使用者 2026-12-23 定）：
+
+| 互動 | 範圍 |
+|---|---|
+| 事件 | app 通知建立、暫停、繼續、刪除、設定變更；Task 回報進度、檔案、狀態，或「需要使用者處理」 |
+| 檔案 | 只有這個任務自己的資料夾 |
+| 網路 | 自己發請求，或建立子任務。都要過 app、插件、任務三層防火牆 |
+| webview | 收到的 handle，或自己開的不顯示的網頁。見下面「程式的網頁和詢問」 |
+| 設定 | 讀使用者填的設定；讀寫插件自己記的資料（`indium.storage`） |
+
+### 子任務
+
+Task 可以建立子任務，呼叫約定和 UI 邏輯「創建任務」相同，主人是父任務，不是使用者（使用者 2026-12-23 定）。
+
+```
+父任務（插件的 Task）──建立，不彈窗──→ 子任務（內建引擎）
+        ↑                                │ 寫進父任務的資料夾
+        └────── 進度、完成、失敗 ──────────┘
+```
+
+- 引擎有白名單，目前只有 builtin。只有一層，子任務不能再建立子任務。
+- 不彈窗，因為使用者同意父任務時已經同意；所以 app 自動把父插件的防火牆規則當成 `firewall` 參數帶進去，父任務改不掉。父任務的詳細頁看得到有哪些子任務。
+- 暫停、繼續、刪除跟著父任務；失敗時由父任務決定重試、換參數或算失敗。handle 由父任務轉給子任務，一樣在建立的那一刻轉移：Task 的網頁要下載或要播影片時，`onPage` 帶著 `ref`，`indium.create({ files: [{ ref }] })` 就轉過去。
+- 用 `builtin/http` 時，父任務的程式可以先停，app 進背景照常下載，完成後再叫醒它。app 重開後父任務拿得到子任務的清單和狀態。
+- 父任務占一個下載名額，子任務不再占。同一個任務同時跑幾個子任務有自己的上限（`filesPerTask`，見「任務協調器」）。
+- 用插件登入的子任務（`cookies: "jar"`）收到 401、403 時是「等登入」，父任務顯示「需要登入」；登入後只重抓卡住的那些。
+- 引擎沒有程式處理任務（沒有 `onStart`）時，app 替它把每個檔案各開一個子任務（`DownloadTask.bySubtasks`、`fetchBySubtasks`），加總進度和結果；在背景也能跑完。
+- 取代了原本的「委託傳輸」（`indium.transfer`）。實作見下面「子任務」。
+
+### 創建任務的視窗
+
+- **顯示所有交給引擎的參數，要使用者同意**（使用者 2026-12-23 定）。引擎宣告「填法」（`EngineDeclaration.forms`），每一種是一組參數，一次請求只能用一種：
+
+  | 引擎 | 填法 | 手動創建 |
+  |---|---|---|
+  | `builtin/http` | 一個或好幾個網址、方法、標頭、Cookie、內容；**或** 一個現有的下載（handle） | 可以 |
+  | `builtin/hls` | 網址、標頭、Cookie | 可以 |
+  | `builtin/libtorrent` | 磁力連結或 .torrent 的網址；**或** 一個 `.torrent` 檔（handle）。只有完整版 | 可以 |
+  | `builtin/webmse` | 只收網頁的 handle | 不行 |
+  | `builtin/webobj` | 只收 handle：網頁產生的下載，或插件的 JS 產生的內容（Gopeed 的 `blob:`） | 不行 |
+  | `builtin/libcurl` | 和 http 的字串參數一樣，加上代理、偽裝成瀏覽器、略過憑證檢查 | 可以 |
+  | `builtin/ed2k` | 一個或好幾個 `ed2k://` 的檔案連結；**或** 一個 `.emulecollection` 檔（handle）。只有完整版 | 可以 |
+  | `builtin/gopeed` | 和 libcurl 一樣的字串參數，交給 Gopeed 擴充的 `onResolve`；或 `blob:` 的 handle。下載交給子任務 | 可以 |
+  | 插件的引擎 | 自己定義：`engine.parameters` 列出要收網址、方法、標頭、Cookie、內容、代理、指紋、略過憑證檢查的哪些（沒寫就是前五個）。`url[]` 是可以有好幾個網址，`{ "file": ["副檔名"] }` 是收使用者選的檔案，`webview` 是自己瀏覽器的分頁。加上 `newTask` 欄位。沒列的不顯示，也不會交給它 | 可以 |
+
+- 有一種填法不含 handle 就能手動創建；手動打開的視窗沒有 handle 那一欄。全部都要 handle 的不出現在引擎選單。
+- **一次建立就是一個任務**（使用者 2026-12-24 定）：一個引擎收 `url[]`（`EngineForm.takesSeveral`），好幾行網址才能合併成一個任務；只收 `url` 的給了好幾個就是錯誤（`EngineSelectionError.oneAddress`），不管從視窗、`tasks.create` 還是 `indium.create` 來。
+- 字串的參數可以在視窗裡改，handle 唯讀，用 `TaskHandle.stringify()` 顯示成看得懂的文字。登入資料只寫由 app 附上誰的登入，也唯讀。
+- 使用者貼的 http(s) 連結也看得到、填得了引擎的其他參數（好幾行時每一行都用）。引擎選「自動」時，填了代理就會改用 `builtin/libcurl`。
+  插件回答這條連結時，它的 `fetch` 和列出來的檔案都照著用（`JSRuntimeConfiguration.connection`、`TaskCoordinator.workOut`）。
+- **做不到的引擎不收**：請求帶了代理、指紋或略過憑證檢查，引擎的填法裡卻沒有，就回「不能下載這個請求」，不會默默拿掉再連出去。
+- 視窗管的是交給 Task 的參數。Task 拿到之後怎麼做（例如 Gopeed 的 `onStart` 換下載來源）是它內部的事，不再問使用者；能連哪些地方仍由防火牆限制。
+
+### handle（`TaskHandle`，DMCore）
+
+- handle 是 app 裡的某個記憶體物件，可以對它做指定的操作（使用者 2026-12-24 定）。插件拿到的是代號，用代號呼叫它的方法；它只存在記憶體裡。
+- 三個環境的方法一樣，走同一個 `ProgramSeat.handle`：JS 是一個物件；wasm 是 `call()` 的 `handle` 要求；Linux 是原本那條連線上的 `handle` 呼叫。
+
+  | handle | 方法 |
+  |---|---|
+  | 使用者選的檔案（`PickedFile`） | `read(offset, length)`、`save(path)`；`name`、`size`、`type` 在代號旁邊 |
+  | 網頁 | `navigate`、`evaluate`、`addScript`、`record`、`state`、`back`、`forward`、`reload`、`stop`、`close` |
+  | 網頁裡的 MSE 物件、收到一半的回應、`blob:` | 沒有，只能用代號 `ref` 交出去 |
+
+- 使用者選的檔案由 app 複製一份（原檔不動），建立任務時搬到 `Application Support/Indium/Picked/<任務 id>/`，任務完成或刪除時刪掉；取消就馬上刪。app 重開後 `start.file` 是同一份的新代號。
+- **handle 有唯一性：擁有權只能轉移，不能複製；真的建立任務的那一刻才轉移**（使用者 2026-12-23 定）。
+  視窗開著時還沒交，介面照樣能控制那個分頁；使用者取消就什麼都沒發生。
+- 轉移之後，原本那邊還能做什麼：
+
+  | handle | 使用者 | UI 邏輯 | userscript |
+  |---|---|---|---|
+  | webview（`builtin/webmse`） | 從 RichWebview 隱藏，看不到也不能操作 | 能繼續控制；不能關閉它，也不能再交給別的任務 | 繼續生效，包括 `GM_*` |
+  | 下載（`builtin/http`、`builtin/webobj`） | — | 完全轉移，之後的 `cancel`、`takeFile` 都沒有作用 | — |
+
+- webview 活多久由任務決定，任務結束就關閉。UI 邏輯先收到 `tabTransferred`，關閉時才收到 `tabClosed`（`by` 是 `task`）。這兩個事件的樣子是提案，還沒確認。
+- 背景下載：`URLSessionEngine.provisional` 先開始的下載，建立任務時轉交（`attach`）給任務，不再請求。
+  交的是那一個進行中的下載，背景 session 本身全 app 共用，一直是 HTTP 引擎的。
+- Gopeed 的 `onResolve` 產生的 `blob:gopeed/<代號>` 也是 handle：背後是還活著的 JS 函式。見「Gopeed 擴充的轉換」。
+- 視窗開著時網頁換頁、重新載入或關掉，handle 就失效（`TaskHandle.gone`），按「下載」會說明；排隊中的視窗自動撤掉（`AppModel.withdrawGone`）。
+- 嗅探到的請求不是 handle：它可以序列化、可以重新發出，代號能用很多次。
 
 ## 任務
 
@@ -59,29 +167,22 @@
   - 引擎回報的檔名只是它在任務資料夾裡的路徑；使用者的名字沒有副檔名時補上檔案的。
   - 檔案和未知型到完成才用到名稱。資料夾型沒有名稱時先在工作資料夾寫，取名後 app 把整個資料夾搬進下載位置，只能取一次
     （引擎照常寫：JS 換路徑時鎖住 `indium.fs`，Wasm 和 Linux 靠開著的資料夾，Linux 再告訴核心新路徑 `ilx_mount_moved`）。
-- 資料夾任務在程式裡有兩種存法：
-  - 全部檔案同一個引擎：一個 `DownloadTask`（`kind: folder`）。BT 的多檔種子、守護進程用 `tasks.create` 建立的都是。
-  - 每個檔案各自選引擎：一個 `TaskGroup` 加上每個檔案一個 `DownloadTask`（`TaskBatch`）。解析器回傳多個檔案、或替整個結果取了名字時是這種，
-    因為 Gopeed 擴充的事件是一個檔案一次。畫面、`tasks.mine()` 和 `task` 事件都把它當成一個任務。
-- 解析器只回傳一個沒有名字、沒有子資料夾的檔案時，就是單檔任務。解析結果裡的磁力連結和 `.torrent` 各自成為 BT 任務；視窗選的資料夾會套用。
-- 下載列表一個任務一列：進度、大小、速度、剩餘時間；引擎不同時顯示「多種引擎」。資料夾任務點進去看裡面的檔案，
-  可以全部暫停、全部繼續、移除（保留檔案或連檔案一起刪）。檔案各自是 `DownloadTask` 的，也能只從任務移除一個；最後一個移除時任務也不見。
+- 一個任務是一個 `DownloadTask`、一個引擎，裡面有一個或好幾個檔案。相簿是一個，一次貼上、合併的一堆網址是一個。
+- 下載列表一個任務一列：進度、大小、速度、剩餘時間，失敗或等使用者時寫原因（`DownloadTask.trouble`）。
+- **有些檔案失敗**：其他的照常下載，最後任務算失敗，寫出幾個失敗；重試只抓失敗的。
 - 速度和剩餘時間（`TransferMeter`，DMCore；`AppModel.rateText`）：App 在畫面上時每秒看一次任務收到的位元組，取最近 5 秒的平均，所以不管哪個引擎都有。
   引擎自己回報速度的（`EngineProgress.downloadRate`、BT）用它的。大小不知道時不顯示剩餘時間。
 - 任務狀態：排隊、下載中、已暫停、已暫停・需要前景、做種中、完成、失敗。
   - 「做種中」代表檔案已經下載完，但引擎還在提供上傳，App 不能回收這個引擎。
 - 檔案的存放位置：
   - 存在 App 的 Documents 資料夾，「檔案」App 裡看得到。
-  - 群組放在 `Documents/<群組資料夾>/`，裡面再照檔案的子資料夾放。資料夾任務放在 `Documents/<資料夾名>/`。
-    資料夾名在建立時就決定，之後不改。BT 任務例外：拿到種子資訊後才決定它是檔案還是資料夾、叫什麼名字。
-  - 每個群組有自己的資料夾：名字被別的群組用了、或磁碟上已經有這個資料夾（同一個連結解析兩次）時，
-    加上「 (1)」「 (2)」。所以移除一個群組和檔案時，整個資料夾一起刪，不會刪到別的群組的檔案。
-    舊資料裡可能有兩個群組共用一個資料夾，這時只刪自己的檔案，資料夾空了才刪。
-  - 下載路徑（2026-12-22）：新建任務視窗可以選 Documents 底下的資料夾（`TaskPlacement`），任務和群組記在 `directory`，
-    檔案或任務資料夾放進那裡（`StorageLayout.base(for:group:)`）。資料夾任務的名字在同一個資料夾裡也不重複（`freeFolderName`）。
-    BT 任務也套用視窗選的名稱和資料夾（2026-12-22 起，拿到種子資訊後才放好）。
+  - 資料夾任務放在 `Documents/<資料夾名>/`，裡面再照檔案的子資料夾放。
+    資料夾名在建立時就決定，之後不改。先建立、之後才有清單的任務例外：拿到清單後才決定它是檔案還是資料夾、叫什麼名字。
+  - 每個資料夾任務有自己的資料夾：磁碟上已經有同名的時加上編號。所以移除任務和檔案時，整個資料夾一起刪。
+  - 下載路徑（2026-12-22）：新建任務視窗可以選 Documents 底下的資料夾（`TaskPlacement`），記在任務的 `directory`，
+    檔案或任務資料夾放進那裡。資料夾任務的名字在同一個資料夾裡也不重複（`freeFolderName`）。
   - 任務名稱和檔名分開（2026-12-22）：單檔任務完成時，只有檔名本來是空的才把任務名稱改成檔名，使用者取的名稱不會被蓋掉。
-    任務詳細頁可以改任務名稱；還沒放好的單檔任務（不在群組、一個檔案、還沒存好，`canMove`）也能改檔名和下載路徑（`TaskCoordinator.edit`）。
+    任務詳細頁可以改任務名稱；還沒放好的單檔任務（一個檔案、還沒存好，`canMove`）也能改檔名和下載路徑（`TaskCoordinator.edit`）。
 - 更新任務（2026-12-22）：只有資料夾任務能加檔案、子資料夾（`TaskCoordinator.addFiles`）。路徑清理後不會跑出任務資料夾，
   同名的加上「 (2)」。描述檔跟著加上新的請求，送 `update(描述檔)` 給引擎；內建 HTTP 引擎（URLSession 和 libcurl 版）
   在任務進行中直接開始新的檔案，已經完成、失敗的任務回到下載中。單檔任務回錯誤（`TaskUpdateError.notFolder`）。
@@ -90,7 +191,7 @@
 - 管理的插件（`managedBy`，2026-12-22）：守護進程用 `indium.tasks.create` 建立、使用者同意的任務記著那個插件，它拿得到 handle
   （見「提出任務」）。
 - 任務檔 `Application Support/Indium/tasks.json`：
-  - 內容是 `{ "version": 2, "groups": [...], "tasks": [...] }`。
+  - 內容是 `{ "version": 3, "tasks": [...], "subtasks": [...] }`。
   - 讀不懂的任務檔改名成 `tasks.unreadable-<時間>.json` 留著，不會被下一次存檔蓋掉。
 - 每個任務記錄自己用哪個引擎。下載列表上的引擎標籤點下去會出現提示：
   - URLSession：「正在使用 URLSession 下載，可背景下載」
@@ -101,40 +202,46 @@
 | 引擎 | 背景 | 用途 |
 |---|---|---|
 | `builtin/http` | 可以 | 一般的 HTTP(S) 請求（可以指定 method 和內容），cookie、UA、Referer 明確寫在 header 裡。內建瀏覽器攔到的 GET 下載、本機代理接手的下載（GET、POST）都是它的任務。iOS 上是背景 URLSession，其他平台是 libcurl |
-| `builtin/hls` | 可以（清單和分段是委託傳輸） | HLS（`.m3u8`）和 DASH（`.mpd`）：下載清單和分段、解密、合併成一個 MP4（見下面「HLS／DASH」） |
-| `builtin/webkit` | 不行 | 網頁上的 `blob:`、`data:` 下載，和沒走本機代理的插件的 POST 表單下載（使用 WKDownload） |
-| `builtin/libtorrent` | 不行 | BitTorrent：磁力連結、.torrent 檔 |
-| 插件的引擎（id 是插件 id） | 等傳輸時可以 | 插件自己下載或產生的檔案，例如 Gopeed 擴充合併好的影音（見下面「插件的引擎」） |
+| `builtin/hls` | 可以（清單和分段由背景 URLSession 抓） | HLS（`.m3u8`）和 DASH（`.mpd`）：下載清單和分段、解密、合併成一個 MP4（見下面「HLS／DASH」） |
+| `builtin/webmse` | 不行 | MSE 錄製：網頁移進任務，播放器抓的內容邊播邊存（見下面「MSE 錄製」） |
+| `builtin/webobj` | 不行 | 網頁上的 `blob:`、`data:` 下載，和沒走本機代理的插件的 POST 表單下載（使用 WKDownload） |
+| `builtin/libtorrent` | 不行 | BitTorrent：磁力連結、.torrent 檔。只有完整版 |
+| `builtin/libcurl` | 不行 | 帶代理、瀏覽器指紋或略過憑證檢查的請求，例如 tor 擴充的；其他的自動選 `builtin/http`。底下是 `ForegroundHTTPEngine`（`HTTPDownloadEngine`）加 `CurlTransport` |
+| `builtin/ed2k` | 不行 | `ed2k://` 的檔案連結（見下面「ed2k」）。只有完整版 |
+| `builtin/gopeed` | 等子任務時可以 | Gopeed 擴充共用的執行器（見「Gopeed 擴充的轉換」）。不在選單裡，插件也不能指名 |
+| 插件的引擎（id 是插件 id） | 等子任務時可以 | 插件自己下載或產生的檔案（見下面「插件的引擎」） |
 
-libtorrent 和插件的引擎在 App 進背景時會停下來，把項目標成「已暫停・需要前景」；回到前景時自動接著做。
+libtorrent、ed2k、libcurl 和插件的引擎在 App 進背景時會停下來，把項目標成「已暫停・需要前景」；回到前景時自動接著做。
 這些引擎實作 `ForegroundOnlyEngine`，由任務協調器在 App 進出前景時通知。插件的引擎只在跑 JS 時算前景工作
-（`needsForeground`），正在等委託傳輸的任務在背景照常下載。
+（`needsForeground`），正在等子任務的任務在背景照常下載。
 
 ### 任務協調器（`TaskCoordinator`，DMCore）
 
 - App 的新增、暫停、繼續、刪除都經過它；它把動作交給任務記錄的那個引擎。
-- 群組：加入時每個任務交給自己的引擎；全部暫停、全部繼續、移除群組是對裡面每個任務做。
-  群組資料夾不重複的名字也是加入時由它決定。移除群組的最後一個任務，等於移除整個群組。
+- 資料夾不重複的名字也是加入時由它決定。
+- **每個任務同時下載的檔案**（`filesPerTask`，設定 → 下載，預設 16，可以選 32、64、128、不限制；使用者 2026-12-24 定）：管子任務，和收 `url[]` 的引擎裡的檔案
+  （http、libcurl、ed2k）。種子裡的檔案和 HLS 的分段不算。每個任務各自算。順序是正在播的、下一個要播的、然後照清單。
+  app 進背景時，`builtin/http` 把剩下的一次全部交給系統，因為在背景沒機會一個一個開始。
+- **問引擎**（`engines(for:)`、`workOut`）：見「一個網址或檔案怎麼變成任務」。
 - 內建引擎在 App 啟動時註冊，插件的引擎隨插件安裝、啟用註冊（`register(_:declaration:)`），移除、停用時拿掉（`unregister`）。
   任務記的內建引擎沒人註冊時（例如更新的版本存的任務），交給 `builtin/http`；插件的引擎沒有替代，任務停在「需要處理」。
   刪除沒有引擎的任務就只刪紀錄。
 - App 進背景、回前景時，通知每個 `ForegroundOnlyEngine`。每次都通知，包括啟動後的第一次「回前景」：
   libtorrent 靠它接著做重開前中斷的項目；插件的引擎則在註冊時由 `restartRunning` 接回。
 - 進度由內建引擎直接寫進 `TaskStore`，或由引擎經過契約回報（下面），`TaskStore` 就是列表讀的進度快取。
-- **排隊**：同時下載的任務數有上限（設定 → 下載 → 同時下載數，預設 5，可以選「不限」）。超過的任務記下排隊的時間
+- **排隊**：同時下載的任務數有上限（設定 → 下載 → 同時下載數，預設 5，可以選「不限」；App Store 版還要看解鎖到哪裡，見「兩種版本」）。超過的任務記下排隊的時間
   （`DownloadTask.queuedAt`），顯示「排隊中」，不交給引擎。前面的任務完成、暫停、失敗、變成做種中或被移除時，
   照排隊的先後開始下一個。佔名額的是已經開始、還在「排隊中」或「下載中」的任務；做種中、需要前景、需要處理的都不算。
   - 暫停排隊中的任務不用經過引擎：直接變成「已暫停」。繼續一個任務也要排隊。
-  - App 在背景時，只能前景執行的引擎（libtorrent、插件的引擎）的任務繼續排隊，回前景才開始。
+  - App 在背景時，只能前景執行的引擎（libtorrent、插件的引擎）的任務繼續排隊，回前景才開始；有背景許可或子母畫面開著時照常開始。
   - 排隊的狀態存在任務檔裡，App 重開後照樣排隊。
   - 回前景時，只能前景執行的引擎自己接回被中斷的任務，這時不看上限。
 
 ### 描述檔（`TaskDescriptor`，DMCore）
 
 每個任務有一份描述檔（規劃文件第 3 節）：用哪個引擎、原本的輸入、建議的名稱、請求，以及 `cookies`、`options`、`settings`、`payload`。
-- 解析器建立的任務在 `TaskBatch.from` 時就有描述檔；請求來自解析結果，`input` 是使用者給的網址。
+- 引擎列出檔案的任務，請求來自它的回答，`input` 是使用者給的網址。
 - 0.4 以前存的任務沒有描述檔，用到時由檔案的請求組出一份（`effectiveDescriptor`）。
-- 請求可以是網址加標頭，或是網頁區的請求代號 `{ "ref": … }`。代號要等階段 6 的本機代理才有，現在交給委託傳輸會回錯誤。
 - 插件寫的描述檔可以只寫網址，其餘欄位有預設值。`JSONValue` 多了陣列和物件，給 `options`、`payload`、引擎存的狀態用。
 
 ### 引擎契約（`EngineContract.swift`，DMCore）
@@ -143,46 +250,179 @@ libtorrent 和插件的引擎在 App 進背景時會停下來，把項目標成�
 
 | 方向 | 訊息 | 程式 |
 |---|---|---|
-| app → 引擎 | `start` | `start(EngineStart)`：描述檔、引擎上次存的狀態、委託傳輸的現況、任務資料夾 |
+| app → 引擎 | `start` | `start(EngineStart)`：描述檔、引擎上次存的狀態、子任務的現況、任務資料夾 |
 | | `update` | `update(_:_:)`：改過的任務選項，或換過的描述檔（協調器都存進描述檔，引擎沒在跑時下次 `start` 一起給） |
 | | `stop` | `stop(_:reason:deadline:)`：原因是暫停、進背景或移除（帶要不要刪檔），期限預設 5 秒 |
-| | 傳輸事件 | `transferEvent(_:_:)` |
-| 引擎 → app | `progress`、`files`、`state`、`save`、`transfer` | `EngineHost`，由協調器實作 |
+| | 子任務事件 | `subtaskEvent(_:_:)` |
+| 引擎 → app | `progress`、`files`、`state`、`save`、建立和操作子任務 | `EngineHost`，由協調器實作 |
 
 - 內建引擎（URLSession、WebKit、libtorrent）還是原本的 `start`、`pause`、`cancel`，由 `DownloadEngine` 的預設實作把訊息轉過去，行為不變。
-- **任務資料夾**：引擎只能寫這裡。資料夾任務是它自己的資料夾（在群組資料夾裡面）；檔案、未知型和還沒取名的資料夾任務是
-  `Staging/tasks/<任務 id>/` 這個工作資料夾，引擎回報完成時，協調器把回報過的檔案照一般規則（群組資料夾、重名加編號）
+- **任務資料夾**：引擎只能寫這裡。資料夾任務是它自己的資料夾；檔案、未知型和還沒取名的資料夾任務是
+  `Staging/tasks/<任務 id>/` 這個工作資料夾，引擎回報完成時，協調器把回報過的檔案照一般規則（重名加編號）
   搬到下載資料夾，再刪掉工作資料夾。
 - **插件的程式不可信，app 自己也不能被它帶出去**（2026-12-23）：
-  - 以前 Wasm 和 Linux 引擎可以在任務資料夾裡建符號連結，app 再照路徑寫入（委託傳輸）或搬檔案時會走到外面，
+  - 以前 Wasm 和 Linux 引擎可以在任務資料夾裡建符號連結，app 再照路徑寫入或搬檔案時會走到外面，
     能改掉或拿走別的插件的資料。現在兩種環境都不能在 app 的資料夾裡建連結（EPERM），啟動前也清掉舊的。
   - app 照引擎給的路徑寫、讀、搬之前，`EngineFolder` 再檢查一次：任何一層是符號連結就拒絕。
+  - 自己開檔的函式庫（libtorrent、ed2k）由「開檔關卡」管，見下面。
 - `files` 回報的路徑對到任務的檔案；沒有的就新增一個檔案。`state` 的「需要使用者處理」對到新的任務狀態「需要處理」，附上說明。
 - `progress` 裡位元組以外的部分（速度、階段、`taskInfo` 的值）放在 `TaskStore.liveProgress`，不存檔。
 
-### 委託傳輸（`Transfers.swift`，DMCore；`BackgroundTransferService`，DMApple）
+### 子任務（`Subtasks.swift`，DMCore）
 
-引擎請 app 把一個請求抓進任務資料夾裡的一個檔案（規劃文件第 5 節）。
-- 協調器檢查路徑：不能是絕對路徑、不能有 `..`，最後一定落在任務資料夾裡。
-- 每筆傳輸記在 `Application Support/Indium/transfers.json`（`TransferLedger`）：任務、請求、檔案、進度、結果。引擎下次 `start` 時拿到這份現況，
-  所以 app 在傳輸途中被結束，引擎也知道哪些已經完成。任務完成或移除時，它的傳輸紀錄一起清掉。
-- iOS 上由獨立的背景 URLSession（`<bundle id>.transfers`）抓，App 不在前景也會繼續；系統為了它重新叫醒 App 時，App delegate 把完成的回呼交給它。
-  上次執行中、這次 session 裡已經沒有的傳輸，啟動時從續傳資料接著抓。
-- 其他平台和測試用 `HTTPTransferService`（任何 `HTTPTransport`，只在前景），續傳的做法和 `HTTPDownloadEngine` 相同。
-- 檔案的最後位置在完成時才算：App 的容器路徑可能在兩次啟動之間改變，所以不信存下來的絕對路徑，改由協調器從任務和檔案名稱算。
-- 插件的引擎用它（Gopeed 擴充 `onStart` 改好的請求、`indium.transfer`）；HLS / DASH 引擎（階段 6）也會用。
+Task 請內建引擎替它抓東西（第 0 節的「子任務」）。
+
+- 建立：`SubtaskOrder`（檔案、引擎、選項、`firewall`）→ `TaskCoordinator.engine(_:create:)`。沒寫引擎就是 `builtin/http`，請求帶代理這類選項時是 `builtin/libcurl`；
+  `auto` 照一般規則選。白名單是 `EngineRef.takesSubtasks`：內建的都可以，除了 `builtin/gopeed`。
+- 它也是一個 `DownloadTask`，多了 `subtask`（父任務、有沒有被父任務按住、交貨了沒、規則）。`TaskStore.tasks` 不列它，`allTasks`、`subtasks(of:)` 才有。
+- 檔案先在 `Staging/subtasks/<id>` 裡做，完成才搬進父任務的資料夾（`StorageLayout.root(for:)`），所以父任務看到的都是完整的檔案，
+  而且引擎用自己的規則取名、改名都不會動到父任務的東西。路徑不能有 `..`，也不能是絕對路徑。
+- 防火牆：父插件的規則由 `pluginRules` 帶入，父任務寫的只能再加；插件的規則改了會重新套用（`pluginRulesChanged`）。
+- 父任務聽到的（`SubtaskEvent`）：`progress`（一秒幾次）、`finished`、`failed`、`state`；啟動時拿到全部的現況（`start.children`）。
+- 父任務在等子任務、子任務的引擎能背景下載時，app 進背景就只結束父任務的程式（`subtasksGoOn`）；子任務做完再叫醒它。
+- API：JS `indium.create(…)`、守護進程 `indium.task(id).create(…)`、`onChild`；Wasm 的 `create`、`child`；Linux 的 `call` `create`、`child`。
+- `builtin/hls` 的清單、金鑰和分段另外用 `TransferService`（`Transfers.swift`、`BackgroundTransferService`）：一個獨立的背景 URLSession，
+  紀錄在 `transfers.json`。它是引擎內部的零件，插件碰不到。
+
+### 程式的網頁和詢問（`Program/`，DMRuntime）
+
+插件的程式（引擎、守護進程、介面的操作邏輯；JS、wasm、Linux 都一樣）自己開網頁、接手網頁、中途問使用者，走同一張「櫃台」。名稱和細節是這份實作的提案，還沒確認。
+
+| 型別 | 做什麼 |
+|---|---|
+| `ProgramDesk` | 全 app 一個。記著每個任務的網頁、問到一半的問題和答案，決定問題何時顯示 |
+| `ProgramSeat` | 一次執行一個。`web`、`prompt` 兩個呼叫，各環境送同樣的參數；程式結束時 `end()` |
+| `ProgramPage` | 一個網頁。`ProgramWebPage`（DMApple）是程式自己開的，`TabPage`（App）是從插件瀏覽器移進來的分頁 |
+| `ProgramPrompter` | 畫面。App 的 `PromptPresenter`：表單、網站、插件自己的頁面 |
+
+- **接手分頁**：`{ webview: tab }` 變成 `ref` `tab:<id>`，由 `WebViewHandle` 在建立任務的那一刻移走。引擎要在 `parameters` 寫 `webview`，而且只收自己插件的。
+- **壽命**：自己開的網頁和 `ProgramSeat` 同進退。移進來的活到任務結束；app 重開後就沒有了。
+- **導覽**：整頁導覽要過 `web.navigate`、使用者替插件設的規則、任務的規則。頁面裡的圖片和腳本只過插件的規則。
+- **下載**：`ProgramDownloads` 不問使用者，送 `download` 事件給程式。能重新請求的交出網址；`blob:`、`data:`、表單的回應是 `builtin/webobj` 的 handle，子任務接手才讓 WebKit 存檔。
+- **`ref`**：一個只能用一次，事件處理完就失效（送訊息的環境是 10 秒）。
+- **錄製**：`RecordablePage` 讓分頁和程式的網頁走同一條錄製路。轉給 `builtin/webmse` 的子任務之後，父任務還能操作網頁，不能關。
+- **問題**：`TaskPrompt` 跟著任務存檔，任務變成「需要處理」，不占下載名額。答案只放記憶體，可能是密碼。程式結束後才回答的，任務會重新開始，同一個 `id` 再問就馬上拿到。
+- **何時顯示**：app 在前景，而且使用者剛新增或繼續任務、正在看它，或是解析中的操作邏輯在問。其他時候前景跳提示、背景發本機通知（`provisional`，不會跳出詢問權限的視窗），點了才顯示。
+- **時間**：等使用者時，JS 的時間限制暫停（`registerWaitingOp`）；Gopeed 的事件用 `WaitClock`。
+- Gopeed 擴充在 `onStart`、`onError` 開要給人看的網頁時，先用 `waitForTurn` 等同一條規則允許才顯示。
+- `start.pages` 不含正在問使用者的網站：app 從背景回來、程式重新開始時，那個網頁還在畫面上，再問同一個 `id` 就接回去。
+- **通知的回報**：`didReceive` 用有 `withCompletionHandler` 的寫法，在主執行緒回報。用 `async` 的寫法 UIKit 會因為「不在主執行緒」終止 app。
+- 實測（2026-12-24，iPhone Air 模擬器 iOS 27.3，完整版，自己寫的測試插件）：
+  - 三種詢問都能回答、取消；失敗的任務按「繼續」，問題自己出現；超過 15 秒才問的只跳提示，從詳細頁的「需要處理」打開。
+  - 問到一半回主畫面再回來，同一個網頁接著用；app 被關掉再打開後才回答，任務重新開始並拿到答案。
+  - 背景發問有通知，點了直接到那個問題，app 已經被關掉也一樣。模擬器沒有背景許可，這一項用暫時假裝有許可的版本測，測完已拿掉。
+  - 隱藏的網頁：`GET`、`POST`、`blob:` 下載和 MSE 錄製都由子任務存好；錄到的影片和原檔的畫面數、聲音封包數、長度相同。
+  - 分頁移進任務：網頁裡打的字還在；按「取消」分頁留在原處；移走後操作邏輯叫 `close`、`activate` 被拒絕，`evaluate` 還能用。
+
+### 開檔關卡（`Packages/NativeGate`）
+
+自己開檔、自己連線的函式庫（libtorrent、ed2k、FFmpeg），開檔、改名、刪除、建資料夾、連線、查網域的呼叫都換成我們的函式（`gate.h`）：
+
+- **檔案**：路徑一定要在事先允許的資料夾裡（`indium_gate_allow_folder`），底下任何一層是符號連結就拒絕。
+  由核心在開檔的當下拒絕（`O_NOFOLLOW_ANY`），沒有檢查完才被換掉的空檔。
+- **連線**：連線、送 UDP、收到東西之前問 app 的防火牆；查網域之前問 L4。
+- libtorrent 是建置腳本替換文字（`scripts/build-libtorrent.sh`），並關掉建立符號連結；ed2k（Rust）和 FFmpeg 用連結時替換（`gate_replaces.cpp` 用系統函式的名稱定義我們的版本）。
+- 兩個腳本編完都用 `nm` 檢查，還有直接用到系統呼叫就讓建置失敗。每個函式庫各有一份關卡和自己的資料夾清單。
+- 同時替好幾個任務工作的（FFmpeg）：`indium_gate_enter` 之後，這條執行緒和它開出來的都算某一個工作的，只碰得到那個工作的資料夾，問防火牆時也知道是誰。
+- **系統收回的 socket**（使用者 2026-12-24 定，見下面「被暫停過之後」）：關卡也記下每個 socket 的種類、綁的位址、`listen` 的排隊長度、
+  `setsockopt` 設過的值和在 kqueue 的登記。`indium_gate_resume` 之後，函式庫下一次呼叫 `kevent` 或 `poll` 時，在它自己的執行緒上
+  把聽連線的、綁了埠沒有 connect 的 UDP socket 換成同樣設定的新的：fd 號碼不變（`dup2`，舊的同時關掉），再登記回 kqueue。
+  TCP 連線不換，讓它出錯，由函式庫重連。號碼已經不是同一種 socket 的不動。測試在 `Packages/NativeGate/Tests`（Mac 不會收回，測試自己把 socket 弄壞）。
+
+### ed2k（`Packages/Ed2kKit`，只有完整版）
+
+- 引擎是 njMule 的 `njmule-engine`（GPL-3.0-or-later，固定 commit），`scripts/build-ed2k.sh` 編成動態 framework `Ed2k.xcframework`，app 和它之間是 C 的接口（`Bridge/ed2kbridge.h`）。
+- 每個檔案的防火牆：建置時改三個檔案（`patch/apply.py`，位置對不上就停），來源先問過這個檔案的規則才會加入。整個引擎的規則（使用者在 `builtin/ed2k` 的防火牆設定）在關卡問。
+- `ed2k://|file|…|/` 不是合法的網址，存成 `ed2k:<整條編碼>`，畫面上顯示原本的樣子（`Ed2kLink`、`LinkText`）。大小和檔名在連結裡。
+- 有任務才啟動，沒有就停。設定在 `App/BuiltinPlugins/ed2k`：速度、連線數、埠、Kad。
+
+### 被暫停過之後（`SuspensionWatch`，DMCore）
+
+iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面的操作全部失敗，埠空出來，等它的人不會被叫醒。使用者 2026-12-24 定：
+統一在帶防火牆的 socket 那一層處理，只在 app 真的被暫停過時才動作，libcurl 回前景時清掉留著的連線。
+
+- **怎麼知道**：App 在背景時計時器每秒跳一次；回到前景時，兩次之間或最後一次到現在超過 3 秒，就是被暫停過。用包含睡眠的時鐘。
+  切出去一下就回來、有背景許可一直在跑時，什麼都不做。
+- **做什麼**（`AppModel.scenePhaseChanged`）：libtorrent（`TorrentSession.socketsMayBeTakenBack`）、ed2k、FFmpeg 的關卡換 socket（見「開檔關卡」）；
+  Linux 容器的由 fork 換（`ilx_sockets_resume`）；libcurl 換新的連線（`CurlTransport.forgetConnections`）。
+- 收送資料的路上沒有多做任何事；回前景時排隊等 accept 的連線和 UDP 緩衝區裡的封包會丟，對方會重試。
+- 系統替我們開的連線（背景 URLSession、WKWebView）由系統處理。真的收回只能在手機上驗證：進背景、確定被暫停、鎖螢幕。
 
 ### 背景許可和即時動態（iOS 26 起；`BackgroundPermitService`、`LiveActivityService`）
 
 - **背景許可**：iOS 26 的 `BGContinuedProcessingTask`。使用者開始只能前景執行的任務（BT、插件的引擎跑 JS 時）時，協調器向 `BackgroundPermitProvider` 要一個；
   BT 是 libtorrent 自己加入的，加入後由 `TaskCoordinator.adopt` 接手（同時套用排隊）。App 回到前景、還有這類任務在下載時也會要。
-  - 有許可時，App 進背景不通知 `ForegroundOnlyEngine`，引擎照常跑；系統顯示進度（每秒更新，標題是任務名稱或任務數和已下載量），使用者可以從那裡取消。
-  - 這類任務都完成、暫停或只剩做種時，許可結束。許可結束時 App 若在背景，引擎照沒有許可時的做法停下（「已暫停・需要前景」）。
+  - 有許可時，App 進背景不通知 `ForegroundOnlyEngine`，引擎照常跑；系統顯示全部下載的進度（`TaskCoordinator.permitWork`，每秒更新，標題是任務名稱或任務數和已下載量），使用者可以從那裡取消。
+  - 沒有任務在下載（完成、暫停或只剩做種）時，許可結束。許可結束時 App 若在背景，引擎照沒有許可時的做法停下（「已暫停・需要前景」）。
   - 識別碼是 `<bundle id>.continued`，寫在 Info.plist 的 `BGTaskSchedulerPermittedIdentifiers`，App 啟動時註冊。
   - iOS 17、18 沒有這個 API，iOS 模擬器也不支援（送出時回「BGTaskScheduler is not available on this platform」），這時和以前一樣，進背景就暫停。
 - **即時動態**（Live Activity，`Widgets/` 的 WidgetKit extension，每個 app target 各嵌一份）：鎖定畫面和動態島顯示下載中、排隊中的任務數、
-  最新的任務名稱、合計的進度和大小，以及有幾個需要 App 執行中。App 每秒從 `TaskStore` 更新；沒有任務在跑時結束，4 秒後消失。
+  最新的任務名稱、合計的進度和大小，以及有幾個需要 App 執行中。App 每秒從 `TaskStore` 更新；沒有任務在跑時結束，
+  照這段時間跑過的任務寫「下載完成」、「下載失敗」、「需要處理」或「已暫停」。完成的 4 秒後消失；其他的在使用者離開 App 時留在鎖定畫面，回到 App 就收掉。
+  有背景許可時系統顯示自己的即時動態，這個就收掉（`LiveActivityService.systemShows`），不會有兩個。
   只能在 App 在前景時開始。設定 → 下載 → 即時動態可以關掉。App 被暫停時（只剩 URLSession 在背景下載）不會更新，下次被叫醒時才更新。
+
+### 檔案清單和媒體播放器（使用者 2026-12-24 定；`App/UI/FileList.swift`、`App/Player`）
+
+- **詳細頁**的順序是名稱（標題）、檔案、詳細資訊；分享在右上角。用同一個清單（`FileListSection`，內容由 DMCore 的 `TaskFiles` 算）。
+  - 點資料夾進去，點檔案分享，長按有分享、在「檔案」中顯示、重新命名、詳細資訊、刪除。排序鈕打開後可以拖動。
+  - 使用者排的順序存在 `DownloadTask.fileOrder`，引擎看不到。
+  - 重新命名、刪除（`TaskCoordinator.renameFile`、`renameFolder`、`deleteFiles`）：下載完的直接動磁碟；引擎手上的先問引擎（`rename`、`leaveOut`）。
+    BT 做種中也可以：libtorrent 自己改名，刪掉的檔案設成不下載（`DownloadTask.leftOut`），重新檢查以後其他的繼續做種。
+  - 在「檔案」中顯示：`shareddocuments://` 加資料夾的路徑。Apple 沒有寫進文件的網址。
+- **播放器**（`FilePlayer`）是系統的 `AVPlayerViewController`。按下播放時 `TaskCoordinator.want` 收到這個和下一個檔案；播完自動換下一個。
+  要播的任務在排隊或暫停就馬上開始，同時下載數滿了就讓另一個任務回去排隊。
+- **播放器不認識引擎**（使用者定）：它只問「這個檔案現在哪幾段讀得到」和「確定的大小是多少」。要播哪個是使用者在清單按的，
+  下一個只看清單裡的下一部影片。引擎要能邊下邊播，就把檔案照位置寫好、回報讀得到的部分，不必替播放器做別的。
+- **讀還沒下載完的檔案**（`WantedFiles`、`FileTransport`、`ArrivingFile`，DMCore）：播放器要某個位置，協調器照順序找：
+  已經存好的檔案、引擎說讀得到的部分（`readable`，或插件回報的 `ready`）、向來源的伺服器另外要那一段（`origin`，只有普通的 GET）、都沒有就等。
+  位置離下載進度不到 1 MB 時先等下載追上，最多 2 秒。
+- **系統能播的**經過 `AVAssetResourceLoader`（`ArrivingAsset`）；**其他的**由 `MediaStream`（DMMedia）處理：FFmpeg 從播放器的位置往後讀，切成約 4 秒一段，
+  從本機的 HLS 伺服器給播放器。影像能直接用就不重新編碼（H.264 8 位元、HEVC），其他的用硬體編成 H.264；聲音換成 AAC；文字字幕換成 WebVTT。
+  圖片字幕（PGS、DVD）不顯示；讀不到長度的檔案不能播。先做 8 段，留 12 段；45 秒沒有人要就停。
+- **不知道會多大、還在變長的檔案**（`GrowingMovie`、`LoopbackServer`，DMMedia）：檔案是分段的 MP4（fMP4）就能播，誰寫的都一樣；
+  不是的話等下載完。大小只是估計的（`TaskEntry.isEstimate`）也算不知道，播放器只看 `knownBytes`。
+  - 不轉檔：從檔案裡找出每一段（`GrowingFragments`），列成本機的 HLS 清單，播放器要哪一段就從檔案讀哪一段。沒有媒體的空洞收掉。
+  - 引擎說了影片多長（`FilmTimes`），或檔案開頭寫了總長度（`mehd`）：一開始就把整部列完，和一般影片一樣顯示總長度、可以拖到還沒到的地方；還沒到的段落等到有為止。
+    系統播放器 6 秒收不到東西就放棄，所以等的時候每秒送一個空的 `free` box。
+  - 直播或沒寫總長度：清單邊播邊加長，系統播放器顯示「直播」。能回看的直播，也列出開始錄之前的部分；
+    錄到的要比最長的一段多三倍以上才列（系統從尾端倒數三段開始播），之後在暫停或拖到最前面時重新打開。
+    直播結束時系統的控制列不會發現，總長會一直變長，所以讓它重新接上播放器（`broadcastEnded`）。
+  - **還沒到的部分**先照估計的時間列出來：長度是完整畫面平均間隔的整數倍，至少 6 秒，實際的段落可以差四分之一個間隔。
+    播放器要的時候才等，並用 `times` 告訴引擎。整段都到了才給；後面接著已經有的部分，就不必等下一張完整的畫面。
+    - 一段裡沒有完整的畫面、但前面那張的內容蓋得過去：順著播時給空的；從別處拖來的，從前面那張給起。
+    - 引擎說不會來的（`lost`）才收掉，並在同一個位置重新打開。
+  - 拖動時（`DraggedPlayer`）系統的控制列要等到了一個位置才去下一個；0.3 秒沒到就當作到了，不在途中還沒下載的地方等。
+  - 播放器在等的時候只先存 2 秒（`waitsShort`），不然它會覺得連線慢，存很久才開始；播起來以後交給系統決定。
+  - 後來的內容和列出來的對不上（換畫質、不會來的空洞）、停太久系統放棄、檔案比說的長：在同一個位置重新打開。
+  - 播到已經有的盡頭，但檔案還不完整：任務會繼續就接著等；任務停了就說明原因，不當成播完、不跳下一部。
+- **邊下邊播**：
+
+| 引擎 | 能不能 | 怎麼排優先 |
+|---|---|---|
+| libtorrent | 可以 | 正在播的 7、下一個 6、其他 4；`ranges` 裡的塊照順序先要，拖動後收回不急的請求 |
+| URLSession | 可以，還沒到的部分另外向伺服器要（有些資料抓兩次） | 只能提示系統（`URLSessionTask.priority`） |
+| libcurl | 可以，要的部分寫進同一個檔案，不抓兩次（伺服器不支援 `Range` 或不說大小時同上） | 正在播的先下載，其他的讓位；照 `ranges` 換位置抓，最後補齊 |
+| 插件的引擎 | 有回報 `ready` 才可以 | 收到 `priority` 事件，自己決定；不理也可以 |
+| MSE 錄製 | 可以 | 照 `times` 讓網頁跳過去，最後補齊 |
+| HLS／DASH、ed2k | 下載完才能播 | 不理 |
+
+- 播放器開著時 `BackgroundPermitProvider.isActive` 也是真的（正在播或用子母畫面），只能前景執行的引擎不停。
+
+### 子母畫面（`App/PictureInPicture`）
+
+兩個版本都有（使用者 2026-12-24）。背景音訊（`UIBackgroundModes`）是給媒體播放器用的：影片離開 App 會自動浮出來，換下一個檔案時視窗不關
+（換檔時留著上一個的最後一格；把播放器清空，系統會收掉視窗）。另外可以把下載資訊放在子母畫面裡，下面說的是這一個；播放器開著時它讓開。
+
+- **打開**：下載頁右上角的按鈕（有任務在跑時才有）；或設定 → 子母畫面，開了以後離開 App 時自動打開，回來時自動收起。用按鈕開的不會自動收起。
+- **內容**：每秒用 SwiftUI 畫一張圖，經 `AVSampleBufferDisplayLayer` 交給系統當影片的下一格。不用顯示晶片，因為 App 在背景不能用它。
+- **App 繼續執行**：開著時 `BackgroundPermitProvider.isActive` 是真，和 iOS 26 的背景許可一樣，只能前景執行的引擎不停。兩個都沒有了才停。
+- **按鈕的「開始」要重試**：系統收到第一張畫面以後才準備好，在那之前默默拒絕。
+- 都下載完（或只剩做種）時顯示結果 10 秒，然後自己關掉。App 在背景時系統不理會 `stopPictureInPicture`，所以拿掉來源、丟掉控制器；
+  用過的 `AVSampleBufferDisplayLayer` 在下一個視窗會是黑的，也要換新的。
+- 「影片」的時間設成下載的比例，系統按鈕旁的進度條就是下載進度。不知道大小時照直播顯示。
+- 視窗上的暫停鍵是系統放的，按了沒有作用。
+- iPhone 模擬器不支援，按鈕和開關是灰的；iPad 模擬器和實機才有。
 
 ### 選引擎（`EngineSelector`，DMCore）
 
@@ -191,20 +431,22 @@ libtorrent 和插件的引擎在 App 進背景時會停下來，把項目標成�
 | 寫法 | 行為 |
 |---|---|
 | `auto` | 選最好的一個 |
-| 引擎名稱 | 用它；它吃不下就回錯誤，不換別的。舊名字也認 |
+| 引擎名稱 | 用它；它吃不下就回錯誤，不換別的。改過的舊名字不認（上架以前不考慮相容性） |
 | `ask` | 列出所有吃得下的，給使用者選（新建任務視窗的「引擎」清單用 `candidates`） |
 
-- 一個任務裡的每個請求都要吃得下，引擎才算候選。解析結果的每個檔案各自是一個任務，各自選。
+- 一個任務裡的每個請求都要吃得下，引擎才算候選；請求超過一個時，還要收 `url[]`。
 - 排序：比對得比較具體的優先（有限定副檔名的規則勝過只看 scheme 的），再來是能背景的，最後照宣告的順序。
   所以 `.torrent` 連結交給 libtorrent，不會被背景 URLSession 當成檔案存下來。
-- `builtin/webkit` 是受限的引擎：只接網頁裡已經開始的下載，`auto` 和 `ask` 都不會選它，也不能用名稱指定。
+- 全部填法都要 handle 的引擎不能手動創建（見「插件的四區」）：`auto`、`ask` 不選它，指名時沒帶那種 handle 就回「不能手動新建，只能從網頁開始」。
+  `builtin/webmse` 要 `mediaSource`；`builtin/webobj` 要 `pageDownload`（只有網頁做得出來的檔案）。
+  `builtin/http` 有 `response`（收到一半的回應）就接著收，沒有就自己請求。
+- 帶 handle 的任務不排隊，馬上開始（`TaskCoordinator.add(_:handle:)`）。handle 跟著第一次的 `start`（`EngineStart.handle`）交給引擎，
+  引擎在 `start` 回來之前要拿走；沒拿走就放掉（`discard`），視窗取消是還回去（`release`）。
+- 別的插件的引擎（使用者 2026-12-23 定可以）：介面指名插件的 id，要宣告在 `permissions.engines`，登入資料不交過去（`PluginTaskProposal.admitted`）。
 - 沒註冊的引擎（libtorrent 起不來時）不會被選到。這時磁力連結會告訴使用者 BitTorrent 引擎無法啟動。
 - 沒有引擎吃得下（例如 `ftp:`）就回「沒有引擎能下載這個網址」。以前這種網址會變成一個馬上失敗的 URLSession 任務。
 
-`builtin/webkit` 例外：它不能暫停、不能續傳。按暫停、下載中斷、App 重開，項目都會標成失敗，要回到網頁重新下載。
-
-插件解析出來的檔案，用插件指定的引擎（見下面「插件的引擎」）；沒指定的用上面的規則：磁力連結和 `.torrent` 各自成為
-BitTorrent 任務，其餘每個檔案一個任務，選 URLSession。
+`builtin/webobj` 例外：它不能暫停、不能續傳。按暫停、下載中斷、App 重開，項目都會標成失敗，要回到網頁重新下載。
 
 - 插件的引擎只吃 http、https、`blob:`，而且只接「用名稱指定」的任務（`EngineDeclaration.namedOnly`），所以 `auto` 和
   `ask` 不會把一般連結交給它。插件另外宣告了 `engine.accepts.urls` 的話，相符的網址 `auto` 也會選它（網址規則勝過副檔名和 scheme）。
@@ -224,8 +466,10 @@ URLSession 引擎的細節：
 
 非 Apple 平台的 HTTP 引擎（`HTTPDownloadEngine`，DMCore）：
 
-- 走 HTTP 用戶端接口；Android、Windows、Linux 上底下是 libcurl。iOS app 照用 URLSession 引擎，還沒用到它。
-- 引擎 id 和 iOS 上一樣是 `builtin/http`；錯誤訊息和 URLSession 引擎一樣。`blob:` 網址直接失敗（「這個檔案要由插件產生…」）。
+- 走 HTTP 用戶端接口，底下是 libcurl。在 iOS 上它是 `builtin/libcurl`，和 `builtin/http` 並存；其他平台上它就是 `builtin/http`。
+- iOS 上用的是 `ForegroundHTTPEngine`：app 進背景就停，回前景用 `Range` 接著下載。
+- 伺服器回壓縮過的內容時不看 `Content-Length`，也不續傳：寫進檔案的是解壓縮後的。
+- 其他平台的引擎 id 和 iOS 上一樣是 `builtin/http`；錯誤訊息和 URLSession 引擎一樣。`blob:` 網址直接失敗（「這個檔案要由插件產生…」）。
 - 每個 entry 先寫到 `Staging/<entry>.part`，完成後搬到下載的位置。最多跟隨 16 次轉址。
 - 續傳：伺服器給了強 ETag 或 Last-Modified，就記在 `ResumeData/<entry>`；下次開始時帶 `Range` 和 `If-Range` 接著下載。
   檔案變了或伺服器不支援，會回整個檔案，這時從頭寫。`416` 或 `Content-Range` 對不上，也從頭再下載一次。
@@ -236,7 +480,7 @@ URLSession 引擎的細節：
 
 ### HTTP 用戶端接口（`HTTPTransport`）
 
-插件的 `fetch`（`HTTPFetch`）、媒體下載（`MediaWorkspace`）、委託傳輸（Linux 上的 `HTTPTransferService`）、市場用戶端（`MarketClient`）都經過它，不直接用 URLSession。
+插件的 `fetch`（`HTTPFetch`）、媒體下載（`MediaWorkspace`）、市場用戶端（`MarketClient`）都經過它，不直接用 URLSession。
 
 - `send(HTTPRequest) async throws -> HTTPResponse`：拿到狀態碼和標頭就回來，內容（`HTTPBody`）逐段讀，可以中途取消。
   讀取的 Task 被取消，或內容沒讀完就丟掉，傳輸也會停。
@@ -244,6 +488,8 @@ URLSession 引擎的細節：
   依 Fetch 標準的規則（303 和 POST 的 301/302 改成 GET；換來源時拿掉 Authorization），每一跳都先呼叫 `check`，插件的網路權限在這裡檢查。
 - `timeout` 是閒置逾時：連線，或連續這麼久沒有收到資料。
 - 錯誤分成連不上、逾時、憑證、太大、轉址太多、回應無效幾類（`HTTPTransportError.Kind`）。
+- 請求可以帶 `ConnectionOptions`：代理、要裝成哪個瀏覽器、略過憑證檢查。`ConnectionTransport` 把帶這些的交給 libcurl，其他照舊；沒有 libcurl 時直接失敗。
+  插件的 `fetch` 用同樣的名稱（`proxy`、`fingerprint`、`skipVerify`）。
 - 實作：
   - `URLSessionTransport`（DMCore）：ephemeral session，用 session 層級的 delegate；Linux 的 FoundationNetworking 不會呼叫 task 自己的 delegate。
     Linux 上它的 timeoutInterval 不是閒置逾時。
@@ -263,13 +509,12 @@ URLSession 引擎的細節：
   - 憑證鏈和主機名稱都會檢查。信任的 CA 是內附的 Mozilla 根憑證清單（iOS 沒有給 OpenSSL 用的系統憑證檔），透過 `SSL_CERT_FILE` 交給 OpenSSL。
   - 協定加密（MSE/PE）用 libtorrent 內建的實作。
   - SSL 種子要使用者有對應的憑證，還沒有介面。
-- **加入方式**：`magnet:` 連結（App 註冊了這個 scheme，打開新建任務視窗）、用 App 打開 .torrent 檔（打開新建任務視窗，列出內容）、
+- **加入方式**：`magnet:` 連結（App 註冊了這個 scheme，打開新建任務視窗）、`.torrent` 檔（用 App 打開，或「打開檔案」）、
   新建任務視窗貼上磁力連結或 .torrent 網址、內建瀏覽器裡點磁力連結。
-- **先選檔案**（`add(..., selectFiles: true)`）：種子加進 session 時所有檔案的優先度是 0、任務暫停，`engineState` 記
-  `bt.selectFiles`，任務狀態是「需要處理」（「選擇要下載的檔案」）。
-  - `selectFiles(id, indices:)` 把選的檔案設成優先度 4、其餘 0，任務只留下選的檔案，然後開始下載並存 resume data。
-    索引是 libtorrent 的檔案索引（`TorrentEngine.fileIndex(of:)`）。
-  - 磁力連結還沒拿到檔案清單時也一樣：拿到後全部設成 0 再暫停，等使用者選。App 重開後照樣等著。
+- **先知道有哪些檔案**（`TorrentEngine.add`）：問一個磁力連結時，種子先加進 session 拿種子資訊，不下載；拿到就離開 session，視窗列出檔案。
+  好幾個地方問同一個種子時共用一次；沒人等了就拿掉。種子資訊跟著任務存檔，開始時不用再找一次。
+  - 每個檔案的請求帶著它在種子裡的位置（`bt.file`）和種子的雜湊（`bt.infohash`），所以知道使用者留下哪些；其餘的優先度是 0。
+  - 使用者不等清單就建立的任務，在任務裡接著問，拿到後用同一種清單選（見「一個網址或檔案怎麼變成任務」）。
   - 沒選的檔案不會建立；和選的檔案共用的區塊，libtorrent 會寫到存放位置裡的 `.parts` 檔。
   - bridge 多了 `ltb_add_params.file_priorities`、`ltb_torrent_prioritize_files`、`ltb_torrent_file_priorities`。
 - **參數：內建插件 `builtin/libtorrent`**（`App/BuiltinPlugins/libtorrent/plugin.json`，只有宣告）：
@@ -286,10 +531,15 @@ URLSession 引擎的細節：
   - App Store 版不列出這個插件（`PluginRegistry(excludedBuiltins:)`）。內建插件沒有「啟用」開關。
   - LSD、UPnP 不列出：iOS 上要多播的 entitlement，app 沒有。
 
-### MSE 錄製（`RecordingEngine`，`builtin/recorder`；2026-12-23）
+### MSE 錄製（`RecordingEngine`，`builtin/webmse`；2026-12-23）
 
 給自己拼分段播放、代理又認不出清單的網站。使用者定的：「這一頁的媒體」面板有開關；打開後網頁一創建 MSE 物件就先問要不要建立任務，
 取消照原本的方式播，建立的話這個網頁原樣移進任務。
+
+- 照「插件的四區」走：app 送 `mediaSource` 事件給 UI 邏輯（`ref`、`title`、`url`、`tab`），介面用 `tasks.create` 帶著代號建立任務，
+  使用者同意後 `RecordingEngine` 拿到 `MediaSourceHandle`（網頁和它的 MSE 物件）。沒有插件接手就照原本的方式播。一個網頁一次只問一次，廣告和正片一起算。
+- 名稱：請求帶的是當時的標題；網站的標題常常晚一點才換（YouTube 開始播時還是「YouTube」），視窗開著時沒動過的欄位跟著換，
+  開始之後由引擎補（`RecordingTitles`）：每支影片記住它播放時的標題，任務用最長那支的，所以廣告、播完自動換下一支都不影響。
 
 - 網頁裡的腳本 `App/Browser/MediaSourceScript.js`（網頁自己的 world、文件開始時、所有 frame，開關開著才注入）把
   `ManagedMediaSource`／`MediaSource` 換成我們的物件。使用者回答前它不發 `sourceopen`，所以什麼都不會播。
@@ -297,12 +547,18 @@ URLSession 引擎的細節：
   - **建立任務**：資料不進真的 MSE。我們的 `SourceBuffer` 只讀 `moov`、`moof` 裡的時間來回答 `buffered`，位元組原樣交給 app。
     `<video>` 也要跟著模擬（`currentTime`、`buffered`、`readyState`、`paused`、事件等），因為播放器看它決定下一段抓什麼。
   - **時鐘**是我們的，不必照 1 倍速：緩衝保持在播放器平常的八成以上（太低它會降畫質），播放器閒著不抓時才放掉更多。
-  - 播到最後，還沒抓過的部分（網站從上次看到的地方開始）倒回去補；10 秒沒有東西進來就放棄那一段。
+  - **去哪裡**（`Shadow.next`）：記著已經有哪些、還缺哪些，照 architecture-next.md 第 5 節「最後要補齊」的順序挑下一塊，
+    不是照順序就會到的（前面 10 秒內），才讓網頁跳過去。網站從上次看到的地方開始播時，前面也這樣補。
+  - 一個地方 10 秒沒有東西進來（段落平常就隔很久的，等平常間隔的 4 倍）就先去補別的，最多試 3 次。還是缺的話網頁留著，任務變成「需要處理」，
+    列出缺哪一段：「重試」再試一輪，「直接儲存」就這樣存。網頁自己又拿到了，就接著補完。
   - 只答應 MP4（`isTypeSupported`、`decodingInfo`），不讓網頁在 Worker 裡開 MSE。任務的網頁以為自己一直在畫面上。
-- `MediaSourceHook`（一個瀏覽器一個，名稱是隨機的）把訊息分給每個網頁的 `MediaSourceRecorder`；分段經 `MediaRecordingWriter`（DMCore）
-  照原樣寫進 `Staging/recordings/<代號>/<第幾個來源>/`，加一份記錄（時間位移、視窗、`abort`）。只會往後加，所以 app 被關掉後資料還在。
-- `RecordedMovie`（DMCore，純 Swift）把它拼成一般的 MP4，不重新編碼：後來的分段取代重疊的部分，換畫質時一軌多個格式，
-  兩軌都沒有的空洞收掉。每個媒體來源一個檔案，最長的用任務的名字（廣告是另一個檔案）；不到 1 秒的不要。
+- `MediaSourceHook`（一個瀏覽器一個，名稱是隨機的）把訊息分給每個網頁的 `MediaSourceRecorder`；每個媒體來源由一個 `RecordedFile`（DMCore，純 Swift）
+  寫成一個檔案 `Staging/recordings/<代號>/<第幾個來源>.mp4`，不重新編碼。
+  - 錄的時候是只會變長的 fMP4，所以錄到哪裡就能播到哪裡，app 被關掉後資料也還在。網頁說了影片多長就寫在檔案開頭（`mehd`）。
+  - 錄完在同一個檔案補上索引，變成一般的 MP4；每個位元組都留在原來的位置，正在播的不受影響。
+    後來的分段取代重疊的部分，換畫質時一軌多個格式，兩軌都沒有的空洞收掉。
+- 每個媒體來源錄到 1 秒就是任務裡的一個檔案，馬上看得到、可以播；最長的用任務的名字，其他的（廣告）加編號。
+  廣告播完、網頁換到下一支時，廣告的檔案先完成，任務繼續。
 - 類型是「未知」：只錄到一支是檔案任務，兩支以上（前面有廣告）是同名的資料夾任務，最長的那支用影片的名字。
 - 任務（`RecordingSession`）拿著網頁本身，沒人看時放在視窗最底層。播完 4 秒後沒有別的來源就存檔；直播要自己按結束。
   假物件的事件一律排到網頁目前的呼叫之後才發（跟瀏覽器一樣），否則網頁在 `endOfStream()` 之後才掛的 `ended` 監聽會漏掉。
@@ -314,7 +570,7 @@ URLSession 引擎的細節：
   `TaskTotals.systemProgress` 把未知的部分當成「永遠還有 1 GB」，條會動但不會滿。
 - 測試：`MediaRecordingTests`（真的 H.264、AAC，逐格核對）、`MediaSourceScriptTests`（真的 WebKit 頁面）。
 
-### HLS／DASH（`StreamEngine`，DMCore；`AppleStreamTools`、`TransportStreamRemuxer`，DMApple）
+### HLS／DASH（`StreamEngine`，DMCore；`AppleStreamTools`，DMApple）
 
 2026-12-20 起（第 17 節階段 6）。
 
@@ -330,17 +586,15 @@ URLSession 引擎的細節：
   - DASH：第一個 Period。`SegmentTemplate`（`$Number$`、`$Time$`、`$RepresentationID$`、`$Bandwidth$`、格式寬度、
     `SegmentTimeline` 含 `r`）、`SegmentList`、只有 `BaseURL` 的單一檔案；`BaseURL` 從 MPD 一路繼承下來。選最高畫質的影像和一個音訊。
   - 不做的，任務失敗並說明：直播（HLS 沒有 `#EXT-X-ENDLIST`、DASH `type="dynamic"`）、`AES-128` 以外的加密（SAMPLE-AES、DRM）。
-- 下載：每個清單、金鑰、分段都是一個委託傳輸，放在任務工作資料夾的 `stream-parts/`。同時最多 4 個，金鑰先抓。
+- 下載：每個清單、金鑰、分段都是一筆背景傳輸（`TransferService`），放在任務工作資料夾的 `stream-parts/`。同時最多 4 個，金鑰先抓。
   一個檔案失敗重試 3 次，還是不行時任務失敗：「下載失敗（檔名）：原因」，已經下載的留著，繼續時接著做。
 - 進度存在任務的 `engineState`（`StreamEngine.Plan`：階段、清單、軌、已完成的檔案和大小），重開 app 從這裡接著做；完成後清掉。
-- 合併（背景執行緒）：每一軌照順序接起來，需要時解密。MPEG-TS 的軌重新封裝成 MP4（`TransportStreamRemuxer`：自己解
-  PAT／PMT／PES，H.264、HEVC、AAC，用 AVAssetWriter 直接寫入，不重新編碼）；影像和音訊分開的再用 `MediaMerger` 合成一個檔；
+- 合併（背景執行緒）：每一軌照順序接起來，需要時解密。MPEG-TS 的軌重新封裝成 MP4，影像和音訊分開的合成一個檔，都由媒體核心做，不重新編碼；
   單一 fMP4 軌直接放好。完成後刪掉 `stream-parts/`。
 - 檔名：描述檔的名稱去掉 `.m3u8`／`.mpd` 加上 `.mp4`；名稱太一般（`index`、`playlist`、`master` 等）時用網站名稱。
 - 進度文字：「讀取播放清單」、「分段 x/y」、「合併中」；大小在收到 3 個分段後估算。
 - 刪除任務：停掉傳輸，刪掉工作資料夾和任務記錄（選了刪檔案時也刪成品）。
-- 解密、轉檔、合併由平台提供（`StreamMediaTools`）：iOS 是 `AppleStreamTools`（CommonCrypto 的 AES-128-CBC、上面的重新封裝、
-  `MediaMerger`）。沒有工具的平台只做不用解密、不用轉檔的（例如單軌 fMP4、DASH 單一檔案）。
+- 解密、轉檔、合併由平台提供（`StreamMediaTools`）：iOS 是 `AppleStreamTools`（CommonCrypto 的 AES-128-CBC，加上媒體核心）。沒有工具的平台只做不用解密、不用轉檔的（例如單軌 fMP4、DASH 單一檔案）。
 - 驗證（2026-12-20）：DMCore 的 `StreamTests`（清單解析，引擎用假的工具跑加密 TS、主清單加獨立音軌、DASH、失敗、直播）；
   DMApple 的 `StreamToolsTests`（ffmpeg 做的加密 H.264＋AAC 和 HEVC＋AAC 片段，輸出用 AVFoundation 讀、每一幀都能解碼）；
   模擬器上從嗅探到的 `.m3u8` 下載成 MP4（ffprobe：H.264 160x120 75 幀、AAC 立體聲、3.04 秒，`ffmpeg -f null` 解碼沒有錯誤）。
@@ -350,16 +604,16 @@ URLSession 引擎的細節：
 有引擎區的任務插件和守護進程型插件，每個啟用的插件註冊一個引擎，id 就是插件 id（`PluginService.syncEngines`）。安裝、移除、
 啟用、停用插件時重新同步；新註冊的引擎接回上次還在下載的任務（`TaskCoordinator.restartRunning`）。
 
-- **Gopeed 轉換的擴充**：`GopeedEngine`。一個檔案一個任務：
+- **Gopeed 轉換的擴充**沒有自己的引擎，共用一個 `builtin/gopeed`（`GopeedEngine`）。`onResolve` 的結果是一個任務，裡面每個檔案各自跑：
 
   | 時間點 | Gopeed 事件 | 之後 |
   |---|---|---|
-  | 開始或繼續 | `onStart` | 改好的請求交給委託傳輸；`blob:` 網址由建立它的 runtime 產生，直接存進任務資料夾 |
-  | 傳輸失敗 | `onError` | 擴充呼叫 `ctx.task.continue()` 就用改過的請求再委託一次（blob 從 `onStart` 重來）；最多連續 5 次 |
-  | 存好之後 | `onDone` | 任務完成 |
+  | 開始或繼續 | `onStart`，依安裝順序跑每個符合的擴充 | 照改好的請求建立子任務，引擎自動選；`blob:` 交給 `builtin/webobj` |
+  | 子任務失敗 | `onError` | 有人呼叫 `ctx.task.continue()` 就從 `onStart` 重來；最多連續 5 次 |
+  | 子任務完成 | `onDone` | 這個檔案完成 |
 
-  哪些擴充的事件會跑，和 Gopeed 一樣看 manifest 的 `match.urls`（比對原始網址）或 `match.labels`（比對請求的 label）；
-  轉換時只留下這個擴充自己的腳本，所以只會跑它自己的。
+  哪些擴充的事件會跑，和 Gopeed 一樣看 manifest 的 `match.urls`（比對原始網址）或 `match.labels`（比對請求的 label）。每個擴充仍各自一個沙盒，權限和儲存分開。
+  只有任務事件、比對所有網址的擴充（tor）沒有 `onResolve`：使用者貼的連結沒有人解析時，也交給 `builtin/gopeed`（`.torrent` 除外）。
 - **為 Indium 寫的插件**：`ScriptEngine`，每個任務一個 QuickJS runtime，跑引擎區的 `entry`（API 見下面「插件的 JS API」）。
   引擎區 `env: "wasm"` 的是 `WasmEngine`，每個任務一個 WASM 模組（見下面「WASM 環境」）。
 - **守護進程型**：`DaemonEngine`，整個插件一個 QuickJS runtime（見下面「守護進程型插件」）。
@@ -368,7 +622,7 @@ URLSession 引擎的細節：
 - `start` 多帶 `files`：任務的每個檔案（`name`、`path`、`size`），引擎照它把檔案寫在任務資料夾的 `path/name`。
 - 引擎回報的檔案都不是任務新增時那一個（例如壓縮檔解開成別的檔案），第一個就頂替它（同一個項目改名），
   之後的再加新項目。只有一個檔案的任務才用檔名當任務名稱。
-- **前景**：JS 只在前景跑。正在等委託傳輸的任務不算「只能前景的工作」，進背景時 runtime 結束、傳輸照常進行，
+- **前景**：JS 只在前景跑。正在等子任務的任務不算「只能前景的工作」，進背景時 runtime 結束、子任務照常進行，
   完成或失敗時 app 被叫醒再開 runtime 處理。還在跑 JS 的任務標成「已暫停・需要前景」，iOS 26 起先試背景許可。
 - 任務的進度、狀態、要記住的資料（`save`，重開後從 `savedState` 接著做）都照引擎契約回報。
 
@@ -379,11 +633,10 @@ URLSession 引擎的細節：
 | 欄位 | 說明 | 目前 |
 |---|---|---|
 | `type` | `task`（任務型）、`daemon`（守護進程型）或 `script`（附加腳本型，見下面「使用者腳本和附加腳本」） | ✅（守護進程型只有 `js`） |
-| `accepts` | 吃哪些輸入：網址規則、副檔名、scheme | ✅ |
-| `operation` | 操作區：操作邏輯（`entry`，`onResolve`）和介面網頁（`pages`） | ✅ |
-| `engine` | 引擎區：`env: "js"`、`env: "wasm"`，或 `modules: ["gopeed"]`（轉換的 Gopeed 擴充） | ✅ |
+| `operation` | 操作區：操作邏輯（`entry`）和介面網頁（`pages`） | ✅ |
+| `engine` | 引擎區：`env: "js"`、`env: "wasm"`，或 `modules: ["gopeed"]`（轉換的 Gopeed 擴充）。`accepts` 認得哪些輸入（網址規則、副檔名、scheme）、`parameters` 一個任務收什麼、`newTask` 新建任務視窗的欄位；守護進程的在 `runtime` | ✅ |
 | `runtime` | 守護進程型的執行環境：`env`、`entry`、`pages`、`permissions`；`linux` 另有 `image`、`overlay`、`init`、`args`、`port`、`ui` | `js` ✅；`linux` ✅ |
-| `settings`、`newTask`、`taskOptions`、`taskInfo` | 宣告的欄位（見下面「宣告的欄位」） | settings、taskOptions ✅ |
+| `settings`、`taskOptions`、`taskInfo` | 宣告的欄位（見下面「宣告的欄位」） | settings、taskOptions ✅ |
 | `accounts` | 登入的網站（登入頁、判斷登入完成的 cookie），見下面「登入」 | ✅ |
 | `operation.browser` | App 畫的瀏覽器（分頁、網址列、插件的工具列按鈕），見下面「插件的瀏覽器」 | ✅ |
 | `operation.scripts` | 注入瀏覽器網頁的 JS（match pattern、`includes`／`excludes`／`excludeMatches`、`requires`、`runAt`、`frames`） | ✅ |
@@ -391,7 +644,7 @@ URLSession 引擎的細節：
 | `operation.browser.attach` | 開放哪些附加腳本跑在這個瀏覽器：`auto`（自動載入）、`manual`（勾選後載入），值是 `"*"` 或插件 ID、`<市場>/*` 的清單 | ✅ |
 
 - 每一區有自己的權限（`AreaPermissions`）。
-- 插件可以停用（插件設定頁的「啟用」）：不解析連結，引擎也拿掉。
+- 插件可以停用（插件設定頁的「啟用」）：引擎拿掉，也不再問它連結和檔案。
 
 ### 宣告的欄位與標準設定頁
 
@@ -409,7 +662,7 @@ URLSession 引擎的細節：
 
 - **登入視窗**（`App/Accounts/LoginView.swift`）：app 畫的網址列和鎖頭，裡面是真的網站，用插件自己的網站資料。
   宣告的 `doneWhenCookie` 出現或換了值就自己關掉；沒宣告時由使用者按「完成」。視窗裡不跑插件的腳本。
-- **什麼時候打開**：設定頁按「登入」；新建任務時操作邏輯回 `indium.needsLogin(...)`，開完自動重試；
+- **什麼時候打開**：設定頁按「登入」；新建任務時引擎的 `onAdd` 回 `indium.needsLogin(...)`，開完自動重試；
   任務等登入（`DownloadTask.needsLogin`）時任務頁的登入按鈕，登入後 `TaskCoordinator.resumeAfterLogin` 讓這些任務繼續。
 - **登入過期**：插件提出的檔案用 `cookies: "jar"`，下載收到 401 或 403，`TaskStore.recordHTTPFailure` 把任務設成等登入，
   而不是失敗。URLSession 引擎和 `HTTPDownloadEngine` 都走這裡。
@@ -441,7 +694,7 @@ URLSession 引擎的細節：
   （不是文字時是 `bodyBase64`）、`json()`。回 `{ status, headers, body }`（`body` 是物件就送 JSON）、`{ bodyBase64 }`，
   或直接回一個值（JSON，200）。丟出錯誤是 500，沒註冊是 404。回應裡的 `Set-Cookie`、CSP 不會交給頁面。
 - **整個插件一個操作邏輯**：第一個請求時啟動，之後的請求都由同一個 runtime 回答（狀態留著），閒置 2 分鐘停掉。
-  插件停用、移除或更新時也停掉（`PluginService.syncEngines`）。解析新建任務的一行仍然各開一個 runtime。
+  插件停用、移除或更新時也停掉（`PluginService.syncEngines`）。
 - 一個請求最久 15 分鐘（`tasks.create` 要等使用者）；JS 每段執行仍然是 60 秒上限。
 - 還沒做：串流回應和 server-sent events（現在整個回應一次交回）。
 
@@ -449,15 +702,14 @@ URLSession 引擎的細節：
 
 | 呼叫 | 權限 | 說明 |
 |---|---|---|
-| `indium.tasks.create({ name?, files, folder?, engine?, origin?, request? })` | `operation.permissions.tasks` | 建立任務的唯一入口。打開新建任務視窗，使用者可以改、可以取消（回 `null`）。`files` 和 `onResolve` 回的格式一樣，也可以只寫網址或 `{ ref }`。一個任務：`folder` 沒寫時，多個檔案是資料夾、一個檔案是檔案。`engine` 寫 `self` 或引擎 ID；沒寫由 app 選，單檔時使用者可以換。回 `{ id, managed }`；守護進程的資料夾任務會拿到能用的 handle（`managed: true`）。App 在背景時回錯誤 |
+| `indium.tasks.create({ name?, files, folder?, engine?, origin?, request? })` | `operation.permissions.tasks` | 建立任務的唯一入口。打開新建任務視窗，使用者可以改、可以取消（回 `null`）。`files` 和 `onAdd` 回的格式一樣，也可以只寫網址或 `{ ref }`。一個任務、一個引擎：`folder` 沒寫時，多個檔案是資料夾、一個檔案是檔案。`engine` 寫 `self` 或引擎 ID；沒寫由 app 選，單檔時使用者可以換。回 `{ id, managed }`；守護進程的資料夾任務會拿到能用的 handle（`managed: true`）。App 在背景時回錯誤 |
 | `indium.tasks.handle(id)` | 同上 | runtime 重新啟動後拿回 handle；不歸這個插件管時回 `null` |
 | `handle.add(files)`、`info()`、`pause()`、`resume()` | 同上 | 加檔案（只有資料夾任務；App 在背景也行，因為不是新任務）、讀狀態和檔案、暫停、繼續（要前景）。不能改名、搬位置、刪檔、刪任務 |
 | `indium.tasks.onAnswer((request, handle) => …)` | 同上 | `create` 的視窗開著時 runtime 被結束（例如 App 進背景），使用者的回答在下一次啟動時交回；`request` 是 `create` 時給的名字。只在記憶體裡，App 結束就沒了（任務還在 `tasks` 裡） |
-| `indium.tasks.mine()` | 同上 | 這個插件建立或解析的任務、跑在它引擎上的任務，和列表看到的一樣（檔案各自選引擎的資料夾任務算一個，引擎不同時 `engine` 是 `mixed`）：`id`、`title`、`state`、`received`、`expected`、`engine` |
+| `indium.tasks.mine()` | 同上 | 這個插件建立的任務、跑在它引擎上的任務，和列表看到的一樣：`id`、`title`、`state`、`received`、`expected`、`engine` |
 
-- 插件交來的單一檔案，視窗的「自動」只用內建引擎，不會再轉給別的插件解析（瀏覽器交來的下載也是）。
+- 插件交來的單一檔案，視窗的「自動」只問內建引擎，不會再轉給別的插件（瀏覽器交來的下載也是）；指名的引擎照樣先問它的 `onAdd`。
 - `{ ref }`：`download` 事件或嗅探給的代號，app 換成自己留著的請求。
-- 守護進程的資料夾任務只用一個引擎（之後加的檔案也走它）；其他插件的，每個檔案各自選引擎。
 - 等使用者回答的時間不算閒置（`OperationLogicHost.waitForUser`）：插件的 runtime 不會因為閒置被結束。
 - handle 的判斷在 `PluginTaskHandles`（DMRuntime）：守護進程型、插件開著、任務的 `managedBy` 是它。任務詳細頁顯示
   「由「X」管理」和「收回管理權」；停用或解除安裝插件時一起收回（`TaskCoordinator.releaseHandles`）；任務刪掉就沒了。
@@ -467,27 +719,19 @@ URLSession 引擎的細節：
 
 ### 新建任務視窗（`NewTaskView`、`NewTask.swift`，App）
 
-- 文字框一行一個連結（http、https、`magnet:?`）；不是連結的行標紅，「下載」按不下去。`PasteButton` 把剪貼簿接在後面。
-- 「引擎」（`NewTaskEngine`）：
-  - `auto`：每一行各自選（`plan(url, engine: .auto)`）：先 `PluginOperations.resolve`，沒有結果時磁力連結和 .torrent
-    交給 BitTorrent，其他用 `EngineSelector` 的 `auto`。和以前貼上連結的行為一樣（`addURL` 就是它）。
-  - `plugin(id)`：只交給這個插件（`resolve(_:options:using:)`）。它沒有操作邏輯、只有引擎時，這一行就是交給它引擎的一個檔案。
-  - `builtin(id)`：用這個內建引擎直接下載這一行。
-  - 清單（`engineChoices`）：`PluginOperations.accepting(url)` 和 `EngineSelector.candidates` 對每一行取交集，只列出吃得下每一行的。
-- 選了插件時顯示它的 `newTask` 欄位；送出的值是使用者改過的，其餘用欄位的預設值。這些值傳給 `onResolve` 的
-  `options`，插件沒給檔案自己的 `options` 時也放進每個檔案的描述檔。
-- 「預覽」（`LinePlan`）：
-  - 插件解析的結果列出檔案，可以取消勾選；加入時只加勾選的（`addResolved(_:keep:)`）。
-  - 種子：先用「先選檔案」加進 BitTorrent 引擎，拿到檔案清單後列出來。按「下載」時把勾選的交給 `selectFiles`；
-    還沒拿到清單就按下載，任務留在「需要處理」，在任務詳細頁選（`TorrentSection` 的「選擇要下載的檔案」）。
-    預覽用的種子沒被下載（取消、改了那一行或換了引擎）就刪掉。
-  - 直接下載的行顯示檔名和引擎。
-- 「下載」一行一行加入；失敗的行留在視窗，附上錯誤，成功的行拿掉。
-- 打開方式：下載列表的「+」、`indium://add?url=…`（可以有多個 `url=`，一個一行）、從別的 App 打開的 `magnet:`。
-  後兩者只把連結填進視窗（`AppModel.newTask`），由使用者按下載。用 App 打開 .torrent 檔也是（2026-12-22）：內容先讀進 `AppModel.openedTorrents`，視窗顯示檔名並自動列出檔案。
+- 兩個按鈕（使用者 2026-12-24 定）：「新增下載」打開文字框；「打開檔案」打開檔案選擇器，選好之後同一個視窗裡是那個檔案（一次一個任務）。
+  有開著的引擎宣告了副檔名（`AppModel.fileEndings`）才有「打開檔案」，所以 App Store 版一開始沒有。
+- 文字框一行一個連結；一行裡有好幾個連結時拆開（`LinkText.lines`）。不是連結的行標紅，「下載」按不下去。`PasteButton` 把剪貼簿接在後面。
+- 表單是 `NewTaskForm`：每一行各自問引擎（`TaskCoordinator.workOut`），結果是 `EnginePlan`。「引擎」選「自動」就照順序問，選一個就只問它；清單只列吃得下每一行的。
+- 引擎回了檔案清單的，列出來勾選（`FileChoiceRows`）。清單還沒出來時有開關「清單出來後讓我選」（預設開），「下載」可以先按（`NewTask(unlisted:)`）。
+- 兩行以上、同一個引擎、而且它收 `url[]`：開關「合併成一個任務」（預設開），資料夾名稱預設是共同的網域，沒有就用日期（`EnginePlan.folderName`）。
+- App Store 版的任務上限數合併之後的任務（`NewTaskForm.Unit`），不數行。
+- 「下載」一次建立；失敗的行留在視窗，附上錯誤，成功的行拿掉。
+- 打開方式：下載列表的按鈕、`indium://add?url=…`（可以有多個 `url=`，一個一行）、從別的 App 打開的 `magnet:`、`ed2k:` 和檔案。
+  都只填進視窗，由使用者按下載。iOS 要在編譯時就寫好能打開的副檔名，所以從別的 App 打開檔案只有完整版的 `.torrent`、`.emulecollection`。
 - 所有建立任務的路都經過這個視窗（2026-12-22，architecture-next 第 7 節「新任務一律經過使用者」）：插件的
   `tasks.create`，網頁下載（代理接手前先問、長按「下載連結」、`<a download>`、WebKit 存的 blob／data），
-  `GM_download`。等視窗回答的地方用 `AppModel.askNewTask`（回新加的任務 ID）。沒有不經過視窗的路。
+  `GM_download`。一次只開一個，其他的排隊，等上一個完全關掉才開（`openQueuedNewTask`）。等視窗回答的地方用 `AppModel.askNewTask`（回新加的任務 ID）。沒有不經過視窗的路。
   App 在背景時建立任務直接回錯誤（`AppModel.requireForeground`，看 `scenePhase`），更新已有的任務不受影響。
 - 固定欄位：「任務名稱」（預設檔名）、「檔名」或「資料夾名稱」、「下載位置」（`DocumentsFolderPicker`：Documents 底下的資料夾，
   可以新增；註腳寫出在「檔案」App 裡的位置）。
@@ -495,32 +739,47 @@ URLSession 引擎的細節：
     選擇器把它們顯示成灰色，寫出是哪個任務的；按「下載」時再檢查一次（`TaskCoordinator.checkFolder`）；改路徑（`edit`）也檢查。
     沒問使用者就加進來的，協調器改放最上層。任務移除之後，留下的資料夾就能選。
   - **記住上次的資料夾**（2026-12-22，`AppModel.lastDirectory`）：每個引擎各記一個，「自動」用它將會選的那個引擎。資料夾不見了、或變成任務的，就回到最上層。
-- 引擎的欄位：`PluginField.advanced` 的欄位收在「顯示詳細資料」裡（必填又沒值的不收）。HTTP 引擎宣告 Cookie 和自訂標頭兩個
-  advanced 欄位，套用到請求上（`NewTask.requestFields`），不當成插件的選項。
-- 三種開法：一般（一行一個連結）；網頁停住的回應（`HeldResponse`，只有一行，「取消」交回網頁，網頁才做得出來的不能換引擎）；
-  插件的提議（`PluginResolution`，引擎由插件選好，列出檔案）。`tasks.create` 的提議是一個資料夾任務，守護進程的會寫「之後由這個插件管理」。
+- 引擎的欄位：`PluginField.advanced` 的欄位收在「顯示詳細資料」裡（必填又沒值的不收）。請求本身的參數（標頭、Cookie、代理…）由引擎的填法決定，不當成插件的選項。
+- 四種開法（`NewTaskRequest.Subject`）：一般（一行一個連結）；網頁停住的下載或插件交來的一個網址（`HeldResponse` 是一種 handle，「取消」交回網頁，網頁才做得出來的不能換引擎）；
+  使用者選的檔案（`PickedFile`）；插件的提議（引擎由插件選好，列出檔案；帶 handle 的只有一個東西、一個引擎，不列檔案）。
+- 預先填好的名稱是請求的，使用者改過的才算他取的（`TaskPlacement.defaults`、`chosenName`、`titleChosen`）。插件給的任務名稱不會被引擎取的檔名蓋掉（`titleGiven`）。
+  `tasks.create` 的提議是一個資料夾任務，守護進程的會寫「之後由這個插件管理」。
 
-### 操作邏輯的 `resolve`（`PluginOperations`，DMRuntime）
+### 一個網址或檔案怎麼變成任務（`TaskCoordinator.workOut`，DMCore；`EngineAdd`，DMRuntime）
 
-- 新建任務視窗的「自動」：啟用的插件裡 `accepts` 相符、而且有操作邏輯的，依相符程度（網址規則 > 副檔名 > scheme）
-  依序跑 `onResolve`，用第一個有結果的。指定了插件時只跑那一個（`using:`）。
-  - 前一個失敗或沒有結果就換下一個。插件用 `MessageError` 丟出的錯誤會直接顯示給使用者，不再往下試。
-  - 都沒有結果、而且有插件丟了一般錯誤時，顯示第一個錯誤（「「插件名稱」無法解析這個網址：…」），不改成直接下載這個網址。
-    Gopeed 這時會交給內建解析，但它的新建任務視窗會先讓使用者看到結果；我們會直接下載，存成一個網頁檔。
-    沒有插件認領、或認領的插件沒有結果也沒有錯誤，才直接下載這個網址。
-- 結果是檔案清單，每個檔案可以指定引擎（`engine: "self"` 是插件自己的引擎）和 `options`（進描述檔）。
-  轉換的 Gopeed 擴充：有 `onStart` / `onError` / `onDone` 腳本會處理的檔案（網址或 label 相符），引擎就是這個擴充自己的，
-  其他的照一般規則選（大多是 URLSession，在背景也能下載）。
+創建任務只和引擎區互動（使用者 2026-12-24 定）。內建、JS、wasm、Linux、守護進程都是同一個契約 `DownloadEngine.add(EngineOffer) -> EngineAnswer?`。
+
+- **問誰**：網址照 `EngineSelector.candidates`（網址規則 > 副檔名 > scheme），檔案照副檔名（`candidates(forFile:)`）。指定了引擎時只問那一個。
+- **怎麼回答**（插件是 `onAdd(request, options)`；wasm、Linux 收到 `call` 的 `add`）：
+
+  | 回答 | 意思 |
+  |---|---|
+  | `null` | 不是我的，問下一個 |
+  | `true`，或沒有註冊 | 照原樣收下 |
+  | `{ name, files }` | 有這些檔案，給使用者勾選 |
+  | `needsLogin`、`needsSettings` | 開登入視窗或設定頁，再問一次 |
+
+- 用 `MessageError` 丟出的錯誤直接顯示，不再往下試。其他的錯誤換下一個一樣精確的引擎，都失敗時顯示第一個錯誤（「「插件名稱」無法解析這個網址：…」），
+  不改成直接下載這個網址：那會存成一個網頁檔。
+- 一般引擎開一個臨時的 runtime 來問，問完就結束；守護進程問的是一直在跑的那一支。沒有時間限制；視窗關掉就不等了（`EngineAdd.wait`），守護進程也不會為了這個問題繼續跑。
+- **先建立，之後再選檔案**：任務記著 `openOffer`，在任務裡接著問。app 拿到清單後問使用者（`chooseFiles`），任務是「需要處理」。
+  引擎照原樣收下、開始之後才知道有哪些檔案的，從 `start.choose` 知道使用者還沒選，用 `prompt.files` 問。選過的存在任務裡（`ProgramDesk.known`）。
 - **網址規則**和 Gopeed 相同：`<scheme>://<host><path>`，只比對路徑、不含 query，路徑結尾的 `/` 可有可無（`/watch/*` 比對得到 `/watch?v=1`）；`*` 代表任意字元。`*` scheme 只算 http 和 https。`magnet:?xt=…*` 這種規則比對磁力連結。
 
 ### Gopeed 擴充的轉換（`GopeedConversion`，DMCore）
 
 - Gopeed 擴充的資料夾裡沒有 `plugin.json`（側載），或市場紀錄寫 `compat: "gopeed@2"`，載入時就轉成第二版的任務型插件：
-  - `onResolve` 的網址規則成為 `accepts.urls`；有 `onResolve` 就有操作區，有 `onStart` / `onError` / `onDone` 就有引擎區，
-    兩區都用 `gopeed` 模組。
+  - 四個事件的網址規則都由 `builtin/gopeed` 讀原本的 `manifest.json`：有 `onResolve` 的認得那些網址（`EngineDeclaration.gopeed`），只有任務事件的跟著跑（`joins`）。
   - 權限：網路來自市場審過的紀錄，沒有紀錄（側載）就是任何網站。腳本裡用到 `webview` 就給「在網頁裡執行程式」，
     引擎區只能開不顯示的頁面；用到 `getCookies` / `setCookie` 就給「讀取登入資料」。
   - 設定沿用 Gopeed 的 `settings[]`；市場紀錄可以把同名欄位改成 `secret`，也可以列出不支援的功能（`unsupported`）。
+- 對到「插件的四區」：`onResolve` 是 Task 的 `onAdd`，`onStart` / `onError` / `onDone` 是 Task 邏輯，`settings[]` 是設定。
+- **翻譯模板有兩部分**：每個擴充自動產生一份宣告，加上整個 app 共用一個內建的 Task `builtin/gopeed`。不替個別擴充寫程式。
+  `builtin/gopeed` 依安裝順序跑每個符合的 `onStart`，建立子任務下載；失敗跑 `onError`，有人呼叫 `continue()` 就重來；完成跑 `onDone`。
+  它要由 app 內建，因為一般插件在自己的沙盒裡，不能執行別的插件；每個擴充仍各自一個沙盒，權限和儲存分開。
+  Task 收的參數是請求本身（網址、方法、標頭、Cookie、內容）加上 `labels`：`onResolve` 把 `onStart` 要用的東西（檔案 ID、畫質…）放在裡面，彈窗列成唯讀的「標籤」。
+- `onResolve` 回傳的 `blob:gopeed/<代號>` 是 handle，不是網址：彈窗裡唯讀，用 stringify 顯示名稱和大小。`onStart` 才產生的是 Task 內部的事，不經過彈窗。
+- 和 Gopeed 一樣照安裝順序：符合的擴充都跑 `onResolve`，後面的看得到前面改過的請求；同一個任務也會依序跑每個符合的擴充。只管 Gopeed 擴充解析出來的任務，不碰其他插件和內建瀏覽器的下載。
 - 轉換結果快取在 `PluginState/conversions/`，以轉換器版本和檔案大小、修改時間為鍵。不改擴充的任何檔案。
 - 相容層提供的 Gopeed API：
   - 全域物件 `gopeed`：events、info、host.env、logger、settings、storage
@@ -529,10 +788,10 @@ URLSession 引擎的細節：
   - 工作事件裡的 `ctx.task.meta.req` 有 `setUrl`、`putLabel`、`putHeader` 等方法，`onError` 另有 `ctx.task.continue()`。
   - `runtime.blob` 和 `runtime.ffmpeg`：見下面「Blob 網址與影音合併」。
 - 實測：Gopeed 官方 YouTube 擴充 2.0.1 原檔不改，經轉換後解析、取得 PoToken、下載 SABR 影音串流並合併，
-  由它自己的引擎完成（`YouTubeExtensionTests`，預設跳過；iPhone Air 模擬器上也跑過）。
+  由 `builtin/gopeed` 完成（`YouTubeExtensionTests`，預設跳過；iPhone Air 模擬器上也跑過）。
 - 市場組織 fork 的五個 Gopeed 擴充（youtube、twitter、pixiv、telegram、baiduwp）原檔不改，從安裝、轉換、解析跑到下載完成，
   選引擎和 app 相同（`GopeedForkTests`，要網路，預設跳過）。twitter、pixiv 的檔案由 URLSession 下載，
-  youtube、telegram 由各自的引擎下載。baiduwp 要百度開放平台的帳號，只測沒帳號時會正確報錯。
+  youtube、telegram 由 `builtin/gopeed` 下載。baiduwp 要百度開放平台的帳號，只測沒帳號時會正確報錯。
 
 ### 使用者腳本和附加腳本（`UserscriptConversion`、`ScriptAttachment`，DMCore）
 
@@ -697,21 +956,25 @@ URLSession 引擎的細節：
 ### 插件的 JS API（`indium`，為 Indium 寫的插件）
 
 ```js
-indium.operation.onResolve(async (input, options) => ({ name, tasks: [{ name, request, engine, options }] }));
 indium.operation.onRequest(async (req) => ({ status: 200, body: { ok: true } }));   // 頁面的 /api/…
 await indium.tasks.create({ files: ['https://example.com/a.zip'] });   // 使用者取消時是 null
-indium.engine.onStart(async (start) => { const id = await indium.transfer({ request, file }); indium.save({ id }); });
-indium.engine.onTransfer(async (event) => { if (event.type === 'finished') indium.state('completed'); });
+indium.engine.onAdd(async (request, options) => ({ name, files: [{ name, path, size, request }] }));   // 還沒有任務：要不要收、有哪些檔案
+indium.engine.onStart(async (start) => { await indium.create({ files: [{ name: 'part', request }] }); });   // 子任務
+indium.engine.onChild(async (event) => { if (event.type === 'finished') indium.state('completed'); });
 indium.engine.onUpdate(...); indium.engine.onStop(...);
+indium.engine.onPriority(({ files }) => { ... });   // 使用者在播的檔案和接下來要用到的部分：[{ path, rank, ranges }]，可以不理
 ```
 
-- 回報：`indium.progress`、`indium.files`、`indium.state`、`indium.save`；`indium.cancelTransfer(id)`；`indium.setFileName(name)`。
+- 回報：`indium.progress`、`indium.files`（還沒下載完、已經可以讀的部分寫在 `ready`，就能邊下邊播）、`indium.state`、`indium.save`；`indium.setFileName(name)`。
   `start` 帶 `kind`（`file`、`folder`、`unknown`）和 `name`（使用者取的名字，沒有就是 null）。
 - `indium.fs` 只能讀寫任務自己的資料夾（守護進程：插件自己的資料夾）：`writeText`、`appendText`、`readText`、
   `writeBase64`、`appendBase64`、`readBase64(path, offset?, length?)`（一段最多 16 MB）、`size`、`exists`、`move`、
   `remove`、`list`。
 - `indium.storage`、`indium.settings`、`indium.log`、`MessageError`。
-- 守護進程另外有 `indium.daemon.onTasks`、`indium.daemon.onAdd`、`indium.task(id)`（見「守護進程型插件」）。
+- 設定頁改的值按「儲存」才存（`PluginRegistry.saveSettings`），只通知一次、列出改了哪些：正在跑的 UI 邏輯、引擎（每個任務的 runtime）先拿到新的
+  `indium.settings`，有註冊的再收到 `indium.on('settings', ({ settings, changed }) => …)`。沒在跑的不會為此啟動，下次啟動時讀。
+  WASM 是 `next` 回的 `{"type":"settings"}`；Linux 是 `settings` 訊息，`hello` 之後也先送一次；守護進程只收到一次。Gopeed 擴充每次執行都重讀，沒有通知。
+- 守護進程另外有 `indium.daemon.onTasks`、`indium.task(id)`（見「守護進程型插件」）。
 - 名稱是這份實作的提案（規劃文件第 17 節）。
 
 ### 插件的網頁（`runtime.webview`）
@@ -739,7 +1002,7 @@ indium.engine.onUpdate(...); indium.engine.onStop(...);
   - 每次轉址都重新檢查 `NetworkPolicy`。
   - 不使用 App 的 cookie；需要 cookie 時由插件自己放在 header 裡。
 - **Gopeed 相容層**：每個事件都開一個新的 runtime（有 blob 網址的除外，見下一節）。
-- **為 Indium 寫的插件**：操作邏輯每次 `resolve` 開一個，引擎每個任務一個，守護進程整個插件一個（`PluginScripts`）。
+- **為 Indium 寫的插件**：操作邏輯一個，引擎每次 `onAdd` 開一個、每個任務一個，守護進程整個插件一個（`PluginScripts`）。
 - **`crypto.subtle.digest`**：SHA-1、SHA-256、SHA-384、SHA-512（CryptoKit；其他平台 swift-crypto）。HMAC、金鑰、加解密還沒有。
 - **串流**：前置腳本有最基本的 `ReadableStream`（預設 reader、pull、cancel、async 迭代、`Blob.stream()`）。`fetch` 的 `response.body` 是 `ReadableStream`，但 fetch 會先把整個回應下載完，再一次交出。
 
@@ -757,13 +1020,13 @@ swift-system 也固定在 1.5.x（1.6 以後和 WasmKit 0.2 的 SystemExtras 衝
 
   | 匯入 | 做什麼 |
   |---|---|
-  | `next(buf, cap) -> len` | 等下一則訊息（`start`、`update`、`stop`、`transfer`），寫進緩衝區 |
+  | `next(buf, cap) -> len` | 等下一則訊息（`call`、`start`、`update`、`stop`、`child`、`page`、`answer`…），寫進緩衝區 |
   | `poll(buf, cap) -> len` | 同上，沒有訊息就回 0，不等 |
-  | `call(req, reqLen, buf, cap) -> len` | 一個要求（`progress`、`files`、`state`、`save`、`transfer`、`cancelTransfer`、`setFileName`、`log`），回答寫進緩衝區；錯誤回 `{"error": …}` |
+  | `call(req, reqLen, buf, cap) -> len` | 一個要求（`progress`、`files`、`state`、`save`、`reply`、`create`、`child`、`web`、`handle`、`prompt`、`setFileName`、`log`…），回答寫進緩衝區；`web`、`handle`、`prompt` 先回 `id`，結果是 `answer` 訊息；錯誤回 `{"error": …}` |
   | `result(buf, cap) -> len` | 上一則太長、放不進緩衝區的訊息或回答：回傳的長度大於 `cap` 時，用更大的緩衝區再拿一次 |
 
-- **委託傳輸**：要 `permissions.transfers`。`transfer` 的回答是傳輸代號；完成或失敗用 `transfer` 訊息送來。
-  只在等傳輸的模組會被結束，傳輸完成時用新的 `start`（帶 `transfers`）重新啟動。
+- **子任務**：`create` 的回答是子任務的 id；進度、完成、失敗用 `child` 訊息送來。
+  只在等子任務的模組會被結束，子任務完成時用新的 `start`（帶 `children`）重新啟動。
 - **停止**：`stop` 訊息之後模組要自己結束；過了期限強制結束（`kill`，下一次匯入呼叫就停）。
 - **WasmKit 0.2 的坑**：WASI 不會關閉模組開的檔案，執行完由 App 關掉 3–255 號檔案描述元；
   `Store.resourceLimiter` 是 SPI（`@_spi(Fuzzing) import WasmKit`）。
@@ -776,32 +1039,69 @@ swift-system 也固定在 1.5.x（1.6 以後和 WasmKit 0.2 的 SystemExtras 衝
 
 ```js
 indium.daemon.onTasks((tasks) => { /* 啟動後第一件事：[{ task, title, state, descriptor, saved }] */ });
-indium.daemon.onAdd(async (input, options) => ({ name, files: [{ name, path, size, request }] }));
-indium.engine.onStart((start) => { const t = indium.task(start.task); /* t.progress / files / state / save / transfer / fs */ });
+indium.engine.onAdd(async (request, options) => ({ name, files: [{ name, path, size, request }] }));
+indium.engine.onStart((start) => { const t = indium.task(start.task); /* t.progress / files / state / save / create / fetch / fs */ });
 indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.pages）的 /api/…
 ```
 
-- **新增**：新建任務視窗把輸入交給 `onAdd`（`PluginOperations.daemonAdd`），回的每個檔案都是這個守護進程的任務；
-  檔案沒寫 `request` 就用輸入。一個檔案、沒有資料夾時是一個任務，否則一組。`accepts.schemes` 宣告的
+- **新增**：和引擎區一樣是 `onAdd`，檔案沒寫 `request` 就用傳進來的。`accepts.schemes` 宣告的
   協定（例如 `ipfs:`）新建任務視窗和 `indium://add` 都收。
-- **任務**：`start`、`update`、`stop`、`transfer` 和引擎區一樣，只是每則都帶 `task`。回報用 `indium.task(id)`。
+- **任務**：`start`、`update`、`stop`、`child` 和引擎區一樣，只是每則都帶 `task`。回報用 `indium.task(id)`。
   事件處理要很快回來，工作在 runtime 裡繼續跑。處理失敗的任務標成失敗。
 - **資料夾**：`indium.fs` 是插件自己的資料夾（`PluginState/<id>/data`），所有任務共用；`indium.task(id).fs` 是那個任務的資料夾。
-- **何時在跑**：有任務在跑（包括在前景等委託傳輸）、頁面或新建任務視窗在問它。都沒有 30 秒就結束，
+- **何時在跑**：有任務在跑（包括在前景等子任務）、頁面或新建任務視窗在問它。都沒有 30 秒就結束，
   下次有事再啟動，先收到 `tasks`，再收到要接著做的任務的 `start`。
-- **背景**：只在等委託傳輸的任務讓傳輸繼續、runtime 結束；傳輸完成時用新的 `start`（帶傳輸結果）接著做。
+- **每個任務的防火牆**：`runtime.parameters` 沒列 `firewall` 就不載入。`indium.task(id).fetch` 由 app 套那個任務的規則；直接用 `fetch` 的只有插件的規則。
+- **背景**：只在等子任務的任務讓子任務繼續、runtime 結束；子任務完成時用新的 `start`（帶 `children`）接著做。
   其他還在跑的任務標成「需要前景」。
 - **提出任務**：宣告 `permissions.tasks` 的守護進程也有 `indium.tasks.create`、`mine`（`OperationLogicHost.registerTasks`）；
   `engine: "self"` 是自己。
 - **任務 handle**（2026-12-22）：`indium.tasks.create` 建立、使用者同意的資料夾任務歸這個守護進程管，可以 `add`、`info`、`pause`、
   `resume`（見「提出任務」）。描述檔換過時 `update` 也帶 `files`，守護進程照新的檔案清單繼續。等使用者回答時 runtime 不會因為閒置結束；
   視窗開著時 runtime 被結束的，答案在下次啟動時用 `answer` 事件交回（`tasks.onAnswer`）。
-- **範例**：`Samples/indium-plugin-ipfs`（IPFS 示範）：用委託傳輸從 trustless gateway 下載 CAR，用 CID 驗證每個區塊的
+- **範例**：`Samples/indium-plugin-ipfs`（IPFS 示範）：用子任務從 trustless gateway 下載 CAR，用 CID 驗證每個區塊的
   sha2-256，存進共用的區塊庫，再照 UnixFS（dag-pb、raw）組回檔案和資料夾；區塊都在就不再連網。
   有自己的介面（區塊庫狀態、任務、貼連結新增）。
   2026-12-22 起一個任務可以有很多檔案（一個 CID 一個，CAR 暫存成 `ipfs-<CID>.car`，做完的記在 `save`）。頁面多了「加到收藏」：
   第一次用 `tasks.create` 建「IPFS 收藏」資料夾任務，handle 的 id 存在 `indium.storage`（所以多宣告了 `permissions.storage`），
   之後的連結用 `handle.add` 加進去，不再問；handle 失效（收回、刪掉、停用）時再問一次。
+
+### iOS 上的 libcurl（`CurlTransport`，DMCurl；`SystemProxy`，DMApple）
+
+使用者 2026-12-23 定：iOS 加入 libcurl，wxmp 擴充用它。設計見 architecture-next.md 第 16 節「iOS 上的 libcurl」。
+
+- 用在兩個地方：
+  - **插件的 `fetch`**：Gopeed 擴充呼叫 `__gopeed_setFingerprint(…)` 之後，那個執行環境的請求都帶指紋，由 `ConnectionTransport` 交給 `CurlTransport`。wxmp 解析文章網頁走這條；解析出來的影片照常由 `builtin/http` 下載。
+  - **`builtin/libcurl` 引擎**：帶代理、指紋或略過憑證檢查的請求。
+- 底下是 curl-impersonate（libcurl 接改過的 BoringSSL），`scripts/build-curl.sh` 編成動態 framework（約 2.9 MB），只有 http 和 https，沒有 HTTP/3；
+  符號只露出 `curl_*`，所以和 libtorrent 的 OpenSSL 不衝突。握手內容和官方編好的比對過，除了每次都不同的亂數以外一樣。
+- **防火牆**（`CurlTransport.guarded`）：連線之前用 `CURLOPT_OPENSOCKETFUNCTION` 拿實際的位址去問，擋下就不開 socket。
+  規則要看位址時不重複用連線，也不走系統的代理，每個請求都重新問一次。
+- **代理**：代理本身和一般的連線一樣要過防火牆；目標的位址只有代理知道，所以看位址的規則對目標沒有意見，由網域的規則決定（`screen(…, proxied:)`）。
+  SOCKS 一律由代理查網域（`socks5` 當成 `socks5h`）。沒寫代理時照系統的設定（`SystemProxy`，不支援 PAC），`none` 是不用。
+- **憑證**：由系統判斷（curl 的 Apple SecTrust），使用者自己裝的根憑證也算。
+- 不同指紋的連線不共用；`chrome`、`safari`、`firefox`、`edge` 是 libcurl 認得的最新版本，也可以寫版本（`chrome136`）。
+- App 被暫停過之後（`CurlTransport.forgetConnections`）：每個 transport 下一次送出時換一組新的 loop，用新的連線；
+  舊的 loop 等手上的傳輸做完才結束，結束時關掉留著的連線，所以正在下載的不會被切斷。
+
+### 媒體核心（`MediaCore`，DMCore；`Packages/DMMedia`；`scripts/build-ffmpeg.sh`）
+
+使用者 2026-12-23 定：FFmpeg 加 VideoToolbox 做成一個媒體核心，JS 和 wasm 共用。設計見 architecture-next.md 第 13 節「媒體核心」。
+
+- **就是 FFmpeg 9.1 的 `ffmpeg` 和 `ffprobe`**，參數和命令列一樣，在 app 的行程裡跑（`IndiumMedia.xcframework`，約 10 MB）。用 LGPL 的組合，沒有 x264；
+  H.264、HEVC、ProRes 由 VideoToolbox 編碼，VP8、VP9、Opus、MP3 由 libvpx、libopus、LAME 編碼。只編進用得到的格式（清單在建置腳本裡）。
+- **命令列工具原本是跑一次就結束的**，所以：
+  - `ffmpeg` 在函式庫裡有兩份、`ffprobe` 一份，各自的變數放在自己的記憶體區段，每次跑之前還原成剛載入的樣子（`runs.cpp`）。所以同時最多兩個 `ffmpeg`，其他的排隊。
+  - `exit()` 換成結束那條執行緒；訊號、終端機、會影響整個函式庫的設定都拿掉（`change.py`，位置對不上就停）。紀錄的詳細程度每次各自算。
+- **檔案**：每次只看得到一個資料夾，相對路徑從那裡開始，其他一律拒絕（開檔關卡）。跑到一半資料夾被搬走也沒關係。
+- **網址**：`http`、`https` 換成由 app 開（`http.c` → `WebRequest`），用同一套網路層：防火牆、轉址檢查、登入、代理、系統的憑證。讀得慢時先放掉連線，之後用 `Range` 接著要。
+  其他協定（TCP、UDP、RTP、RTMP）是 FFmpeg 自己的連線，經過關卡問防火牆。
+- **誰在用**：
+  - 引擎區和守護進程的 `indium.ffmpeg`、`indium.ffprobe`；wasm 的 `ffmpeg`、`ffmpegStop`、`ffprobe`（`MediaCall`、`WasmMedia`）。守護進程的 `indium.task(id).ffmpeg` 另外套那個任務的規則。
+  - Gopeed 的 `runtime.ffmpeg.merge`、`convert`（`MediaWorkspace`）。
+  - HLS、DASH 的 TS 轉 MP4 和影音合併（`AppleStreamTools`）。原本自己寫的 TS 解析和 AVFoundation 合併拿掉了。
+- **背景**：只在前景跑。JS 的執行環境結束時一起停。
+- 還沒做：WebCodecs（等有插件要用）、Linux 的 virtio-media、軟體解碼 AV1（要另外放 dav1d）。
 
 ### Blob 網址與影音合併（`gopeed.runtime.blob` / `ffmpeg`）
 
@@ -810,27 +1110,26 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
   - 有 blob 網址的 runtime 不會在事件結束時關掉，由 `GopeedBlobRegistry` 保留到網址被 revoke。
   - App 重開後這些網址全部失效。像 Bilibili、YouTube 擴充那樣在 `onStart` 重新建立網址的插件可以接著下載；沒有這樣做的，會顯示「插件產生的串流已失效」。
   - 刪除插件時，它的 blob 網址和 runtime 一起釋放。
-- **下載**：blob 網址由擴充自己的引擎（`GopeedEngine`）打開，直接寫進任務資料夾，在前景執行。
-- **`ffmpeg.merge({ video, audio })`**：iOS 上沒有 FFmpeg，改用 AVFoundation 把一條視訊軌和一條音訊軌放進 MP4，不重新編碼（`AVFoundationMuxer`，DMApple，實作 DMRuntime 的 `MediaMuxer`；沒有合併器時呼叫會回 NotSupportedError）。
-  - 輸入可以是 `{ url, headers }`（App 經過 HTTP 用戶端接口下載，Apple 上是 URLSession；同樣受網路權限限制，不帶 cookie），或 `inputs({ signal })` 回傳的 `ReadableStream`。
-  - 兩個輸入都先完整存到暫存檔，再合併。進度顯示的是輸入下載了多少。
-  - fragmented MP4 的 moov 若寫了總長度（YouTube 的 SABR 串流就是），AVFoundation 會把長度算兩次，影片後半段停在最後一格。合併前會把這種暫存檔 moov 裡的長度欄位清成 0（`FragmentedMP4`），讓 AVFoundation 從片段計算長度。
-  - 只支援 `format: "mp4"`；輸入要是 AVFoundation 讀得懂的 MP4 / fMP4（.m4s）/ M4A / MOV，編碼是 H.264、HEVC、AAC 這類。WebM、MKV 不支援。
-  - `args` 只認 `-shortest` 和 `-metadata title=…`（以及 artist、album、comment、description、date），其他選項會略過並記在 log。
+- **下載**：由 `builtin/webobj` 的子任務打開（`ContentHandle`、`ContentDownloads`），在前景執行。`onResolve` 產生的在彈窗裡是 handle，`onStart` 產生的不經過彈窗。
+- **`ffmpeg.merge({ video, audio, subtitle })`**：不重新編碼，輸出 mp4、mkv、webm、mpegts；`args` 原樣交給 FFmpeg。**`ffmpeg.convert({ input, output })`**：輸出 mp3、m4a、mp4、webm、mkv，
+  編碼 h264、hevc、vp8、vp9、aac、mp3、opus、alac、flac 或直接複製（`MediaCore.convert`：編碼已經對的就不重編，沒寫位元率就照原檔的估）。
+  - 輸入可以是 `{ url, headers }`（App 經過 HTTP 用戶端接口下載；同樣受網路權限限制，不帶 cookie），或 `ReadableStream`；`merge` 也可以給 `inputs({ signal })`。
+  - 輸入先完整存到暫存檔。進度顯示的是輸入下載了多少。
+  - MP4 裡的 HEVC 標成 `hvc1`，不然 Apple 的播放器不認。
   - 合併輸出只在被讀取時才開始，和 Gopeed 一樣。
 
 ### 插件的瀏覽器（`RichBrowser`、`RichBrowserView`、`BrowserScripts`，App）
 
 插件在操作區宣告 `browser`，App 就給它一個瀏覽器（architecture-next.md 第 10 節第 8 點的 RichWebview）。
-內建的「網頁下載」現在只有這份宣告（`App/BuiltinPlugins/webdownload/plugin.json`），沒有自己的程式。
+內建的「網頁下載」（`App/BuiltinPlugins/webdownload`）是這份宣告，加上判斷什麼是下載的 `operation.js` 和它的設定。
 
 ```json
-"operation": { "env": "web",
+"operation": { "env": "js", "entry": "operation.js",
   "browser": { "title": "瀏覽器", "home": "https://www.google.com",
                "toolbar": [ { "id": "info", "icon": "info.circle", "title": "說明", "panel": "panel.html" } ] },
   "scripts": [ { "matches": ["https://*.example.com/*"], "file": "inject.js", "runAt": "end" } ],
   "permissions": { "cookies": "read", "cookiesAdjustable": true,
-                   "web": { "navigate": ["*"], "downloads": { "page": "on", "user": "on" },
+                   "web": { "navigate": ["*"], "downloads": { "page": "event", "user": "event" },
                             "linkMenu": ["download"] }, "tasks": true } }
 ```
 
@@ -848,7 +1147,7 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
   - 網站資料用插件自己的 `WKWebsiteDataStore`（`webDataStoreID`），和其他插件、Safari 分開。
   - 刪除插件時先關掉它的瀏覽器、刪掉 `browser.json`，再刪網站資料。
 - 畫面：
-  - 2026-12-23 起網頁佔滿畫面，控制項浮在下方，照 Safari 的順序排（`BrowserBar`，使用者定的）：`<` `>`｜選單、網址、重新載入｜分頁。
+  - 2026-12-23 起網頁佔滿畫面，控制項浮在下方，照 Safari 的順序排（`BrowserBar`，使用者定的）：`<` `>`｜選單、網址、重新載入｜分頁。沒有上一頁時 `<` 的位置是關閉瀏覽器的 ✕（分頁留著）；點網址會全選（使用者定的）。
   - 網址列顯示網站名稱和鎖頭（http 顯示警告；允許過的憑證在網域下面用紅字寫「不安全」），點一下可以輸入網址或搜尋（Google）。
   - 網址左邊的選單：不再允許這張憑證、新分頁、下載列表（結束插件並看下載）、使用者腳本、關閉。有腳本在這一頁執行時，上面有數字。
   - 插件宣告的按鈕在網址列上方另成一塊；只有一顆時連名稱一起顯示。
@@ -880,8 +1179,9 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
     - `user`：使用者長按選的「下載連結」。
   - 每種來源的處理方式由 `web.downloads` 宣告（`WebPermissions.handling`，DMCore）：
     - `off`：不下載，顯示提示。
-    - `on`：打開新建任務視窗，連結和大小已填好；沒宣告時就是這個。
-    - `event`：先問操作邏輯是不是下載（`download` 事件，見下面「操作邏輯和瀏覽器」），是的話一樣打開視窗；插件沒有操作邏輯時當 `on`。
+    - `on`：標成附件的、瀏覽器顯示不了的（`PageResponse.isFile`，DMCore）打開新建任務視窗，連結和大小已填好；沒宣告時就是這個。
+    - `event`：操作邏輯判斷是不是下載，是的話由它建立任務（`download` 事件，見下面「操作邏輯和瀏覽器」）；插件沒有操作邏輯時當 `on`。
+      內建的「網頁下載」和「網頁媒體」是這種，規則在它們自己的設定裡。
   - 新增下載視窗開著時又有一筆要問的，排在後面，這個關掉後再開（`AppModel.presentNewTask`），不會蓋掉使用者正在填的。
   - 能在瀏覽器外重做的請求（GET、磁力連結）交給內建引擎（`planBuiltin`），不會轉給其他插件。
     請求帶上這個插件網站資料裡的 cookie、網頁的 User-Agent 和 Referer。
@@ -910,7 +1210,7 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
 | 事件 | 什麼時候 | 帶什麼 |
 |---|---|---|
 | `tabCreated` | 使用者按「＋」或從 `indium://browse` 開（`user`）、網頁開新視窗（`window`）、長按「在新分頁開啟」（`link`）、插件開的（`plugin`） | `tab`、`reason`、`url`、`opener` |
-| `tabClosed` | 使用者關（`user`）、`window.close()`（`page`）、插件關（`plugin`）。插件更新時整個瀏覽器關掉，不送 | `tab`、`by` |
+| `tabClosed` | 使用者關（`user`）、`window.close()`（`page`）、插件關（`plugin`）、擁有它的任務結束（`task`）。插件更新時整個瀏覽器關掉，不送 | `tab`、`by` |
 | `tabActivated` | 切到這個分頁，包括關掉分頁後換到的那一頁 | `tab` |
 | `navigation` | 頁面載入完成（`finished`）或失敗（`failed`，被取消的不算） | `tab`、`state`、`error` |
 | `toolbar` | 按了沒有面板的工具列按鈕 | `button`、`tab`（目前的分頁） |
@@ -931,11 +1231,13 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
 - `download` 事件：
   - 能重新發出的請求（GET、磁力）給一個代號 `ref`，`can.reissue` 是 true。操作邏輯可以把 `{ ref }` 放進 `tasks.create`，
     app 換成自己留著的請求（cookie、User-Agent、Referer 都在 app 這邊，插件看不到）。代號用一次，事件回答完就失效。
-  - 只有網頁做得出來的（blob、data、POST）沒有代號，`can.reissue` 是 false，只能回答。
-  - 回答：`false` 是「不是下載」，交回網頁；其他回答、或 10 秒內沒回答，都打開新建任務視窗問使用者。插件已經用代號建立任務時，app 不再處理這筆下載。
-  - 本機代理攔到的下載（2026-12-22 起也是「先問再接」）：代理停住回應，先送 `download` 事件（`response` 有 `status`、`type`，
-    `can.resume` 說能不能續傳）。插件用 `ref` 建立任務時網頁留在原頁、這個回應丟掉；回 `false` 交回網頁；其他回答都打開新建任務視窗，
-    使用者按了才接手。
+  - 只有網頁做得出來的（blob、data、POST）`can.reissue` 是 false；2026-12-23 起也有代號，用它建立的任務只能是一個檔案，交給 `builtin/webobj`。
+  - 網頁和 iframe 要打開的每個回應都送（2026-12-24 起），`asked` 是 false，由插件判斷；使用者或網頁明說要下載的（「下載連結」、`<a download>`、
+    `blob:`、`magnet:`）`asked` 是 true。`response` 有 `status`、`name`、`type`、`size`、`attachment`、`canShow`。
+  - 插件用 `ref` 建立任務就是下載，打開新建任務視窗；處理函式結束時沒有建立，就是網頁的。沒有處理函式、出錯或 5 秒內沒回答，
+    app 用 `PageResponse.isFile`（標成附件、瀏覽器顯示不了）。
+  - 本機代理攔到的：代理停住回應等插件判斷，`can.resume` 說能不能續傳。用 `ref` 建立任務時直接接手這個回應，不再請求一次
+    （資料夾任務或指定別的引擎時才重新請求）；使用者取消就交回網頁。
 - 分頁物件還有 `requests()`：分頁**目前這一頁**嗅探到的媒體（和 `sniff` 事件同樣的物件；2026-12-23 起換頁後只算新的那一頁），
   代號到分頁關掉前都能用。換頁時送 `navigation`，`state` 是 `committed`。
 - `indium.browser.record("mse", 開關)`（宣告 `web.sniff` 有 `mse` 才行；不給開關只問現在是不是開著）：見「MSE 錄製」。
@@ -1016,8 +1318,8 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
   - 壓縮：送出的 `Accept-Encoding` 只留代理解得開的（gzip、deflate、br，`WebProxyContentCoding.acceptable`）。接手時代理自己解開
     （`WebProxyContentDecoder`：gzip、deflate 用 zlib，可以有好幾段 gzip；br 用 Compression），任務收到的是原本的檔案；
     壓縮過的照舊標成不能續傳、大小不知道。解不開的編碼不接手，交給網頁。
-  - 判斷是不是下載：設定的「網頁下載的判斷」（`DownloadGuess`，DMCore，存在 UserDefaults）：`Content-Disposition: attachment`、
-    WebKit 顯示不了的類型、超過指定大小（10 MB 到 1 GB，預設關）、副檔名清單。代理和 WebKit 的退路（`DownloadCapture`）用同一份。
+  - 判斷是不是下載：插件的事（2026-12-24 起，`RichBrowser.tell`）。代理和 WebKit 的退路（`RichBrowser.decide`）都把回應的標頭整理成 `PageResponse` 給它。
+    判斷是網頁的回應記在分頁上（`BrowserTab.giveBack`），WebKit 接著問時不再問一次。
   - Cookie 存放區找不到 Referer 時看 `Origin` 判斷同站（WebSocket 的 handshake 沒有 Referer）。
 - **背景路線**（2026-12-22）：
   - 長按「下載連結」、`<a download>`：App 自己發（`RichBrowser.downloadInBackground`），cookie 從插件的存放區和代理的保管區拿
@@ -1027,12 +1329,12 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
     代理在 `answer` 裡把請求（method、header、加上保管區 cookie 的 `Cookie`、表單內容 `WebProxyRequest.body`）交給背景 session。
     代理只在有東西要交回、或那個插件的開關打開時才停下來問 App（`BackgroundRoutes`，鎖保護，不用進 MainActor），其他請求照舊直接送。
   - 暫定下載（`URLSessionEngine.provisional`、`ProvisionalDownload`，DMApple）：背景 session 先發，還沒有任務。第一次進度回呼
-    （空內容時是結束時）拿到回應標頭。插件模式的導覽只在判斷是下載時才問；使用者要求的（長按、`<a download>`）2xx 都問。
+    （空內容時是結束時）拿到回應標頭。插件模式的導覽只在插件說是下載時才開視窗；使用者要求的（長按、`<a download>`）2xx 都問。
   - 視窗（`HeldResponse`，說明寫「已經在背景下載」）：
-    - 「下載」：建 `builtin/http` 任務，`URLSessionEngine.attach` 把進行中的下載掛到項目上，不再請求，App 進背景也繼續。
+    - 「下載」：建 `builtin/http` 任務，引擎拿到 handle（`ArrivingResponse`），`URLSessionEngine.attach` 把進行中的下載掛到項目上，不再請求，App 進背景也繼續。
       對應記在 `provisional-downloads.json`，App 被系統重新啟動時也找得到項目。已經下載完的直接放好。
     - 選別的引擎：取消暫定下載，那個引擎重新請求。
-    - 「取消」：瀏覽器顯示不了的類型（`DownloadGuess.displayable`）直接停掉下載，網頁留在原頁；其他的等下載完交回網頁。插件模式是代理直接回這個檔案；長按、`<a download>` 是讓分頁載入那個網址，代理用存好的檔案回
+    - 「取消」：瀏覽器顯示不了的類型（`PageResponse.canShow`）直接停掉下載，網頁留在原頁；其他的等下載完交回網頁。插件模式是代理直接回這個檔案；長按、`<a download>` 是讓分頁載入那個網址，代理用存好的檔案回
       （`RichBrowser.stash`，5 分鐘內有效，用一次就刪）。有轉址時先回 302 到最後的網址，再從檔案回，不再請求。
       交回的回應拿掉 `Set-Cookie`（背景 session 的 cookie 收不到）和已經解開的 `Content-Encoding`。
       插件的網頁沒經過代理時，長按的「取消」讓分頁重新請求。
@@ -1045,7 +1347,7 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
     點附件連結，伺服器只收到一個 GET，檔名是 `季報告.bin`，內容和伺服器上的一樣，`download` 事件回 `kept` 同一個任務；
     POST 表單只送一次，得到 `export.csv`。
   - 模擬器上的「網頁下載」（內建）：同一個測試網站的 POST 表單只送一次，任務完成（`export (1).csv`，38 位元組）。
-  - 模擬器上的「媒體嗅探瀏覽器」（`Samples/indium-plugin-web-media`）：首頁 `https://www.google.com` 經代理正常顯示；
+  - 模擬器上的「媒體嗅探瀏覽器」（2026-12-23 改名「網頁媒體」，2026-12-24 起內建在 `App/BuiltinPlugins/web-media`，英文名 WebMedia；任務和檔案預設用網頁標題命名）：首頁 `https://www.google.com` 經代理正常顯示；
     測試網站的 HLS 影片讓工具列數字變 1，面板列出 `index.m3u8`，按「下載」變「已加入」，得到 MP4（H.264＋AAC，3.04 秒）。
   - 轉給網頁的內容（伺服器的回應、`answer` 的內容）用 `WebProxyStream.send`：等連線收下一塊才讀下一塊。網頁離開時寫入失敗，
     代理就關掉到伺服器的連線；網頁收得慢時伺服器跟著慢，不會堆在記憶體。
@@ -1074,6 +1376,29 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
 
 ### 防火牆（`Firewall`、`FirewallRules`，DMCore；`CFirewall`；`FirewallView`，App）
 
+**一疊，同一套格式**（使用者 2026-12-23，`NetworkPolicy`）：
+
+```
+連線 → app 的防火牆 → 插件的防火牆 → 任務的 firewall 參數 → 出去
+```
+
+| 層 | 規則從哪來 | 沒有規則符合時 | 誰執行 |
+|---|---|---|---|
+| app | 設定 → 防火牆設定；App Store 版另有一條固定的 | 放行 | app |
+| 插件 | 插件在 `plugin.json` 的 `firewall` 宣告的，加上使用者在它的設定頁改的 | 拒絕 | app |
+| 任務 | `firewall` 參數：子任務自動帶入父插件的規則；使用者新建的在彈窗裡填，預設不限制 | 看參數 | 一個任務一個沙盒的由 app；daemon 類由它自己 |
+
+- L3 看 IP 和埠，L4 看網域、可以用萬用字元。每一層都放行才連得出去，包括 libtorrent、FFmpeg、libcurl、ed2k 自己開的連線。
+- daemon 類（一個東西服務所有任務，包括所有內建引擎）的參數必須有 `firewall`：app 分不出它的連線屬於哪個任務，所以由它在內部套每個任務的規則。
+- 任務那一層靠 daemon 自己遵守，app 保證不了，所以列在插件目錄的審核要求（`website/STORE.md`「審查指南」），沒做到不收。
+- 不替 BT、ed2k 開特例。父插件只放行幾個網域時，BT 的 peer 自然連不上；要用 BT 當子任務，就得宣告可以連任意位址。
+- **一份規則怎麼判斷**：L3、L4 各由上往下，第一條符合的算數；任一份說擋就擋，沒有人說擋而且有人說放就放，都沒說看 `default`。
+- 插件的宣告是 `permissions.firewall`，`network` 和 `sockets` 是它的簡寫；使用者在插件的設定頁改（`PluginState/<id>`）。任務的在新建視窗和任務詳細頁。
+- **網頁的請求只看使用者改過的規則**：插件宣告的 `network` 管的是它的程式，它開的網站自己要連哪裡是網站的事（`web.navigate` 管能去哪裡）。
+- **`builtin/gopeed`** 的一個任務可能有好幾個擴充經手，用它們合起來的規則（`FirewallRules.shared`）。
+- **函式庫怎麼分任務**：`CFirewall` 的表分成 app、容器、函式庫、每個工作各一格（`FirewallScopes`、`LibraryRules`）。libtorrent 每個種子一格（擴充 `indium_filter.hpp`，連 web seed 的網址也看）；
+  ed2k 每個檔案一格；Linux 的 socket 用 `SO_MARK` 標上任務的 `mark`。查到的位址記在放行的名稱底下，所以只放行網域的插件也能用自己連線的函式庫。
+
 設定 → 防火牆設定，兩種版本都有（使用者 2026-12-22）。兩份規則，各自由上往下比對，第一條符合的生效，都不符合就放行：
 
 - **L3**：方向（Outbound、Inbound）、協定（TCP＋UDP、TCP、UDP）、一或多個「網段:埠」、DROP 或 ALLOW。
@@ -1089,12 +1414,13 @@ L3 的表在 C（`CFirewall`），整個行程一份：Linux 環境和 libtorren
 |---|---|---|
 | 插件的 `fetch`（`FirewallTransport`） | 每一次轉址都比對 | 規則和位址有關時走 App 內的通道（`WebProxyTunnel`），由它解析、只連放行的位址；只和埠有關時直接判斷 |
 | 插件的網頁、`GM_xmlhttpRequest` | 本機代理連線前（`WebProxyGate`），擋下時回 403 和原因 | 同左 |
+| `builtin/libcurl` 和帶代理、指紋的 `fetch` | 每一次轉址都比對 | 開 socket 之前 |
 | Linux 環境 | 查 DNS 時（53 埠轉到 App） | `connect`、`sendto`、`accept`、收 UDP 時 |
-| BitTorrent | 不看 | Asio 的 socket 呼叫（`Bridge/indium_socket.h`，`scripts/build-libtorrent.sh` 改的） |
-| 系統的背景下載（一般下載、`indium.transfer`、HLS／DASH 的分段） | 開始前一次 | 開始前解析一次，有任何一個位址被擋就不下載 |
+| BitTorrent、ed2k | 查網域時 | 開檔關卡（`NativeGate`）；每個種子、每個檔案再看自己的 |
+| 系統的背景下載（一般下載、HLS／DASH 的分段） | 開始前一次 | 開始前解析一次，有任何一個位址被擋就不下載 |
 
 - **有自訂規則時，所有插件的網頁都走本機代理**，平常不走的也走；代理沒在跑時不直連。只有固定的那條時照舊。
-- **Inbound**：只有 Linux 環境和 BitTorrent 會監聽。擋下的 TCP 連上後馬上重設；UDP 丟掉。迴路一律放行（App 靠它和插件說話）；
+- **Inbound**：只有 Linux 環境、BitTorrent 和 ed2k 會監聽。擋下的 TCP 連上後馬上重設；UDP 丟掉。迴路一律放行（App 靠它和插件說話）；
   三分鐘內送過 UDP 的對象，回覆也放行。
 - **管不到的**：直接連 IP、或自己用加密 DNS 查的程式，只有 L3 有用；系統的背景下載開始之後的轉址；
   網頁裡連 `localhost`、`127.0.0.1` 的請求（WebKit 不把它們交給代理）和 WebRTC；App 自己拿插件目錄、更新的連線。
@@ -1109,6 +1435,7 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 "runtime": { "env": "linux", "image": "alpine:3.22.8", "overlay": "overlay.zip",
              "init": "/opt/linux-fetch/daemon", "args": [], "port": 7310,
              "ui": { "serve": "runtime", "start": "/" },
+             "parameters": ["firewall"],
              "permissions": { "network": ["*"], "sockets": ["tcp", "udp"] } }
 ```
 
@@ -1128,22 +1455,25 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 - **啟動**：以 root 跑 `init` 和 `args`，工作目錄 `/`，環境變數 `PATH`、`HOME=/root`、`LANG=C.UTF-8`、
   `INDIUM_PROTOCOL=0`、`INDIUM_PORT`、`INDIUM_TOKEN`、`INDIUM_DATA`、`INDIUM_TASKS`。stdout、stderr 一行一行進插件的紀錄。
   程式要聽 `127.0.0.1:port`，app 每 0.1 秒試一次，最多 60 秒（第一次要下載和展開映像檔，另外最多 15 分鐘）。
-- **通訊**：TCP 上每行一個 JSON。app 先送 `hello`（帶 `token`），之後 `tasks`、`event`（`start` 多帶 `folder`）、
-  `call`（`add`、`request`）；程式回 `op`（`progress`、`files`、`state`、`save`、`cancelTransfer`、`setFileName`，參數同 `indium.*`）、
-  `reply`、`log`，`call` 的 `transfer` 是委託傳輸。回報經過和 JS 引擎相同的 `EngineReport`。
+- **通訊**：TCP 上每行一個 JSON。app 先送 `hello`（帶 `token`），之後 `settings`（`settings`、`changed`，存檔時再送）、`tasks`、`event`（`start` 多帶 `folder` 和 `mark`）、
+  `call`（`add`、`request`）；程式回 `op`（`progress`、`files`、`state`、`save`、`setFileName`，參數同 `indium.*`）、
+  `reply`、`log`，`call` 的 `create`、`child` 是子任務，`web`、`prompt` 是網頁和詢問。回報經過和 JS 引擎相同的 `EngineReport`。
 - **頁面**：`ui.serve: "runtime"` 時整頁（不只 `/api/…`）都交給程式回答，入口是 `ui.start`。
 - **一個接一個**：同一個插件的容器共用根目錄、掛載點和通訊埠，下一個要等上一個收乾淨才啟動（`LinuxEnvironment.close`／`waitUntilClosed`）。
   2026-12-22 以前，閒置關掉的 Linux 插件在同一次執行期間再也啟動不了：準備根目錄時對已經掛著 procfs 的 `/proc` 再建一次資料夾，回 EPERM。
 - **何時在跑**：和 QuickJS 的守護進程一樣，閒置 30 秒結束；結束時先送 SIGTERM，5 秒後 SIGKILL，
-  卸載所有資料夾，釋放容器編號（最多 63 個）。程式自己結束時，還在跑、不是在等委託傳輸的任務標成失敗。
+  卸載所有資料夾，釋放容器編號（最多 63 個）。程式自己結束時，還在跑、不是在等子任務的任務標成失敗。
 - **網路**（容器的 socket 都經過 fork 的 `sock_policy_hook`）：
-  - 先問 App 的防火牆（見上面「防火牆」），再看插件自己的權限。
+  - 問 App、插件、任務的防火牆（見上面「防火牆」）。任務的看 socket 的 `SO_MARK`：程式替任務開的 socket 要標上 `start` 給的 `mark`；標了不是自己的就擋。
   - 送往迴路以外 53 埠的 TCP、UDP 都轉到 App 的小 DNS（`LinuxNameServer`，fork 的 `sock_set_dns_relay`），
     不管程式寫的是哪一台伺服器：先比對 L4，擋下的回 NXDOMAIN；其他交給系統查（`DNSServiceQueryRecord`，VPN 和 DNS 描述檔照樣有效）。
     容器看到的來源位址還是它問的那一台。`.local` 會變成 mDNS，所以 L3 擋 5353 時一律回查無此名稱，否則最多等 2 秒。
-  - 迴路（127.0.0.0/8、::1）都可以連。其他位址要 `network` 有 `*`，再看 `sockets` 有沒有 `tcp`／`udp`
-    （有 `*` 沒寫 `sockets` 時兩個都有）。`listen` 才能在迴路以外的位址聽。
-  - 其他 socket 類型（raw 等）都擋。網域名單在 socket 層看不到，目前只認 `*`。
+  - 迴路（127.0.0.0/8、::1）都可以連。`listen` 才能在迴路以外的位址聽。
+  - 其他 socket 類型（raw 等）都擋。只放行網域時，靠小 DNS 記住那些網域查到的位址（`indium_fw_learn`），連那些位址就算連那個網域。
+  - 被 iOS 收回的 socket（見「被暫停過之後」）：fork 的 `fs/sockrestart.c` 用和開檔關卡一樣的規則，在 `bind`、`listen`、`setsockopt` 的當下記下來，
+    `ilx_sockets_resume` 換成同樣設定的新 socket（號碼不變），等它的 poll 重新登記，卡在 accept 和 poll 裡的重新開始等。
+    原本 iSH 只在暫停前記下聽連線的名字，回來時只重新 bind，沒有 `listen`、UDP 和 kqueue 的登記，而且沒有人呼叫；改寫成這樣。
+    誰在等也改成每次等待記一次（原本每個 poll 成員記一次，等待中成員有增減就對不上，task 結束後還留在清單上），task 結束時拿掉。
 - **chroot**：分支修了絕對路徑的符號連結和 `..` 會走出 chroot 的問題（`fs/path.c`）。這只是把檔案分開，不是安全邊界：
   所有容器在同一個行程、同一個模擬器裡。
 - **建置**：`Linux/build.sh` 用 meson 編分支的 macOS、iOS 模擬器、iOS 三份靜態庫，加上 `Linux/bridge/ilx_bridge.c`
@@ -1159,18 +1489,18 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 "operation": { "env": "js", "entry": "operation.js",
   "permissions": { "network": ["*.example.com"], "cookies": "read", "tasks": true,
                    "web": { "navigate": ["*"], "script": "page" } } },
-"engine": { "env": "js", "entry": "engine.js", "permissions": { "transfers": true, "storage": true } }
+"engine": { "env": "js", "entry": "engine.js", "permissions": { "network": ["cdn.example.com"], "storage": true } }
 ```
 
 目前有作用的：
 
-- `network`：`fetch`、`runtime.webview` 能開的網站。
+- `network`：能連的主機：`fetch`、`runtime.webview`、子任務，以及 Linux 程式。是 `firewall` 的簡寫（見上面「防火牆」）。
+- `firewall`：完整的規則，排在 `network`、`sockets` 前面看。
 - `tasks`：`indium.tasks`。解析的結果不看它。
-- `transfers`：引擎能不能用委託傳輸（`indium.transfer`）。可以抓任何網址，不看 `network`。
 - `web.navigate`、`web.downloads`、`web.linkMenu`、`web.script`：插件的瀏覽器照它們做，見上面「插件的瀏覽器」。
 - `web.sniff`：要嗅探的媒體；有它或 `web.downloads` 不是全部 `off` 時，插件的網頁走本機代理，見上面「本機代理」。
 
-`cookies`、`engines` 只定義了格式，還沒有地方檢查；`sockets` 只有 Linux 環境看（見上面「Linux 環境」）；
+`cookies` 決定能不能帶上登入（`managed`）、讀得到 cookie（`read`）；`engines` 只檢查別的插件的引擎（內建的誰都能用）；`sockets` 只有 Linux 環境用得到；
 設定頁把各區的權限寫成一句話給使用者看。
 從市場安裝時，索引裡審查過的 `permissions` 是上限（`PluginManifest.limit(to:)`，存在 `PluginState/<id>/reviewed.json`，每次載入都套用），見 [market.md](market.md) 的「用戶端檢查」。
 
@@ -1188,6 +1518,23 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 還沒安裝的平常不列出：設定的「搜尋未安裝的插件」（預設開）讓搜尋也找它們，「顯示未安裝的插件」（預設關）直接列出來。分頁上的數字是可以更新的插件數。
 打開「插件管理」每次都重新拉清單。更新源被使用者刪掉的插件也算下架（`PluginRegistry.hasNoSource`）。細節見 [market.md](market.md)。
 
+### 多語言
+
+- **app 的文字**：程式裡直接寫英文，英文就是查表的 key。SwiftUI 的文字直接寫，其他地方用 `L("…")`（`DMCore/LocalText.swift`）；
+  表在 `Translations/App/Localizable.xcstrings`，小工具另有一份。有十一種語言：英文、繁體中文、簡體中文、日文、韓文、西班牙文、法文、
+  德文、義大利文、葡萄牙文（巴西）、俄文；其他語言看到英文。語言跟著系統，也可以在 iOS 設定裡單獨改。
+  `L` 裡的 `\(count: n)` 會照單複數選字；`Firewall||settings` 的 `||` 後面只用來分開別的語言不同的兩句，不顯示。
+  key 只用 ASCII，畫面上的彎引號和「…」寫在表裡的 `en`。
+- **程式碼只有 ASCII**：翻譯資料夾（`Translations/`、`locales/`）、文件、別人的授權條款和 QuickJS 的原始碼以外，
+  只能有可以印出來的 ASCII 字元。`scripts/check-ascii.py` 檢查。
+- **插件的文字**：`plugin.json` 的 `language`（原文的語言，沒寫是未知）、`defaultLanguage`（預設標記），加上 `locales/<語言>.json`，語言不限。
+  `LanguageTag.choose` 照使用者的語言順序選，再來是預設標記、英文、原文；原文語言未知時跳過英文。載入插件時選一次，畫面不用管語言。
+  翻譯檔只能換文字，不能動欄位、預設值和權限。
+- **Gopeed 擴充**沒有語言資訊，標成未知，不當成英文；移植的人可以在登錄檔的 `port` 補。使用者腳本的 `@name:ja` 這類標頭當成各語言的文字。
+- **插件的程式**：JS 讀 `indium.languages`、`indium.language`，WASM 的 `start` 和 Linux 的 `hello` 帶同樣的兩個欄位，網頁讀 `navigator.language`。
+  程式自己的句子可以放在翻譯檔的 `texts`，用 `indium.texts`（WASM、Linux 是 `texts`）拿到選好的那一種。
+- `scripts/check-localization.py` 檢查漏翻和對不上的翻譯。
+
 ## 兩種版本
 
 | | App Store 版（`STORE_BUILD`） | 完整版（`FULL_BUILD`） |
@@ -1197,13 +1544,26 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 | 從資料夾安裝插件 | 程式碼整段編譯掉 | 有（更新源「未簽名插件」開著時），標示為「未簽名」 |
 | BitTorrent | 沒有：不連結 TorrentKit，沒有註冊 `magnet:` 和 `.torrent` | 有（`HAS_BITTORRENT`） |
 | 防火牆 | 固定擋 5353 和 49152，可以再加規則 | 預設沒有規則 |
-| 贊助（App 內購買） | 設定頁「贊助開發」，三個消耗性項目，不解鎖任何功能 | 沒有 |
+| 上限（使用者 2026-12-24 定） | 免費時下載數 3、任務數 3；App 內購買三檔，一次付費永久解鎖 | 沒有上限，完全免費 |
 | 主畫面上的名稱 | Indium | Indium |
 | Bundle ID | `org.hujk.indium` | `org.hujk.indium.full` |
 
 - 兩種版本是 `project.yml` 裡的兩個 target（`Indium-Store`、`Indium-Full`），用同一份原始碼，各有自己的 Info.plist。
   分成兩個 target 而不是兩個 build configuration，是為了讓 App Store 版的執行檔完全不連結 libtorrent。
   2026-12-20 以前完整版叫「側載版」（`Indium-Sideload`、`SIDELOAD_BUILD`、`org.hujk.indium.sideload`）。
+- **上限和解鎖**（App Store 版）：`Allowance`（DMCore）是同時下載數和任務數，沒有值就是不限；`AppModel.allowance` 在 App Store 版看
+  `Purchases.owned`（買過的階數加起來是哪一檔），在完整版固定是不限。
+  - 免費 3／3，`org.hujk.indium.unlock.tier1` 是 5／10，`tier2` 是 10／不限，`tier3` 是不限／不限（初階、進階、無限）。
+    升級只付差價，用另外三個項目 `tier1to2`、`tier1to3`、`tier2to3`；有哪一檔照買過的階數加起來算。都是非消耗性項目。
+  - **任務數**算下載列表上還沒下載完的列（`TaskStore.unfinishedCount`）：完成和做種中的不算，一組檔案算一個，子任務不算。
+    只有新增下載視窗檢查：現有的加上這次的行數超過上限，「下載」就變成「購買」（`NewTaskView.missing`）。設定裡不顯示這個上限。
+  - **同時下載數**：`AppModel.maxConcurrent` 存使用者選的，`concurrentDownloads` 是實際用的（不超過上限），協調器用後者。
+    沒解鎖的選項有鎖頭，選了就開購買視窗；買到夠用的那檔才切換。
+  - 購買視窗是 `PurchaseView`，開的時候說明原因（`PurchaseNeed`），需要的解鎖了就自己關掉。「還原購買」在同一個視窗。
+  - 全 app 只有 `Purchases` 聽 `Transaction.updates`。買過哪檔記在 `UserDefaults`，開 app 時再向 StoreKit 確認。
+    回到前景時再查一次還沒完成的交易和已購清單（`catchUp`），以免漏掉通知。
+    退款的通知到的當下，`Transaction.currentEntitlements` 還會列出那一筆，所以重算時要排除它。
+  - 本機測試：`StoreKit/Indium.storekit` 和 `IndiumStoreTests`。測試商店會漏掉緊接在購買後（約 10 毫秒內）的退款或核准通知，測試裡要隔一下。
 - `BuildFlavor`（`.store`、`.full`）在設定頁的「版本類型」顯示「App Store 版」或「完整版」。
 - 只有完整版才有的功能用 `#if !STORE_BUILD`（BT 用 `#if HAS_BITTORRENT`）包起來，不只是把介面藏起來。
   BT 的進入點（`addMagnet`、`addTorrentFile`）在 App Store 版也存在，只回「App Store 版不支援 BitTorrent」，

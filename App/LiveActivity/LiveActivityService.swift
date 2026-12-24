@@ -4,7 +4,8 @@ import Foundation
 
 /// Starts, updates and ends the downloads Live Activity from the task store. A Live Activity can only
 /// be started while the app is in the foreground; updates also go out while the app runs in the
-/// background (a background permit, or URLSession waking it).
+/// background (a background permit, or URLSession waking it). There is never one beside the system's own, which iOS shows
+/// for a background permit.
 @MainActor
 final class LiveActivityService {
     static let enabledKey = "liveActivityEnabled"
@@ -14,6 +15,12 @@ final class LiveActivityService {
     private var timer: Timer?
     private var activity: Activity<DownloadsActivityAttributes>?
     private var lastState: DownloadsActivityAttributes.ContentState?
+    /// The tasks the activity has been about: what became of them is what it says at the end.
+    private var covered: Set<UUID> = []
+    /// Ended while the user was away, and still on the Lock Screen: gone once they are back.
+    private var left: Activity<DownloadsActivityAttributes>?
+    /// Whether the system shows the downloads itself (`BackgroundPermitService.isGranted`).
+    var systemShows: () -> Bool = { false }
 
     var isEnabled: Bool {
         get { UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true }
@@ -35,25 +42,28 @@ final class LiveActivityService {
 
     /// What the activity shows now, or nil when nothing is running.
     func currentState() -> DownloadsActivityAttributes.ContentState? {
-        let running = store.tasks.filter { !$0.isWaitingInQueue && [.queued, .downloading].contains($0.state) }
-        // Counted as the list shows them: a folder task whose files are separate counts once.
-        func rows(_ tasks: [DownloadTask]) -> Int { Set(tasks.map { $0.groupID ?? $0.id }).count }
-        let runningRows = Set(running.map { $0.groupID ?? $0.id })
-        let waiting = rows(store.tasks.filter { $0.isWaitingInQueue && !runningRows.contains($0.groupID ?? $0.id) })
-        guard !running.isEmpty || waiting > 0 else { return nil }
-        let totals = TaskTotals(running)
-        let title: String
-        if let newest = running.first {
-            title = newest.groupID.flatMap { store.group($0)?.title } ?? newest.title
-        } else {
-            title = "排隊中"
-        }
-        return .init(activeCount: runningRows.count, waitingCount: waiting, receivedBytes: totals.receivedBytes,
-                     expectedBytes: totals.expectedBytes, title: title,
-                     needsForegroundCount: coordinator.foregroundOnlyWork.count, finished: false)
+        let running = RunningDownloads(store)
+        guard !running.isEmpty else { return nil }
+        covered.formUnion(running.covered)
+        let totals = TaskTotals(running.tasks)
+        let needsUser = covered.compactMap(store.task).filter { $0.state == .needsUser }
+        return .init(activeCount: running.tasks.count, waitingCount: running.waiting, receivedBytes: totals.receivedBytes,
+                     expectedBytes: totals.expectedBytes, title: running.tasks.first?.title ?? L("Queued"),
+                     needsForegroundCount: coordinator.foregroundOnlyWork.count,
+                     needsUserCount: needsUser.count, outcome: nil)
     }
 
     func refresh() {
+        if let left, coordinator.isInForeground {
+            self.left = nil
+            Task { await left.end(nil, dismissalPolicy: .immediate) }
+        }
+        guard !systemShows() else {
+            // What became of the downloads is for the system's to say, too.
+            covered = []
+            end()
+            return
+        }
         guard isEnabled, ActivityAuthorizationInfo().areActivitiesEnabled else {
             end()
             return
@@ -80,14 +90,33 @@ final class LiveActivityService {
     private func end() {
         guard let activity else { return }
         self.activity = nil
-        var final = lastState ?? .init(activeCount: 0, waitingCount: 0, receivedBytes: 0, expectedBytes: nil,
-                                       title: "", needsForegroundCount: 0, finished: true)
-        final.finished = true
-        final.activeCount = 0
-        final.waitingCount = 0
         lastState = nil
+        let tasks = covered.compactMap(store.task)
+        covered = []
+        // Turned off, the system's took over, or its tasks were removed (or are from before the app was ended): nothing to say.
+        guard isEnabled, !tasks.isEmpty else {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+            return
+        }
+        let totals = TaskTotals(tasks)
+        let outcome: DownloadsActivityAttributes.Outcome = switch totals.state {
+        case .completed, .seeding: .completed
+        case .failed: .failed
+        case .needsUser: .needsUser
+        case .needsForeground: .needsForeground
+        case .paused, .queued, .downloading: .paused
+        }
+        let about = tasks.first { $0.state == totals.state }
+        let final = DownloadsActivityAttributes.ContentState(
+            activeCount: 0, waitingCount: 0, receivedBytes: totals.receivedBytes, expectedBytes: totals.expectedBytes,
+            title: about?.title ?? "",
+            needsForegroundCount: 0, needsUserCount: 0, outcome: outcome)
+        // Something for the user to come back for stays on the Lock Screen until they do.
+        let stays = outcome != .completed && !coordinator.isInForeground
+        if stays { left = activity }
         Task {
-            await activity.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(4)))
+            await activity.end(ActivityContent(state: final, staleDate: nil),
+                               dismissalPolicy: stays ? .default : .after(Date().addingTimeInterval(4)))
         }
     }
 }

@@ -14,7 +14,7 @@
       "name": "index",
       "id": "example-market",
       "title": "Example Plug-in Directory",
-      "description": "這個目錄收錄的插件。",
+      "description": "The plug-ins in this directory.",
       "accepts": [
         "build"
       ],

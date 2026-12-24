@@ -15,8 +15,10 @@ final class JSEngine: @unchecked Sendable {
     }
 
     private struct Evaluation {
-        let deadline: UInt64
-        let timerID: Int
+        /// Nil while the user is waited for (`hold`); `left` is what remains then.
+        var deadline: UInt64?
+        var left: UInt64 = 0
+        var timerID: Int?
         let completion: (Result<JSHostValue, JSRuntimeError>) -> Void
     }
 
@@ -37,6 +39,8 @@ final class JSEngine: @unchecked Sendable {
     private var nextAsyncID: Int32 = 0
     private var evaluations: [Int32: Evaluation] = [:]
     private var nextEvaluationID: Int32 = 0
+    /// How many ops wait for the user.
+    private var holds = 0
     private var unhandledRejections: [(promise: UInt, message: String)] = []
 
     init(memoryLimit: Int, maxStackSize: Int, sliceLimit: TimeInterval,
@@ -99,11 +103,9 @@ final class JSEngine: @unchecked Sendable {
         guard !isClosed else { return completion(.failure(.closed)) }
         nextEvaluationID &+= 1
         let id = nextEvaluationID
-        let deadline = JSExecutor.deadline(after: timeout)
-        let timerID = executor.schedule(at: deadline) { [weak self] in
-            self?.finishEvaluation(id, .failure(.timeout))
-        }
-        evaluations[id] = Evaluation(deadline: deadline, timerID: timerID, completion: completion)
+        let now = qjs_now_ns(), deadline = JSExecutor.deadline(after: timeout)
+        evaluations[id] = Evaluation(left: deadline > now ? deadline - now : 0, completion: completion)
+        if holds == 0 { run(id) }
         enterJS {
             let value = evalRaw(source, filename: filename)
             if qjs_is_exception(value) {
@@ -124,7 +126,7 @@ final class JSEngine: @unchecked Sendable {
         let pendingEvaluations = evaluations
         evaluations.removeAll()
         for evaluation in pendingEvaluations.values {
-            executor.cancel(timer: evaluation.timerID)
+            evaluation.timerID.map(executor.cancel(timer:))
             evaluation.completion(.failure(.closed))
         }
         let cancels = pendingAsync.values
@@ -145,7 +147,7 @@ final class JSEngine: @unchecked Sendable {
         guard !isClosed else { return }
         JS_UpdateStackTop(rt)
         let slice = JSExecutor.deadline(after: sliceLimit)
-        let earliest = evaluations.values.map(\.deadline).min() ?? slice
+        let earliest = evaluations.values.compactMap(\.deadline).min() ?? slice
         qjs_set_deadline(rt, min(earliest, slice))
         body()
         drainJobs()
@@ -166,6 +168,36 @@ final class JSEngine: @unchecked Sendable {
             // A job chain that never ends would otherwise hold the thread past its deadline.
             if count % 1024 == 0, qjs_deadline_passed(rt) { break }
         }
+    }
+
+    // MARK: - Waiting for the user
+
+    /// The time the user takes costs the program nothing: deadlines stand still until as many `unhold`.
+    func hold() {
+        holds += 1
+        guard holds == 1 else { return }
+        let now = qjs_now_ns()
+        for (id, evaluation) in evaluations {
+            guard let deadline = evaluation.deadline else { continue }
+            evaluation.timerID.map(executor.cancel(timer:))
+            evaluations[id]?.left = deadline > now ? deadline - now : 0
+            evaluations[id]?.deadline = nil
+            evaluations[id]?.timerID = nil
+        }
+    }
+
+    func unhold() {
+        guard holds > 0 else { return }
+        holds -= 1
+        if holds == 0, !isClosed { Array(evaluations.keys).forEach(run) }
+    }
+
+    /// Lets an evaluation's time run.
+    private func run(_ id: Int32) {
+        guard let evaluation = evaluations[id], evaluation.deadline == nil else { return }
+        let deadline = qjs_now_ns() &+ evaluation.left
+        evaluations[id]?.deadline = deadline
+        evaluations[id]?.timerID = executor.schedule(at: deadline) { [weak self] in self?.finishEvaluation(id, .failure(.timeout)) }
     }
 
     private func reportUnhandledRejections() {
@@ -220,7 +252,7 @@ final class JSEngine: @unchecked Sendable {
 
     private func finishEvaluation(_ id: Int32, _ result: Result<JSHostValue, JSRuntimeError>) {
         guard let evaluation = evaluations.removeValue(forKey: id) else { return }
-        executor.cancel(timer: evaluation.timerID)
+        evaluation.timerID.map(executor.cancel(timer:))
         evaluation.completion(result)
     }
 

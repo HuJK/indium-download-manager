@@ -1,6 +1,13 @@
 import DMCore
 import Foundation
 
+/// An answer the app has begun to receive before there was a task (`TaskHandleKind.response`).
+@MainActor
+public protocol ArrivingResponse: TaskHandle {
+    /// The rest of it goes into this entry's file (`adopt`, `attach`).
+    func arrive(in engine: URLSessionEngine, taskID: UUID, entryID: UUID) throws
+}
+
 /// Built-in engine on a background URLSession: keeps downloading while the app is suspended.
 /// Each entry is one URLSessionDownloadTask whose `taskDescription` is "<taskID>|<entryID>".
 /// The entry id is what counts: a download started before an update may name a task id that no
@@ -17,11 +24,11 @@ public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendab
     private let lock = NSLock()
     private var pausing = Set<UUID>()        // entries we cancelled to pause
     private var httpFailures = [UUID: Int]() // entries whose response was an HTTP error
-    /// Responses the web area's proxy took over, by entry (`adopt`, plan section 10 代理接手).
+    /// Responses the web area's proxy took over, by entry (`adopt`, plan section 10 takeover by the proxy).
     @MainActor var adopted: [UUID: AdoptedTransfer] = [:]
     /// Taken-over entries the user paused (their transfer ends with an error that is not a failure).
     @MainActor var pausingAdopted = Set<UUID>()
-    /// Downloads started before there was a task for them (`provisional`, plan section 10 背景路線).
+    /// Downloads started before there was a task for them (`provisional`, plan section 10 background route).
     @MainActor var provisionals: [UUID: ProvisionalDownload] = [:]
     /// Which entry a provisional download became (`attach`), kept on disk for a relaunch.
     let attachments: ProvisionalAttachments
@@ -59,20 +66,144 @@ public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendab
     /// used when the file's download is created.
     @MainActor private var cookieHeaders: [UUID: String] = [:]
 
+    /// Reads what is played before it is there (`origin`); set by the app.
+    @MainActor public var transport: (any HTTPTransport)?
+    /// The files that are played, by task: their ranks.
+    @MainActor private var wanted: [UUID: [UUID: Int]] = [:]
+    /// How many files of one task download at once; 0: all.
+    @MainActor private var filesAtOnce = 0
+    /// Files that wait for others of their task, by task.
+    @MainActor private var waiting: [UUID: Set<UUID>] = [:]
+    @MainActor private var pumping: Set<UUID> = []
+    /// The headers of files that are being downloaded, for `origin`.
+    @MainActor private var sentCookies: [UUID: String] = [:]
+
+    @MainActor public var playsUnfinished: Bool { transport != nil }
+
+    @MainActor
+    public func priority(_ taskID: UUID, _ files: [WantedFile]) {
+        wanted[taskID] = files.isEmpty ? nil : Dictionary(files.map { ($0.entry, $0.rank) }) { $1 }
+        let entries = Set(store.task(taskID)?.entries.map(\.id) ?? []), wanted = wanted[taskID] ?? [:]
+        session.getAllTasks { [weak self] tasks in
+            for task in tasks {
+                guard let entry = self?.ids(task)?.entry, entries.contains(entry) else { continue }
+                task.priority = Self.priority(wanted[entry])
+            }
+        }
+        pump(taskID)
+    }
+
+    @MainActor
+    public func limit(files: Int) {
+        filesAtOnce = files
+        Array(waiting.keys).forEach(pump)
+    }
+
+    /// Files that begin as soon as there is room among those of their task.
+    @MainActor
+    private func enqueue(_ taskID: UUID, _ entries: [TaskEntry]) {
+        guard !entries.isEmpty else { return }
+        let ids = Set(entries.map(\.id))
+        store.update(taskID) { task in
+            for i in task.entries.indices where ids.contains(task.entries[i].id) {
+                task.entries[i].state = .queued
+                task.entries[i].error = nil
+            }
+        }
+        waiting[taskID, default: []].formUnion(ids)
+        pump(taskID)
+    }
+
+    /// Begins the files that wait while the task has room: what plays first (at once), then as they are listed.
+    @MainActor
+    private func pump(_ taskID: UUID) {
+        guard let line = waiting[taskID], pumping.insert(taskID).inserted else { return }
+        defer {
+            pumping.remove(taskID)
+            if waiting[taskID]?.isEmpty == true { waiting[taskID] = nil }
+        }
+        guard let task = store.task(taskID), owns(taskID) else { return waiting[taskID] = [] }
+        let ranks = wanted[taskID] ?? [:]
+        func isBusy(_ entry: TaskEntry) -> Bool { [.downloading, .queued].contains(entry.state) }
+        var busy = task.entries.filter { !line.contains($0.id) && isBusy($0) }.count
+        let next = task.entries.filter { line.contains($0.id) }.enumerated().sorted {
+            (ranks[$0.element.id] ?? .max, $0.offset) < (ranks[$1.element.id] ?? .max, $1.offset)
+        }
+        for (_, entry) in next {
+            guard filesAtOnce <= 0 || busy < filesAtOnce || ranks[entry.id] == 1 else { return }
+            waiting[taskID]?.remove(entry.id)
+            begin(task, entry)
+            if store.task(taskID)?.entries.first(where: { $0.id == entry.id }).map(isBusy) == true { busy += 1 }
+        }
+    }
+
+    /// One of the task's files is through: the next one may begin.
+    @MainActor
+    func settled(_ taskID: UUID) { pump(taskID) }
+
+    private static func priority(_ rank: Int?) -> Float { rank == 1 ? 1 : rank == 2 ? URLSessionTask.highPriority : URLSessionTask.defaultPriority }
+
+    /// The system keeps a file to itself until it is finished, so what is played is read from the server. One that was
+    /// taken over is written by the app.
+    @MainActor
+    public func readable(_ taskID: UUID, _ entryID: UUID, from offset: Int64) -> ReadablePart? {
+        let partial = partialFile(of: entryID)
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? NSNumber)?.int64Value, size > offset else { return nil }
+        return ReadablePart(file: partial, bytes: size - offset)
+    }
+
+    @MainActor
+    public func origin(_ taskID: UUID, _ entryID: UUID) -> FileOrigin? {
+        guard let transport, let task = store.task(taskID), let entry = task.entries.first(where: { $0.id == entryID }) else { return nil }
+        return .of(entry.request, cookie: sentCookies[entryID], policy: task.policy, transport: transport)
+    }
+
+    /// Files are placed under the names the store has at the end.
+    @MainActor public var changesUnfinished: Bool { true }
+
+    @MainActor public func rename(_ taskID: UUID, _ entryID: UUID, to path: String) -> FileChange { .app }
+
+    @MainActor
+    public func leaveOut(_ taskID: UUID, _ entryIDs: Set<UUID>) -> FileChange {
+        waiting[taskID]?.subtract(entryIDs)
+        drop(entryIDs)
+        // They leave the list after this.
+        onMain { [weak self] in self?.settled(taskID) }
+        return .app
+    }
+
+    /// Ends the downloads of these files, and what there is of them goes.
+    @MainActor
+    private func drop(_ entryIDs: Set<UUID>) {
+        for id in entryIDs {
+            try? FileManager.default.removeItem(at: layout.resumeDataFile(for: id))
+            if let transfer = adopted.removeValue(forKey: id) { transfer.cancel() }
+            removePartial(of: id)
+            sentCookies[id] = nil
+        }
+        session.getAllTasks { [weak self] tasks in
+            for task in tasks where self?.ids(task).map({ entryIDs.contains($0.entry) }) == true { task.cancel() }
+        }
+    }
+
     @MainActor func takeCookieHeader(for entryID: UUID) -> String? { cookieHeaders.removeValue(forKey: entryID) }
 
     @MainActor
     public func start(_ message: EngineStart) {
-        for (entry, header) in message.cookieHeaders { cookieHeaders[entry] = header }
+        for (entry, header) in message.cookieHeaders { (cookieHeaders[entry], sentCookies[entry]) = (header, header) }
+        if let response = message.handle as? ArrivingResponse, let entry = store.task(message.taskID)?.entries.first {
+            store.updateEntry(task: message.taskID, entry: entry.id) { $0.state = .downloading; $0.error = nil }
+            if (try? response.arrive(in: self, taskID: message.taskID, entryID: entry.id)) != nil { return }
+            // No room for it: the request goes out again.
+            store.updateEntry(task: message.taskID, entry: entry.id) { $0.state = .queued }
+        }
         start(message.taskID)
     }
 
     @MainActor
     public func start(_ taskID: UUID) {
         guard let task = store.task(taskID) else { return }
-        for entry in task.entries where [.queued, .failed, .paused, .needsForeground, .needsUser].contains(entry.state) {
-            begin(task, entry)
-        }
+        enqueue(taskID, task.entries.filter { [.queued, .failed, .paused, .needsForeground, .needsUser].contains($0.state) })
     }
 
     /// A changed descriptor (plan section 7): files added to a running folder task start at once.
@@ -81,12 +212,13 @@ public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendab
     public func update(_ taskID: UUID, _ message: EngineUpdate) {
         guard case .descriptor = message, let task = store.task(taskID),
               task.entries.contains(where: { $0.state == .downloading }) else { return }
-        for entry in task.entries where entry.state == .queued { begin(task, entry) }
+        enqueue(taskID, task.entries.filter { $0.state == .queued })
     }
 
     @MainActor
     public func pause(_ taskID: UUID) {
         let entryIDs = Set(store.task(taskID)?.entries.map(\.id) ?? [])
+        waiting[taskID] = nil
         store.update(taskID) { task in
             for i in task.entries.indices where task.entries[i].state == .queued {
                 task.entries[i].state = .paused
@@ -114,36 +246,24 @@ public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendab
 
     @MainActor
     public func cancel(_ taskID: UUID, deleteFiles: Bool) {
-        let entryIDs = Set(store.task(taskID)?.entries.map(\.id) ?? [])
-        if let task = store.task(taskID) {
-            for entry in task.entries {
-                try? FileManager.default.removeItem(at: layout.resumeDataFile(for: entry.id))
-                if let transfer = adopted.removeValue(forKey: entry.id) { transfer.cancel() }
-                removePartial(of: entry.id)
-            }
-            if deleteFiles { removeFiles(of: task) }
-        }
+        let task = store.task(taskID)
+        if deleteFiles, let task { layout.removeFiles(of: task) }
         store.remove(taskID)
-        session.getAllTasks { [weak self] tasks in
-            for task in tasks where self?.ids(task).map({ entryIDs.contains($0.entry) }) == true { task.cancel() }
-        }
+        (wanted[taskID], waiting[taskID]) = (nil, nil)
+        drop(Set(task?.entries.map(\.id) ?? []))
     }
 
     // MARK: Internals
 
     @MainActor
     private func begin(_ task: DownloadTask, _ entry: TaskEntry) {
-        if entry.request.isBlob {
-            store.updateEntry(task: task.id, entry: entry.id) {
-                $0.state = .failed
-                $0.error = "這個檔案要由插件產生，無法用 URLSession 下載"
-            }
-            return
+        guard !entry.request.isBlob else {
+            return fail((task.id, entry.id), L("This file has to be made by the plug-in and can't be downloaded with URLSession"))
         }
         // The system connects, and follows redirects, by itself: the firewall is asked once, here.
         // Queued while a name is looked up, so that pausing and removing work as before.
         var looking = false
-        Firewall.shared.beforeStart(entry.request.url, go: { [weak self] in
+        Firewall.shared.beforeStart(entry.request.url, within: task.policy, go: { [weak self] in
             guard let self else { return }
             guard looking else { return self.startEntry(task: task, entry: entry) }
             guard self.owns(task.id), let now = self.store.task(task.id),
@@ -177,6 +297,7 @@ public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendab
             $0.state = .failed
             $0.error = message
         }
+        settled(ids.task)
     }
 
     @MainActor
@@ -197,6 +318,7 @@ public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendab
             download = session.downloadTask(with: Self.urlRequest(request))
         }
         download.taskDescription = "\(task.id.uuidString)|\(entry.id.uuidString)"
+        download.priority = Self.priority(wanted[task.id]?[entry.id])
         store.updateEntry(task: task.id, entry: entry.id) {
             $0.state = .downloading
             $0.error = nil
@@ -204,25 +326,23 @@ public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendab
         download.resume()
     }
 
-    /// After a relaunch, entries that were running when the app last stopped but have no live
-    /// URLSession task are restarted (from resume data when there is some). Only entries that were
-    /// already "downloading" at launch are considered, so a download the user starts meanwhile is safe.
+    /// After a relaunch, entries that were running (or waited for others of their task) when the app last stopped but
+    /// have no live URLSession task are restarted (from resume data when there is some). Only entries that were
+    /// at it already at launch are considered, so a download the user starts meanwhile is safe.
     @MainActor
     private func reconcile() {
+        func wasRunning(_ entry: TaskEntry) -> Bool { [.downloading, .queued].contains(entry.state) }
         var candidates = Set<UUID>()
-        for task in store.tasks where task.engine.id == ref.id {
-            for entry in task.entries where entry.state == .downloading { candidates.insert(entry.id) }
+        for task in store.allTasks where task.engine.id == ref.id && task.runsOnEngine && !task.isWaitingInQueue {
+            candidates.formUnion(task.entries.filter(wasRunning).map(\.id))
         }
         guard !candidates.isEmpty else { return }
         session.getAllTasks { [weak self] tasks in
             let live = Set(tasks.compactMap { self?.ids($0)?.entry })
             self?.onMain {
                 guard let self else { return }
-                for task in self.store.tasks where task.engine.id == self.ref.id {
-                    for entry in task.entries where entry.state == .downloading
-                        && candidates.contains(entry.id) && !live.contains(entry.id) {
-                        self.begin(task, entry)
-                    }
+                for task in self.store.allTasks where task.engine.id == self.ref.id {
+                    self.enqueue(task.id, task.entries.filter { wasRunning($0) && candidates.contains($0.id) && !live.contains($0.id) })
                 }
             }
         }
@@ -255,17 +375,6 @@ public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendab
     private func writeResumeData(_ data: Data, for entryID: UUID) throws {
         try FileManager.default.createDirectory(at: layout.resumeDataDir, withIntermediateDirectories: true)
         try data.write(to: layout.resumeDataFile(for: entryID), options: .atomic)
-    }
-
-    @MainActor
-    private func removeFiles(of task: DownloadTask) {
-        if task.kind == .folder, let folder = task.folderName {
-            try? FileManager.default.removeItem(at: layout.directory(task.directory).appendingPathComponent(folder))
-        } else {
-            for case let saved? in task.entries.map(\.savedPath) {
-                try? FileManager.default.removeItem(at: layout.downloadsRoot.appendingPathComponent(saved))
-            }
-        }
     }
 
     /// Delegate callbacks run on a serial queue; hop to the main actor in arrival order.
@@ -327,6 +436,7 @@ extension URLSessionEngine: URLSessionDownloadDelegate {
             let ids = self.current(ids)
             self.store.placeFinishedFile(taskID: ids.task, entryID: ids.entry, staged: staged,
                                          suggestedName: suggested, layout: self.layout)
+            self.settled(ids.task)
         }
     }
 
@@ -342,6 +452,7 @@ extension URLSessionEngine: URLSessionDownloadDelegate {
                 guard let self else { return }
                 let current = self.current(ids)
                 self.store.recordHTTPFailure(task: current.task, entry: current.entry, status: httpStatus)
+                self.settled(current.task)
             }
             return
         }

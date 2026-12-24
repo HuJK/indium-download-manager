@@ -1,0 +1,36 @@
+{
+  "name": "網頁媒體",
+  "summary": "下載網頁媒體",
+  "settings": {
+    "attachments": {
+      "title": "下載標成附件的檔案"
+    },
+    "unshowable": {
+      "title": "下載瀏覽器顯示不了的檔案"
+    },
+    "largerThan": {
+      "title": "下載大於多少的檔案（MB）",
+      "description": "0 = 關閉。"
+    },
+    "extensions": {
+      "title": "下載這些副檔名的檔案",
+      "description": "例如 zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "網頁媒體",
+    "toolbar": {
+      "media": "這一頁的媒體"
+    }
+  },
+  "texts": {
+    "Media on This Page": "這一頁的媒體",
+    "Refresh": "重新整理",
+    "Nothing found yet. Play it first.": "還沒找到，先播放看看。",
+    "MSE Recording": "MSE 錄製",
+    "Switching this reloads the page.": "切換時會重新載入這一頁。",
+    "Added": "已加入",
+    "Download": "下載",
+    "Something went wrong: ": "出錯了："
+  }
+}

@@ -1,24 +1,24 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>下載測試頁</title>
+<title>Download Test Page</title>
 <style>
   body { font-family: -apple-system, sans-serif; padding: 20px; line-height: 1.6; }
   a, button { display: block; margin: 14px 0; font-size: 18px; }
 </style>
 </head>
 <body>
-<h2>下載測試頁</h2>
+<h2>Download Test Page</h2>
 <p id="state"></p>
-<a id="protected" href="/protected/secret.txt">1. 需要登入 cookie 的檔案（attachment）</a>
-<a id="binary" href="/files/sub/b.bin">2. 二進位檔（瀏覽器無法顯示）</a>
-<button id="blob">3. JS 產生的 blob 檔案</button>
+<a id="protected" href="/protected/secret.txt">1. A file that needs the sign-in cookie (attachment)</a>
+<a id="binary" href="/files/sub/b.bin">2. A binary file (the browser can't show it)</a>
+<button id="blob">3. A blob file made by JS</button>
 <script>
   // Pretend the user just logged in.
   document.cookie = "session=demo; path=/";
-  document.getElementById('state').textContent = '已登入（cookie: ' + document.cookie + '）';
+  document.getElementById('state').textContent = 'Signed in (cookie: ' + document.cookie + ')';
   document.getElementById('blob').onclick = () => {
     const blob = new Blob(['generated in the page at ' + new Date().toISOString() + '\n'], { type: 'text/plain' });
     const a = document.createElement('a');

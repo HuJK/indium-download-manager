@@ -1,6 +1,7 @@
 import UIKit
 import WebKit
 import DMCore
+import DMApple
 import DMRuntime
 #if !STORE_BUILD
 import DMMarket
@@ -29,22 +30,27 @@ final class RichBrowser {
     var badges: [String: String] = [:]
     /// The toolbar panel that is open (the user's tap or `indium.browser.openPanel`).
     var panel: PluginToolbarItem?
-    /// MSE 錄製 is on (`indium.browser.record`): a page that plays through a media source is asked about.
+    /// MSE recording is on (`indium.browser.record`): a page that plays through a media source is asked about.
     private(set) var recordsMedia = false
-    @ObservationIgnored private(set) lazy var mediaSources = MediaSourceHook(browser: self)
-    struct WeakTab { weak var tab: BrowserTab? }
-    /// Tabs that are tasks now: their pages still send requests through this plugin's proxy.
-    @ObservationIgnored private(set) var handedOver: [WeakTab] = []
+    @ObservationIgnored private(set) lazy var mediaSources = MediaSourceHook(model: model) { [weak self] webView in
+        self?.tab(of: webView)
+    }
+    /// Tabs a task owns now: not on screen and out of the user's reach. The operation logic and the scripts in
+    /// their pages work with them as before, until the task lets go (`taskEnded`).
+    @ObservationIgnored private(set) var taskTabs: [BrowserTab] = []
     /// Bumped by `indium.browser.present()`: the plugin's screen shows the browser.
     var presentRequests = 0
     /// Downloads waiting for the operation logic's answer, by the code it was given.
-    @ObservationIgnored var requestRefs: [String: NewTaskLine] = [:]
+    @ObservationIgnored var requestRefs: [String: PluginRequestRef] = [:]
+    /// Told when a `tasks.create` took the request of that code.
+    @ObservationIgnored var whenTaken: [String: () -> Void] = [:]
     /// What the user set in the new-task window for a download only the page can make, until WebKit
     /// hands it over as a `WKDownload` (by its URL).
     /// Responses the background route gives back, by URL key, until when (`stash`).
     @ObservationIgnored var givenBack: [String: (given: GivenBack, until: Date)] = [:]
-    @ObservationIgnored var pagePlacements: [URL: TaskPlacement] = [:]
-    /// What the proxy sniffed in each tab, newest last (plan section 10, 嗅探).
+    /// Files only a page can make, until WebKit makes the download: the task that waits for it.
+    @ObservationIgnored var pageDownloads: [(tab: UUID, url: URL?, task: UUID)] = []
+    /// What the proxy sniffed in each tab, newest last (plan section 10, sniffing).
     @ObservationIgnored var sniffed: [UUID: [SniffedRequest]] = [:]
     /// The last event sent: the next one waits for it to be queued.
     @ObservationIgnored var eventChain: Task<Void, Never>?
@@ -53,7 +59,7 @@ final class RichBrowser {
     @ObservationIgnored let dataStore: WKWebsiteDataStore
     @ObservationIgnored var userAgent: String?
     @ObservationIgnored private let userScripts: [WKUserScript]
-    /// Bumped when the scripts that run change, so the 「腳本」 menu redraws.
+    /// Bumped when the scripts that run change, so the "Userscripts" menu redraws.
     private(set) var scriptsVersion = 0
     /// Random names of the page-world channels (`UserscriptChannel`), one per script while the app runs.
     @ObservationIgnored private var channelNames: [String: String] = [:]
@@ -87,15 +93,18 @@ final class RichBrowser {
         let controller = BrowserContentController()
         if hasOperationLogic {
             // `host.post` for the plugin's scripts: `message` events (plan section 10, point 3).
-            let world = BrowserScripts.world(for: plugin)
-            controller.add(BrowserMessageRelay(browser: self), contentWorld: world, name: BrowserMessageRelay.name)
+            HostPost.listen(on: controller, in: BrowserScripts.world(for: plugin)) { [weak self] webView, data, url, mainFrame in
+                guard let self, let tab = tab(of: webView) else { return }
+                send("message", ["tab": info(tab), "data": data, "url": url.map { .string($0.absoluteString) } ?? .null, "mainFrame": .bool(mainFrame)])
+                tab.program?.onEvent?(.message(data, url: url, mainFrame: mainFrame))
+            }
         }
         addUserScripts(to: controller)
         config.userContentController = controller
         return config
     }
 
-    /// MSE 錄製 on or off. It has to be there before the page's own scripts, so the page on screen loads
+    /// MSE recording on or off. It has to be there before the page's own scripts, so the page on screen loads
     /// again; other tabs have it from their next load on.
     func setRecordsMedia(_ on: Bool) {
         guard on != recordsMedia else { return }
@@ -104,15 +113,28 @@ final class RichBrowser {
         active?.webView?.reload()
     }
 
-    /// A tab moves into a task with its web view as it is; the browser goes on without it.
+    // MARK: A tab moves into a task
+
+    /// `record` of a page that is a program's: that one page only, from its next load on.
+    func record(_ tab: BrowserTab, on: Bool, added: [WKUserScript], in webView: WKWebView) {
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        addUserScripts(to: controller, recordsMedia: on)
+        added.forEach(controller.addUserScript)
+    }
+
+    /// The tab a web view belongs to, a task's too.
+    func tab(of webView: WKWebView?) -> BrowserTab? { (tabs + taskTabs).first { $0.webView === webView } }
+
+    /// The task was made and owns the page, with its web view as it is: it decides how long the page lives.
+    /// Ownership is moved, never copied (`TaskHandle`): the user does not see the page here any more. The
+    /// operation logic and the scripts go on working with it, but can neither close it nor hand it over again.
     func handOver(_ tab: BrowserTab) {
         guard let i = tabs.firstIndex(where: { $0 === tab }) else { return }
-        tab.isHandedOver = true
-        handedOver.removeAll { $0.tab == nil }
-        handedOver.append(WeakTab(tab: tab))
-        send("tabClosed", ["tab": info(tab), "by": .string(CloseReason.user.rawValue)])
         tabs.remove(at: i)
-        sniffed[tab.id] = nil
+        taskTabs.append(tab)
+        tab.isHandedOver = true
+        send("tabTransferred", ["tab": info(tab)])
         // One website's screen is never without its page.
         if isSingle, i == 0 { open() }
         if activeID == tab.id || active == nil {
@@ -123,20 +145,29 @@ final class RichBrowser {
         save()
     }
 
+    /// The task is over: its page closes.
+    func taskEnded(_ tab: BrowserTab) {
+        guard taskTabs.contains(where: { $0 === tab }) else { return }
+        send("tabClosed", ["tab": info(tab), "by": .string(CloseReason.task.rawValue)])
+        model?.userscripts.tabClosed(tab, webView: tab.webView)
+        taskTabs.removeAll { $0 === tab }
+        sniffed[tab.id] = nil
+    }
+
     /// The plugin's own scripts, `host.post`, then the script plugins that are on (plan section 14).
-    private func addUserScripts(to controller: WKUserContentController) {
-        if recordsMedia {
+    private func addUserScripts(to controller: WKUserContentController, recordsMedia: Bool? = nil) {
+        if recordsMedia ?? self.recordsMedia {
             if let controller = controller as? BrowserContentController, !controller.hearsMediaSources {
                 controller.hearsMediaSources = true
-                controller.add(mediaSources, contentWorld: .page, name: mediaSources.name)
+                mediaSources.listen(on: controller)
             }
             controller.addUserScript(mediaSources.script)
         }
-        userScripts.forEach(controller.addUserScript)
+        // Before the plug-in's own scripts, which use it from their first line.
         if hasOperationLogic {
-            controller.addUserScript(WKUserScript(source: BrowserMessageRelay.script, injectionTime: .atDocumentStart,
-                                                  forMainFrameOnly: false, in: BrowserScripts.world(for: plugin)))
+            controller.addUserScript(HostPost.script(in: BrowserScripts.world(for: plugin)))
         }
+        userScripts.forEach(controller.addUserScript)
         for script in attachableScripts where isOn(script) {
             let plugin = script.plugin
             var channel: BrowserScripts.Channel?
@@ -168,7 +199,7 @@ final class RichBrowser {
     /// Whether a script plugin is on in this browser.
     func runs(_ scriptID: String) -> Bool { attachableScripts.contains { $0.id == scriptID && isOn($0) } }
 
-    /// Runs a `@run-at context-menu` script once on the active tab's page (the 「腳本」 menu). Its
+    /// Runs a `@run-at context-menu` script once on the active tab's page (the "Userscripts" menu). Its
     /// channel is the one `addUserScripts` put in the tab's controller when the script was turned on.
     func runMenuScript(_ script: AttachableScript) {
         guard isOn(script), let webView = active?.webView else { return }
@@ -183,10 +214,10 @@ final class RichBrowser {
         webView.evaluateJavaScript(source, in: nil, in: BrowserScripts.world(for: plugin)) { _ in }
     }
 
-    /// Menu commands came or went (`GM_registerMenuCommand`): the 「腳本」 menu redraws.
+    /// Menu commands came or went (`GM_registerMenuCommand`): the "Userscripts" menu redraws.
     func scriptsChanged() { scriptsVersion += 1 }
 
-    // MARK: Script plugins (plan section 14, 油猴腳本的相容)
+    // MARK: Script plugins (plan section 14, userscript compatibility)
 
     /// The enabled script plugins this browser lets run (`browser.attach`), on or off.
     var attachableScripts: [AttachableScript] {
@@ -202,7 +233,7 @@ final class RichBrowser {
 
     func isOn(_ script: AttachableScript) -> Bool { script.isOn(choice: choice(for: script)) }
 
-    /// Ticks or unticks a script in the 「腳本」 menu. A script that starts with the document cannot
+    /// Ticks or unticks a script in the "Userscripts" menu. A script that starts with the document cannot
     /// join a page that has loaded, so the active tab reloads; other tabs get it on their next load.
     func setScript(_ script: AttachableScript, on: Bool) {
         model?.plugins.setPreference(ScriptAttachment.choiceKey(script.id), .bool(on), for: plugin.id)
@@ -245,7 +276,7 @@ final class RichBrowser {
         tab.requestedURL = url
         insert(tab, after: opener)
         // The tab is made first: WebKit needs the web view now; the plugin hears about it after
-        // (plan section 10, point 8, 新分頁不等插件).
+        // (plan section 10, point 8, a new tab does not wait for the plugin).
         tabCreated(tab, reason: .window, url: url, opener: opener)
         activate(tab)
         save()
@@ -350,9 +381,9 @@ final class RichBrowser {
 
     // MARK: Downloads (plan section 10)
 
-    /// How a download from this source is handled, as declared: `off` leaves it, `event` asks the
-    /// operation logic first (`askAboutDownload`). Whatever is downloaded goes through the new-task
-    /// window (plan section 7, 新任務一律經過使用者).
+    /// How a download from this source is handled, as declared: `off` leaves it, `event` leaves it to the
+    /// operation logic (`tell`). Whatever is downloaded goes through the new-task window (plan
+    /// section 7, new tasks always go through the user).
     func handling(_ source: WebDownloadSource) -> WebDownloadHandling {
         let h = web.handling(source)
         return h == .event && !hasOperationLogic ? .on : h
@@ -370,21 +401,24 @@ final class RichBrowser {
         await model?.cookieJar(for: plugin.id).removeAll() // and those the proxy keeps
         model?.certificates.forget(plugin.id)
         for tab in tabs { tab.webView?.reload() }
-        model?.showBanner("已清除「\(plugin.manifest.name)」的網站資料")
+        model?.showBanner(L("Website data of \"\(plugin.manifest.name)\" cleared"))
     }
 
     /// A download that can be made again outside the page (a GET, a magnet link): handed on with
     /// the page's cookies, User-Agent and Referer.
-    func capture(_ url: URL, name: String?, size: Int64?, source: WebDownloadSource, from tab: BrowserTab) async {
+    /// `isTold`: the operation logic could not say, so the app's window asks.
+    func capture(_ url: URL, name: String?, size: Int64?, source: WebDownloadSource, from tab: BrowserTab, isTold: Bool = false) async {
         guard let model else { return }
-        var handling = handling(source)
+        let handling = handling(source)
         let origin = TaskSource(pluginID: plugin.id, originURL: tab.pageURL)
         if handling == .off {
-            model.showBanner("「\(plugin.manifest.name)」不下載網頁裡的檔案")
+            model.showBanner(L("\"\(plugin.manifest.name)\" doesn't download files from pages"))
             return
         }
         let request: TaskRequest
-        if url.scheme?.lowercased() == "magnet" {
+        // What a page makes of the bars in an ed2k link is undone.
+        let url = Ed2kLink(url)?.url ?? url
+        if Self.peerSchemes.contains(url.scheme?.lowercased() ?? "") {
             request = TaskRequest(url: url)
         } else {
             let cookies = await model.cookieJar(for: plugin.id).allCookies()
@@ -393,46 +427,70 @@ final class RichBrowser {
             }
             request = BrowserRequest.makeRequest(url: url, referer: tab.pageURL, userAgent: userAgent, cookies: cookies)
         }
-        let line = NewTaskLine(request, name: name, size: size)
-        if handling == .event {
-            // The operation logic decides; nil: it created a task for the request itself.
-            guard let answer = await askAboutDownload(url, line: line, source: source, method: "GET", from: tab) else { return }
-            handling = answer
-            if handling == .off { return }
+        let line = EngineOffer(request, name: name, size: size)
+        if handling == .event, !isTold, await tell(url, line: line, asked: true, source: source, method: "GET", from: tab) != .unanswered { return }
+        // The window adds it (a plugin's own downloads go to the built-in engines under "Automatic", plan section 8).
+        capturedCount += await model.askNewTask(NewTaskRequest(subject: .request(line, held: nil), source: origin)).count
+    }
+
+    /// Links a web view cannot open, which an engine takes.
+    nonisolated static let peerSchemes: Set<String> = ["magnet", Ed2kLink.scheme]
+
+    /// What WebKit asks about a response the proxy did not see (it is off, or WebKit had the answer itself): the page's,
+    /// or a download.
+    func decide(_ response: WKNavigationResponse, of request: URLRequest, from tab: BrowserTab) async -> WKNavigationResponsePolicy {
+        guard let url = response.response.url else { return .allow }
+        let head = PageResponse(response), handling = handling(.page)
+        guard handling == .event || head.isFile else { return .allow }
+        guard BrowserRequest.canReplay(request) else {
+            // A form's answer: only WebKit has it.
+            switch await pageOnlyDownload(url, source: .page, method: request.httpMethod ?? "GET", response: head, from: tab) {
+            case true?: return .download
+            case false?: return .cancel
+            case nil: return head.canShow ? .allow : .cancel
+            }
         }
-        // The window adds it (a plugin's own downloads go to the built-in engines under 「自動」, plan section 8).
-        capturedCount += await model.askNewTask(NewTaskRequest(text: url.absoluteString, prepared: [url.absoluteString: line],
-                                                               source: origin)).count
+        let name = response.response.suggestedFilename
+        let size = response.response.expectedContentLength > 0 ? response.response.expectedContentLength : nil
+        if handling == .event {
+            // The login stays out of it: the engine reads the plugin's store when it asks. (WebKit waits for this answer:
+            // nothing may be asked of the page here.)
+            var again = BrowserRequest.makeRequest(url: url, referer: tab.pageURL, userAgent: userAgent, cookies: [])
+            again.cookies = TaskRequest.jar
+            switch await tell(url, line: EngineOffer(again, name: name, size: size), response: head, asked: false, source: .page, method: "GET", from: tab) {
+            case .taken: return .cancel
+            case .left: return head.canShow ? .allow : .cancel
+            case .unanswered: guard head.isFile else { return .allow }
+            }
+        }
+        Task { await capture(url, name: name, size: size, source: .page, from: tab, isTold: true) }
+        return .cancel
     }
 
     /// A download only the page can make (blob:, data:, a form's POST): WebKit saves it. Returns
-    /// whether to let it.
-    func allowsPageOnlyDownload(_ url: URL?, source: WebDownloadSource, method: String, from tab: BrowserTab) async -> Bool {
+    /// whether to let it; nil: it is for the page to show (only for a `response`, which may be no file at all).
+    func pageOnlyDownload(_ url: URL?, source: WebDownloadSource, method: String, response: PageResponse? = nil, from tab: BrowserTab) async -> Bool? {
         guard let model else { return false }
-        switch handling(source) {
-        case .off:
-            model.showBanner("「\(plugin.manifest.name)」不下載網頁裡的檔案")
+        let handling = handling(source)
+        if handling == .off {
+            model.showBanner(L("\"\(plugin.manifest.name)\" doesn't download files from pages"))
             return false
-        case .event:
-            // Only the page can make it, so there is no code for `tasks.create`: the answer decides.
-            switch await askAboutDownload(url ?? URL(string: "about:blank")!, line: nil, source: source, method: method, from: tab) {
-            case .off?, nil: return false
-            default: break
-            }
-        case .on:
-            break
         }
-        let made = url.map { $0.scheme == "blob" || $0.scheme == "data" } ?? true
-        let line = url.map { $0.scheme == "data" ? String($0.absoluteString.prefix(120)) : $0.absoluteString } ?? "about:blank"
-        let name = made ? "網頁產生的檔案" : (url.flatMap { FileNames.name(from: $0) } ?? "download")
-        let held = HeldResponse(line: line, method: method, name: name, size: nil, type: nil, resumable: false, replayable: false,
-                                note: made ? "這個檔案是網頁自己產生的，只能在前景下載，中斷後不能續傳。"
-                                           : "這個下載是網頁送出的表單，只能在前景下載，中斷後不能續傳。",
-                                knowsName: false)
-        model.presentNewTask(NewTaskRequest(text: line, source: TaskSource(pluginID: plugin.id, originURL: tab.pageURL), held: held))
-        guard case .take(let placement) = await held.wait() else { return false }
-        // WebKit makes the download once the policy says so; it gets this name and place.
-        if let url { pagePlacements[url] = placement }
+        let held = HeldResponse.made(by: url, method: method)
+        var isTaken = false
+        if handling == .event {
+            let answer = await tell(url ?? URL(string: "about:blank")!, line: nil, handle: held, response: response, asked: response == nil, source: source,
+                                    method: method, from: tab)
+            isTaken = answer == .taken
+            if answer == .left || (answer == .unanswered && response?.isFile == false) { return nil }
+        }
+        if !isTaken {
+            model.presentNewTask(NewTaskRequest(subject: .request(held.offer, held: held), source: TaskSource(pluginID: plugin.id, originURL: tab.pageURL)))
+        }
+        guard case .taken(let task, _) = await held.wait() else { return false }
+        // WebKit makes the download once the policy says so; it is this task's.
+        pageDownloads.append((tab.id, url, task))
+        capturedCount += 1
         return true
     }
 
@@ -453,10 +511,10 @@ final class RichBrowser {
     /// operation logic does not hear about it (`event` asks the user). `saveAs` asks too.
     func scriptDownload(_ url: URL, name: String?, headers: [String: String], userAgent: String?, saveAs: Bool,
                         script: InstalledPlugin, from tab: BrowserTab?) async -> Result<ScriptDownloadResult, ScriptDownloadError> {
-        guard let model else { return .failure(ScriptDownloadError(code: "not_succeeded", message: "app 已經關閉")) }
+        guard let model else { return .failure(ScriptDownloadError(code: "not_succeeded", message: L("The app is closed"))) }
         if handling(.page) == .off {
-            model.showBanner("「\(plugin.manifest.name)」不下載網頁裡的檔案")
-            return .failure(ScriptDownloadError(code: "not_permitted", message: "這個瀏覽器不下載網頁裡的檔案"))
+            model.showBanner(L("\"\(plugin.manifest.name)\" doesn't download files from pages"))
+            return .failure(ScriptDownloadError(code: "not_permitted", message: L("This browser doesn't download files from pages")))
         }
         do { try model.requireForeground() } catch {
             return .failure(ScriptDownloadError(code: "not_permitted", message: error.localizedDescription))
@@ -465,14 +523,13 @@ final class RichBrowser {
         var request = BrowserRequest.makeRequest(url: url, referer: tab?.pageURL, userAgent: userAgent ?? self.userAgent,
                                                  cookies: cookies)
         for (key, value) in headers where !["host", "content-length"].contains(key.lowercased()) { request.headers[key] = value }
-        let line = NewTaskLine(request, name: name.flatMap { $0.isEmpty ? nil : $0 }, size: nil)
+        let line = EngineOffer(request, name: name.flatMap { $0.isEmpty ? nil : $0 }, size: nil)
         let origin = TaskSource(pluginID: script.id, originURL: tab?.pageURL)
         // Every script download goes through the new-task window (`saveAs` or not); the script follows
         // the task the user made.
-        let added = await model.askNewTask(NewTaskRequest(text: url.absoluteString, prepared: [url.absoluteString: line],
-                                                          source: origin))
+        let added = await model.askNewTask(NewTaskRequest(subject: .request(line, held: nil), source: origin))
         capturedCount += added.count
-        if added.isEmpty { return .failure(ScriptDownloadError(code: "not_permitted", message: "使用者沒有同意")) }
+        if added.isEmpty { return .failure(ScriptDownloadError(code: "not_permitted", message: L("The user didn't agree"))) }
         return .success(added.count == 1 ? .task(added[0]) : .handedOn)
     }
 
@@ -480,42 +537,36 @@ final class RichBrowser {
     /// setting still decides whether it may be).
     func scriptSave(_ data: Data, name: String, script: InstalledPlugin, from tab: BrowserTab?) async
         -> Result<ScriptDownloadResult, ScriptDownloadError> {
-        guard let model else { return .failure(ScriptDownloadError(code: "not_succeeded", message: "app 已經關閉")) }
+        guard let model else { return .failure(ScriptDownloadError(code: "not_succeeded", message: L("The app is closed"))) }
         if handling(.page) == .off {
-            model.showBanner("「\(plugin.manifest.name)」不下載網頁裡的檔案")
-            return .failure(ScriptDownloadError(code: "not_permitted", message: "這個瀏覽器不下載網頁裡的檔案"))
+            model.showBanner(L("\"\(plugin.manifest.name)\" doesn't download files from pages"))
+            return .failure(ScriptDownloadError(code: "not_permitted", message: L("This browser doesn't download files from pages")))
         }
         do { try model.requireForeground() } catch {
             return .failure(ScriptDownloadError(code: "not_permitted", message: error.localizedDescription))
         }
-        let line = "script:" + UUID().uuidString
-        let held = HeldResponse(line: line, method: "GET", name: FileNames.sanitize(name, fallback: "download"),
-                                size: Int64(data.count), type: nil, resumable: true, replayable: false,
-                                note: "「\(script.manifest.name)」自己產生的檔案，按「下載」就存起來。")
-        model.presentNewTask(NewTaskRequest(text: line, source: TaskSource(pluginID: script.id, originURL: tab?.pageURL), held: held))
-        guard case .take(let placement) = await held.wait() else {
-            return .failure(ScriptDownloadError(code: "not_permitted", message: "使用者沒有同意"))
+        let held = HeldResponse(.bytes(data), request: TaskRequest(url: URL(string: "about:blank")!), name: FileNames.sanitize(name, fallback: "download"),
+                                size: Int64(data.count), type: nil, resumable: true,
+                                note: L("A file made by \"\(script.manifest.name)\" itself."))
+        model.presentNewTask(NewTaskRequest(subject: .request(held.offer, held: held), source: TaskSource(pluginID: script.id, originURL: tab?.pageURL)))
+        guard case .taken(let id, _) = await held.wait() else {
+            return .failure(ScriptDownloadError(code: "not_permitted", message: L("The user didn't agree")))
         }
-        do {
-            let id = try model.webKitEngine.save(data, name: name, source: TaskSource(pluginID: script.id, originURL: tab?.pageURL),
-                                                 placement: placement)
-            model.showBanner("已加入下載：\(model.store.task(id)?.title ?? name)")
-            capturedCount += 1
-            return .success(.task(id))
-        } catch {
-            return .failure(ScriptDownloadError(code: "not_succeeded", message: error.localizedDescription))
-        }
+        capturedCount += 1
+        return .success(.task(id))
     }
 
+    /// WebKit made the download a task waits for.
     func adopt(_ download: WKDownload, from tab: BrowserTab) {
-        let placement = download.originalRequest?.url.flatMap { pagePlacements.removeValue(forKey: $0) } ?? TaskPlacement()
-        model?.webKitEngine.adopt(download, source: TaskSource(pluginID: plugin.id, originURL: tab.pageURL), placement: placement)
-        capturedCount += 1
+        let url = download.originalRequest?.url
+        guard let i = pageDownloads.firstIndex(where: { $0.tab == tab.id && $0.url == url }) ?? pageDownloads.firstIndex(where: { $0.tab == tab.id })
+        else { return download.cancel { _ in } } // nobody agreed to it
+        model?.webObjectEngine.adopt(download, task: pageDownloads.remove(at: i).task)
     }
 
     func confirm(_ message: String) async -> Bool {
         guard isPresented else {
-            model?.showBanner("沒有下載：要在「\(plugin.manifest.name)」的畫面上確認")
+            model?.showBanner(L("Not downloaded: it has to be confirmed in \"\(plugin.manifest.name)\""))
             return false
         }
         return await withCheckedContinuation { continuation in
@@ -559,7 +610,14 @@ final class BrowserTab: NSObject, Identifiable {
     /// The page on screen. `url` already shows where a navigation is going (a download link's own
     /// address, say), so a download's Referer and origin come from here.
     var pageURL: URL? { webView?.backForwardList.currentItem?.url ?? url }
-    private(set) var title = ""
+    private(set) var title = "" {
+        didSet {
+            let new = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if title != oldValue, !new.isEmpty { titled.values.forEach { $0(new) } }
+        }
+    }
+    /// Who hears that the page got another title (a recording is named after it).
+    @ObservationIgnored var titled: [ObjectIdentifier: (String) -> Void] = [:]
     private(set) var isLoading = false
     private(set) var progress = 0.0
     private(set) var canGoBack = false
@@ -580,17 +638,20 @@ final class BrowserTab: NSObject, Identifiable {
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     /// Last request per URL, so a response can be matched back to its method (GET vs POST).
     @ObservationIgnored private var lastRequests: [URL: URLRequest] = [:]
-    /// Set by 「下載連結」: the next download from this URL is the user's.
-    @ObservationIgnored var userDownloads: Set<URL> = []
-    /// Responses the user gave back to the page from the new-task window (「取消」): shown, not downloaded.
-    @ObservationIgnored var returnedToPage: Set<URL> = []
+    /// Responses that are the page's, by `BackgroundRoutes.key`: the plugin said so, or the user in the new-task window
+    /// ("Cancel"). WebKit, which gets them next, is not to ask again.
+    @ObservationIgnored private var givenBack: Set<String> = []
+    func giveBack(_ url: URL) { givenBack.insert(BackgroundRoutes.key(url.absoluteString)) }
+    private func wasGivenBack(_ url: URL) -> Bool { givenBack.remove(BackgroundRoutes.key(url.absoluteString)) != nil }
     /// Navigations whose response became a task (or went to another engine): the proxy cuts the page's
     /// connection then, which is no failure of the page.
     @ObservationIgnored var takenAway: [URL: Date] = [:]
     /// When the main frame's last navigation started (`UserscriptHub.pageChanged`).
     @ObservationIgnored var navigationStarted: Date?
-    /// It belongs to a task now (`RecordingSession`), with its web view.
+    /// It belongs to a task now (`RecordingSession`, `program`), with its web view.
     @ObservationIgnored var isHandedOver = false
+    /// The task's program works with it.
+    @ObservationIgnored weak var program: TabPage?
     /// When the page on screen began to load: what was found since is its own.
     @ObservationIgnored private(set) var pageSince = Date.distantPast
 
@@ -609,7 +670,7 @@ final class BrowserTab: NSObject, Identifiable {
 
     var displayTitle: String {
         if !title.isEmpty { return title }
-        return (url ?? restoreURL)?.host ?? "新分頁"
+        return (url ?? restoreURL)?.host ?? L("New Tab")
     }
 
     func load(_ url: URL) {
@@ -631,8 +692,10 @@ final class BrowserTab: NSObject, Identifiable {
         return webView
     }
 
-    func tearDown() {
-        if let webView { browser?.mediaSources.closed(webView, keep: isHandedOver) }
+    func tearDown() { tearDown(keepsRecording: isHandedOver) }
+
+    private func tearDown(keepsRecording: Bool) {
+        if let webView { browser?.mediaSources.closed(webView, keep: keepsRecording) }
         observations = []
         webView?.stopLoading()
         webView?.navigationDelegate = nil
@@ -641,16 +704,34 @@ final class BrowserTab: NSObject, Identifiable {
         webView = nil
     }
 
-    /// 「下載連結」 from the long-press menu.
+    /// The page goes to a task and is no tab of the browser's any more. A program that has it hands it on to its
+    /// subtask, and goes on working with it.
+    func handOver() {
+        if let program { program.isMoved = true; return }
+        browser?.handOver(self)
+        browser?.capturedCount += 1
+    }
+
+    /// The task does not need the page any more.
+    func taskEnded() {
+        if let program { program.close(by: "task") } else { closeForTask(keepsRecording: true) }
+    }
+
+    func closeForTask(keepsRecording: Bool) {
+        browser?.taskEnded(self)
+        tearDown(keepsRecording: keepsRecording)
+    }
+
+    /// "Download Link" from the long-press menu.
     func downloadLink(_ url: URL) {
         guard let browser else { return }
         if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-            // The background route (plan section 10, 代理的兩條路): one request, asked about at its head.
+            // The background route (plan section 10, the proxy's two routes): one request, asked about at its head.
             Task { await browser.downloadInBackground(url, source: .user, from: self) }
-        } else if url.scheme?.lowercased() == "magnet" {
+        } else if RichBrowser.peerSchemes.contains(url.scheme?.lowercased() ?? "") {
             Task { await browser.capture(url, name: nil, size: nil, source: .user, from: self) }
         } else {
-            browser.model?.showBanner("這個連結沒辦法直接下載，請在網頁上點它")
+            browser.model?.showBanner(L("This link can't be downloaded directly. Tap it in the page"))
         }
     }
 
@@ -683,29 +764,32 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         guard let browser, let url = action.request.url else { return .allow }
         lastRequests[url] = action.request
         let scheme = url.scheme?.lowercased() ?? ""
-        let source: WebDownloadSource = userDownloads.remove(url) != nil ? .user : .page
+        if let program { return await decide(action, url, for: program) }
         // magnet: and other links a browser can't open but an engine takes.
-        if scheme == "magnet" {
-            Task { await browser.capture(url, name: nil, size: nil, source: source, from: self) }
+        if RichBrowser.peerSchemes.contains(scheme) {
+            // A page that is a task's asks nobody for new ones.
+            if isHandedOver { return .cancel }
+            Task { await browser.capture(url, name: nil, size: nil, source: .page, from: self) }
             return .cancel
         }
         if scheme == "http" || scheme == "https" {
             let navigate = browser.web.navigate
             if action.targetFrame?.isMainFrame ?? true, url.host != browser.plugin.manifest.website?.url?.host || !browser.isSingle,
                !navigate.contains(where: { $0.matches(host: url.host ?? "") }) {
+                if isHandedOver { return .cancel }
                 // A website's screen has no address bar to go elsewhere with: the system browser can.
                 if browser.isSingle {
-                    if await present("「\(browser.plugin.manifest.name)」只顯示它的網站。要用系統的瀏覽器打開 \(url.host ?? "這個連結") 嗎？",
-                                     title: "離開這個網站",
-                                     buttons: [("取消", false), ("打開", true)]) { await UIApplication.shared.open(url) }
+                    if await present(L("\"\(browser.plugin.manifest.name)\" shows only its own site. Open \(url.host ?? L("this link")) in your default browser?"),
+                                     title: L("Leave This Site"),
+                                     buttons: [(L("Cancel"), false), (L("Open"), true)]) { await UIApplication.shared.open(url) }
                     return .cancel
                 }
-                browser.model?.showBanner("「\(browser.plugin.manifest.name)」不能開 \(url.host ?? "這個網站")")
+                browser.model?.showBanner(L("\"\(browser.plugin.manifest.name)\" can't open \(url.host ?? L("this site"))"))
                 return .cancel
             }
             #if !STORE_BUILD
             // A userscript: the app offers to install it (Tampermonkey's install page), after the user sees it.
-            if action.targetFrame?.isMainFrame ?? true, UserscriptSideload.isUserscriptLink(url), let model = browser.model {
+            if !isHandedOver, action.targetFrame?.isMainFrame ?? true, UserscriptSideload.isUserscriptLink(url), let model = browser.model {
                 model.userscriptInstaller.offer(url)
                 // A tab opened only for it would stay empty.
                 if webView.backForwardList.currentItem == nil, browser.tabs.count > 1 {
@@ -718,44 +802,53 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             return .cancel
         }
         guard action.shouldPerformDownload else { return .allow }
+        if isHandedOver { return .cancel }
         if BrowserRequest.canReplay(action.request) {
-            // `<a download>`: the background route, like 「下載連結」. Never wait on the web view inside a
+            // `<a download>`: the background route, like "Download Link". Never wait on the web view inside a
             // policy decision: WebKit is blocked until we answer.
-            Task { await browser.downloadInBackground(url, source: source, from: self) }
+            Task { await browser.downloadInBackground(url, source: .page, from: self) }
             return .cancel
         }
-        return await browser.allowsPageOnlyDownload(url, source: source, method: action.request.httpMethod ?? "GET", from: self)
+        return await browser.pageOnlyDownload(url, source: .page, method: action.request.httpMethod ?? "GET", from: self) == true
             ? .download : .cancel
     }
 
+    /// A page of a program's: its whole pages go where the task's rules let them, too, and what it wants saved is its
+    /// program's to say.
+    private func decide(_ action: WKNavigationAction, _ url: URL, for program: TabPage) async -> WKNavigationActionPolicy {
+        guard let webView else { return .cancel }
+        let scheme = url.scheme?.lowercased() ?? ""
+        let isWhole = action.targetFrame?.isMainFrame ?? true
+        if ["http", "https"].contains(scheme) {
+            if isWhole {
+                do { try await program.check(url) } catch {
+                    program.navigated("failed", error.localizedDescription)
+                    return .cancel
+                }
+            }
+        } else if !["about", "blob", "data", "javascript"].contains(scheme) {
+            if isWhole { _ = await program.downloads.decide(action, in: webView) }
+            return .cancel
+        }
+        return await program.downloads.decide(action, in: webView)
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        if let program { return await program.downloads.decide(response, in: webView) }
         // The local proxy already took this download over (plan section 10): the page stays.
         if (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Indium-Taken") != nil { return .cancel }
         // An error is not a file, whatever the address looks like (WebKit takes a `.bin`'s "not found"
         // page for one): the page shows what the server said.
         if let status = (response.response as? HTTPURLResponse)?.statusCode, status >= 400 {
-            if let url = response.response.url {
-                returnedToPage.remove(url)
-                userDownloads.remove(url)
-            }
+            if let url = response.response.url { _ = wasGivenBack(url) }
             return .allow
         }
-        // The user said it is not a download: WebKit shows what it can. What it can't, it would show as
-        // garbled text: the page stays instead.
-        if let url = response.response.url, returnedToPage.remove(url) != nil {
-            return response.canShowMIMEType ? .allow : .cancel
-        }
-        guard let browser, DownloadCapture.isDownload(response, guess: browser.model?.downloadGuess ?? DownloadGuess()),
-              let url = response.response.url else { return .allow }
-        let source: WebDownloadSource = userDownloads.remove(url) != nil ? .user : .page
-        if BrowserRequest.canReplay(lastRequests[url] ?? URLRequest(url: url)) {
-            let size = response.response.expectedContentLength
-            let name = response.response.suggestedFilename
-            Task { await browser.capture(url, name: name, size: size > 0 ? size : nil, source: source, from: self) }
-            return .cancel
-        }
-        return await browser.allowsPageOnlyDownload(url, source: source, method: lastRequests[url]?.httpMethod ?? "GET", from: self)
-            ? .download : .cancel
+        // It is not a download: WebKit shows what it can. What it can't, it would show as garbled text: the
+        // page stays instead.
+        if let url = response.response.url, wasGivenBack(url) { return response.canShowMIMEType ? .allow : .cancel }
+        guard let browser, let url = response.response.url else { return .allow }
+        if isHandedOver { return PageResponse(response).isFile ? .cancel : .allow }
+        return await browser.decide(response, of: lastRequests[url] ?? URLRequest(url: url), from: self)
     }
 
     /// The local proxy ends TLS with its own leaf for each host; only this app's web views accept it.
@@ -772,12 +865,11 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         return (.performDefaultHandling, nil)
     }
 
-    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        browser?.adopt(download, from: self)
-    }
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { began(download) }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { began(download) }
 
-    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        browser?.adopt(download, from: self)
+    private func began(_ download: WKDownload) {
+        if let program { program.downloads.began(download) } else { browser?.adopt(download, from: self) }
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -798,7 +890,9 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
 
     /// WebKit's process for the page is gone (out of memory, mostly).
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if isHandedOver { browser?.model?.recordings.pageGone(tab: self) } else { webView.reload() }
+        guard isHandedOver else { webView.reload(); return }
+        browser?.model?.recordings.pageGone(self)
+        program?.close(by: "page")
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -814,6 +908,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         // A download or a refused link ends the navigation too: not a failure of the page.
+        if (error as NSError).domain == "WebKitErrorDomain" { program?.refused("this address is a download, not a page") }
         if (error as NSError).code == NSURLErrorCancelled || (error as NSError).domain == "WebKitErrorDomain" { return }
         guard !wasTaken(error) else { return }
         show(error)
@@ -866,7 +961,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
                                   changed: model.certificates.isAccepted(url, pluginID: browser.plugin.id))
     }
 
-    /// 「繼續前往」 on the warning: the certificate is accepted for this site, and the page loaded again.
+    /// "Continue Anyway" on the warning: the certificate is accepted for this site, and the page loaded again.
     func proceedPastWarning() {
         guard let problem = certificateProblem, let browser, let model = browser.model else { return }
         model.certificates.accept(problem, pluginID: browser.plugin.id)
@@ -877,7 +972,10 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     /// A page opens a window: a new tab with WebKit's configuration (keeps `window.opener`).
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard let browser else { return nil }
+        // A program drives one page at a time: a new window's address loads in it.
+        if program != nil, action.targetFrame == nil { webView.load(action.request) }
+        // A page that is a task's opens no windows here.
+        guard let browser, !isHandedOver else { return nil }
         return browser.openPopup(configuration: configuration, opener: self, url: action.request.url)
     }
 
@@ -886,19 +984,19 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         browser?.close(self, by: .page)
     }
 
-    /// The app's long-press menu: open in a new tab, the plugin's 「下載連結」 when declared, copy, share.
+    /// The app's long-press menu: open in a new tab, the plugin's "Download Link" when declared, copy, share.
     func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
                  completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
-        guard let browser, let link = elementInfo.linkURL else { return completionHandler(nil) }
+        guard let browser, !isHandedOver, let link = elementInfo.linkURL else { return completionHandler(nil) }
         let scheme = link.scheme?.lowercased() ?? ""
         var actions: [UIMenuElement] = []
         if !browser.isSingle, scheme == "http" || scheme == "https" {
-            actions.append(UIAction(title: "在新分頁開啟", image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
+            actions.append(UIAction(title: L("Open in New Tab"), image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
                 browser.open(link, activate: true, opener: self, reason: .link)
             })
         }
-        if browser.web.offersLinkDownload, ["http", "https", "magnet"].contains(scheme) {
-            actions.append(UIAction(title: "下載連結", image: UIImage(systemName: "arrow.down.circle")) { [weak self] _ in
+        if browser.web.offersLinkDownload, scheme == "http" || scheme == "https" || RichBrowser.peerSchemes.contains(scheme) {
+            actions.append(UIAction(title: L("Download Link"), image: UIImage(systemName: "arrow.down.circle")) { [weak self] _ in
                 self?.downloadLink(link)
             })
         }
@@ -910,7 +1008,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
                                       "text": .null, "tab": browser.info(self)])
             })
         }
-        actions.append(UIAction(title: "拷貝連結", image: UIImage(systemName: "doc.on.doc")) { _ in
+        actions.append(UIAction(title: L("Copy Link"), image: UIImage(systemName: "doc.on.doc")) { _ in
             UIPasteboard.general.url = link
         })
         completionHandler(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
@@ -920,19 +1018,19 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo) async {
-        await present(message, buttons: [("好", true)])
+        _ = await present(message, buttons: [(L("OK"), true)])
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo) async -> Bool {
-        await present(message, buttons: [("取消", false), ("好", true)])
+        await present(message, buttons: [(L("Cancel"), false), (L("OK"), true)])
     }
 
     /// JS dialogs show the real site's host, so a page can't pass itself off as the app.
     private func present(_ message: String, title appTitle: String? = nil, buttons: [(String, Bool)]) async -> Bool {
-        guard let top = Self.topController() else { return false }
+        guard program == nil, let top = Screens.top else { return false }
         return await withCheckedContinuation { continuation in
-            let alert = UIAlertController(title: appTitle ?? url?.host ?? "網頁", message: message, preferredStyle: .alert)
+            let alert = UIAlertController(title: appTitle ?? url?.host ?? L("Page"), message: message, preferredStyle: .alert)
             for (title, value) in buttons {
                 alert.addAction(UIAlertAction(title: title, style: value ? .default : .cancel) { _ in
                     continuation.resume(returning: value)
@@ -941,11 +1039,16 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             top.present(alert, animated: true)
         }
     }
+}
 
-    private static func topController() -> UIViewController? {
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        var top = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController
-        while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
-        return top
+extension BrowserTab: RecordablePage {
+    /// The browser's own tabs, and those a task's program has, until a recording takes them.
+    var mayMove: Bool {
+        if let program { return !program.isMoved && !program.isOver }
+        return !isHandedOver && webView != nil
+    }
+
+    func offer(_ handle: MediaSourceHandle) async {
+        if let program { program.onEvent?(.mediaSource(handle)) } else if let browser { await browser.offer(handle, from: self) } else { handle.release() }
     }
 }

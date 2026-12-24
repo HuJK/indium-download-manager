@@ -1,0 +1,24 @@
+{
+  "summary": "Descarga enlaces ed2k",
+  "settings": {
+    "downloadLimit": {
+      "title": "Límite de descarga (KB/s)",
+      "description": "0 = sin límite."
+    },
+    "uploadLimit": {
+      "title": "Límite de subida (KB/s)",
+      "description": "0 = sin límite. Un límite bajo también ralentiza las descargas."
+    },
+    "maxConnections": {
+      "title": "Máximo de conexiones"
+    },
+    "port": {
+      "title": "Puerto de escucha",
+      "description": "0 = lo elige el motor."
+    },
+    "kad": {
+      "title": "Kad",
+      "description": "Encuentra fuentes sin servidor. Los cambios se aplican la próxima vez que se inicie el motor."
+    }
+  }
+}

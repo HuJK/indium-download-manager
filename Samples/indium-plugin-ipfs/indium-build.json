@@ -1,3 +1,3 @@
 {
-  "include": ["plugin.json", "daemon.js", "ui"]
+  "include": ["plugin.json", "locales", "daemon.js", "ui"]
 }

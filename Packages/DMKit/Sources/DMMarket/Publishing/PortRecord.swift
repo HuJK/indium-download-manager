@@ -14,6 +14,10 @@ struct PortRecord: Encodable {
     var summary: String?
     var compat: String
     var permissions: MarketJSON
+    /// What the extension's own files cannot say (Gopeed), or say worse.
+    var language: String?
+    var defaultLanguage: String?
+    var locales: [String: PluginTexts]?
 
     init(_ entry: RegistryEntry, _ port: RegistryEntry.Port, version: String) {
         id = entry.id
@@ -23,6 +27,9 @@ struct PortRecord: Encodable {
         summary = port.summary
         compat = port.compat
         permissions = port.permissions
+        language = port.language
+        defaultLanguage = port.defaultLanguage
+        locales = port.locales
     }
 
     func write(to stage: URL) throws {

@@ -1,0 +1,24 @@
+{
+  "summary": "Scarica link ed2k",
+  "settings": {
+    "downloadLimit": {
+      "title": "Limite di download (KB/s)",
+      "description": "0 = nessun limite."
+    },
+    "uploadLimit": {
+      "title": "Limite di upload (KB/s)",
+      "description": "0 = nessun limite. Un limite basso rallenta anche i download."
+    },
+    "maxConnections": {
+      "title": "Numero massimo di connessioni"
+    },
+    "port": {
+      "title": "Porta di ascolto",
+      "description": "0 = sceglie il motore."
+    },
+    "kad": {
+      "title": "Kad",
+      "description": "Trova fonti senza un server. Le modifiche valgono dal prossimo avvio del motore."
+    }
+  }
+}

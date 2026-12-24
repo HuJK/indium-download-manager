@@ -7,10 +7,10 @@ import DMCore
 import Foundation
 
 /// Makes a market bundle from a userscript and describes it for reviewers (plan section 14,
-/// 油猴腳本的相容, step 5). The registry entry's source holds the `.user.js` as its author wrote it;
+/// userscript compatibility, step 5). The registry entry's source holds the `.user.js` as its author wrote it;
 /// CI stages it (no build command runs) and then this:
 ///
-/// 1. fetches every `@require` and `@resource`, checks it against the hashes in its URL (`#sha256=…`,
+/// 1. fetches every `@require` and `@resource`, checks it against the hashes in its URL (`#sha256=...`,
 ///    the subresource integrity of Tampermonkey and Violentmonkey) and the entry's `pins`, and writes
 ///    it where the app looks (`UserscriptConversion.requireFile` / `resourceFile`). Copies committed
 ///    to the source are deleted first: only what was fetched and checked goes in;
@@ -276,22 +276,22 @@ public enum UserscriptPacker {
         }
         var hints: [String] = []
         let longest = text.split(separator: "\n", omittingEmptySubsequences: false).map(\.utf8.count).max() ?? 0
-        if longest > 1000 { hints.append("最長的一行有 \(longest) 字元，是壓縮過的程式碼") }
+        if longest > 1000 { hints.append("the longest line has \(longest) characters: minified code") }
         if count(#"eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e"#) > 0 {
-            hints.append("packer 混淆（`eval(function(p,a,c,k,e…`）")
+            hints.append("obfuscated with packer (`eval(function(p,a,c,k,e...`)")
         }
         let hexNames = count(#"\b_0x[0-9a-fA-F]{4,}\b"#)
-        if hexNames >= 20 { hints.append("javascript-obfuscator 式的變數名 `_0x…`（\(hexNames) 處）") }
+        if hexNames >= 20 { hints.append("names like those of javascript-obfuscator, `_0x...` (\(hexNames) times)") }
         let evals = count(#"\beval\s*\("#)
-        if evals > 0 { hints.append("`eval(` \(evals) 處") }
+        if evals > 0 { hints.append("`eval(` \(evals) times") }
         let functions = count(#"\bnew\s+Function\s*\("#)
-        if functions > 0 { hints.append("`new Function(` \(functions) 處") }
+        if functions > 0 { hints.append("`new Function(` \(functions) times") }
         let decoded = count(#"\batob\s*\("#)
-        if decoded > 0 { hints.append("`atob(` \(decoded) 處：執行時才解出來的字串") }
+        if decoded > 0 { hints.append("`atob(` \(decoded) times: strings decoded only while running") }
         let escapes = count(#"\\x[0-9a-fA-F]{2}"#)
-        if escapes > 200 { hints.append("`\\x..` 跳脫字元 \(escapes) 處") }
+        if escapes > 200 { hints.append("`\\x..` escapes \(escapes) times") }
         let charCodes = count(#"fromCharCode"#)
-        if charCodes > 10 { hints.append("`fromCharCode` \(charCodes) 處") }
+        if charCodes > 10 { hints.append("`fromCharCode` \(charCodes) times") }
         return hints
     }
 
@@ -315,7 +315,7 @@ public enum UserscriptPackError: Error, LocalizedError, Equatable {
     case tooLarge(url: String, limit: Int)
     case integrityMismatch(url: String, algorithm: String)
     case pinMismatch(url: String, expected: String, actual: String)
-    /// URL → sha256 of what was fetched.
+    /// URL -> sha256 of what was fetched.
     case unpinned([String: String])
     case notLoadable(String)
 

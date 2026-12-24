@@ -58,23 +58,23 @@ public enum UserscriptCookies {
     public static func make(_ object: [String: Any], page: URL?, applies: (URL) -> Bool) -> Result<HTTPCookie, CookieError> {
         guard let url = (object["url"] as? String).flatMap(URL.init(string:)) ?? page, let host = url.host?.lowercased(),
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
-            return .failure(.init("GM_cookie.set: 網址不對"))
+            return .failure(.init(L("GM_cookie.set: bad URL")))
         }
         guard let name = object["name"] as? String, !name.isEmpty, !name.contains(where: { ";=\r\n".contains($0) }) else {
-            return .failure(.init("GM_cookie.set: 名稱不對"))
+            return .failure(.init(L("GM_cookie.set: bad name")))
         }
         let value = (object["value"] as? String) ?? ""
-        guard !value.contains(where: { ";\r\n".contains($0) }) else { return .failure(.init("GM_cookie.set: 值不對")) }
+        guard !value.contains(where: { ";\r\n".contains($0) }) else { return .failure(.init(L("GM_cookie.set: bad value"))) }
         var domain = host
         if let given = (object["domain"] as? String)?.lowercased(), !given.isEmpty {
             // A domain cookie: the host or one of its parents.
             guard host == bare(given) || host.hasSuffix("." + bare(given)) else {
-                return .failure(.init("GM_cookie.set: \(given) 不是 \(host) 的網域"))
+                return .failure(.init(L("GM_cookie.set: \(given) isn't a domain of \(host)")))
             }
             domain = "." + bare(given)
         }
         guard allows(host: domain, page: page, applies: applies) else {
-            return .failure(.init("GM_cookie.set: 腳本不能設定 \(bare(domain)) 的 cookie"))
+            return .failure(.init(L("GM_cookie.set: the script can't set cookies for \(bare(domain))")))
         }
         var properties: [HTTPCookiePropertyKey: Any] = [.name: name, .value: value, .domain: domain,
                                                         .path: (object["path"] as? String).flatMap { $0.hasPrefix("/") ? $0 : nil } ?? "/"]
@@ -88,7 +88,7 @@ public enum UserscriptCookies {
         default: break
         }
         #endif
-        guard let cookie = HTTPCookie(properties: properties) else { return .failure(.init("GM_cookie.set: 做不出這個 cookie")) }
+        guard let cookie = HTTPCookie(properties: properties) else { return .failure(.init(L("GM_cookie.set: this cookie can't be made"))) }
         return .success(cookie)
     }
 

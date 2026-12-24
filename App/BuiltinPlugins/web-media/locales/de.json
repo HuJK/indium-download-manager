@@ -1,0 +1,36 @@
+{
+  "name": "Web-Medien",
+  "summary": "Medien von Webseiten laden",
+  "settings": {
+    "attachments": {
+      "title": "Als Anhang markierte Dateien laden"
+    },
+    "unshowable": {
+      "title": "Dateien laden, die der Browser nicht anzeigen kann"
+    },
+    "largerThan": {
+      "title": "Dateien laden, die größer sind als (MB)",
+      "description": "0 = aus."
+    },
+    "extensions": {
+      "title": "Dateien mit diesen Endungen laden",
+      "description": "Zum Beispiel zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "Web-Medien",
+    "toolbar": {
+      "media": "Medien auf dieser Seite"
+    }
+  },
+  "texts": {
+    "Media on This Page": "Medien auf dieser Seite",
+    "Refresh": "Aktualisieren",
+    "Nothing found yet. Play it first.": "Noch nichts gefunden. Starte zuerst die Wiedergabe.",
+    "MSE Recording": "MSE-Aufnahme",
+    "Switching this reloads the page.": "Beim Umschalten wird die Seite neu geladen.",
+    "Added": "Hinzugefügt",
+    "Download": "Laden",
+    "Something went wrong: ": "Etwas ist schiefgelaufen: "
+  }
+}

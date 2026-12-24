@@ -83,10 +83,10 @@ final class SourceListTests: XCTestCase {
             return PluginOffer(entry: entry, source: MarketSource(id: source, name: source, indexURL: fixture.indexURL, publicKey: ""))
         }
         let offers = [offer("a", "video", "Video"), offer("a", "zip", "Zip"),
-                      offer("b", "video", "Other name"), offer("b", "clip", "ｖｉｄｅｏ "), offer("b", "books", "Books")]
+                      offer("b", "video", "Other name"), offer("b", "clip", "\u{FF56}\u{FF49}\u{FF44}\u{FF45}\u{FF4F} "), offer("b", "books", "Books")]
         XCTAssertEqual(PluginOffer.merged(offers).map(\.id), ["b/books", "a/video", "a/zip"])
         XCTAssertEqual(PluginOffer.merged(Array(offers.reversed())).map(\.id), ["b/books", "b/clip", "b/video", "a/zip"].sorted { x, y in
-            let names = ["b/books": "Books", "b/clip": "ｖｉｄｅｏ ", "b/video": "Other name", "a/zip": "Zip"]
+            let names = ["b/books": "Books", "b/clip": "\u{FF56}\u{FF49}\u{FF44}\u{FF45}\u{FF4F} ", "b/video": "Other name", "a/zip": "Zip"]
             return names[x]!.localizedStandardCompare(names[y]!) == .orderedAscending
         })
         XCTAssertEqual(PluginOffer.merged(offers, installed: [("zip", "My zip"), ("x", "books")]).map(\.id), ["a/video"])

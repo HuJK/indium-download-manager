@@ -18,8 +18,8 @@ extension View {
 
 /// The browser's controls, floating over the bottom of the page and arranged as in Safari (user
 /// decision 2026-12-23): back and forward; the address, with the menu at its start and reload at its
-/// end; the tabs. A plugin's own buttons (`operation.browser.toolbar`) sit above them. Scrolling down
-/// leaves only the host.
+/// end; the tabs. With nothing to go back to, back is the way out of the browser. A plugin's own
+/// buttons (`operation.browser.toolbar`) sit above them. Scrolling down leaves only the host.
 struct BrowserBar: View {
     @Environment(AppModel.self) private var model
     let browser: RichBrowser
@@ -77,7 +77,7 @@ struct BrowserBar: View {
 
     /// The real host, which a page can't change.
     private var host: String {
-        url.map { $0.host ?? $0.absoluteString } ?? (browser.isSingle ? browser.plugin.manifest.name : "搜尋或輸入網址")
+        url.map { $0.host ?? $0.absoluteString } ?? (browser.isSingle ? browser.plugin.manifest.name : L("Search or enter address"))
     }
 
     private var addressPill: some View {
@@ -87,14 +87,14 @@ struct BrowserBar: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
             if browser.isSingle {
-                label.accessibilityElement(children: .combine).accessibilityLabel("網站：\(host)")
+                label.accessibilityElement(children: .combine).accessibilityLabel("Site: \(host)")
             } else {
                 Button {
                     address = url?.absoluteString ?? ""
                     withAnimation(.snappy(duration: 0.25)) { editing = true }
                 } label: { label }
                 .buttonStyle(.plain)
-                .accessibilityLabel((unsafe ? "不安全，" : "") + "網址：\(url?.absoluteString ?? "沒有")")
+                .accessibilityLabel(unsafe ? L("Not secure, address: \(url?.absoluteString ?? "")") : url.map { L("Address: \($0.absoluteString)") } ?? L("No address"))
             }
             Group {
                 if let tab = browser.active, tab.url != nil || warned {
@@ -105,7 +105,7 @@ struct BrowserBar: View {
                             .frame(width: Self.side, height: Self.control).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(tab.isLoading ? "停止" : "重新載入")
+                    .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
                 } else {
                     // The host stays in the middle.
                     Color.clear.frame(width: Self.side, height: 1)
@@ -130,7 +130,7 @@ struct BrowserBar: View {
                     .foregroundStyle(url == nil ? .secondary : .primary)
             }
             if unsafe {
-                Label("不安全", systemImage: "exclamationmark.triangle.fill")
+                Label("Not Secure", systemImage: "exclamationmark.triangle.fill")
                     .labelStyle(.titleAndIcon).font(.caption2.weight(.semibold)).foregroundStyle(.red)
             }
         }
@@ -152,8 +152,8 @@ struct BrowserBar: View {
     @ViewBuilder
     private var securityIcon: some View {
         switch url?.scheme?.lowercased() {
-        case "https": Image(systemName: "lock.fill").foregroundStyle(.secondary).accessibilityLabel("安全連線")
-        case "http": Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityLabel("不是安全連線")
+        case "https": Image(systemName: "lock.fill").foregroundStyle(.secondary).accessibilityLabel("Secure connection")
+        case "http": Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityLabel("Not a secure connection")
         case nil: Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
         default: Image(systemName: "globe").foregroundStyle(.secondary).accessibilityHidden(true)
         }
@@ -164,7 +164,7 @@ struct BrowserBar: View {
         Button { withAnimation(.snappy(duration: 0.25)) { compact = false } } label: {
             HStack(spacing: 5) {
                 if unsafe {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityLabel("不安全")
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityLabel("Not Secure")
                 } else {
                     securityIcon
                 }
@@ -176,20 +176,29 @@ struct BrowserBar: View {
         }
         .buttonStyle(.plain)
         .floating(in: Capsule())
-        .accessibilityHint("顯示工具列")
+        .accessibilityHint("Show Toolbar")
     }
 
     private var addressEditor: some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").font(.footnote).foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField("搜尋或輸入網址", text: $address)
+                TextField("Search or enter address", text: $address)
                     .keyboardType(.webSearch)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.go)
                     .focused($addressFocused)
                     .onAppear { addressFocused = true }
+                    // The whole address is selected, so typing replaces it (user decision 2026-12-23).
+                    // SwiftUI can only do this from iOS 18 on.
+                    .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { note in
+                        guard let field = note.object as? UITextField else { return }
+                        // After UIKit has put the cursor where it wants it.
+                        DispatchQueue.main.async {
+                            field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
+                        }
+                    }
                     .onChange(of: addressFocused) { _, focused in
                         if !focused { withAnimation(.snappy(duration: 0.25)) { editing = false } }
                     }
@@ -199,13 +208,13 @@ struct BrowserBar: View {
                     }
                 if !address.isEmpty {
                     Button { address = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                        .buttonStyle(.plain).accessibilityLabel("清除")
+                        .buttonStyle(.plain).accessibilityLabel("Clear")
                 }
             }
             .padding(.horizontal, 16)
             .frame(height: Self.control)
             .floating(in: Capsule())
-            circle("xmark", label: "取消") { withAnimation(.snappy(duration: 0.25)) { editing = false } }
+            circle("xmark", label: L("Cancel")) { withAnimation(.snappy(duration: 0.25)) { editing = false } }
         }
     }
 
@@ -224,11 +233,18 @@ struct BrowserBar: View {
     @ViewBuilder
     private var historyButtons: some View {
         if let popup = browser.popup {
-            circle("xmark", label: "關閉彈出視窗") { browser.close(popup) }
+            circle("xmark", label: L("Close Pop-up")) { browser.close(popup) }
         } else {
             HStack(spacing: 0) {
-                arrow("chevron.backward", label: "上一頁", on: browser.active?.canGoBack ?? false) { $0.goBack() }
-                arrow("chevron.forward", label: "下一頁", on: browser.active?.canGoForward ?? false) { $0.goForward() }
+                if browser.active?.canGoBack ?? false {
+                    arrow("chevron.backward", label: L("Back"), on: true) { $0.goBack() }
+                } else {
+                    // Nothing to go back to: the way out of the browser (user decision 2026-12-23). Its tabs stay.
+                    Button(action: close) { arrowIcon("xmark") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(closeTitle)
+                }
+                arrow("chevron.forward", label: L("Forward"), on: browser.active?.canGoForward ?? false) { $0.goForward() }
             }
             .padding(.horizontal, 3)
             .floating(in: Capsule())
@@ -237,13 +253,16 @@ struct BrowserBar: View {
 
     private func arrow(_ icon: String, label: String, on: Bool, go: @escaping (WKWebView) -> Void) -> some View {
         Button { if let webView = browser.active?.webView { go(webView) } } label: {
-            Image(systemName: icon).font(.body.weight(.medium))
-                .foregroundStyle(on ? .primary : .tertiary)
-                .frame(width: 38, height: Self.control).contentShape(Rectangle())
+            arrowIcon(icon).foregroundStyle(on ? .primary : .tertiary)
         }
         .buttonStyle(.plain)
         .disabled(!on)
         .accessibilityLabel(label)
+    }
+
+    private func arrowIcon(_ icon: String) -> some View {
+        Image(systemName: icon).font(.body.weight(.medium))
+            .frame(width: 38, height: Self.control).contentShape(Rectangle())
     }
 
     private var tabsButton: some View {
@@ -258,7 +277,7 @@ struct BrowserBar: View {
         }
         .buttonStyle(.plain)
         .floating(in: Circle())
-        .accessibilityLabel("分頁，\(browser.tabs.count) 個")
+        .accessibilityLabel("Tabs: \(browser.tabs.count)")
     }
 
     private var toolbar: [PluginToolbarItem] { browser.plugin.manifest.operation?.browser?.toolbar ?? [] }
@@ -296,8 +315,8 @@ struct BrowserBar: View {
         return Menu {
             if !warned, unsafe, let url {
                 // The way back, as long as the certificate is accepted.
-                Section("你允許了這個網站的憑證，所以才連得上。") {
-                    Button("不再允許", systemImage: "xmark.shield", role: .destructive) {
+                Section("You allowed this site's certificate, which is why it connects.") {
+                    Button("Stop Allowing", systemImage: "xmark.shield", role: .destructive) {
                         model.certificates.revoke(url, pluginID: browser.plugin.id)
                         model.webProxy.dropConnections(to: url)
                         browser.active?.load(url)
@@ -305,11 +324,11 @@ struct BrowserBar: View {
                 }
             }
             if !browser.isSingle {
-                Button("新分頁", systemImage: "plus") { browser.open() }
+                Button("New Tab", systemImage: "plus") { browser.open() }
             }
             Button { model.exitPlugin(showDownloads: true) } label: {
-                Text("下載列表")
-                if browser.capturedCount > 0 { Text("這次加了 \(browser.capturedCount) 個") }
+                Text("Download List")
+                if browser.capturedCount > 0 { Text("\(browser.capturedCount) added") }
                 Image(systemName: "arrow.down.circle")
             }
             if browser.plugin.manifest.operation?.browser?.attach != nil { ScriptsMenu(browser: browser) }
@@ -330,7 +349,7 @@ struct BrowserBar: View {
         // (seen for a `context-menu` script, whose toggle reloads nothing).
         .id(browser.scriptsVersion)
         .buttonStyle(.plain)
-        .accessibilityLabel("選單")
-        .accessibilityValue(running > 0 ? "\(running) 個腳本執行中" : "")
+        .accessibilityLabel("Menu")
+        .accessibilityValue(running > 0 ? "\(running) scripts running" : "")
     }
 }

@@ -138,8 +138,10 @@ public struct FirewallEndpoint: Hashable, Codable, Sendable, CustomStringConvert
     }
 }
 
-/// 防火牆設定 (user decision 2026-12-22): two ordered lists. In each the first rule that matches
-/// decides, and what no rule matches goes through; a plugin's own permissions still apply on top.
+/// One firewall (user decision 2026-12-23): the app's, a plugin's and a task's have this same form, and a
+/// connection must pass each of them (`NetworkPolicy`). Two ordered lists; in each the first rule that
+/// matches says what it has to say. Any "drop" refuses; else any "allow" lets through; when neither list
+/// says anything, `fallback` decides.
 public struct FirewallRules: Hashable, Codable, Sendable {
     public enum Action: String, Codable, Sendable, CaseIterable { case allow, drop }
 
@@ -162,6 +164,21 @@ public struct FirewallRules: Hashable, Codable, Sendable {
             self.endpoints = endpoints
             self.action = action
         }
+
+        /// A plugin's declaration leaves out what goes without saying, the id above all.
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+            direction = try c.decodeIfPresent(Direction.self, forKey: .direction) ?? .outbound
+            transport = try c.decodeIfPresent(Transport.self, forKey: .transport) ?? .any
+            endpoints = try c.decode([FirewallEndpoint].self, forKey: .endpoints)
+            action = try c.decode(Action.self, forKey: .action)
+        }
+
+        /// The same rule, whatever its id.
+        public func same(as other: Self) -> Bool {
+            (direction, transport, endpoints, action) == (other.direction, other.transport, other.endpoints, other.action)
+        }
     }
 
     /// L4: by host name, for whatever connects by name or asks for one.
@@ -175,21 +192,225 @@ public struct FirewallRules: Hashable, Codable, Sendable {
             self.hosts = hosts
             self.action = action
         }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+            hosts = try c.decode([HostPattern].self, forKey: .hosts)
+            action = try c.decode(Action.self, forKey: .action)
+        }
     }
 
     public var packets: [Packet]
     public var names: [Name]
+    /// For what no rule speaks about: the app's firewall allows it, a plugin's drops it.
+    public var fallback: Action
 
-    public init(packets: [Packet] = [], names: [Name] = []) {
+    private enum CodingKeys: String, CodingKey { case packets, names, fallback = "default" }
+
+    public init(packets: [Packet] = [], names: [Name] = [], fallback: Action = .allow) {
         self.packets = packets
         self.names = names
+        self.fallback = fallback
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        packets = try c.decodeIfPresent([Packet].self, forKey: .packets) ?? []
+        names = try c.decodeIfPresent([Name].self, forKey: .names) ?? []
+        fallback = try c.decodeIfPresent(Action.self, forKey: .fallback) ?? .allow
+    }
+
+    /// No rule of its own.
+    public var isEmpty: Bool { packets.isEmpty && names.isEmpty }
+
+    /// `first` is asked before these; what neither speaks about is this one's to say.
+    public func after(_ first: FirewallRules) -> FirewallRules {
+        FirewallRules(packets: first.packets + packets, names: first.names + names, fallback: fallback)
+    }
+}
+
+// MARK: What one firewall says
+
+extension FirewallRules {
+    /// About a host name; nil: nothing, or it is an address (the L3 rules speak about those).
+    func action(name: String) -> Action? {
+        var name = name.lowercased()
+        if name.hasSuffix(".") { name.removeLast() }
+        guard IPAddress(name) == nil else { return nil }
+        return names.first { $0.hosts.contains { $0.matches(host: name) } }?.action
+    }
+
+    func action(address: IPAddress, port: UInt16, transport: Packet.Transport = .tcp, direction: Packet.Direction = .outbound) -> Action? {
+        packets.first { rule in
+            rule.direction == direction && (rule.transport == .any || rule.transport == transport)
+                && rule.endpoints.contains { $0.takes(address, port: port) }
+        }?.action
+    }
+
+    /// About every address at this port, IPv4 and IPv6; `depends` when a rule looks at the address first.
+    enum AnyAddress: Hashable { case same(Action?), depends }
+    func action(port: UInt16, transport: Packet.Transport = .tcp) -> AnyAddress {
+        var v4: Action??, v6: Action??
+        for rule in packets where rule.direction == .outbound && (rule.transport == .any || rule.transport == transport) {
+            for endpoint in rule.endpoints where endpoint.ports.contains(port) {
+                guard let network = endpoint.network, network.prefix > 0 else {
+                    if endpoint.network?.address.isIPv6 != true { v4 = v4 ?? rule.action }
+                    if endpoint.network?.address.isIPv6 != false { v6 = v6 ?? rule.action }
+                    continue
+                }
+                if (network.address.isIPv6 ? v6 : v4) == nil { return .depends }
+            }
+        }
+        return (v4 ?? nil) == (v6 ?? nil) ? .same(v4 ?? nil) : .depends
+    }
+
+    var reachesByAddress: Bool { fallback == .allow || packets.contains { $0.direction == .outbound && $0.action == .allow } }
+
+    func allows(_ name: Action?, _ address: Action?) -> Bool {
+        if name == .drop || address == .drop { return false }
+        return name == .allow || address == .allow || fallback == .allow
+    }
+}
+
+/// What a program may reach: a stack of firewalls, its plugin's and its task's. Each must allow, and the
+/// app's own is always asked besides (`Firewall`). Written in the same form at every level, so no engine
+/// and no kind of plugin needs a rule of its own.
+public struct NetworkPolicy: Hashable, Codable, Sendable {
+    public var layers: [FirewallRules]
+
+    public init(layers: [FirewallRules]) { self.layers = layers }
+
+    /// A plugin's short form: these hosts, and nothing else. `*` is every name and every address.
+    public init(allowedHosts hosts: [HostPattern]) { layers = [FirewallRules(hosts: hosts)] }
+
+    public static let denyAll = NetworkPolicy(allowedHosts: [])
+    public static let allowAll = NetworkPolicy(layers: [])
+
+    public func adding(_ more: [FirewallRules]?) -> NetworkPolicy { NetworkPolicy(layers: layers + (more ?? []).filter { !layers.contains($0) }) }
+
+    public enum Verdict: Hashable, Sendable {
+        case allow
+        case refuse(FirewallError)
+        /// The rules for this port look at the address: resolve the name, then ask `allows`.
+        case byAddress
+    }
+
+    /// What can be said before resolving: about the name, the port, and an address written as one.
+    /// `proxied`: a proxy looks the name up and connects to it, so nobody here ever knows the address, and rules that
+    /// look at it have nothing to say. The connection to the proxy itself is one like any other.
+    public func screen(host: String, port: UInt16, transport: FirewallRules.Packet.Transport = .tcp, proxied: Bool = false) -> Verdict {
+        var out = Verdict.allow
+        for rules in layers {
+            let name = rules.action(name: host)
+            if let address = IPAddress(host) {
+                guard rules.allows(nil, rules.action(address: address, port: port, transport: transport)) else {
+                    return .refuse(FirewallError(layer: 3, target: "\(host):\(port)"))
+                }
+                continue
+            }
+            if name == .drop { return .refuse(FirewallError(layer: 4, target: host)) }
+            switch rules.action(port: port, transport: transport) {
+            case .depends where proxied:
+                guard rules.allows(name, nil) else { return .refuse(FirewallError(layer: 4, target: host)) }
+            case .depends: out = .byAddress
+            case .same(let address):
+                guard rules.allows(name, address) else {
+                    return .refuse(FirewallError(layer: address == .drop ? 3 : 4, target: address == .drop ? "\(host):\(port)" : host))
+                }
+            }
+        }
+        return out
+    }
+
+    public func screen(_ url: URL, proxied: Bool = false) -> Verdict {
+        guard let host = url.host, !host.isEmpty else { return .allow }
+        return screen(host: host, port: Self.port(of: url), proxied: proxied)
+    }
+
+    /// Whether a connection to this address may be made. `name`: what it was asked for by.
+    public func allows(_ address: IPAddress, port: UInt16, transport: FirewallRules.Packet.Transport = .tcp,
+                       direction: FirewallRules.Packet.Direction = .outbound, name: String? = nil) -> Bool {
+        layers.allSatisfy { $0.allows(name.flatMap($0.action(name:)), $0.action(address: address, port: port, transport: transport, direction: direction)) }
+    }
+
+    /// Every layer lets the name through as a name: connections to its addresses count as made to it.
+    public func names(_ name: String) -> Bool { !layers.isEmpty && layers.allSatisfy { $0.action(name: name) != .drop && ($0.action(name: name) == .allow || $0.reachesByAddress) } && layers.contains { $0.action(name: name) == .allow } }
+
+    /// Whether looking a name up is of any use: the name, or some address, may be connected to.
+    public func mayLookUp(_ name: String) -> Bool {
+        layers.allSatisfy { $0.action(name: name) != .drop && ($0.action(name: name) == .allow || $0.reachesByAddress) }
+    }
+
+    /// http and https only, and nothing the names or ports already rule out. Addresses are looked at when connecting.
+    public func allows(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", url.host?.isEmpty == false else { return false }
+        if case .refuse = screen(url) { return false }
+        return true
+    }
+
+    public static func port(of url: URL) -> UInt16 {
+        url.port.flatMap { UInt16(exactly: $0) } ?? (["https", "wss"].contains(url.scheme?.lowercased() ?? "") ? 443 : url.scheme?.lowercased() == "ftp" ? 21 : 80)
+    }
+}
+
+extension FirewallRules {
+    /// One firewall for work several plugins have a part in (a Gopeed task): what any of them drops is dropped,
+    /// else what any of them allows goes through.
+    public static func shared(_ all: [FirewallRules]) -> FirewallRules {
+        guard all.count > 1 else { return all.first ?? FirewallRules(fallback: .drop) }
+        func ordered<T>(_ rules: [T], _ action: (T) -> Action) -> [T] { rules.filter { action($0) == .drop } + rules.filter { action($0) == .allow } }
+        return FirewallRules(packets: ordered(all.flatMap(\.packets), \.action), names: ordered(all.flatMap(\.names), \.action),
+                             fallback: all.contains { $0.fallback == .allow } ? .allow : .drop)
+    }
+}
+
+/// A policy that can change while programs run under it: the user edits a plugin's rules.
+public final class LivePolicy: @unchecked Sendable {
+    private let lock = NSLock()
+    private var policy: NetworkPolicy
+    public init(_ policy: NetworkPolicy) { self.policy = policy }
+    public var current: NetworkPolicy {
+        get { lock.withLock { policy } }
+        set { lock.withLock { policy = newValue } }
+    }
+}
+
+public extension FirewallRules {
+    /// A plugin's declaration in short: hosts it may reach (`network`), the kinds of socket it opens
+    /// (`sockets`: "tcp", "udp"; both when it names none) and whether others may connect to it ("listen").
+    init(hosts: [HostPattern], sockets: [String] = []) {
+        self.init(fallback: .drop)
+        // The same declaration makes the same rules.
+        func id(_ n: Int) -> UUID { UUID(uuidString: "00000000-0000-4000-8000-00000000000\(n)")! }
+        let names = hosts.filter { IPAddress($0.raw) == nil }, addresses = hosts.compactMap { IPAddress($0.raw) == nil ? nil : FirewallEndpoint($0.raw) }
+        if !names.isEmpty { self.names = [Name(id: id(1), hosts: names, action: .allow)] }
+        let kinds = sockets.compactMap(Packet.Transport.init(rawValue:))
+        let reached = (hosts.contains { $0.raw == "*" } ? [FirewallEndpoint(network: nil)] : []) + addresses
+        if !reached.isEmpty {
+            packets = [Packet(id: id(2), transport: kinds.count == 1 ? kinds[0] : .any, endpoints: reached, action: .allow)]
+        }
+        if sockets.contains("listen") { packets.append(Packet(id: id(3), direction: .inbound, endpoints: [FirewallEndpoint(network: nil)], action: .allow)) }
+    }
+}
+
+extension FirewallEndpoint {
+    func takes(_ address: IPAddress, port: UInt16) -> Bool {
+        guard ports.contains(port) else { return false }
+        guard let network else { return true }
+        guard network.address.isIPv6 == address.isIPv6 else { return false }
+        let whole = network.prefix / 8, bits = network.prefix % 8
+        guard network.address.bytes[0..<whole] == address.bytes[0..<whole] else { return false }
+        guard bits > 0 else { return true }
+        let mask = UInt8(truncatingIfNeeded: 0xff << (8 - bits))
+        return network.address.bytes[whole] & mask == address.bytes[whole] & mask
     }
 }
 
 public extension FirewallRules.Packet {
     /// The App Store build's rule, which its user cannot remove: nothing goes to mDNS (5353) or to the
     /// device's own pairing service (49152). The two of them could be used to install apps from the
-    /// device itself (docs/architecture-next.md, 「防火牆」). IPv6 is included: the IPv4 half alone
+    /// device itself (docs/architecture-next.md, "firewall"). IPv6 is included: the IPv4 half alone
     /// could be walked around.
     static let appStore = Self(
         id: UUID(uuidString: "00000000-0000-4000-8000-000000005353")!,
@@ -210,7 +431,7 @@ public extension HostPattern {
                       $0.properties.isAlphabetic || $0.properties.numericType != nil || $0 == "-" || $0 == "_"
                   }
               }) else { return nil }
-        // Requests carry such names in their ASCII form (`中文.台灣` is `xn--fiq228c.xn--kpry57d`).
+        // Requests carry such names in their ASCII form (Chinese ones, for example, are like `xn--fiq228c.xn--kpry57d`).
         let ascii = name.allSatisfy(\.isASCII) ? name : URL(string: "http://\(name)/")?.host ?? name
         return HostPattern((text.hasPrefix("*.") ? "*." : "") + ascii)
     }

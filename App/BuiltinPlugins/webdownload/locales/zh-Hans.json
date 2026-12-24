@@ -1,0 +1,23 @@
+{
+  "name": "网页下载",
+  "summary": "下载网页文件",
+  "settings": {
+    "attachments": {
+      "title": "下载标记为附件的文件"
+    },
+    "unshowable": {
+      "title": "下载浏览器无法显示的文件"
+    },
+    "largerThan": {
+      "title": "下载大于多少的文件（MB）",
+      "description": "0 = 关闭。"
+    },
+    "extensions": {
+      "title": "下载这些扩展名的文件",
+      "description": "例如 zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "浏览器"
+  }
+}

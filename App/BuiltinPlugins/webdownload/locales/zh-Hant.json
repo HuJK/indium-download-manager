@@ -1,0 +1,23 @@
+{
+  "name": "網頁下載",
+  "summary": "下載網頁檔案",
+  "settings": {
+    "attachments": {
+      "title": "下載標成附件的檔案"
+    },
+    "unshowable": {
+      "title": "下載瀏覽器顯示不了的檔案"
+    },
+    "largerThan": {
+      "title": "下載大於多少的檔案（MB）",
+      "description": "0 = 關閉。"
+    },
+    "extensions": {
+      "title": "下載這些副檔名的檔案",
+      "description": "例如 zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "瀏覽器"
+  }
+}

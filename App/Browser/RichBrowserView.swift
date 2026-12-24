@@ -52,11 +52,11 @@ struct RichBrowserView: View {
                 // The panel is on top now, so the new-task window opens over it.
                 .newTaskSheet(active: true)
         }
-        .alert("下載", isPresented: Binding(get: { browser.confirmation != nil },
+        .alert("Download", isPresented: Binding(get: { browser.confirmation != nil },
                                            set: { if !$0 { browser.confirmation?.answer(false) } }),
                presenting: browser.confirmation) { c in
-            Button("下載") { c.answer(true) }
-            Button("取消", role: .cancel) { c.answer(false) }
+            Button("Download") { c.answer(true) }
+            Button("Cancel", role: .cancel) { c.answer(false) }
         } message: { c in
             Text(c.message)
         }
@@ -84,9 +84,9 @@ struct RichBrowserView: View {
             }
         } else {
             ContentUnavailableView {
-                Label("沒有分頁", systemImage: "square.on.square")
+                Label("No Tabs", systemImage: "square.on.square")
             } actions: {
-                Button("開新分頁") { browser.open() }
+                Button("Open New Tab") { browser.open() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -172,7 +172,7 @@ private final class WebContainer: UIViewController {
     }
 }
 
-/// All tabs as cards: tap to switch, ✕ to close, ＋ for a new one.
+/// All tabs as cards: tap to switch, x to close, + for a new one.
 private struct TabOverview: View {
     let browser: RichBrowser
     @Environment(\.dismiss) private var dismiss
@@ -187,15 +187,15 @@ private struct TabOverview: View {
                 }
                 .padding()
             }
-            .navigationTitle("\(browser.tabs.count) 個分頁")
+            .navigationTitle("\(browser.tabs.count) Tabs")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .bottomBar) {
                     Button {
                         browser.open()
                         dismiss()
-                    } label: { Label("新分頁", systemImage: "plus") }
+                    } label: { Label("New Tab", systemImage: "plus") }
                 }
             }
             .task {
@@ -237,7 +237,7 @@ private struct TabOverview: View {
                 Image(systemName: "xmark.circle.fill").font(.title3).symbolRenderingMode(.hierarchical)
             }
             .padding(6)
-            .accessibilityLabel("關閉分頁 \(tab.displayTitle)")
+            .accessibilityLabel("Close Tab \(tab.displayTitle)")
         }
     }
 }
@@ -257,7 +257,7 @@ private struct ToolbarPanel: View {
     }
 }
 
-/// The 「使用者腳本」 part of the browser's menu (plan section 14, 油猴腳本的相容): the script plugins this browser lets run that
+/// The "Userscripts" part of the browser's menu (plan section 14, userscript compatibility): the script plugins this browser lets run that
 /// fit the page, each with a tick. Loading by itself (`auto`) starts ticked; the user's choice is kept
 /// per browser.
 struct ScriptsMenu: View {
@@ -271,9 +271,9 @@ struct ScriptsMenu: View {
         let here = url.map { u in all.filter { $0.applies(to: u) } } ?? []
         Menu {
             if here.isEmpty {
-                Text(all.isEmpty ? "沒有安裝這個瀏覽器開放的腳本" : "這一頁沒有可用的腳本")
+                Text(all.isEmpty ? "No scripts that this browser accepts are installed" : "No scripts for this page")
             } else {
-                Section("這一頁可用的腳本") {
+                Section("Scripts for This Page") {
                     ForEach(here) { script in
                         // A Toggle with a second line draws no tick in a menu (iOS 26), so the state is the icon.
                         let on = browser.isOn(script)
@@ -282,13 +282,13 @@ struct ScriptsMenu: View {
                             Text(note(script))
                             Image(systemName: on ? "checkmark.circle.fill" : "circle")
                         }
-                        .accessibilityValue(on ? "已勾選" : "未勾選")
+                        .accessibilityValue(on ? "Checked" : "Not Checked")
                     }
                 }
                 // `@run-at context-menu`: on scripts that run when chosen here (Tampermonkey 5.6 too).
                 let onDemand = here.filter { browser.isOn($0) && Self.isMenuScript($0) }
                 if !onDemand.isEmpty {
-                    Section("在這一頁執行") {
+                    Section("Run on This Page") {
                         ForEach(onDemand) { script in
                             Button { browser.runMenuScript(script) } label: {
                                 Label(script.plugin.manifest.name, systemImage: "play")
@@ -312,10 +312,10 @@ struct ScriptsMenu: View {
                 }
             }
             if all.count > here.count {
-                Text("另有 \(all.count - here.count) 個腳本不適用這一頁")
+                Text("\(all.count - here.count) other scripts aren't for this page")
             }
         } label: {
-            Label("使用者腳本", systemImage: "curlybraces")
+            Label("Userscripts", systemImage: "curlybraces")
         }
         .menuOrder(.fixed)
     }
@@ -329,8 +329,8 @@ struct ScriptsMenu: View {
 
     private func note(_ script: AttachableScript) -> String {
         if script.revoked, let warning = model.markets.revocationMessage(script.plugin) { return warning }
-        if Self.isMenuScript(script) { return "勾選後可以從這個選單執行" }
-        return script.mode == .auto ? "自動載入" : "勾選後載入"
+        if Self.isMenuScript(script) { return L("Once checked, you can run it from this menu") }
+        return script.mode == .auto ? L("Loads automatically") : L("Loads when checked")
     }
 
     static func isMenuScript(_ script: AttachableScript) -> Bool {

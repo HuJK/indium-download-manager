@@ -3,10 +3,11 @@ import DMCore
 import DMRuntime
 import Foundation
 
-/// The platform half of `builtin/hls` (plan section 11): CommonCrypto for AES-128, our TS demuxer
-/// with AVAssetWriter for TS to MP4, AVFoundation for joining video and audio.
+/// The platform half of `builtin/hls` (plan section 11): CommonCrypto for AES-128, the media core for TS to MP4 and
+/// for joining video and audio.
 public struct AppleStreamTools: StreamMediaTools {
-    public init() {}
+    private let media: any MediaCore
+    public init(media: any MediaCore) { self.media = media }
 
     public func decryptAES128CBC(_ data: Data, key: Data, iv: Data) throws -> Data {
         guard key.count == kCCKeySizeAES128, iv.count == kCCBlockSizeAES128 else { throw StreamError.badKey }
@@ -30,11 +31,12 @@ public struct AppleStreamTools: StreamMediaTools {
     }
 
     public func remuxTransportStream(_ input: URL, to output: URL) async throws {
-        try await TransportStreamRemuxer.remux(input, to: output)
+        // Timed metadata and the like have no place in an MP4.
+        try await media.join([MediaInput(input, ["v:0?", "a?"])], to: output, format: "mp4")
     }
 
     public func merge(video: URL, audio: URL, to output: URL) async throws {
-        try await MediaMerger.merge(video: video, audio: audio, output: output, args: [], logger: { _, _ in })
+        try await media.join([MediaInput(video, ["v:0"]), MediaInput(audio, ["a:0"])], to: output, format: "mp4")
     }
 }
 
@@ -43,7 +45,7 @@ enum StreamToolError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .decrypt(let status): return "解密失敗（金鑰不對或檔案不完整，CommonCrypto \(status)）"
+        case .decrypt(let status): return L("Decryption failed (wrong key or incomplete file, CommonCrypto \(status))")
         }
     }
 }

@@ -2,7 +2,7 @@ import BackgroundTasks
 import DMCore
 import Foundation
 
-/// The plan's 背景許可 (section 12): on iOS 26 and later, when the user starts a task whose engine
+/// The plan's background permit (section 12): on iOS 26 and later, when the user starts a task whose engine
 /// stops with the app (BitTorrent, a plugin's own runtime), the app asks for a continued processing
 /// task. The system then keeps the app running in the background and shows the progress, which the
 /// user can cancel from there. On iOS 17 and 18 there is none, and those tasks pause in the background
@@ -11,7 +11,11 @@ import Foundation
 final class BackgroundPermitService: BackgroundPermitProvider {
     static var identifier: String { (Bundle.main.bundleIdentifier ?? "org.hujk.indium") + ".continued" }
 
-    private(set) var isActive = false
+    /// The system's own permit. While it is held the system shows the progress, in a Live Activity of its own.
+    private(set) var isGranted = false
+    /// Whether something else keeps the app running (the Picture in Picture window, the player).
+    var runsAnyway: () -> Bool = { false }
+    var isActive: Bool { isGranted || runsAnyway() }
     private var submitted = false
     private var task: AnyObject?
     private var timer: Timer?
@@ -37,9 +41,9 @@ final class BackgroundPermitService: BackgroundPermitProvider {
     }
 
     func requestPermit() {
-        guard #available(iOS 26, *), !isActive, !submitted else { return }
-        let request = BGContinuedProcessingTaskRequest(identifier: Self.identifier, title: "Indium 正在下載",
-                                                       subtitle: "背景執行中")
+        guard #available(iOS 26, *), !isGranted, !submitted else { return }
+        let request = BGContinuedProcessingTaskRequest(identifier: Self.identifier, title: L("Indium Is Downloading"),
+                                                       subtitle: L("Running in the background"))
         // Run now or not at all: the tasks fall back to pausing in the background.
         request.strategy = .fail
         do {
@@ -53,7 +57,7 @@ final class BackgroundPermitService: BackgroundPermitProvider {
     @available(iOS 26, *)
     private func began(_ task: BGContinuedProcessingTask) {
         submitted = false
-        isActive = true
+        isGranted = true
         self.task = task
         task.expirationHandler = { [weak self] in
             // The system took it back, or the user cancelled it from the progress UI.
@@ -65,10 +69,10 @@ final class BackgroundPermitService: BackgroundPermitProvider {
         }
     }
 
-    /// Progress over the work the permit is for; done when there is none left.
+    /// Progress over everything that downloads; done when nothing does any more.
     private func report() {
         guard #available(iOS 26, *), let task = task as? BGContinuedProcessingTask, let coordinator else { return }
-        let work = coordinator.foregroundOnlyWork
+        let work = coordinator.permitWork
         if work.isEmpty {
             end(success: true)
             return
@@ -77,8 +81,8 @@ final class BackgroundPermitService: BackgroundPermitProvider {
         let progress = TaskTotals.systemProgress(work)
         task.progress.totalUnitCount = progress.total
         task.progress.completedUnitCount = progress.completed
-        let title = work.count == 1 ? work[0].title : "\(work.count) 個任務"
-        task.updateTitle("Indium 正在下載", subtitle: "\(title)・\(Bytes.string(progress.completed))")
+        let title = work.count == 1 ? work[0].title : L("\(count: work.count) tasks")
+        task.updateTitle(L("Indium Is Downloading"), subtitle: "\(title) \u{00B7} \(Bytes.string(progress.completed))")
     }
 
     private func end(success: Bool) {
@@ -88,7 +92,7 @@ final class BackgroundPermitService: BackgroundPermitProvider {
             task.setTaskCompleted(success: success)
         }
         task = nil
-        isActive = false
+        isGranted = false
         coordinator?.backgroundPermitEnded()
     }
 }

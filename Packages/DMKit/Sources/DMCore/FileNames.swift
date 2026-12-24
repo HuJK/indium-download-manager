@@ -35,6 +35,10 @@ public enum FileNames {
 
     /// A file name taken from the URL's last path component, or nil if it has none.
     public static func name(from url: URL) -> String? {
+        if let link = Ed2kLink(url) { return link.name }
+        if url.scheme?.lowercased() == "magnet" {
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "dn" }?.value.flatMap { $0.isEmpty ? nil : sanitize($0) }
+        }
         let last = url.lastPathComponent
         guard !last.isEmpty, last != "/" else { return nil }
         return sanitize(last.removingPercentEncoding ?? last)
@@ -85,6 +89,30 @@ public struct StorageLayout: Sendable {
         resumeDataDir.appendingPathComponent(entryID.uuidString + ".resume")
     }
 
+    /// What a task's `directory` and its files' `savedPath` are relative to: the downloads root. A subtask
+    /// works in a folder apart until its files go to the task it works for.
+    public func root(for task: DownloadTask) -> URL {
+        guard task.subtask != nil else { return downloadsRoot }
+        return stagingDir.appendingPathComponent("subtasks", isDirectory: true).appendingPathComponent(task.id.uuidString, isDirectory: true)
+    }
+
+    /// The folder picked for a task.
+    public func directory(for task: DownloadTask) -> URL {
+        let path = FileNames.sanitizePath(task.directory ?? "")
+        return path.isEmpty ? root(for: task) : root(for: task).appendingPathComponent(path, isDirectory: true)
+    }
+
+    /// Deletes what a task has saved: its folder, or its files.
+    public func removeFiles(of task: DownloadTask) {
+        if task.kind == .folder, let folder = task.folderName {
+            try? FileManager.default.removeItem(at: directory(for: task).appendingPathComponent(folder))
+        } else {
+            for case let saved? in task.entries.map(\.savedPath) {
+                try? FileManager.default.removeItem(at: root(for: task).appendingPathComponent(saved))
+            }
+        }
+    }
+
     /// A folder the user picked under the downloads root (`a/b`, never above it); the root for nil.
     public func directory(_ relative: String?) -> URL {
         let path = FileNames.sanitizePath(relative ?? "")
@@ -92,27 +120,16 @@ public struct StorageLayout: Sendable {
     }
 
     /// A folder directly inside `directory` (the downloads root for nil), or nil for a name that would
-    /// point anywhere else (empty, ".", "..", or with a separator). Deleting a group's folder goes through this.
+    /// point anywhere else (empty, ".", "..", or with a separator).
     public func folder(named name: String, in directory: String? = nil) -> URL? {
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\") else { return nil }
         return self.directory(directory).appendingPathComponent(name, isDirectory: true)
     }
 
-    /// Where a task's files go, before its own folder: its group's folder, or the folder the user
-    /// picked for it.
-    public func base(for task: DownloadTask, group: TaskGroup? = nil) -> URL {
-        if let group, task.groupID == group.id {
-            return directory(group.directory)
-                .appendingPathComponent(FileNames.sanitize(group.folderName, fallback: "download"), isDirectory: true)
-        }
-        return directory(task.directory)
-    }
-
-    /// Where an entry's file goes, before collision handling: the group's folder, then the task's
-    /// own folder, then the entry's sub-folder.
-    public func destination(for entry: TaskEntry, in task: DownloadTask, group: TaskGroup? = nil,
-                            fallbackName: String) -> URL {
-        var dir = base(for: task, group: group)
+    /// Where an entry's file goes, before collision handling: the task's own folder in the one picked for it, then the
+    /// entry's sub-folder.
+    public func destination(for entry: TaskEntry, in task: DownloadTask, fallbackName: String) -> URL {
+        var dir = directory(for: task)
         if task.kind == .folder, let folder = task.folderName {
             dir.appendPathComponent(folder, isDirectory: true)
         }

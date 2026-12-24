@@ -35,6 +35,13 @@ final class FetchTests: XCTestCase {
         return nil
     }
 
+    func testHowToConnectGoesToTheTransport() async throws {
+        StubTransport.stubJSON("https://api.example.test/", "{}")
+        _ = try await host.evaluate("fetch('https://api.example.test/', { proxy: 'socks5://127.0.0.1:9050', fingerprint: 'safari', skipVerify: true })")
+        XCTAssertEqual(StubTransport.requests.last?.connection, ConnectionOptions(proxy: "socks5h://127.0.0.1:9050", fingerprint: "safari", skipVerify: true))
+        _ = await expectTypeError("fetch('https://api.example.test/', { proxy: 'ftp://127.0.0.1' })")
+    }
+
     func testAllowedHost() async throws {
 
         StubTransport.stubJSON("https://api.example.test/data.json?q=1", #"{"items":[1,2]}"#, headers: ["X-Reply": "yes"])

@@ -105,7 +105,7 @@ public final class StreamEngine: DownloadEngine {
             plan = Plan(output: Self.outputName(task: task, descriptor: message.descriptor))
             plan.manifests = [Manifest(file: Self.work + "/manifest-0", request: request, role: "main")]
         } else {
-            host?.engine(message.taskID, state: .failed("沒有串流的網址"))
+            host?.engine(message.taskID, state: .failed(L("There is no stream address")))
             return
         }
         let job = Job(plan: plan, folder: message.folder)
@@ -149,7 +149,7 @@ public final class StreamEngine: DownloadEngine {
         guard let coordinator else { return }
         if let task = coordinator.store.task(taskID) {
             try? FileManager.default.removeItem(at: coordinator.folder(for: task).appendingPathComponent(Self.work))
-            if deleteFiles, let root = coordinator.layout?.downloadsRoot {
+            if deleteFiles, let root = coordinator.layout?.root(for: task) {
                 for case let saved? in task.entries.map(\.savedPath) {
                     try? FileManager.default.removeItem(at: root.appendingPathComponent(saved))
                 }
@@ -192,7 +192,7 @@ public final class StreamEngine: DownloadEngine {
             if tries >= attempts {
                 let url = job.plan.tracks.flatMap(\.parts).first { $0.file == file }?.request.url
                     ?? job.plan.manifests.first { $0.file == file }?.request.url
-                fail(taskID, "下載失敗（\(url?.lastPathComponent ?? file)）：\(message)")
+                fail(taskID, L("Download failed (\(url?.lastPathComponent ?? file)): \(message)"))
             } else {
                 pump(taskID)
             }
@@ -262,7 +262,7 @@ public final class StreamEngine: DownloadEngine {
         job.plan.manifests[index].read = true
         let url = job.folder.appendingPathComponent(manifest.file)
         guard let data = try? Data(contentsOf: url) else {
-            fail(taskID, "讀不到播放清單")
+            fail(taskID, L("Couldn't read the playlist"))
             return false
         }
         let base = manifest.request.url
@@ -313,7 +313,7 @@ public final class StreamEngine: DownloadEngine {
         }
         if job.plan.manifests.allSatisfy(\.read) {
             guard !job.plan.tracks.isEmpty else {
-                fail(taskID, "串流裡沒有可以下載的分段")
+                fail(taskID, L("The stream has no segments to download"))
                 return false
             }
             job.plan.stage = .parts
@@ -368,7 +368,7 @@ public final class StreamEngine: DownloadEngine {
         job.joining = true
         job.plan.stage = .joining
         save(taskID, job, force: true)
-        host?.engine(taskID, progress: EngineProgress(receivedBytes: totalReceived(job), expectedBytes: totalReceived(job), phase: "合併中"))
+        host?.engine(taskID, progress: EngineProgress(receivedBytes: totalReceived(job), expectedBytes: totalReceived(job), phase: L("Joining")))
         let plan = job.plan
         let folder = job.folder
         let tools = tools
@@ -394,7 +394,7 @@ public final class StreamEngine: DownloadEngine {
             // Keep the segments: joining can be tried again (resume the task).
             job.plan.stage = .parts
             host?.engine(taskID, save: Self.encode(job.plan) ?? .null)
-            host?.engine(taskID, state: .failed("合併失敗：\(error.localizedDescription)"))
+            host?.engine(taskID, state: .failed(L("Couldn't join: \(error.localizedDescription)")))
         }
     }
 
@@ -411,7 +411,7 @@ public final class StreamEngine: DownloadEngine {
             for part in track.parts where !part.file.contains("/key-") {
                 var data = try Data(contentsOf: folder.appendingPathComponent(part.file))
                 if let key = part.key {
-                    guard let tools else { throw StreamError.needsTools("解密") }
+                    guard let tools else { throw StreamError.needsTools(L("Decrypt")) }
                     let keyData = try Data(contentsOf: folder.appendingPathComponent(key))
                     guard keyData.count == 16 else { throw StreamError.badKey }
                     data = try tools.decryptAES128CBC(data, key: keyData, iv: part.iv ?? Data(count: 16))
@@ -427,7 +427,7 @@ public final class StreamEngine: DownloadEngine {
         for track in plan.tracks {
             guard let file = joined[track.role] else { continue }
             if track.container == "ts" {
-                guard let tools else { throw StreamError.needsTools("轉成 MP4") }
+                guard let tools else { throw StreamError.needsTools(L("Convert to MP4")) }
                 let converted = work.appendingPathComponent("\(track.role).mp4")
                 try await tools.remuxTransportStream(file, to: converted)
                 mp4[track.role] = converted
@@ -436,7 +436,7 @@ public final class StreamEngine: DownloadEngine {
             }
         }
         if let video = mp4["video"], let audio = mp4["audio"] {
-            guard let tools else { throw StreamError.needsTools("合併影音") }
+            guard let tools else { throw StreamError.needsTools(L("Merge video and audio")) }
             try await tools.merge(video: video, audio: audio, to: output)
         } else if let only = mp4["media"] ?? mp4["video"] ?? mp4["audio"] {
             try fm.moveItem(at: only, to: output)
@@ -461,8 +461,8 @@ public final class StreamEngine: DownloadEngine {
             let average = done.reduce(Int64(0)) { $0 + (job.plan.sizes[$1.file] ?? 0) } / Int64(done.count)
             expected = max(received, average * Int64(parts.count))
         }
-        let phase = parts.isEmpty ? "讀取播放清單" : "分段 \(done.count)/\(parts.count)"
-        host?.engine(taskID, progress: EngineProgress(receivedBytes: received, expectedBytes: expected, phase: phase))
+        let phase = parts.isEmpty ? L("Reading the playlist") : L("Segment \(done.count)/\(parts.count)")
+        host?.engine(taskID, progress: EngineProgress(receivedBytes: received, expectedBytes: expected, isEstimate: true, phase: phase))
     }
 
     private func save(_ taskID: UUID, _ job: Job, force: Bool = false) {
@@ -503,11 +503,11 @@ public enum StreamError: Error, LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .live: return "這是直播串流（播放清單沒有結尾），還不能下載"
-        case .unsupportedKey(let method): return "不支援這種加密（\(method)）；有 DRM 的串流不處理"
-        case .badKey: return "解密金鑰的長度不對"
-        case .needsTools(let what): return "這個平台不能\(what)"
-        case .nothing: return "沒有可以合併的內容"
+        case .live: return L("This is a live stream (its playlist has no end), which can't be downloaded yet")
+        case .unsupportedKey(let method): return L("This encryption isn't supported (\(method)); streams with DRM aren't handled")
+        case .badKey: return L("The decryption key has the wrong length")
+        case .needsTools(let what): return L("Not possible on this platform: \(what)")
+        case .nothing: return L("There is nothing to join")
         }
     }
 }

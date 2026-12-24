@@ -1,95 +1,158 @@
 import DMCore
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 
-/// The engine area of a converted Gopeed extension (plan section 14), one per plugin. It speaks the
-/// engine contract with the coordinator:
+/// `builtin/gopeed`: the Task every converted Gopeed extension shares (docs/architecture-next.md, how Gopeed extensions map to the areas).
+/// The app has one. An address goes through `onResolve` of every extension that matches (`add`), and each file of a task
+/// through the event scripts of every extension it matches, in the order they were installed, each in a runtime of its
+/// own with its own permissions and storage; the file itself is a subtask's.
 ///
 /// ```
-/// start → onStart (may change the request)
-///       ├ an ordinary URL → delegated transfer (background URLSession); nothing else runs meanwhile
-///       └ a blob: URL → the runtime that created it produces the file into the task folder
-/// transfer failed → onError; if it calls continue(), transfer again with the request it left
-///                   (a blob: URL starts over from onStart: the old one was used up)
-/// transfer done / file produced → onDone → completed
+/// address -> onResolve of each -> the files
+/// file    -> onStart of each (may change the request)
+///         -> a subtask downloads it, on the engine that fits, or on builtin/webobj for a blob
+/// subtask failed -> onError of each; when one calls continue(), from the start again
+/// subtask done   -> onDone of each -> completed
 /// ```
 ///
-/// Each event gets a fresh runtime, as in Gopeed. A runtime that created a blob URL stays open until
-/// the file is produced, so the function that makes the content and the code that saves it live in
-/// one runtime for the task's lifetime: no separate stream engine, no hand-over between engines.
+/// Which scripts run is `match.urls` (against the original address) and `match.labels`; an extension that was turned
+/// off or removed has no say any more, and the task goes on without it.
 ///
-/// Only the JS work needs the app running. While a task waits for its transfer the engine holds no
-/// runtime, and the transfer goes on in the background; going to the background stops JS work (the
-/// entries wait in 「需要前景」), unless a background permit keeps the app running.
+/// Only the scripts need the app in front. While a subtask runs there is no runtime, and a download by the
+/// system goes on in the background.
 @MainActor
 public final class GopeedEngine: ForegroundOnlyEngine {
-    public nonisolated let ref: EngineRef
+    public nonisolated let ref = EngineRef.gopeed
     public weak var coordinator: TaskCoordinator?
-    /// How many times in a row onError may restart one task.
+    /// Where a page the user is to see waits for its turn.
+    public weak var desk: ProgramDesk?
+    /// How many times in a row onError may start one file again.
     public static let maxRetries = 5
+    /// What one event of one extension may take.
+    public var timeout: TimeInterval = 60
 
     private let store: TaskStore
-    private let makeHost: @MainActor () -> GopeedExtensionHost?
     private let blobs: GopeedBlobRegistry?
-    private let log: @MainActor (String) -> Void
+    /// The extensions that are turned on, in the order they were installed, with their settings as they are now.
+    private let extensions: @MainActor () -> [GopeedExtensionHost]
     private var isForeground = true
 
+    /// One file that is under way.
     private struct Run {
         let token = UUID()
+        /// Its scripts.
         var work: Task<Void, Never>?
-        var transfer: UUID?
+        /// The subtask that downloads it.
+        var child: UUID?
+        var retries = 0
+    }
+    /// A task that is under way.
+    private struct Running {
+        var files: [UUID: Run] = [:]
+        /// Those that have not begun: there are enough at once.
+        var waiting: Set<UUID> = []
+        var ranks: [UUID: Int] = [:]
         var rate = RateMeter()
     }
-    private var runs: [UUID: Run] = [:]
-    private var retries: [UUID: Int] = [:]
+    private var running: [UUID: Running] = [:]
+    private var filesAtOnce = 0
+    /// The content each task was given or its scripts made, released with the task.
+    private var contents: [UUID: Set<URL>] = [:]
 
-    /// - Parameters:
-    ///   - makeHost: the extension with its current settings, made for every event.
-    ///   - blobs: where `gopeed.runtime.blob` URLs live; nil leaves blob results failing.
-    public init(ref: EngineRef, store: TaskStore, blobs: GopeedBlobRegistry?,
-                log: @escaping @MainActor (String) -> Void = { NSLog("%@", $0) },
-                makeHost: @escaping @MainActor () -> GopeedExtensionHost?) {
-        self.ref = ref
+    /// - Parameter blobs: where `gopeed.runtime.blob` URLs live; nil leaves blob results failing.
+    public init(store: TaskStore, blobs: GopeedBlobRegistry?, extensions: @escaping @MainActor () -> [GopeedExtensionHost]) {
         self.store = store
         self.blobs = blobs
-        self.log = log
-        self.makeHost = makeHost
+        self.extensions = extensions
     }
 
     private var host: EngineHost? { coordinator }
+
+    // MARK: Asked about an address
+
+    /// `onResolve` as Gopeed runs it: every extension that matches, in the order they were installed, on one request.
+    /// Each sees what the ones before made of it, and the last to give a result has the say. Without a result, a
+    /// changed request is the file. An extension that breaks is passed over; its message to the user is not.
+    public func add(_ offer: EngineOffer) async throws -> EngineAnswer? {
+        let request = offer.request, extensions = extensions()
+        var current = request, found: (GopeedExtensionHost, ResolvedResource)?, last: GopeedExtensionHost?
+        var message: Error?, failure: EngineAddError?
+        for host in extensions {
+            do {
+                guard let made = try await host.onResolve(current, timeout: timeout) else { continue }
+                message = nil
+                if made.request != current {
+                    last = host
+                    current = made.request
+                    if current.rawURL == nil, current.url != request.url { current.rawURL = request.rawURL ?? request.url }
+                }
+                if let resource = made.resource, !resource.files.isEmpty { found = (host, resource) }
+            } catch let error as UserFacingError {
+                message = error
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                host.logger(.error, "onResolve failed: \(error.localizedDescription)")
+                failure = failure ?? EngineAddError(host.plugin?.manifest.name ?? host.manifest.title ?? host.manifest.name, error)
+            }
+        }
+        if let message, found == nil { throw message }
+        if found == nil, let last {
+            found = (last, ResolvedResource(files: [ResolvedFile(name: FileNames.name(from: current.url) ?? "", request: current)]))
+        }
+        guard let (host, resource) = found else {
+            if let failure { throw failure }
+            // Extensions that only change tasks (a proxy for every address) see a link nobody works out, too: in Gopeed
+            // any link is a task they hear of.
+            guard request.url.pathExtension.lowercased() != "torrent",
+                  let host = extensions.first(where: { host in GopeedCompat.taskEvents.contains { host.handles(event: $0, request: request) } }) else { return nil }
+            var answer = EngineAnswer()
+            answer.plugin = host.plugin?.id
+            return answer
+        }
+        var answer = EngineAnswer(name: resource.name, files: resource.files)
+        answer.plugin = host.plugin?.id
+        for (i, file) in resource.files.enumerated() where file.request.isBlob {
+            guard let handle = blobs?.handle(for: file.request, name: file.name) else { throw UserFacingError(L("The file this plug-in made can't be opened here")) }
+            answer.handles[i] = handle
+        }
+        return answer
+    }
 
     // MARK: Contract
 
     public func start(_ message: EngineStart) {
         let id = message.taskID
         guard let task = store.task(id) else { return }
-        if runs[id] != nil { return }
-        // After a relaunch: a transfer that was under way is waited for, not started again.
-        if let saved = message.savedState?["transfer"]?.stringValue.flatMap(UUID.init(uuidString:)),
-           let status = message.transfers.first(where: { $0.id == saved }) {
-            switch status.phase {
-            case .running:
-                runs[id] = Run(transfer: saved)
-                host?.engine(id, state: .running)
-                return
-            case .finished:
-                runs[id] = Run(transfer: saved)
-                return transferEvent(id, .finished(id: saved, file: status.file))
-            case .failed:
-                runs[id] = Run(transfer: saved)
-                return transferEvent(id, .failed(id: saved, file: status.file, message: status.error ?? "下載失敗"))
-            case .cancelled:
-                break
-            }
+        for case let content as ContentHandle in [message.handle].compactMap({ $0 }) + message.handles.values {
+            content.take()
+            contents[id, default: []].insert(content.request.url)
         }
-        begin(task, folder: message.folder)
+        guard !task.entries.allSatisfy({ $0.state == .completed }) else { return complete(id) }
+        let ranks = Dictionary(message.wanted.map { ($0.entry, $0.rank) }) { $1 }
+        running[id, default: Running()].ranks = ranks
+        begin(id, task.entries.filter { $0.state != .completed })
     }
 
     public func start(_ taskID: UUID) {
         guard let task = store.task(taskID), let coordinator else { return }
         start(coordinator.startMessage(for: task))
+    }
+
+    public func update(_ taskID: UUID, _ message: EngineUpdate) {
+        // More files.
+        guard case .descriptor = message, running[taskID] != nil, let task = store.task(taskID) else { return }
+        begin(taskID, task.entries.filter { $0.state == .queued })
+    }
+
+    public func priority(_ taskID: UUID, _ files: [WantedFile]) {
+        guard running[taskID] != nil else { return }
+        running[taskID]?.ranks = Dictionary(files.map { ($0.entry, $0.rank) }) { $1 }
+        pump(taskID)
+    }
+
+    public func limit(files: Int) {
+        filesAtOnce = files
+        Array(running.keys).forEach(pump)
     }
 
     public func pause(_ taskID: UUID) { stop(taskID, reason: .pause, deadline: Date()) }
@@ -99,47 +162,51 @@ public final class GopeedEngine: ForegroundOnlyEngine {
     }
 
     public func stop(_ taskID: UUID, reason: EngineStopReason, deadline: Date) {
-        halt(taskID)
-        retries[taskID] = nil
+        let files = running.removeValue(forKey: taskID)?.files ?? [:]
+        files.values.forEach { $0.work?.cancel() }
         switch reason {
         case .pause:
+            // Going on begins with onStart, which says whether this download is still the one.
+            for case let child? in files.values.map(\.child) { try? host?.engine(taskID, subtask: child, .pause) }
             setEntries(taskID, .paused)
         case .background:
             setEntries(taskID, .needsForeground)
         case .cancel(let deleteFiles):
-            if deleteFiles, let task = store.task(taskID), let coordinator {
-                if !task.worksApart {
-                    try? FileManager.default.removeItem(at: coordinator.folder(for: task))
-                } else if let root = coordinator.layout?.downloadsRoot {
+            release(taskID)
+            if let task = store.task(taskID), let coordinator {
+                if deleteFiles || task.worksApart { try? FileManager.default.removeItem(at: coordinator.folder(for: task)) }
+                if deleteFiles, let layout = coordinator.layout {
                     for case let saved? in task.entries.map(\.savedPath) {
-                        try? FileManager.default.removeItem(at: root.appendingPathComponent(saved))
+                        try? FileManager.default.removeItem(at: layout.root(for: task).appendingPathComponent(saved))
                     }
                 }
-            }
-            if let task = store.task(taskID), task.worksApart, let coordinator {
-                try? FileManager.default.removeItem(at: coordinator.folder(for: task))
             }
             store.remove(taskID)
         }
     }
 
-    public func transferEvent(_ taskID: UUID, _ event: TransferEvent) {
-        switch event {
-        case .progress(let id, let received, let expected):
-            guard runs[taskID]?.transfer == id else { return }
-            let rate = runs[taskID]?.rate.add(received)
-            host?.engine(taskID, progress: EngineProgress(receivedBytes: received, expectedBytes: expected, downloadRate: rate))
-        case .finished(let id, let file):
-            guard runs[taskID]?.transfer == id else { return }
-            runs[taskID]?.transfer = nil
-            let size = coordinator.flatMap { c in store.task(taskID).map { c.folder(for: $0).appendingPathComponent(file) } }
-                .flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? NSNumber }?.int64Value
-            host?.engine(taskID, files: [EngineFileInfo(path: file, size: size, receivedBytes: size ?? 0)])
-            finish(taskID)
-        case .failed(let id, _, let message):
-            guard runs[taskID]?.transfer == id else { return }
-            runs[taskID] = nil
-            failed(taskID, message)
+    public func subtaskEvent(_ taskID: UUID, _ event: SubtaskEvent) {
+        let child = event.subtask
+        guard let entry = running[taskID]?.files.first(where: { $0.value.child == child.id })?.key else { return }
+        switch event.kind {
+        case .progress:
+            store.updateEntry(task: taskID, entry: entry) { entry in
+                (entry.state, entry.error, entry.receivedBytes) = (.downloading, nil, child.received)
+                if let size = child.expected { entry.expectedBytes = size }
+            }
+            guard let task = store.task(taskID) else { return }
+            let rate = running[taskID]?.rate.add(task.receivedBytes)
+            host?.engine(taskID, progress: EngineProgress(receivedBytes: task.receivedBytes, expectedBytes: task.expectedBytes, downloadRate: rate))
+        case .finished:
+            finish(taskID, entry, child.id)
+        case .failed:
+            running[taskID]?.files[entry]?.child = nil
+            try? host?.engine(taskID, subtask: child.id, .remove)
+            failed(taskID, entry, child.error ?? L("Download Failed"))
+        case .state:
+            // What the download waits for is what its file waits for.
+            guard [.needsForeground, .needsUser, .downloading].contains(child.state) else { return }
+            store.updateEntry(task: taskID, entry: entry) { ($0.state, $0.error) = (child.state, child.error) }
         }
     }
 
@@ -147,204 +214,218 @@ public final class GopeedEngine: ForegroundOnlyEngine {
 
     public func enterBackground() {
         isForeground = false
-        // Waiting for a transfer needs nothing from the app; JS work stops until the app is back.
-        for (id, run) in runs where run.transfer == nil {
-            halt(id)
-            setEntries(id, .needsForeground)
+        // The scripts stop until the app is back; a subtask sees to itself.
+        for (id, task) in running {
+            for (entry, run) in task.files where run.child == nil {
+                run.work?.cancel()
+                end(id, entry, .needsForeground)
+            }
+            pump(id)
         }
     }
 
     public func enterForeground() {
         isForeground = true
-        for task in store.tasks where task.engine.id == ref.id
-            && task.entries.contains(where: { $0.state == .needsForeground }) && runs[task.id] == nil {
-            start(task.id)
+        for task in store.tasks where task.engine.id == ref.id && !task.isWaitingInQueue && task.bySubtasks != true {
+            let entries = task.entries.filter { $0.state == .needsForeground && running[task.id]?.files[$0.id] == nil }
+            if !entries.isEmpty { begin(task.id, entries) }
         }
     }
 
-    /// Only JS work needs the app (and a background permit); a delegated transfer does not.
-    public func needsForeground(_ taskID: UUID) -> Bool { runs[taskID]?.transfer == nil }
+    public func needsForeground(_ taskID: UUID) -> Bool {
+        running[taskID].map { !$0.waiting.isEmpty || $0.files.values.contains { $0.child == nil } } ?? true
+    }
+
+    // MARK: Files
+
+    /// These files are to be fetched; those whose subtasks went on, or came to an end, while this was not running are under way.
+    private func begin(_ taskID: UUID, _ entries: [TaskEntry]) {
+        let children = store.subtasks(of: taskID)
+        for entry in entries where running[taskID]?.files[entry.id] == nil {
+            let child = children.last { $0.subtask?.entry == entry.id }
+            switch child?.state {
+            case .completed?:
+                running[taskID, default: Running()].files[entry.id] = Run(child: child?.id)
+                finish(taskID, entry.id, child!.id)
+            case nil, .paused?, .failed?:
+                running[taskID, default: Running()].waiting.insert(entry.id)
+                store.updateEntry(task: taskID, entry: entry.id) { ($0.state, $0.error) = (.queued, nil) }
+            default:
+                running[taskID, default: Running()].files[entry.id] = Run(child: child?.id)
+                store.updateEntry(task: taskID, entry: entry.id) { ($0.state, $0.error) = (.downloading, nil) }
+            }
+        }
+        pump(taskID)
+    }
+
+    /// Begins with files that wait while there is room: the one that plays, whatever goes on; then the next one; then as listed.
+    private func pump(_ taskID: UUID) {
+        guard let task = store.task(taskID), let now = running[taskID], !now.waiting.isEmpty else { return }
+        let waiting = task.entries.enumerated().filter { now.waiting.contains($0.element.id) }
+            .map { (rank: now.ranks[$0.element.id] ?? .max, place: $0.offset, entry: $0.element) }.sorted { ($0.rank, $0.place) < ($1.rank, $1.place) }
+        for (rank, _, entry) in waiting {
+            guard isForeground else {
+                // Without scripts it is the system's to do, and nobody starts the next one later.
+                if hears("onStart", entry.request) { end(taskID, entry.id, .needsForeground) } else { fetch(taskID, entry) }
+                continue
+            }
+            guard rank == 1 || filesAtOnce <= 0 || (running[taskID]?.files.count ?? 0) < filesAtOnce else { return }
+            fetch(taskID, entry)
+        }
+    }
+
+    private func hears(_ event: String, _ request: TaskRequest) -> Bool { extensions().contains { $0.handles(event: event, request: request) } }
+
+    private func fetch(_ taskID: UUID, _ entry: TaskEntry, retries: Int = 0) {
+        running[taskID]?.waiting.remove(entry.id)
+        var run = Run(retries: retries)
+        let token = run.token
+        store.updateEntry(task: taskID, entry: entry.id) { ($0.state, $0.error) = (.downloading, nil) }
+        if hears("onStart", entry.request) {
+            run.work = Task { [weak self] in await self?.prepare(taskID, entry, token: token) }
+            running[taskID]?.files[entry.id] = run
+        } else {
+            running[taskID]?.files[entry.id] = run
+            do { try download(taskID, entry, entry.request) } catch { failed(taskID, entry.id, error.localizedDescription) }
+        }
+    }
+
+    /// The file is not under way any more.
+    private func end(_ taskID: UUID, _ entryID: UUID, _ state: TaskState, _ error: String? = nil) {
+        running[taskID]?.files[entryID] = nil
+        running[taskID]?.waiting.remove(entryID)
+        store.updateEntry(task: taskID, entry: entryID) { ($0.state, $0.error) = (state, error) }
+        if let now = running[taskID], now.files.isEmpty, now.waiting.isEmpty { running[taskID] = nil } else if isForeground { pump(taskID) }
+    }
+
+    private func current(_ taskID: UUID, _ entryID: UUID, _ token: UUID) -> Bool { !Task.isCancelled && running[taskID]?.files[entryID]?.token == token }
 
     // MARK: Events
 
-    private func begin(_ task: DownloadTask, folder: URL) {
-        guard let entry = task.entries.first(where: { $0.state != .completed }) else {
-            host?.engine(task.id, state: .completed)
-            return
-        }
-        guard isForeground else {
-            setEntries(task.id, .needsForeground)
-            return
-        }
-        host?.engine(task.id, state: .running)
-        let taskID = task.id
-        var run = Run()
-        let token = run.token
-        run.work = Task { [weak self] in
-            await self?.prepare(taskID, entry: entry, folder: folder, token: token)
-        }
-        runs[taskID] = run
-    }
-
-    /// onStart, then the transfer or the blob.
-    private func prepare(_ taskID: UUID, entry: TaskEntry, folder: URL, token: UUID) async {
-        var request = entry.request
-        do {
-            guard let extensionHost = makeHost() else { throw UserFacingError("插件已移除或停用") }
-            if extensionHost.handles(event: "onStart", request: request),
-               let task = store.task(taskID) {
-                let snapshot = Self.snapshot(task, entry, request: request, status: "running")
-                if let result = try await extensionHost.runTaskEvent("onStart", task: snapshot) {
-                    request = result.request
-                }
+    /// Runs one event of every extension that matches, each on the request as the one before left it. An extension
+    /// that breaks is passed over (its log says why); its message to the user ends the round.
+    private func relay(_ event: String, _ taskID: UUID, _ entry: TaskEntry, status: String, error: String? = nil,
+                       token: UUID) async throws -> (request: TaskRequest, continued: Bool) {
+        var request = entry.request, continued = false
+        for extensionHost in extensions() where extensionHost.handles(event: event, request: request) {
+            guard let task = store.task(taskID) else { throw CancellationError() }
+            let seat = extensionHost.plugin.flatMap { plugin in
+                desk?.seat(.file(entry.id, of: taskID), plugin: plugin, area: PluginArea(env: "js")) { _, done in done() }
             }
-            try Task.checkCancellation()
-            guard runs[taskID]?.token == token else { return }
-            if request != entry.request {
-                store.updateEntry(task: taskID, entry: entry.id) { $0.request = request }
-            }
-            let name = Self.fileName(entry, request: request)
-            if request.isBlob {
-                do {
-                    try await produce(taskID, request: request, name: name, folder: folder, token: token)
-                } catch {
-                    // Producing the file is the download: its failures go through onError.
-                    guard runs[taskID]?.token == token, !(error is CancellationError), !Task.isCancelled else { return }
-                    runs[taskID] = nil
-                    failed(taskID, error.localizedDescription)
-                }
-            } else {
-                guard let host else { throw UserFacingError("沒有委託傳輸") }
-                let order = TransferOrder(request: .request(request), file: name)
-                let transfer = try host.engine(taskID, transfer: order)
-                guard runs[taskID]?.token == token else {
-                    host.engine(taskID, cancelTransfer: transfer)
-                    return
-                }
-                runs[taskID]?.work = nil
-                runs[taskID]?.transfer = transfer
-                host.engine(taskID, save: .object(["transfer": .string(transfer.uuidString)]))
-                if entry.name.isEmpty { host.engine(taskID, files: [EngineFileInfo(path: name)]) }
-            }
-        } catch {
-            guard runs[taskID]?.token == token, !(error is CancellationError), !Task.isCancelled else { return }
-            runs[taskID] = nil
-            // onStart failed (a MessageError, a closed runtime): the task fails with its message.
-            failed(taskID, error.localizedDescription, runErrorEvent: false)
-        }
-    }
-
-    /// Opens a blob the extension made and puts the file in the task folder.
-    private func produce(_ taskID: UUID, request: TaskRequest, name: String, folder: URL, token: UUID) async throws {
-        guard let blobs else { throw UserFacingError("這個插件產生的檔案無法在這裡開啟") }
-        let opened = try await blobs.open(request.url, openID: taskID) { [weak self] progress in
-            Task { @MainActor in
-                guard let self, self.runs[taskID]?.token == token else { return }
-                let rate = self.runs[taskID]?.rate.add(progress.received)
-                self.host?.engine(taskID, progress: EngineProgress(receivedBytes: progress.received,
-                                                                    expectedBytes: progress.expected, downloadRate: rate))
-            }
-        }
-        guard runs[taskID]?.token == token, !Task.isCancelled else {
-            try? FileManager.default.removeItem(at: opened.file)
-            return
-        }
-        var fileName = name
-        if (fileName as NSString).pathExtension.isEmpty {
-            fileName += Self.fileExtension(for: opened.contentType)
-        }
-        let target = folder.appendingPathComponent(fileName)
-        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? FileManager.default.removeItem(at: target)
-        try FileManager.default.moveItem(at: opened.file, to: target)
-        let size = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value
-        host?.engine(taskID, files: [EngineFileInfo(path: fileName, size: size, receivedBytes: size ?? 0)])
-        finish(taskID)
-    }
-
-    /// onDone, then completed.
-    private func finish(_ taskID: UUID) {
-        retries[taskID] = nil
-        var run = runs[taskID] ?? Run()
-        let token = run.token
-        run.work = Task { [weak self] in
-            guard let self else { return }
-            if let task = self.store.task(taskID), let entry = task.entries.first(where: { $0.state != .completed }),
-               let extensionHost = self.makeHost(), extensionHost.handles(event: "onDone", request: entry.request) {
-                let snapshot = Self.snapshot(task, entry, request: entry.request, status: "done")
-                do {
-                    _ = try await extensionHost.runTaskEvent("onDone", task: snapshot)
-                } catch {
-                    self.log("onDone failed: \(error.localizedDescription)")
-                }
-            }
-            guard self.runs[taskID]?.token == token else { return }
-            self.runs[taskID] = nil
-            self.host?.engine(taskID, state: .completed)
-        }
-        runs[taskID] = run
-    }
-
-    /// onError; continue() starts the task again, otherwise it fails with the message.
-    private func failed(_ taskID: UUID, _ message: String, runErrorEvent: Bool = true) {
-        guard let task = store.task(taskID), let entry = task.entries.first(where: { $0.state != .completed }) else { return }
-        let used = retries[taskID, default: 0]
-        guard runErrorEvent, used < Self.maxRetries, let extensionHost = makeHost(),
-              extensionHost.handles(event: "onError", request: entry.request) else {
-            host?.engine(taskID, state: .failed(message))
-            return
-        }
-        var run = Run()
-        let token = run.token
-        run.work = Task { [weak self] in
-            guard let self else { return }
-            let snapshot = Self.snapshot(task, entry, request: entry.request, status: "error")
-            var decision: GopeedTaskEventResult?
+            defer { seat?.end() }
+            var turn: GopeedExtensionHost.Turn?
+            if let seat { turn = { title in try await seat.waitForTurn(title.isEmpty ? L("\"\(seat.plugin.manifest.name)\" wants to open a page") : title) } }
             do {
-                decision = try await extensionHost.runTaskEvent("onError", task: snapshot, error: message)
+                let result = try await extensionHost.runTaskEvent(event, task: Self.snapshot(task, entry, request: request, status: status), error: error, turn: turn)
+                guard current(taskID, entry.id, token) else { throw CancellationError() }
+                if let result {
+                    if result.request.url != request.url { drop(request, of: taskID, for: result.request) }
+                    request = result.request
+                    continued = continued || result.continued
+                }
+            } catch let message as UserFacingError {
+                throw message
             } catch {
-                self.log("onError failed: \(error.localizedDescription)")
-            }
-            guard self.runs[taskID]?.token == token else { return }
-            self.runs[taskID] = nil
-            if let decision, decision.request != entry.request {
-                self.store.updateEntry(task: taskID, entry: entry.id) { $0.request = decision.request }
-            }
-            guard decision?.continued == true, let coordinator = self.coordinator, let task = self.store.task(taskID),
-                  let entry = task.entries.first(where: { $0.id == entry.id }) else {
-                self.host?.engine(taskID, state: .failed(message))
-                return
-            }
-            self.retries[taskID] = used + 1
-            if entry.request.isBlob {
-                self.begin(task, folder: coordinator.folder(for: task))
-            } else {
-                self.transfer(taskID, entry: entry)
+                guard current(taskID, entry.id, token) else { throw CancellationError() }
+                if case JSRuntimeError.timeout = error { throw UserFacingError(L("The plug-in's \(event) took too long")) }
+                extensionHost.logger(.error, "\(event) failed: \(error.localizedDescription)")
             }
         }
-        runs[taskID] = run
+        if request.isBlob { contents[taskID, default: []].insert(request.url) }
+        if request != entry.request { store.updateEntry(task: taskID, entry: entry.id) { $0.request = request } }
+        return (request, continued)
     }
 
-    /// Delegates the entry's request as it is (onError's continue()).
-    private func transfer(_ taskID: UUID, entry: TaskEntry) {
-        guard let host else { return }
-        host.engine(taskID, state: .running)
+    /// The request has another address now: content behind the old one is not needed any more.
+    private func drop(_ old: TaskRequest, of taskID: UUID, for new: TaskRequest) {
+        guard old.isBlob, old.url != new.url else { return }
+        blobs?.release(old.url)
+        contents[taskID]?.remove(old.url)
+    }
+
+    /// onStart, then the download.
+    private func prepare(_ taskID: UUID, _ entry: TaskEntry, token: UUID) async {
         do {
-            let id = try host.engine(taskID, transfer: TransferOrder(request: .request(entry.request),
-                                                                     file: Self.fileName(entry, request: entry.request)))
-            runs[taskID] = Run(transfer: id)
-            host.engine(taskID, save: .object(["transfer": .string(id.uuidString)]))
+            let request = try await relay("onStart", taskID, entry, status: "running", token: token).request
+            guard current(taskID, entry.id, token) else { return }
+            running[taskID]?.files[entry.id]?.work = nil
+            try download(taskID, entry, request)
         } catch {
-            host.engine(taskID, state: .failed(error.localizedDescription))
+            guard current(taskID, entry.id, token) else { return }
+            failed(taskID, entry.id, error.localizedDescription)
+        }
+    }
+
+    private func download(_ taskID: UUID, _ entry: TaskEntry, _ request: TaskRequest) throws {
+        guard let coordinator else { return }
+        let old = store.subtasks(of: taskID).last { $0.subtask?.entry == entry.id }
+        // The same download as before it was paused goes on where it was.
+        if let old, old.state == .paused, request == entry.request {
+            running[taskID]?.files[entry.id]?.child = old.id
+            return try coordinator.engine(taskID, subtask: old.id, .resume)
+        }
+        if let old { try coordinator.engine(taskID, subtask: old.id, .remove) }
+        var handle: GopeedBlobHandle?
+        if request.isBlob {
+            handle = blobs?.handle(for: request, name: entry.name, lent: true)
+            guard handle != nil else { throw UserFacingError(L("The stream the plug-in made is no longer valid. Add this download again")) }
+        }
+        let file = ResolvedFile(name: entry.name, path: entry.path, size: entry.expectedBytes, request: request)
+        running[taskID]?.files[entry.id]?.child = try coordinator.makeSubtask(of: taskID, SubtaskOrder(files: [file], engine: TaskDescriptor.auto), handle: handle, for: entry.id)
+    }
+
+    /// onDone, then completed. Whatever the scripts do then, the file is there.
+    private func finish(_ taskID: UUID, _ entryID: UUID, _ child: UUID) {
+        guard running[taskID]?.files[entryID]?.work == nil, let entry = store.task(taskID)?.entries.first(where: { $0.id == entryID }) else { return }
+        guard hears("onDone", entry.request) else { return finished(taskID, entryID, child) }
+        let run = Run()
+        running[taskID]?.files[entryID] = run
+        running[taskID]?.files[entryID]?.work = Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.relay("onDone", taskID, entry, status: "done", token: run.token)
+            } catch let message as UserFacingError {
+                NSLog("[gopeed] onDone: \(message.message)")
+            } catch {}
+            guard self.current(taskID, entryID, run.token) else { return }
+            self.finished(taskID, entryID, child)
+        }
+    }
+
+    private func finished(_ taskID: UUID, _ entryID: UUID, _ child: UUID) {
+        if let made = store.task(child) { coordinator?.putInPlace(made) }
+        if store.task(taskID)?.entries.allSatisfy({ $0.state == .completed }) == true { complete(taskID) } else { end(taskID, entryID, .completed) }
+    }
+
+    private func complete(_ taskID: UUID) {
+        running[taskID] = nil
+        release(taskID)
+        host?.engine(taskID, state: .completed)
+    }
+
+    /// onError; continue() starts the file again, otherwise it fails with the message.
+    private func failed(_ taskID: UUID, _ entryID: UUID, _ message: String) {
+        guard let entry = store.task(taskID)?.entries.first(where: { $0.id == entryID }) else { return }
+        let used = running[taskID]?.files[entryID]?.retries ?? 0
+        guard used < Self.maxRetries, hears("onError", entry.request) else { return end(taskID, entryID, .failed, message) }
+        let run = Run(retries: used)
+        running[taskID]?.files[entryID] = run
+        running[taskID]?.files[entryID]?.work = Task { [weak self] in
+            guard let self else { return }
+            let decision = try? await self.relay("onError", taskID, entry, status: "error", error: message, token: run.token)
+            guard self.current(taskID, entryID, run.token) else { return }
+            guard decision?.continued == true, let entry = self.store.task(taskID)?.entries.first(where: { $0.id == entryID }) else {
+                return self.end(taskID, entryID, .failed, message)
+            }
+            guard self.isForeground || !self.hears("onStart", entry.request) else { return self.end(taskID, entryID, .needsForeground) }
+            self.fetch(taskID, entry, retries: used + 1)
         }
     }
 
     // MARK: Helpers
 
-    private func halt(_ taskID: UUID) {
-        guard let run = runs.removeValue(forKey: taskID) else { return }
-        run.work?.cancel()
-        if let transfer = run.transfer { host?.engine(taskID, cancelTransfer: transfer) }
+    private func release(_ taskID: UUID) {
+        for url in contents.removeValue(forKey: taskID) ?? [] { blobs?.release(url) }
     }
 
     private func setEntries(_ taskID: UUID, _ state: TaskState) {
@@ -355,33 +436,10 @@ public final class GopeedEngine: ForegroundOnlyEngine {
         }
     }
 
-    /// The file's path in the task folder: the name the extension gave, else the URL's last part.
-    static func fileName(_ entry: TaskEntry, request: TaskRequest) -> String {
-        var name = entry.name
-        if name.isEmpty, !request.isBlob {
-            name = FileNames.sanitize(request.url.lastPathComponent, fallback: "download")
-        }
-        if name.isEmpty || name == "/" { name = "download" }
-        return entry.path.isEmpty ? name : entry.path + "/" + name
-    }
-
     static func snapshot(_ task: DownloadTask, _ entry: TaskEntry, request: TaskRequest, status: String) -> GopeedTaskSnapshot {
         GopeedTaskSnapshot(id: entry.id.uuidString.lowercased(), name: entry.name.isEmpty ? task.title : entry.name,
                            status: status, request: request, size: entry.expectedBytes,
                            downloaded: entry.receivedBytes, createdAt: task.createdAt)
-    }
-
-    nonisolated static func fileExtension(for contentType: String?) -> String {
-        switch contentType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() {
-        case "video/mp4": return ".mp4"
-        case "audio/mp4", "audio/m4a", "audio/x-m4a": return ".m4a"
-        case "video/quicktime": return ".mov"
-        case "audio/mpeg": return ".mp3"
-        case "application/zip": return ".zip"
-        case "text/plain": return ".txt"
-        case "application/json": return ".json"
-        default: return ""
-        }
     }
 }
 

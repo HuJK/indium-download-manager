@@ -2,7 +2,8 @@
 // Every entry point catches exceptions: nothing may unwind into C or Swift.
 
 #include "ltbridge.h"
-#include "indium_socket.h"
+#include "indium_filter.hpp"
+#include "gate.h"
 
 #include <libtorrent/add_torrent_params.hpp>
 #include <libtorrent/announce_entry.hpp>
@@ -20,6 +21,7 @@
 #include <libtorrent/torrent_handle.hpp>
 #include <libtorrent/torrent_info.hpp>
 #include <libtorrent/torrent_status.hpp>
+#include <libtorrent/torrent.hpp>
 #include <libtorrent/version.hpp>
 #include <libtorrent/write_resume_data.hpp>
 
@@ -44,6 +46,7 @@
 
 namespace lt = libtorrent;
 
+
 struct ltb_session {
     std::unique_ptr<lt::session> ses;
     std::mutex mu;
@@ -51,6 +54,7 @@ struct ltb_session {
     // torrent_handle's ordering is owner-based, so lookups keep working after the torrent is gone.
     std::map<lt::torrent_handle, ltb_torrent_id> ids;
     std::set<ltb_torrent_id> deleting;   // removed with delete_files: forget after DELETED
+    std::map<ltb_torrent_id, std::set<lt::piece_index_t>> hurried;   // the pieces with a deadline
     ltb_torrent_id next_id = 1;
     std::vector<lt::alert *> alerts;
 };
@@ -110,6 +114,7 @@ void forget(ltb_session *s, ltb_torrent_id id) {
     s->ids.erase(it->second);
     s->handles.erase(it);
     s->deleting.erase(id);
+    s->hurried.erase(id);
 }
 
 ltb_state map_state(lt::torrent_status::state_t st) {
@@ -200,85 +205,84 @@ void rate_limit_everyone(lt::session &ses) {
     ses.set_peer_class_filter(f);
 }
 
-std::atomic<ltb_firewall> firewall{nullptr};
+std::atomic<int (*)(int, int, int, int, uint8_t const *, uint16_t)> scope_firewall{nullptr};
+
+// Whose rules a torrent's filter stands for. The filter itself allows every address.
+std::mutex filters_mutex;
+std::map<lt::ip_filter const *, std::vector<int32_t>> filters;
+
+std::shared_ptr<lt::ip_filter const> make_filter(int32_t const *scopes, int count) {
+    std::shared_ptr<lt::ip_filter const> filter(new lt::ip_filter, [](lt::ip_filter const *f) {
+        {
+            std::lock_guard<std::mutex> lock(filters_mutex);
+            filters.erase(f);
+        }
+        delete f;
+    });
+    std::lock_guard<std::mutex> lock(filters_mutex);
+    filters[filter.get()] = std::vector<int32_t>(scopes, scopes + count);
+    return filter;
+}
+
+bool scopes_allow(lt::ip_filter const &filter, lt::address const &address, std::uint16_t port, bool outbound, int protocol) {
+    auto const check = scope_firewall.load(std::memory_order_acquire);
+    if (!check) return true;
+    std::lock_guard<std::mutex> lock(filters_mutex);
+    auto const found = filters.find(&filter);
+    if (found == filters.end()) return true;
+    for (auto const scope : found->second) {
+        bool allowed;
+        if (address.is_v4()) {
+            auto const bytes = address.to_v4().to_bytes();
+            allowed = check(scope, outbound, protocol, 4, bytes.data(), port);
+        } else {
+            auto const bytes = address.to_v6().to_bytes();
+            allowed = check(scope, outbound, protocol, 6, bytes.data(), port);
+        }
+        if (!allowed) return false;
+    }
+    return true;
+}
+
+// On libtorrent's own thread, which is where a torrent may be touched.
+void set_filter(ltb_session *s, lt::torrent_handle const &h, int32_t const *scopes, int count) {
+    auto filter = make_filter(scopes, count);
+    boost::asio::post(s->ses->get_context(), [h, filter] {
+        if (auto torrent = h.native_handle()) torrent->set_ip_filter(filter);
+    });
+}
 
 } // namespace
 
-// The socket calls Asio makes (indium_socket.h).
+namespace libtorrent {
+
+// A peer may be tried over TCP and over uTP: both have to be allowed.
+bool indium_blocks(ip_filter const &filter, tcp::endpoint const &peer) {
+    return filter.access(peer.address()) & ip_filter::blocked
+        || !scopes_allow(filter, peer.address(), peer.port(), true, IPPROTO_TCP)
+        || !scopes_allow(filter, peer.address(), peer.port(), true, IPPROTO_UDP);
+}
+
+bool indium_blocks(ip_filter const &filter, udp::endpoint const &tracker) {
+    return filter.access(tracker.address()) & ip_filter::blocked || !scopes_allow(filter, tracker.address(), tracker.port(), true, IPPROTO_UDP);
+}
+
+bool indium_blocks(ip_filter const &filter, tcp::endpoint const &peer, tcp::endpoint const &local) {
+    return filter.access(peer.address()) & ip_filter::blocked || !scopes_allow(filter, peer.address(), local.port(), false, IPPROTO_TCP);
+}
+
+}
+
 extern "C" {
 
-void ltb_set_firewall(ltb_firewall check) { firewall.store(check, std::memory_order_release); }
-
-int indium_connect(int fd, sockaddr const *address, socklen_t length) {
-    if (auto allows = firewall.load(std::memory_order_acquire)) {
-        int type = SOCK_STREAM;
-        socklen_t size = sizeof(type);
-        getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size);
-        if (!allows(1, type == SOCK_DGRAM ? IPPROTO_UDP : IPPROTO_TCP, address, fd)) {
-            errno = EPERM;
-            return -1;
-        }
-    }
-    return ::connect(fd, address, length);
+void ltb_set_firewall(ltb_firewall hooks) {
+    indium_gate_set({hooks.check, hooks.allows_name, hooks.found});
+    scope_firewall.store(hooks.check_scope, std::memory_order_release);
 }
 
-int indium_accept(int fd, sockaddr *address, socklen_t *length) {
-    socklen_t const room = length ? *length : 0;
-    for (;;) {
-        int const client = ::accept(fd, address, length);
-        auto allows = firewall.load(std::memory_order_acquire);
-        if (client < 0 || !allows) return client;
-        sockaddr_storage peer;
-        socklen_t size = sizeof(peer);
-        if (getpeername(client, reinterpret_cast<sockaddr *>(&peer), &size) != 0
-            || allows(0, IPPROTO_TCP, reinterpret_cast<sockaddr *>(&peer), fd)) return client;
-        // Refused: reset, and on to the next one waiting.
-        linger const reset{1, 0};
-        setsockopt(client, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset));
-        ::close(client);
-        if (length) *length = room;
-    }
-}
-
-// A refused datagram counts as sent: that is what being dropped on the way looks like.
-ssize_t indium_sendmsg(int fd, msghdr const *message, int flags) {
-    auto allows = firewall.load(std::memory_order_acquire);
-    if (allows && message->msg_name
-        && !allows(1, IPPROTO_UDP, static_cast<sockaddr const *>(message->msg_name), fd)) {
-        ssize_t size = 0;
-        for (int i = 0; i < int(message->msg_iovlen); ++i) size += ssize_t(message->msg_iov[i].iov_len);
-        return size;
-    }
-    return ::sendmsg(fd, message, flags);
-}
-
-ssize_t indium_sendto(int fd, void const *data, size_t size, int flags, sockaddr const *address, socklen_t length) {
-    auto allows = firewall.load(std::memory_order_acquire);
-    if (allows && address && !allows(1, IPPROTO_UDP, address, fd)) return ssize_t(size);
-    return ::sendto(fd, data, size, flags, address, length);
-}
-
-ssize_t indium_recvmsg(int fd, msghdr *message, int flags) {
-    socklen_t const room = message->msg_namelen;
-    for (;;) {
-        ssize_t const got = ::recvmsg(fd, message, flags);
-        auto allows = firewall.load(std::memory_order_acquire);
-        if (got < 0 || !allows || !message->msg_name || message->msg_namelen == 0
-            || allows(0, IPPROTO_UDP, static_cast<sockaddr const *>(message->msg_name), fd)) return got;
-        message->msg_namelen = room;
-    }
-}
-
-ssize_t indium_recvfrom(int fd, void *data, size_t size, int flags, sockaddr *address, socklen_t *length) {
-    socklen_t const room = length ? *length : 0;
-    for (;;) {
-        ssize_t const got = ::recvfrom(fd, data, size, flags, address, length);
-        auto allows = firewall.load(std::memory_order_acquire);
-        if (got < 0 || !allows || !address || !length || *length == 0
-            || allows(0, IPPROTO_UDP, address, fd)) return got;
-        *length = room;
-    }
-}
+void ltb_allow_folder(const char *path) { indium_gate_allow_folder(path); }
+void ltb_gate_resume(void) { indium_gate_resume(); }
+void ltb_gate_resumed(int *replaced, int *failed) { indium_gate_resumed(replaced, failed); }
 
 } // extern "C"
 
@@ -461,6 +465,8 @@ void ltb_session_pop_alerts(ltb_session *s, ltb_alert_fn fn, void *ctx) {
                 out.file_index = static_cast<int>(x->index);
                 out.error_code = x->error.value();
                 error = x->error.message();
+            } else if (lt::alert_cast<lt::file_prio_alert>(a)) {
+                out.type = LTB_ALERT_FILES_PRIORITIZED;
             } else if (auto const *x = lt::alert_cast<lt::torrent_error_alert>(a)) {
                 out.type = LTB_ALERT_TORRENT_ERROR;
                 out.error_code = x->error.value();
@@ -611,10 +617,33 @@ ltb_torrent_id ltb_add_torrent(ltb_session *s, const ltb_add_params *p, ltb_torr
             return 0;
         }
 
+        indium_gate_allow_folder(atp.save_path.c_str());
+        // Nothing is connected for a torrent with rules of its own before they are there.
+        bool const held = p->scopes && p->num_scopes > 0;
+        if (held) {
+            atp.flags |= lt::torrent_flags::paused;
+            atp.flags &= ~lt::torrent_flags::auto_managed;
+        }
         lt::torrent_handle h = s->ses->add_torrent(std::move(atp), ec);
         if (ec || !h.is_valid()) {
             set_error(err, err_len, ec ? ec.message() : "add failed");
             return 0;
+        }
+        if (p->allows_url) {
+            std::vector<lt::announce_entry> trackers;
+            auto const all = h.trackers();
+            for (auto const &tracker : all)
+                if (p->allows_url(p->url_context, tracker.url.c_str())) trackers.push_back(tracker);
+            if (trackers.size() != all.size()) h.replace_trackers(trackers);
+            for (auto const &url : h.url_seeds())
+                if (!p->allows_url(p->url_context, url.c_str())) h.remove_url_seed(url);
+        }
+        if (held) {
+            set_filter(s, h, p->scopes, p->num_scopes);
+            if (!p->paused) {
+                h.set_flags(lt::torrent_flags::auto_managed);
+                h.resume();
+            }
         }
         std::lock_guard<std::mutex> lock(s->mu);
         auto it = s->ids.find(h);
@@ -718,6 +747,12 @@ void ltb_torrent_set_sequential(ltb_session *s, ltb_torrent_id t, bool sequentia
     }
 }
 
+void ltb_torrent_set_firewall(ltb_session *s, ltb_torrent_id t, const int32_t *scopes, int count) {
+    lt::torrent_handle h;
+    if (!find(s, t, h)) return;
+    try { set_filter(s, h, scopes, scopes ? count : 0); } catch (...) {}
+}
+
 int ltb_torrent_add_trackers(ltb_session *s, ltb_torrent_id t, const char *const *urls, int count, int tier) {
     lt::torrent_handle h;
     if (!urls || count <= 0 || !find(s, t, h)) return 0;
@@ -754,6 +789,7 @@ bool ltb_torrent_move_storage(ltb_session *s, ltb_torrent_id t, const char *save
     lt::torrent_handle h;
     if (!save_path || !find(s, t, h)) return false;
     try {
+        indium_gate_allow_folder(save_path);
         h.move_storage(save_path, lt::move_flags_t::fail_if_exist);
         return true;
     } catch (...) {
@@ -788,6 +824,82 @@ int ltb_torrent_file_priorities(ltb_session *s, ltb_torrent_id t, uint8_t *out, 
         return total;
     } catch (...) {
         return -1;
+    }
+}
+
+int64_t ltb_torrent_file_ready(ltb_session *s, ltb_torrent_id t, int index, int64_t offset) {
+    lt::torrent_handle h;
+    if (index < 0 || offset < 0 || !find(s, t, h)) return -1;
+    try {
+        std::shared_ptr<const lt::torrent_info> const ti = h.torrent_file();
+        if (!ti || index >= ti->num_files()) return -1;
+        lt::file_index_t const file(index);
+        std::int64_t const size = ti->files().file_size(file);
+        if (offset >= size) return 0;
+        lt::typed_bitfield<lt::piece_index_t> const have = h.status(lt::torrent_handle::query_pieces).pieces;
+        lt::peer_request const first = ti->map_file(file, offset, 0);
+        std::int64_t ready = -std::int64_t(first.start);
+        for (lt::piece_index_t p = first.piece; p < have.end_index() && have.get_bit(p); ++p) {
+            ready += ti->piece_size(p);
+            if (offset + ready >= size) break;
+        }
+        return std::max<std::int64_t>(0, std::min(ready, size - offset));
+    } catch (...) {
+        return -1;
+    }
+}
+
+bool ltb_torrent_hurry(ltb_session *s, ltb_torrent_id t, const ltb_part *parts, int count, bool anew) {
+    lt::torrent_handle h;
+    if (count < 0 || (count > 0 && !parts) || !find(s, t, h)) return false;
+    try {
+        std::shared_ptr<const lt::torrent_info> const ti = h.torrent_file();
+        if (!ti) return false;
+        lt::typed_bitfield<lt::piece_index_t> const have = h.status(lt::torrent_handle::query_pieces).pieces;
+        auto const is_here = [&](lt::piece_index_t p) { return p < have.end_index() && have.get_bit(p); };
+        std::vector<lt::piece_index_t> now;
+        std::set<lt::piece_index_t> listed;
+        for (int i = 0; i < count; ++i) {
+            if (parts[i].file < 0 || parts[i].file >= ti->num_files()) continue;
+            lt::file_index_t const file(parts[i].file);
+            std::int64_t const from = std::max<std::int64_t>(0, parts[i].from), to = std::min(parts[i].to, ti->files().file_size(file));
+            if (from >= to) continue;
+            lt::piece_index_t const last = ti->map_file(file, to - 1, 0).piece;
+            for (lt::piece_index_t p = ti->map_file(file, from, 0).piece; p <= last; ++p) {
+                if (!is_here(p) && listed.insert(p).second) now.push_back(p);
+            }
+        }
+        std::set<lt::piece_index_t> before;
+        {
+            std::lock_guard<std::mutex> lock(s->mu);
+            before.swap(s->hurried[t]);
+            if (listed.empty()) s->hurried.erase(t); else s->hurried[t] = listed;
+        }
+        // Somewhere else: starting anew makes libtorrent take back what it has asked its peers for.
+        bool jumps = anew || now.empty() || before.count(now.front()) == 0;
+        for (lt::piece_index_t const p : before) jumps = jumps || (listed.count(p) == 0 && !is_here(p));
+        if (jumps && !before.empty()) h.clear_piece_deadlines();
+        std::vector<lt::download_priority_t> files;
+        for (lt::piece_index_t const p : before) {
+            if (listed.count(p) != 0 || is_here(p)) continue;
+            // libtorrent leaves it behind all others.
+            if (files.empty()) files = h.get_file_priorities();
+            lt::download_priority_t priority = lt::dont_download;
+            for (lt::file_slice const &part : ti->map_block(p, 0, ti->piece_size(p))) {
+                std::size_t const file(static_cast<int>(part.file_index));
+                priority = std::max(priority, file < files.size() ? files[file] : lt::default_priority);
+            }
+            h.piece_priority(p, priority);
+        }
+        // Only the order counts. Those far behind are asked for as any other.
+        std::int64_t ahead = 0;
+        for (lt::piece_index_t const p : now) {
+            h.set_piece_deadline(p, static_cast<int>(ahead * 250 / (1 << 20)));
+            ahead += ti->piece_size(p);
+        }
+        return true;
+    } catch (...) {
+        return false;
     }
 }
 
@@ -938,6 +1050,8 @@ uint8_t *ltb_create_torrent(const char *path_in, int piece_size, bool v1_only, c
         auto slash = path.rfind('/');
         if (slash != std::string::npos) parent = slash == 0 ? "/" : path.substr(0, slash);
 
+        // What the caller asks to share, it gives.
+        if (parent != ".") indium_gate_allow_folder(parent.c_str());
         lt::file_storage fs;
         lt::add_files(fs, path, [](std::string const &p) {
             auto s = p.rfind('/');

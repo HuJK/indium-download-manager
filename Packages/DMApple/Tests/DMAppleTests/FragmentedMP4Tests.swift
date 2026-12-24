@@ -1,5 +1,6 @@
 import AVFoundation
 import DMCore
+import DMMedia
 @testable import DMApple
 import DMRuntime
 import XCTest
@@ -19,29 +20,13 @@ final class FragmentedMP4Tests: XCTestCase {
         try writeWithMoovDuration(Self.media.appendingPathComponent("audio.m4s"), to: audio, seconds: 2)
 
         let output = root.appendingPathComponent("out.mp4")
-        try await MediaMerger.merge(video: video, audio: audio, output: output, args: [], logger: { _, _ in })
+        try await AppleStreamTools(media: FFmpeg()).merge(video: video, audio: audio, to: output)
         let asset = AVURLAsset(url: output)
         let seconds = try await asset.load(.duration).seconds
         XCTAssertEqual(seconds, 2, accuracy: 0.2)
         let videoTrack = try await XCTUnwrapAsync(try await asset.loadTracks(withMediaType: .video).first)
         let videoSeconds = try await videoTrack.load(.timeRange).duration.seconds
         XCTAssertEqual(videoSeconds, 2, accuracy: 0.2)
-    }
-
-    func testLeavesOtherFilesAlone() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("fmp4-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        // The fixture's moov durations are already zero.
-        let copy = root.appendingPathComponent("video.mp4")
-        try FileManager.default.copyItem(at: Self.media.appendingPathComponent("video.m4s"), to: copy)
-        let before = try Data(contentsOf: copy)
-        XCTAssertFalse(FragmentedMP4.clearMoovDurations(at: copy))
-        XCTAssertEqual(try Data(contentsOf: copy), before)
-        // Not an MP4 at all.
-        let text = root.appendingPathComponent("note.txt")
-        try Data("hello world, not a box".utf8).write(to: text)
-        XCTAssertFalse(FragmentedMP4.clearMoovDurations(at: text))
     }
 
     /// Copies a fragmented file and writes `seconds` into mvhd, tkhd and mdhd, as YouTube's streams have.

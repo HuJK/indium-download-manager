@@ -1,0 +1,36 @@
+{
+  "name": "Multimedia web",
+  "summary": "Descarga contenido multimedia de páginas web",
+  "settings": {
+    "attachments": {
+      "title": "Descargar archivos marcados como adjuntos"
+    },
+    "unshowable": {
+      "title": "Descargar archivos que el navegador no puede mostrar"
+    },
+    "largerThan": {
+      "title": "Descargar archivos de más de (MB)",
+      "description": "0 = desactivado."
+    },
+    "extensions": {
+      "title": "Descargar archivos con estas extensiones",
+      "description": "Por ejemplo: zip, iso, pdf"
+    }
+  },
+  "browser": {
+    "title": "Multimedia web",
+    "toolbar": {
+      "media": "Multimedia en esta página"
+    }
+  },
+  "texts": {
+    "Media on This Page": "Multimedia en esta página",
+    "Refresh": "Actualizar",
+    "Nothing found yet. Play it first.": "Aún no se ha encontrado nada. Reprodúcelo primero.",
+    "MSE Recording": "Grabación MSE",
+    "Switching this reloads the page.": "Al cambiar esta opción, la página se recarga.",
+    "Added": "Añadido",
+    "Download": "Descargar",
+    "Something went wrong: ": "Algo salió mal: "
+  }
+}

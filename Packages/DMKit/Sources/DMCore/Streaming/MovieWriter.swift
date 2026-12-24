@@ -1,133 +1,222 @@
 import Foundation
 
-extension RecordedMovie {
-    /// Writes the movie as an ordinary MP4: the index first, then sound and picture interleaved.
-    public func write(to url: URL) throws {
-        let chunks = plan()
-        let bytes = chunks.reduce(UInt64(0)) { $0 + $1.size }
-        // The index says where each chunk is, and its own length decides that: sized first, then filled in.
-        let type = Box("ftyp") { $0.text("isom"); $0.u32(0x200); $0.text("isomiso2avc1mp41") }.data
-        let wide = bytes > UInt64(UInt32.max) - (64 << 20)
-        let head: UInt64 = wide ? 16 : 8
-        let length = moov(chunks, start: 0, wide: wide).count
-        let index = moov(chunks, start: UInt64(type.count + length) + head, wide: wide)
-
-        let fm = FileManager.default
-        try? fm.removeItem(at: url)
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        fm.createFile(atPath: url.path, contents: nil)
-        let out = try FileHandle(forWritingTo: url)
-        defer { try? out.close() }
-        var mdat = Data()
-        mdat.u32(wide ? 1 : UInt32(bytes + 8))
-        mdat.text("mdat")
-        if wide { mdat.u64(bytes + 16) }
-        try out.write(contentsOf: type + index + mdat)
-
-        var inputs: [URL: FileHandle] = [:]
-        defer { inputs.values.forEach { try? $0.close() } }
-        for chunk in chunks {
-            try Task.checkCancellation()
-            let track = tracks[chunk.track]
-            if inputs[track.file] == nil { inputs[track.file] = try FileHandle(forReadingFrom: track.file) }
-            let input = inputs[track.file]!
-            var data = Data(capacity: Int(chunk.size)), i = chunk.frames.lowerBound
-            while i < chunk.frames.upperBound {
-                // Frames that lie together are read together.
-                let from = track.frames[i].at
-                var to = from
-                while i < chunk.frames.upperBound, track.frames[i].at == to { to += UInt64(track.frames[i].size); i += 1 }
-                try input.seek(toOffset: from)
-                guard to > from else { continue }
-                guard let part = try input.read(upToCount: Int(to - from)), part.count == Int(to - from) else { throw CocoaError(.fileReadCorruptFile) }
-                data.append(part)
-            }
-            try out.write(contentsOf: data)
-        }
+extension RecordedFile {
+    /// Gives a file its index, in place, also one the app was ended over: from here on it is an ordinary MP4. What a source
+    /// buffer would have played is what counts: a later segment replaces what it overlaps (the page loaded the same part
+    /// again, or switched quality), and parts nobody loaded (the page jumped ahead) are closed up.
+    public static func finish(_ url: URL) throws -> Contents {
+        let tracks = closeGaps(try RecordedTrack.read(url)).filter { !$0.frames.isEmpty }.sorted { $0.isVideo && !$1.isVideo }
+        guard !tracks.isEmpty else { throw Failure.nothing }
+        let file = try FileHandle(forUpdating: url)
+        defer { try? file.close() }
+        let end = try file.seekToEnd(), index = index(tracks, wide: end > UInt64(UInt32.max))
+        try file.write(contentsOf: index)
+        try file.synchronize()
+        // Everything before the index is media now, the fragments' own heads too.
+        var media = Data()
+        media.u32(1)
+        media.text("mdat")
+        media.u64(end - mediaAt)
+        try file.seek(toOffset: mediaAt)
+        try file.write(contentsOf: media)
+        return Contents(bytes: Int64(end) + Int64(index.count), seconds: tracks.map { $0.seconds($0.end) }.max() ?? 0, hasVideo: tracks[0].isVideo)
     }
 
-    /// Frames of one track that lie together in the file; one sample description each.
-    struct Chunk {
-        var track: Int
-        var frames: Range<Int>
-        var size: UInt64
-    }
+    /// A hole all tracks have, longer than this (seconds), is closed up.
+    static let gap = 0.3
 
-    /// About half a second of each track in turn.
-    func plan() -> [Chunk] {
-        var chunks: [(time: Double, chunk: Chunk)] = []
-        for (t, track) in tracks.enumerated() {
-            var from = 0
-            for i in 0...track.frames.count where i > from {
-                guard i == track.frames.count || track.frames[i].description != track.frames[from].description
-                        || track.seconds(track.frames[i].dts - track.frames[from].dts) >= 0.5 else { continue }
-                let size = track.frames[from..<i].reduce(UInt64(0)) { $0 + UInt64($1.size) }
-                chunks.append((track.seconds(track.frames[from].dts), Chunk(track: t, frames: from..<i, size: size)))
-                from = i
+    /// Moves everything to start at 0 and closes the holes no track fills, the same for all tracks.
+    static func closeGaps(_ tracks: [RecordedTrack]) -> [RecordedTrack] {
+        var spans = tracks.flatMap { track in track.spans().map { (track.seconds($0.lowerBound), track.seconds($0.upperBound)) } }
+        spans.sort { $0.0 < $1.0 }
+        var cuts: [(from: Double, removed: Double)] = [], covered = 0.0, removed = 0.0
+        for (i, span) in spans.enumerated() {
+            if i == 0 || span.0 > covered + gap {
+                removed += span.0 - covered
+                cuts.append((span.0, removed))
+                covered = span.1
+            } else {
+                covered = max(covered, span.1)
             }
         }
-        return chunks.sorted { ($0.time, $0.chunk.track) < ($1.time, $1.chunk.track) }.map(\.chunk)
+        return tracks.map { track in
+            var track = track
+            var cut = 0
+            // Frames are in decode order, which is nearly the order they are shown in.
+            for i in track.frames.indices {
+                let shown = track.seconds(track.frames[i].pts)
+                while cut + 1 < cuts.count, cuts[cut + 1].from <= shown + 1e-6 { cut += 1 }
+                while cut > 0, cuts[cut].from > shown + 1e-6 { cut -= 1 }
+                let shift = Int64((cuts[cut].removed * Double(track.timescale)).rounded())
+                track.frames[i].pts -= shift
+                track.frames[i].dts -= shift
+            }
+            track.straighten()
+            return track
+        }
     }
 
-    private func moov(_ chunks: [Chunk], start: UInt64, wide: Bool) -> Data {
-        var offsets = tracks.map { _ in [(at: UInt64, count: Int, description: Int)]() }
-        var at = start
-        for chunk in chunks {
-            offsets[chunk.track].append((at, chunk.frames.count, tracks[chunk.track].frames[chunk.frames.lowerBound].description))
-            at += chunk.size
-        }
-        let clock: Int64 = 1000
-        let layouts = tracks.map(Layout.init)
+    private static func index(_ tracks: [RecordedTrack], wide: Bool) -> Data {
+        let clock: Int64 = 1000, layouts = tracks.map(Layout.init)
         let longest = zip(tracks, layouts).map { ($1.empty(clock, $0) + $1.shown(clock, $0)) }.max() ?? 0
         return Box("moov") { moov in
-            moov.box("mvhd") { box in
-                box.u32(0); box.u32(0); box.u32(0); box.u32(UInt32(clock)); box.u32(UInt32(clamping: longest))
-                box.u32(0x1_0000); box.u16(0x100); box.u16(0); box.u64(0)
-                box.append(Data.identity)
-                box.append(Data(count: 24))
-                box.u32(UInt32(tracks.count + 1))
-            }
-            for (t, track) in tracks.enumerated() {
-                let layout = layouts[t], empty = layout.empty(clock, track), shown = layout.shown(clock, track)
-                moov.box("trak") { trak in
-                    trak.box("tkhd") {
-                        $0.u32(7); $0.u32(0); $0.u32(0); $0.u32(UInt32(t + 1)); $0.u32(0); $0.u32(UInt32(clamping: empty + shown))
-                        $0.u64(0); $0.u16(0); $0.u16(0); $0.u16(track.isVideo ? 0 : 0x100); $0.u16(0)
-                        $0.append(track.matrix.count == 36 ? track.matrix : Data.identity)
-                        $0.u32(track.width); $0.u32(track.height)
+            moov.movieHeader(length: longest, tracks: tracks.count)
+            for (i, (track, layout)) in zip(tracks, layouts).enumerated() {
+                let empty = layout.empty(clock, track), shown = layout.shown(clock, track)
+                moov.track(UInt32(i + 1), track.look, length: layout.length, shown: empty + shown, edits: { edts in
+                    edts.box("elst") {
+                        $0.u32(0); $0.u32(empty > 0 ? 2 : 1)
+                        if empty > 0 { $0.u32(UInt32(clamping: empty)); $0.u32(.max); $0.u32(0x1_0000) }
+                        $0.u32(UInt32(clamping: shown)); $0.u32(UInt32(clamping: layout.first)); $0.u32(0x1_0000)
                     }
-                    trak.box("edts") { edts in
-                        edts.box("elst") {
-                            $0.u32(0); $0.u32(empty > 0 ? 2 : 1)
-                            if empty > 0 { $0.u32(UInt32(clamping: empty)); $0.u32(.max); $0.u32(0x1_0000) }
-                            $0.u32(UInt32(clamping: shown)); $0.u32(UInt32(clamping: layout.first)); $0.u32(0x1_0000)
-                        }
-                    }
-                    trak.box("mdia") { mdia in
-                        mdia.box("mdhd") {
-                            $0.u32(0x100_0000); $0.u64(0); $0.u64(0); $0.u32(UInt32(track.timescale)); $0.u64(UInt64(layout.length))
-                            $0.u16(track.language); $0.u16(0)
-                        }
-                        mdia.box("hdlr") {
-                            $0.u32(0); $0.u32(0); $0.text(track.isVideo ? "vide" : "soun"); $0.append(Data(count: 12))
-                            $0.text(track.isVideo ? "VideoHandler\0" : "SoundHandler\0")
-                        }
-                        mdia.box("minf") { minf in
-                            if track.isVideo { minf.box("vmhd") { $0.u32(1); $0.u64(0) } } else { minf.box("smhd") { $0.u32(0); $0.u32(0) } }
-                            minf.box("dinf") { dinf in
-                                dinf.box("dref") { dref in dref.u32(0); dref.u32(1); dref.box("url ") { $0.u32(1) } }
-                            }
-                            minf.box("stbl") { layout.write(track, chunks: offsets[t], wide: wide, to: &$0) }
-                        }
-                    }
-                }
+                }) { layout.write(track, chunks: track.chunks(), wide: wide, to: &$0) }
             }
         }.data
     }
 }
 
+/// A track's frames, in decode order, with where their bytes are.
+struct RecordedTrack: Sendable {
+    struct Frame: Sendable {
+        var dts: Int64
+        var pts: Int64
+        var duration: Int64
+        var at: UInt64
+        var size: Int
+        var sync: Bool
+        /// Index into `descriptions`.
+        var description: Int
+    }
+
+    /// Its size is the largest of the qualities played.
+    var look: TrackLook
+    /// Sample descriptions (`avc1`, `mp4a`... boxes), one per quality.
+    var descriptions: [Data] = []
+    var frames: [Frame] = []
+
+    var isVideo: Bool { look.isVideo }
+    var timescale: Int64 { look.timescale }
+    func seconds(_ ticks: Int64) -> Double { Double(ticks) / Double(timescale) }
+    var end: Int64 { frames.map { $0.pts + $0.duration }.max() ?? 0 }
+
+    /// What is shown, as spans without holes (a tiny one from rounding does not count).
+    func spans() -> [Range<Int64>] {
+        var out: [Range<Int64>] = []
+        let slack = max(1, timescale / 100)
+        for (from, to) in frames.map({ ($0.pts, $0.pts + max(1, $0.duration)) }).sorted(by: { $0.0 < $1.0 }) {
+            if let last = out.last, from <= last.upperBound + slack {
+                out[out.count - 1] = last.lowerBound..<max(last.upperBound, to)
+            } else {
+                out.append(from..<to)
+            }
+        }
+        return out
+    }
+
+    /// Decode times must rise; where two qualities meet they may not.
+    mutating func straighten() {
+        for i in frames.indices.dropFirst() where frames[i].dts <= frames[i - 1].dts {
+            frames[i].dts = frames[i - 1].dts + 1
+        }
+    }
+
+    /// Puts one fragment's frames in, replacing what they overlap, as a source buffer does.
+    mutating func insert(_ batch: [Frame]) {
+        guard let first = batch.first else { return }
+        let slack = max(first.duration / 4, 0)
+        let from = batch.map(\.pts).min()! - slack, to = batch.map { $0.pts + $0.duration }.max()! - slack
+        // Usually it simply goes on.
+        if let last = frames.last, last.dts < first.dts, last.pts < from, !frames.suffix(32).contains(where: { $0.pts >= from }) {
+            frames += batch
+            return
+        }
+        var kept: [Frame] = []
+        kept.reserveCapacity(frames.count + batch.count)
+        var broken = false
+        for frame in frames {
+            if frame.pts >= from, frame.pts < to { broken = true; continue }
+            // Frames that needed a replaced one go too, up to the next one that stands alone.
+            if broken, !frame.sync { continue }
+            broken = false
+            kept.append(frame)
+        }
+        // A fragment that starts alone goes where it is shown; one that goes on, by its decode time.
+        let place = first.sync ? (kept.lastIndex { $0.pts < from }.map { $0 + 1 } ?? 0)
+                               : (kept.firstIndex { $0.dts > first.dts } ?? kept.count)
+        kept.insert(contentsOf: batch, at: place)
+        frames = kept
+    }
+}
+
+extension RecordedTrack {
+    /// The tracks of a file `RecordedFile` wrote, up to where it was cut off.
+    static func read(_ url: URL) throws -> [RecordedTrack] {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let length = try handle.seekToEnd()
+        func read(_ from: UInt64, _ size: Int) throws -> Bytes {
+            try handle.seek(toOffset: from)
+            return Bytes(try handle.read(upToCount: size) ?? Data())
+        }
+        var tracks: [String: RecordedTrack] = [:], order: [String] = [], current: [UInt32: Init] = [:]
+        guard length > UInt64(RecordedFile.beginning.count), try read(0, 8).name(4) == "ftyp" else { return [] }
+        var at = UInt64(RecordedFile.beginning.count)
+        while at + 8 <= length {
+            let head = try read(at, 8), size = UInt64(head.u32(0)), name = head.name(4)
+            guard size >= 8, size <= length - at else { break }
+            if name == "moov" {
+                let moov = try read(at, Int(size)), found = try Init.read(moov)
+                // The index of a file that was finished before says nothing new.
+                if moov.find(["mvex"], in: 8..<moov.count) != nil {
+                    current = found
+                    for (id, info) in found.sorted(by: { $0.key < $1.key }) {
+                        if tracks[info.key] == nil {
+                            tracks[info.key] = RecordedTrack(look: TrackLook(isVideo: info.isVideo, timescale: info.timescale, language: info.language,
+                                                                             matrix: info.matrix, width: info.width, height: info.height))
+                            order.append(info.key)
+                        }
+                        tracks[info.key]!.look.width = max(tracks[info.key]!.look.width, info.width)
+                        tracks[info.key]!.look.height = max(tracks[info.key]!.look.height, info.height)
+                        current[id]!.descriptions = info.entries.map { tracks[info.key]!.describe($0) }
+                    }
+                }
+            } else if name == "moof" {
+                for fragment in try Fragment.read(try read(at, Int(size)), at: at, inits: current) {
+                    guard var track = tracks[fragment.track.key] else { continue }
+                    tracks[fragment.track.key] = nil // no copy while it is changed
+                    track.insert(fragment.samples.filter { $0.at + UInt64($0.size) <= length }.map {
+                        Frame(dts: $0.dts, pts: $0.dts + $0.cts, duration: $0.duration, at: $0.at, size: $0.size, sync: $0.sync, description: $0.description)
+                    })
+                    tracks[fragment.track.key] = track
+                }
+            }
+            at += size
+        }
+        return order.compactMap { tracks[$0] }
+    }
+
+    /// The index of this sample description, added when it is new.
+    private mutating func describe(_ entry: Data) -> Int {
+        if let known = descriptions.firstIndex(of: entry) { return known }
+        descriptions.append(entry)
+        return descriptions.count - 1
+    }
+
+    /// Frames that lie together in the file, with one description each.
+    func chunks() -> [(at: UInt64, count: Int, description: Int)] {
+        var out: [(at: UInt64, count: Int, description: Int)] = [], end: UInt64 = 0
+        for frame in frames {
+            if let last = out.last, frame.at == end, frame.description == last.description { out[out.count - 1].count += 1 } else {
+                out.append((frame.at, 1, frame.description))
+            }
+            end = frame.at + UInt64(frame.size)
+        }
+        return out
+    }
+}
+
 /// A track's times in the file: decode times from 0, and how much later each frame is shown.
-private struct Layout {
+struct Layout {
     /// How far decode times move back so that no frame is shown before it is decoded.
     let lead: Int64
     let from: Int64
@@ -188,6 +277,18 @@ private struct Layout {
     }
 }
 
+/// What a track is, besides its frames.
+struct TrackLook: Sendable {
+    let isVideo: Bool
+    /// Ticks per second.
+    let timescale: Int64
+    let language: UInt16
+    let matrix: Data
+    /// 16.16 fixed point.
+    var width: UInt32
+    var height: UInt32
+}
+
 /// A box under construction.
 struct Box {
     let data: Data
@@ -218,5 +319,48 @@ extension Data {
         body(&self)
         let size = UInt32(count - at)
         for i in 0..<4 { self[startIndex + at + i] = UInt8(truncatingIfNeeded: size >> UInt32(24 - 8 * i)) }
+    }
+
+    /// `mvhd`; its clock has 1000 ticks a second.
+    mutating func movieHeader(length: Int64, tracks: Int) {
+        box("mvhd") { box in
+            box.u32(0); box.u32(0); box.u32(0); box.u32(1000); box.u32(UInt32(clamping: length))
+            box.u32(0x1_0000); box.u16(0x100); box.u16(0); box.u64(0)
+            box.append(Data.identity)
+            box.append(Data(count: 24))
+            box.u32(UInt32(tracks + 1))
+        }
+    }
+
+    /// - Parameters:
+    ///   - length: on the track's clock.
+    ///   - shown: on the movie's.
+    mutating func track(_ id: UInt32, _ look: TrackLook, length: Int64, shown: Int64, edits: ((inout Data) -> Void)? = nil, _ stbl: (inout Data) -> Void) {
+        box("trak") { trak in
+            trak.box("tkhd") {
+                $0.u32(7); $0.u32(0); $0.u32(0); $0.u32(id); $0.u32(0); $0.u32(UInt32(clamping: shown))
+                $0.u64(0); $0.u16(0); $0.u16(0); $0.u16(look.isVideo ? 0 : 0x100); $0.u16(0)
+                $0.append(look.matrix.count == 36 ? look.matrix : Data.identity)
+                $0.u32(look.width); $0.u32(look.height)
+            }
+            if let edits { trak.box("edts", edits) }
+            trak.box("mdia") { mdia in
+                mdia.box("mdhd") {
+                    $0.u32(0x100_0000); $0.u64(0); $0.u64(0); $0.u32(UInt32(look.timescale)); $0.u64(UInt64(length))
+                    $0.u16(look.language); $0.u16(0)
+                }
+                mdia.box("hdlr") {
+                    $0.u32(0); $0.u32(0); $0.text(look.isVideo ? "vide" : "soun"); $0.append(Data(count: 12))
+                    $0.text(look.isVideo ? "VideoHandler\0" : "SoundHandler\0")
+                }
+                mdia.box("minf") { minf in
+                    if look.isVideo { minf.box("vmhd") { $0.u32(1); $0.u64(0) } } else { minf.box("smhd") { $0.u32(0); $0.u32(0) } }
+                    minf.box("dinf") { dinf in
+                        dinf.box("dref") { dref in dref.u32(0); dref.u32(1); dref.box("url ") { $0.u32(1) } }
+                    }
+                    minf.box("stbl", stbl)
+                }
+            }
+        }
     }
 }

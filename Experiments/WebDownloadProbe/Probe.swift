@@ -23,7 +23,7 @@ final class Probe: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKDow
     static let page = """
     <!doctype html><meta charset="utf-8"><title>forms</title>
     <form id="encoded" method="post" action="https://thirdparty.example/export">
-      <input name="token" value="abc 123"><input name="名稱" value="值&=">
+      <input name="token" value="abc 123"><input name="\u{540D}\u{7A31}" value="\u{503C}&=">
       <button id="go" name="pressed" value="yes">go</button>
     </form>
     <form id="multipart" method="post" enctype="multipart/form-data" action="https://thirdparty.example/upload">

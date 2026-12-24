@@ -1,22 +1,24 @@
 {
   "id": "linux-fetch",
-  "name": "多連線下載（Linux 示範）",
+  "name": "Multi-Connection Download (Linux Sample)",
   "version": "0.1.1",
   "type": "daemon",
-  "description": "在 Linux 環境裡跑的下載器：一個 HTTP 檔案分成幾段，用好幾條連線一起下載。示範 Linux 環境的守護進程型插件。",
-  "accepts": { "schemes": ["mfetch", "mfetchs"] },
+  "language": "en",
+  "description": "A downloader that runs in the Linux environment: it splits an HTTP file into parts and fetches them over several connections at once. A sample daemon plug-in for the Linux environment.",
   "runtime": {
     "env": "linux",
+    "accepts": { "schemes": ["mfetch", "mfetchs"] },
     "image": "alpine:3.22.8",
     "overlay": "overlay.zip",
     "init": "/opt/linux-fetch/daemon",
     "args": [],
     "port": 7310,
     "ui": { "serve": "runtime", "start": "/" },
+    "parameters": ["firewall", "headers", "cookie"],
     "permissions": { "network": ["*"], "sockets": ["tcp", "udp"] }
   },
   "settings": [
-    { "name": "connections", "title": "連線數", "type": "number", "value": 4,
-      "description": "一個檔案同時用幾條連線（1 到 16）。伺服器不支援分段時只用一條。" }
+    { "name": "connections", "title": "Connections", "type": "number", "value": 4,
+      "description": "How many connections one file uses at once (1 to 16). Only one if the server doesn't support ranges." }
   ]
 }

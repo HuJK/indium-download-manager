@@ -40,7 +40,7 @@ final class PreludeTests: XCTestCase {
         let value = try await host.evaluate("""
         (() => {
           const u = new URL('../c/d?x=1&y=a%20b#frag', 'https://User:Pw@Example.COM:443/a/b/index.html');
-          u.searchParams.append('z', 'é &');
+          u.searchParams.append('z', '\u{E9} &');
           const rel = new URL('//cdn.example.org/x', 'http://a.com/');
           const t = new URL('https://x.com/user/status/123?s=20');
           t.host = 'twitter.com';
@@ -48,7 +48,7 @@ final class PreludeTests: XCTestCase {
             href: u.href, origin: u.origin, host: u.host, pathname: u.pathname, search: u.search, hash: u.hash,
             y: u.searchParams.get('y'), username: u.username,
             rel: rel.href, twitter: t.toString(), port: new URL('http://h:8080/').port,
-            spaces: new URL('http://h/a b').pathname, idn: new URL('http://bücher.de/').host,
+            spaces: new URL('http://h/a b').pathname, idn: new URL('http://b\u{FC}cher.de/').host,
             ipv4: new URL('http://0x7f.1/').host, dots: new URL('http://h/a/./b/../c/').pathname,
             canParse: [URL.canParse('nope'), URL.canParse('mailto:a@b.c')],
             params: new URLSearchParams({ a: '1', b: 'x y' }).toString(),
@@ -79,7 +79,7 @@ final class PreludeTests: XCTestCase {
     func testTextEncoderDecoderRoundTrip() async throws {
         let value = try await host.evaluate("""
         (() => {
-          const s = 'héllo, 世界 🎉';
+          const s = 'h\u{E9}llo, \u{4E16}\u{754C} \u{1F389}';
           const bytes = new TextEncoder().encode(s);
           const decoded = new TextDecoder().decode(bytes);
           const d = new TextDecoder();

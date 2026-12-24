@@ -11,12 +11,14 @@ public struct UserscriptMetadata: Sendable {
     public func first(_ key: String) -> String? { entries.first { $0.key == key }?.value }
     public func has(_ key: String) -> Bool { entries.contains { $0.key == key } }
 
-    /// `@name:zh-TW`, `@name:zh-Hant`, … before the plain `@name`.
-    public func localized(_ key: String) -> String? {
-        for locale in ["zh-TW", "zh-Hant", "zh-HK", "zh-Hant-TW"] {
-            if let value = first(key + ":" + locale), !value.isEmpty { return value }
+    /// `@name:ja`, `@name:zh-TW`, ...: the values by language.
+    public func translations(_ key: String) -> [String: String] {
+        var found: [String: String] = [:]
+        for entry in entries where entry.key.hasPrefix(key + ":") && !entry.value.isEmpty {
+            let tag = String(entry.key.dropFirst(key.count + 1)).replacingOccurrences(of: "_", with: "-")
+            if LanguageTag.isValid(tag), found[tag] == nil { found[tag] = entry.value }
         }
-        return first(key).flatMap { $0.isEmpty ? nil : $0 }
+        return found
     }
 
     public static func parse(_ source: String) -> UserscriptMetadata? {
@@ -104,14 +106,14 @@ public enum UserscriptConversionError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .noScript: return "資料夾裡沒有 .user.js 檔案"
-        case .noMetadata(let file): return "\(file) 沒有 ==UserScript== 區塊"
+        case .noScript: return L("There is no .user.js file in the folder")
+        case .noMetadata(let file): return L("\(file) has no ==UserScript== block")
         }
     }
 }
 
 /// Turns a userscript (Tampermonkey / Violentmonkey / Greasemonkey) into a script plugin (plan
-/// section 14, 油猴腳本的相容). Like `GopeedConversion` it runs on the device when the plugin is
+/// section 14, userscript compatibility). Like `GopeedConversion` it runs on the device when the plugin is
 /// installed or loaded; the `.user.js` file stays as it is.
 ///
 /// Input: the `.user.js` and, for a market plugin, the record the market signed (`plugin.json`:
@@ -119,16 +121,16 @@ public enum UserscriptConversionError: Error, LocalizedError {
 /// pinned by the market as `require/<fnv1a64 of the URL>.js`; nothing is fetched on the device.
 ///
 /// - `@match`, `@include`, `@exclude`, `@exclude-match` become the script's rules.
-/// - `@run-at`: `document-start` → `start`; `document-end`, `document-idle` (the default) and
-///   `document-body` → `end`; `context-menu` → `menu` (an item in the browser's 「腳本」 menu).
+/// - `@run-at`: `document-start` -> `start`; `document-end`, `document-idle` (the default) and
+///   `document-body` -> `end`; `context-menu` -> `menu` (an item in the browser's "Userscripts" menu).
 /// - `window.close`, `window.focus`, `window.onurlchange` go through the app: the script's own tab.
-/// - `@noframes` → main frame only; otherwise frames too (as in Tampermonkey).
-/// - World: only grants that need no app (`builtinGrants`, `unsafeWindow`) → the page's world, where
-///   `unsafeWindow` is `window`. Grants that go through the app (`bridgedGrants`) → the plugin's own
+/// - `@noframes` -> main frame only; otherwise frames too (as in Tampermonkey).
+/// - World: only grants that need no app (`builtinGrants`, `unsafeWindow`) -> the page's world, where
+///   `unsafeWindow` is `window`. Grants that go through the app (`bridgedGrants`) -> the plugin's own
 ///   world, unless the script also wants `unsafeWindow`: then the page's world too, with the app's
 ///   channel under a random name (plan section 14, `unsafeWindow`). `@inject-into page` / `content`
 ///   (Violentmonkey) and `@sandbox raw` / `JavaScript` (page) / `DOM` (own world) (Tampermonkey)
-///   decide it directly. `@unwrap` → the page's world, as it is: no `GM_*`, no wrapper.
+///   decide it directly. `@unwrap` -> the page's world, as it is: no `GM_*`, no wrapper.
 /// - `@match` / `@exclude-match` are read as Tampermonkey reads them (`UserscriptMatch`).
 /// - `@run-in`: a script only for incognito tabs (or containers) never runs: Indium has neither.
 /// - `@connect` becomes the network permission when there is no reviewed one (a domain covers its
@@ -277,7 +279,7 @@ public enum UserscriptConversion {
         let runAt: String
         switch runAtRaw?.lowercased() {
         case "document-start": runAt = "start"
-        case "context-menu": runAt = "menu" // the 「腳本」 menu runs it on the page (Tampermonkey 5.6 too)
+        case "context-menu": runAt = "menu" // the "Userscripts" menu runs it on the page (Tampermonkey 5.6 too)
         default: runAt = "end"
         }
 
@@ -358,12 +360,13 @@ public enum UserscriptConversion {
         compatInfo.copyright = meta.first("copyright")
         let iconFile = iconURL.map(resourceFile(for:)).flatMap { exists($0) ? $0 : nil }
         let merged = (record?.unsupported ?? []) + unsupported.filter { !(record?.unsupported ?? []).contains($0) }
-        return PluginManifest(
+        let ownName = record.map(\.name).flatMap { $0 == record?.id ? nil : $0 }
+        var manifest = PluginManifest(
             id: record?.id ?? "userscript-" + fnv1a64((namespace ?? "") + "\n" + rawName),
-            name: record.map(\.name).flatMap { $0 == record?.id ? nil : $0 } ?? meta.localized("name") ?? rawName,
+            name: ownName ?? rawName,
             version: record?.version ?? meta.first("version") ?? "0",
             author: record?.author ?? meta.first("author"),
-            summary: record?.summary ?? meta.localized("description"),
+            summary: record?.summary ?? meta.first("description").flatMap { $0.isEmpty ? nil : $0 },
             icon: record?.icon ?? iconFile,
             homepage: record?.homepage ?? meta.first("homepageURL") ?? meta.first("homepage") ?? meta.first("website")
                 ?? meta.first("source"),
@@ -372,6 +375,11 @@ public enum UserscriptConversion {
             compat: compat,
             unsupported: merged.isEmpty ? nil : merged,
             userscript: compatInfo)
+        manifest.language = record?.language
+        manifest.defaultLanguage = record?.defaultLanguage
+        manifest.locales = record?.locales
+        manifest.addTranslations(of: meta, name: ownName == nil, summary: record?.summary == nil)
+        return manifest
     }
 
     /// FNV-1a, 64 bits, as 16 hex digits: a stable name that needs no crypto library.
@@ -383,5 +391,20 @@ public enum UserscriptConversion {
         }
         let hex = String(hash, radix: 16)
         return String(repeating: "0", count: 16 - hex.count) + hex
+    }
+}
+
+extension PluginManifest {
+    /// A script's `@name:ja`, `@description:zh-TW`, ... as this plugin's languages. A text the store wrote itself
+    /// (`name`, `summary`: false) takes the place of the script's in every language.
+    public mutating func addTranslations(of meta: UserscriptMetadata, name: Bool, summary: Bool) {
+        var texts = locales ?? [:]
+        for (tag, value) in name ? meta.translations("name") : [:] where texts[tag]?.name == nil {
+            texts[tag, default: PluginTexts()].name = value
+        }
+        for (tag, value) in summary ? meta.translations("description") : [:] where texts[tag]?.summary == nil {
+            texts[tag, default: PluginTexts()].summary = value
+        }
+        locales = texts.isEmpty ? nil : texts
     }
 }

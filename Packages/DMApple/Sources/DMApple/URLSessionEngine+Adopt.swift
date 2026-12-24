@@ -1,7 +1,7 @@
 import DMCore
 import Foundation
 
-/// A response the web area's proxy took over (plan section 10, 代理接手): its body arrives through
+/// A response the web area's proxy took over (plan section 10, takeover by the proxy): its body arrives through
 /// `receive` and goes into a partial file of the entry. The proxy is in the app, so this part only
 /// runs in the foreground; when it breaks off (the app was suspended, the network dropped) a GET the
 /// server can resume continues on the background session with `Range`, from where the file is.
@@ -147,6 +147,7 @@ extension URLSessionEngine {
                 try? FileManager.default.removeItem(at: self.partialInfoFile(of: entryID))
                 self.store.placeFinishedFile(taskID: ids.task, entryID: entryID, staged: self.partialFile(of: entryID),
                                              suggestedName: nil, layout: self.layout)
+                self.settled(ids.task)
             } else if paused {
                 self.store.updateEntry(task: ids.task, entry: entryID) { $0.state = .paused }
             } else {
@@ -165,7 +166,7 @@ extension URLSessionEngine {
             removePartial(of: entry.id)
             store.updateEntry(task: task.id, entry: entry.id) {
                 $0.state = .failed
-                $0.error = "下載中斷了，這個檔案不能續傳：請回到網頁重新下載"
+                $0.error = L("The download was interrupted and this file can't be resumed. Go back to the page and download again")
             }
             return
         }

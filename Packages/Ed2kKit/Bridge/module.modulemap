@@ -1,0 +1,4 @@
+framework module Ed2k {
+    header "ed2kbridge.h"
+    export *
+}

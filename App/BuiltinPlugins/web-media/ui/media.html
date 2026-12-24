@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Media on This Page</title>
+<link rel="stylesheet" href="media.css">
+</head>
+<body>
+<header><h1 id="title">Media on This Page</h1><button id="refresh" type="button">Refresh</button></header>
+<p id="empty" hidden>Nothing found yet. Play it first.</p>
+<ul id="list"></ul>
+<label id="mse" hidden>
+  <span class="text"><span class="name">MSE Recording</span><span class="meta">Switching this reloads the page.</span></span>
+  <input type="checkbox" switch>
+</label>
+<p id="error" role="alert" hidden></p>
+<script src="media.js"></script>
+</body>
+</html>

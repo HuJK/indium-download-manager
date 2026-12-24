@@ -329,7 +329,7 @@ public final class DivertProbe: NSObject, WKNavigationDelegate {
         events = []
         view.load(URLRequest(url: URL(string: "https://\(Diverter.host)/")!))
         await wait(10) { self.events.contains { $0.hasPrefix("finished") || $0.hasPrefix("failed") } }
-        events.append("— trigger —")
+        events.append("--- trigger ---")
         _ = try? await view.evaluateJavaScript("go('\(trigger)'); null")
         // A taken-over GET is done when its file is; the rest has nothing to wait for.
         if trigger == "link" || trigger == "fetch" {
@@ -383,7 +383,7 @@ public final class DivertProbe: NSObject, WKNavigationDelegate {
         let attachment = (http?.value(forHTTPHeaderField: "Content-Disposition") ?? "").lowercased().hasPrefix("attachment")
         let show = navigationResponse.canShowMIMEType && !attachment
         events.append("response \(http?.statusCode ?? 0) \(navigationResponse.response.mimeType ?? "?") "
-            + "canShow=\(navigationResponse.canShowMIMEType) attachment=\(attachment) → \(show ? "allow" : "cancel")")
+            + "canShow=\(navigationResponse.canShowMIMEType) attachment=\(attachment) -> \(show ? "allow" : "cancel")")
         // What the app does today with a response it will not show.
         decisionHandler(show ? .allow : .cancel)
     }
@@ -417,7 +417,7 @@ public func describe(_ report: DivertReport) -> String {
             + "file \(outcome.fileBytes) bytes, correct: \(outcome.fileCorrect)")
         if let at = outcome.interruptedAtBytes {
             lines.append("  interrupted at \(at) bytes, resume data: \(outcome.resumeDataBytes.map { "\($0) bytes" } ?? "none"), "
-                + "handed to: \(outcome.handedTo ?? "–"), resumed at: \(outcome.resumedAtOffset.map(String.init) ?? "–")")
+                + "handed to: \(outcome.handedTo ?? "-"), resumed at: \(outcome.resumedAtOffset.map(String.init) ?? "-")")
         }
         if let error = outcome.error { lines.append("  error: \(error)") }
         for hit in flow.origin {
@@ -432,8 +432,8 @@ public func describe(_ report: DivertReport) -> String {
         lines.append("\(page.trigger), reply \(page.reply): the page \(page.stayed ? "stayed" : "DID NOT stay")")
         lines.append("  page afterwards: \(page.after)")
         for seen in page.proxySaw where seen.path != "/" {
-            lines.append("  proxy saw: \(seen.method) \(seen.path) dest=\(seen.destination ?? "–") "
-                + "mode=\(seen.mode ?? "–") user=\(seen.user ?? "–")")
+            lines.append("  proxy saw: \(seen.method) \(seen.path) dest=\(seen.destination ?? "-") "
+                + "mode=\(seen.mode ?? "-") user=\(seen.user ?? "-")")
         }
         for saved in page.saved {
             lines.append("  saved by the proxy's side: \(saved.path) \(saved.bytes) bytes, correct: \(saved.correct)")

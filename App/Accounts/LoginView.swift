@@ -28,14 +28,14 @@ struct LoginView: View {
                     Spacer()
                 }
             }
-            .navigationTitle(request.account.title.map { "登入\($0)" } ?? "登入「\(request.plugin.manifest.name)」")
+            .navigationTitle(request.account.title.map { "Sign In to \($0)" } ?? "Sign In to \"\(request.plugin.manifest.name)\"")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { close() }
+                    Button("Cancel") { close() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { Task { await finishByHand() } }
+                    Button("Done") { Task { await finishByHand() } }
                 }
             }
         }
@@ -59,7 +59,7 @@ struct LoginView: View {
                 .truncationMode(.middle)
             Spacer()
             if session.pages.count > 1 {
-                Button("關閉視窗") { session.closeTop() }.font(.callout)
+                Button("Close Window") { session.closeTop() }.font(.callout)
             }
         }
         .font(.subheadline)
@@ -67,7 +67,7 @@ struct LoginView: View {
         .background(Color(.secondarySystemBackground))
     }
 
-    /// The user pressed 完成: signed in if the cookie is there (or the plugin declared none to watch).
+    /// The user pressed "Done": signed in if the cookie is there (or the plugin declared none to watch).
     private func finishByHand() async {
         guard let session else { return close() }
         switch await session.check() {
@@ -248,8 +248,8 @@ extension LoginSession: WKNavigationDelegate, WKUIDelegate {
         while let next = presenter.presentedViewController { presenter = next }
         return await withCheckedContinuation { done in
             let alert = UIAlertController(title: host, message: message, preferredStyle: .alert)
-            if confirm { alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in done.resume(returning: false) }) }
-            alert.addAction(UIAlertAction(title: "好", style: .default) { _ in done.resume(returning: true) })
+            if confirm { alert.addAction(UIAlertAction(title: L("Cancel"), style: .cancel) { _ in done.resume(returning: false) }) }
+            alert.addAction(UIAlertAction(title: L("OK"), style: .default) { _ in done.resume(returning: true) })
             presenter.present(alert, animated: true)
         }
     }

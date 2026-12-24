@@ -1,3 +1,4 @@
+import DMCore
 import UIKit
 import WebKit
 import DMApple
@@ -17,34 +18,16 @@ final class WebPagePresenter: PluginWebPagePresenter {
         let navigation = UINavigationController(rootViewController: controller)
         navigation.presentationController?.delegate = controller
         sheets[ObjectIdentifier(page)] = navigation
-        Self.topController()?.present(navigation, animated: true)
+        Screens.present(navigation) { [weak page] in page?.isClosed == false }
     }
 
     func attachHidden(_ page: PluginWebPage) {
-        guard let window = Self.keyWindow() else { return }
-        let view = page.webView
-        view.isUserInteractionEnabled = false
-        view.accessibilityElementsHidden = true
-        view.frame = CGRect(origin: .zero, size: view.frame.size)
-        window.insertSubview(view, at: 0)
+        Screens.park(page.webView, size: page.webView.frame.size)
     }
 
     func remove(_ page: PluginWebPage) {
-        if let sheet = sheets.removeValue(forKey: ObjectIdentifier(page)), sheet.presentingViewController != nil {
-            sheet.dismiss(animated: true)
-        }
+        if let sheet = sheets.removeValue(forKey: ObjectIdentifier(page)) { Screens.dismiss(sheet) }
         page.webView.removeFromSuperview()
-    }
-
-    private static func keyWindow() -> UIWindow? {
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        return windows.first(where: \.isKeyWindow) ?? windows.first
-    }
-
-    private static func topController() -> UIViewController? {
-        var top = keyWindow()?.rootViewController
-        while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
-        return top
     }
 }
 
@@ -55,8 +38,8 @@ private final class WebPageController: UIViewController, UIAdaptivePresentationC
     init(page: PluginWebPage) {
         self.page = page
         super.init(nibName: nil, bundle: nil)
-        title = page.options.title.isEmpty ? "網頁" : page.options.title
-        navigationItem.prompt = "插件開啟的網頁"
+        title = page.options.title.isEmpty ? L("Page") : page.options.title
+        navigationItem.prompt = L("Page opened by a plug-in")
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.page.close(byUser: true) })
     }

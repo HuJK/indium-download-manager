@@ -4,7 +4,7 @@ import DMCore
 struct PluginsView: View {
     @Environment(AppModel.self) private var model
     @State private var settingsFor: InstalledPlugin?
-    /// The 插件管理 page is open.
+    /// The Manage Plug-ins page is open.
     @State private var managing = false
 
     var body: some View {
@@ -21,20 +21,20 @@ struct PluginsView: View {
                     }
                 }
             }
-            .navigationTitle("插件")
+            .navigationTitle("Plug-ins")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     let updates = model.markets.updates.count
                     Button { managing = true } label: {
                         HStack(spacing: 5) {
-                            Text("管理")
+                            Text("Manage")
                             if updates > 0 {
                                 Text("\(updates)").font(.caption2.weight(.semibold)).foregroundStyle(.white)
                                     .padding(.horizontal, 6).padding(.vertical, 1).background(.red, in: Capsule())
                             }
                         }
                     }
-                    .accessibilityLabel(updates > 0 ? "插件管理，\(updates) 個可以更新" : "插件管理")
+                    .accessibilityLabel(updates > 0 ? "Manage Plug-ins, \(updates) updates available" : "Manage Plug-ins")
                 }
             }
             .navigationDestination(isPresented: $managing) { PluginManagerView() }
@@ -51,7 +51,7 @@ struct PluginsView: View {
 
 private struct PluginRow: View {
     let plugin: InstalledPlugin
-    /// It was pulled, or its update source was removed ("已下架", "版本已撤銷"); it still runs.
+    /// It was pulled, or its update source was removed ("Pulled", "Version Withdrawn"); it still runs.
     let revoked: String?
     /// The market's reason, shown under the summary (the chip says what happened).
     let reason: String?
@@ -67,23 +67,25 @@ private struct PluginRow: View {
         HStack(spacing: 12) {
             PluginIcon(plugin: plugin)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(plugin.manifest.name).font(.body.weight(.medium))
-                    Text(plugin.manifest.version).font(.caption).foregroundStyle(.secondary)
+                let name = Text(plugin.manifest.name).font(.body.weight(.medium))
+                let version = Text(plugin.manifest.version).font(.caption).foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) { name; version }
+                    VStack(alignment: .leading, spacing: 1) { name.fixedSize(horizontal: false, vertical: true); version }
                 }
                 if let summary = plugin.manifest.summary {
-                    Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                 }
                 if let reason {
                     Text(reason).font(.caption).foregroundStyle(.red).lineLimit(3)
                 }
-                HStack(spacing: 4) {
-                    if plugin.namespace == OfficialSource.unsigned.id { Chip(text: "未簽名", color: .orange) }
+                ChipRows {
+                    if plugin.namespace == OfficialSource.unsigned.id { Chip(text: L("Unsigned"), color: .orange) }
                     ForEach(partLabels, id: \.self) { Chip(text: $0, color: .blue) }
                     if let revoked { Chip(text: revoked, color: .red) }
-                    if !enabled { Chip(text: "已停用", color: .gray) }
+                    if !enabled { Chip(text: L("Disabled"), color: .gray) }
                     if enabled, !needs.isEmpty {
-                        Chip(text: needs.contains { $0.kind == .account } ? "需要登入" : "需要設定", color: .orange)
+                        Chip(text: needs.contains { $0.kind == .account } ? L("Sign-in Needed") : L("Setup Needed"), color: .orange)
                     }
                 }
             }
@@ -91,10 +93,10 @@ private struct PluginRow: View {
             if !plugin.builtin || plugin.manifest.settings?.isEmpty == false || plugin.manifest.operation?.browser != nil {
                 Button(action: onSettings) { Image(systemName: "slider.horizontal.3") }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("設定")
+                    .accessibilityLabel("Settings")
             }
             if runnable {
-                Button("執行", action: onRun)
+                Button("Run", action: onRun)
                     .buttonStyle(.borderedProminent)
                     .disabled(!enabled)
             }
@@ -106,15 +108,41 @@ private struct PluginRow: View {
     private var partLabels: [String] {
         let manifest = plugin.manifest
         var labels: [String] = []
-        if manifest.type == .daemon { labels.append("守護進程") }
-        if manifest.type == .script { labels.append("附加腳本") }
-        if manifest.website != nil { labels.append("網站") } else if manifest.mainPage != nil { labels.append("介面") }
-        if manifest.operation?.browser != nil { labels.append("瀏覽器") }
-        if manifest.accepts != nil { labels.append("解析") }
-        if manifest.engine != nil { labels.append("引擎") }
+        if manifest.type == .daemon { labels.append(L("Daemon")) }
+        if manifest.type == .script { labels.append(L("Attached Script")) }
+        if manifest.website != nil { labels.append(L("Website")) } else if manifest.mainPage != nil { labels.append(L("Interface")) }
+        if manifest.operation?.browser != nil { labels.append(L("Browser")) }
+        if manifest.engine != nil { labels.append(L("Engine")) }
         if manifest.isGopeedCompat { labels.append("Gopeed") }
-        if manifest.isUserscriptCompat { labels.append("使用者腳本") }
+        if manifest.isUserscriptCompat { labels.append(L("Userscripts")) }
         return labels
+    }
+}
+
+/// Chips side by side, on as many lines as they need: in some languages two of them are wider than the row.
+struct ChipRows: Layout {
+    private let spacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let places = places(for: subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: places.map(\.maxX).max() ?? 0, height: places.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, place) in zip(subviews, places(for: subviews, width: bounds.width)) {
+            subview.place(at: CGPoint(x: bounds.minX + place.minX, y: bounds.minY + place.minY), proposal: ProposedViewSize(place.size))
+        }
+    }
+
+    private func places(for subviews: Subviews, width: CGFloat) -> [CGRect] {
+        var next = CGPoint.zero, lineHeight: CGFloat = 0
+        return subviews.map { subview in
+            let size = subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            // Half a point: the width is rounded on its way here.
+            if next.x > 0, next.x + size.width > width + 0.5 { next = CGPoint(x: 0, y: next.y + lineHeight + spacing); lineHeight = 0 }
+            defer { next.x += size.width + spacing; lineHeight = max(lineHeight, size.height) }
+            return CGRect(origin: next, size: size)
+        }
     }
 }
 
