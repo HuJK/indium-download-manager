@@ -1,6 +1,6 @@
 # 網頁媒體（WebMedia，`web-media`）
 
-Indium 的內建插件：一個瀏覽器，播放影片時找出 HLS（`.m3u8`）、DASH（`.mpd`）、影片和音訊檔，點一下就加入下載。
+Indium 的預裝插件：一個瀏覽器，播放影片時找出 HLS（`.m3u8`）、DASH（`.mpd`）、影片和音訊檔，點一下就加入下載。
 
 - 只有宣告和一小段操作邏輯；瀏覽器、本機代理、HLS／DASH 引擎都是 app 的。插件怎麼寫，見[開發者文件](https://indium-app.github.io/docs/browser/)。
 - 嗅探：`web.sniff` 宣告 `hls`、`dash`、`video`、`audio`。app 每找到一個就送 `sniff` 事件，`operation.js` 更新工具列按鈕上的數字
@@ -20,4 +20,4 @@ Indium 的內建插件：一個瀏覽器，播放影片時找出 HLS（`.m3u8`�
 
 ## 授權
 
-GPLv3，見 `LICENSE`。
+GPLv3，和 Indium 相同。

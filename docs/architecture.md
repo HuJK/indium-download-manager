@@ -644,6 +644,14 @@ URLSession 引擎的細節：
 | `operation.browser.attach` | 開放哪些附加腳本跑在這個瀏覽器：`auto`（自動載入）、`manual`（勾選後載入），值是 `"*"` 或插件 ID、`<市場>/*` 的清單 | ✅ |
 
 - 每一區有自己的權限（`AreaPermissions`）。
+- **預裝插件**（使用者 2026-12-25 定）：「網頁下載」「網頁媒體」放在 app 的 `PreinstalledPlugins/`，`PluginRegistry(preinstalled:)` 第一次啟動時裝進
+  `Plugins/official/`，之後就是官方插件目錄的插件：可以停用、移除，從插件目錄更新。
+  - 裝過的 id 記在 `PluginState/preinstalled.json`，所以使用者移除的不會再出現。
+  - 更新 app 時，附的版本比裝著的新才換；設定、停用、防火牆都留著。
+  - 圖示用 `scripts/draw-plugin-icons.swift` 畫。
+  - 內建插件（`builtin/`）只剩 BitTorrent 和 ed2k 兩份設定，不能停用和移除。範例插件（`Samples/indium-plugin-hello`）不放進 app。
+- **圖示**：`plugin.json` 的 `icon`。裝好的從插件資料夾讀（`PluginIcon`），還沒裝的從插件目錄抓（`OfferIcon`、`MarketService.icon`），
+  照清單裡的雜湊檢查，存在 `Library/Caches/Market/icons`。作者的圖先看尺寸、縮成要顯示的大小才解開（`PluginPicture`）。
 - 插件可以停用（插件設定頁的「啟用」）：引擎拿掉，也不再問它連結和檔案。
 
 ### 宣告的欄位與標準設定頁
@@ -1121,7 +1129,7 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
 ### 插件的瀏覽器（`RichBrowser`、`RichBrowserView`、`BrowserScripts`，App）
 
 插件在操作區宣告 `browser`，App 就給它一個瀏覽器（architecture-next.md 第 10 節第 8 點的 RichWebview）。
-內建的「網頁下載」（`App/BuiltinPlugins/webdownload`）是這份宣告，加上判斷什麼是下載的 `operation.js` 和它的設定。
+預裝的「網頁下載」（`App/PreinstalledPlugins/webdownload`）是這份宣告，加上判斷什麼是下載的 `operation.js` 和它的設定。
 
 ```json
 "operation": { "env": "js", "entry": "operation.js",
@@ -1141,7 +1149,7 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
 - 開法：
   - 插件沒有主頁面：插件清單的「執行」直接打開瀏覽器。
   - 插件有主頁面也有瀏覽器：主頁面右上角多一個 Safari 按鈕，瀏覽器從下面蓋上來。
-  - `indium://browse?url=` 在「網頁下載」開一個新分頁。
+  - `indium://browse?url=` 在「網頁下載」開一個新分頁；它被移除或停用時，用第一個有瀏覽器的插件。
 - 每個插件一個瀏覽器（`AppModel.browser(for:)`），app 開著時一直留著，關掉插件畫面不會關分頁。
   - 分頁存在 `PluginState/<插件>/browser.json`，重開 app 時還原。還原的分頁要切過去才載入。
   - 網站資料用插件自己的 `WKWebsiteDataStore`（`webDataStoreID`），和其他插件、Safari 分開。
@@ -1181,7 +1189,7 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
     - `off`：不下載，顯示提示。
     - `on`：標成附件的、瀏覽器顯示不了的（`PageResponse.isFile`，DMCore）打開新建任務視窗，連結和大小已填好；沒宣告時就是這個。
     - `event`：操作邏輯判斷是不是下載，是的話由它建立任務（`download` 事件，見下面「操作邏輯和瀏覽器」）；插件沒有操作邏輯時當 `on`。
-      內建的「網頁下載」和「網頁媒體」是這種，規則在它們自己的設定裡。
+      預裝的「網頁下載」和「網頁媒體」是這種，規則在它們自己的設定裡。
   - 新增下載視窗開著時又有一筆要問的，排在後面，這個關掉後再開（`AppModel.presentNewTask`），不會蓋掉使用者正在填的。
   - 能在瀏覽器外重做的請求（GET、磁力連結）交給內建引擎（`planBuiltin`），不會轉給其他插件。
     請求帶上這個插件網站資料裡的 cookie、網頁的 User-Agent 和 Referer。
@@ -1346,8 +1354,8 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
   - 模擬器上的「媒體嗅探示範」插件：HLS 影片播放時嗅探到 `.m3u8`，換頁後嗅探到 `.mp4`，面板的「下載」各自變成任務；
     點附件連結，伺服器只收到一個 GET，檔名是 `季報告.bin`，內容和伺服器上的一樣，`download` 事件回 `kept` 同一個任務；
     POST 表單只送一次，得到 `export.csv`。
-  - 模擬器上的「網頁下載」（內建）：同一個測試網站的 POST 表單只送一次，任務完成（`export (1).csv`，38 位元組）。
-  - 模擬器上的「媒體嗅探瀏覽器」（2026-12-23 改名「網頁媒體」，2026-12-24 起內建在 `App/BuiltinPlugins/web-media`，英文名 WebMedia；任務和檔案預設用網頁標題命名）：首頁 `https://www.google.com` 經代理正常顯示；
+  - 模擬器上的「網頁下載」：同一個測試網站的 POST 表單只送一次，任務完成（`export (1).csv`，38 位元組）。
+  - 模擬器上的「媒體嗅探瀏覽器」（2026-12-23 改名「網頁媒體」，2026-12-25 起是預裝插件 `App/PreinstalledPlugins/web-media`，英文名 WebMedia；任務和檔案預設用網頁標題命名）：首頁 `https://www.google.com` 經代理正常顯示；
     測試網站的 HLS 影片讓工具列數字變 1，面板列出 `index.m3u8`，按「下載」變「已加入」，得到 MP4（H.264＋AAC，3.04 秒）。
   - 轉給網頁的內容（伺服器的回應、`answer` 的內容）用 `WebProxyStream.send`：等連線收下一塊才讀下一塊。網頁離開時寫入失敗，
     代理就關掉到伺服器的連線；網頁收得慢時伺服器跟著慢，不會堆在記憶體。

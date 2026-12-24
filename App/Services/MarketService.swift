@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 import DMCore
 import DMMarket
 
@@ -144,6 +145,18 @@ final class MarketService {
 
     /// What went wrong with the sources that are looked at, by name.
     var failures: [(name: String, text: String)] { active.compactMap { source in errors[source.id].map { (source.name, $0) } } }
+
+    /// The picture of a plugin that is not installed, kept in the caches: its name says what is in it.
+    func icon(_ offer: Offer) async -> UIImage? {
+        guard let name = offer.entry.icon, MarketIcon.isValid(name) else { return nil }
+        let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Market/" + name)
+        if !FileManager.default.fileExists(atPath: file.path) {
+            guard let data = try? await client.icon(offer.entry, list: offer.source.indexURL) else { return nil }
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
+        }
+        return PluginPicture.of(file)
+    }
 
     // MARK: Index
 

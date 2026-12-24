@@ -223,10 +223,7 @@ struct OfferRow: View {
     var body: some View {
         let entry = offer.entry
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "puzzlepiece.extension")
-                .font(.title2).foregroundStyle(.blue)
-                .frame(width: 40, height: 40)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 9))
+            OfferIcon(offer: offer)
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.name).font(.body.weight(.medium))
                 Text(entry.summary).font(.caption).foregroundStyle(.secondary).lineLimit(3)

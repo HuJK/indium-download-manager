@@ -224,6 +224,9 @@ final class AppModel {
         let plugins = PluginRegistry(
             layout: layout,
             builtinDirectory: Bundle.main.resourceURL?.appendingPathComponent("BuiltinPlugins"),
+            preinstalled: Bundle.main.resourceURL.map {
+                .init(directory: $0.appendingPathComponent("PreinstalledPlugins"), namespace: OfficialSource.store.id)
+            },
             secrets: KeychainSecrets(service: (Bundle.main.bundleIdentifier ?? "org.hujk.indium") + ".plugin-secrets"),
             // These only declare their engine's settings: no engine, no plugin.
             excludedBuiltins: Set((BuildFlavor.hasBitTorrent ? [] : ["libtorrent"]) + (BuildFlavor.hasEd2k ? [] : ["ed2k"])))
@@ -525,7 +528,7 @@ final class AppModel {
 
     /// indium://add?url=<encoded URL>     the new-task window with the link filled in (magnet: links too;
     ///                                     several url= items give one line each)
-    /// indium://browse?url=<encoded URL>  open the page in the built-in browser
+    /// indium://browse?url=<encoded URL>  open the page in a plug-in's browser (Web Downloads, if it is there)
     /// indium://install?list=<signed list URL>&id=<plugin id>
     ///                                     a directory page's "Install": Manage Plug-ins with that plugin on top
     ///                                     (only sources already added; the user taps "Install")
@@ -589,7 +592,9 @@ final class AppModel {
             runningPlugin = nil
             newTask = NewTaskRequest(subject: .links(targets.map(LinkText.text(of:)).joined(separator: "\n")))
         case "browse":
-            guard ["http", "https"].contains(target.scheme?.lowercased() ?? ""), let plugin = plugins.plugin("builtin/webdownload") else { return }
+            let browsing = plugins.enabledPlugins.filter { $0.manifest.operation?.browser != nil }
+            guard ["http", "https"].contains(target.scheme?.lowercased() ?? ""),
+                  let plugin = browsing.first(where: { $0.id == OfficialSource.store.id + "/webdownload" }) ?? browsing.first else { return }
             newTask = nil
             browser(for: plugin).open(target)
             if runningPlugin?.id != plugin.id {

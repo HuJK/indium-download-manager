@@ -132,7 +132,7 @@ public struct TaskEntry: Codable, Identifiable, Hashable, Sendable {
 
 /// Where a task came from, for display and for routing plugin hooks.
 public struct TaskSource: Codable, Hashable, Sendable {
-    /// Full plugin id ("builtin/webdownload", "official/twitter", ...), nil when the user typed a URL.
+    /// Full plugin id ("official/webdownload", "local/album", ...), nil when the user typed a URL.
     public var pluginID: String?
     /// The page or link the user started from.
     public var originURL: URL?

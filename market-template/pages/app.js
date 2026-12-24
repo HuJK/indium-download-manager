@@ -119,6 +119,18 @@ function localized(plugin) {
   return { ...plugin, name: texts.name || plugin.name, summary: texts.summary || plugin.summary, description: texts.description || plugin.description };
 }
 
+// The plugin's picture lies next to the list, named by its hash; without one: the first letter of its name.
+function pluginIcon(plugin, listURL) {
+  const box = el('div', 'icon', [...String(plugin.name)][0]);
+  if (!/^icons\/[0-9a-f]{64}\.[a-z]+$/.test(plugin.icon || '')) return box;
+  const picture = el('img', 'icon');
+  picture.alt = '';
+  picture.loading = 'lazy';
+  picture.addEventListener('error', () => picture.replaceWith(box));
+  picture.src = new URL(plugin.icon, listURL).href;
+  return picture;
+}
+
 function pluginCard(plugin, listURL) {
   const card = el('article', 'card');
   const names = Object.values(plugin.locales || {}).flatMap((texts) => [texts.name, texts.summary]);
@@ -126,7 +138,7 @@ function pluginCard(plugin, listURL) {
   const title = el('h3', null, plugin.name);
   title.append(el('span', 'ver', plugin.version));
   const head = el('div', 'head');
-  head.append(title, installLink(listURL, plugin));
+  head.append(pluginIcon(plugin, listURL), title, installLink(listURL, plugin));
   card.append(head, el('p', null, plugin.summary));
   const meta = el('div', 'meta');
   meta.append(t('Author: {0}', plugin.author), GAP);

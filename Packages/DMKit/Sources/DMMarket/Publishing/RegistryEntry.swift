@@ -229,13 +229,27 @@ public struct RegistryEntry: Hashable, Sendable {
         if let verified, verified.sha256 != sha256 {
             throw fail("\"verified\" is about another file: remove it, or have the new one rebuilt")
         }
-        var entry = try describe(try TarArchive.read(data, limits: limits))
+        let files = try TarArchive.read(data, limits: limits)
+        var entry = try describe(files)
+        entry.icon = Self.icon(files).flatMap { MarketIcon.name(for: $0) }
         entry.minimumVersion = minimumVersion
         entry.revocationReason = revocationReason
         entry.release = .init(origin: origin, closedSource: closedSource ?? false, verified: verified.map { .init(by: $0.by) },
                               authorKey: try AuthorKey(openSSH: authorKey ?? "").openSSH, commit: release.raw.base64EncodedString())
         entry.bundle = .init(sha256: sha256, size: Int64(data.count), urls: urls)
         return entry
+    }
+
+    /// The picture the app shows for the installed plugin.
+    static func icon(_ files: [TarArchive.Entry]) -> Data? {
+        func file(_ name: String) -> Data? { files.first { $0.path == name && $0.kind == .file }?.data }
+        struct Record: Decodable { var icon: String? }
+        for name in ["plugin.json", "manifest.json"] {
+            if let icon = file(name).flatMap({ try? JSONDecoder().decode(Record.self, from: $0) })?.icon { return file(icon) }
+        }
+        return files.first { $0.path.hasSuffix(".user.js") && !$0.path.contains("/") }
+            .flatMap { UserscriptMetadata.parse(String(decoding: $0.data, as: UTF8.self)) }
+            .flatMap(UserscriptConversion.iconURL).flatMap { file(UserscriptConversion.resourceFile(for: $0)) }
     }
 
     /// Name, version, permissions and so on, from the plugin's own files.

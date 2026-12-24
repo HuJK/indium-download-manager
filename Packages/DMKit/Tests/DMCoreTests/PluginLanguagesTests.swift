@@ -199,11 +199,11 @@ final class PluginLanguagesTests: XCTestCase {
         XCTAssertEqual(named.localized(for: ["en"]).name, "Widescreen")
     }
 
-    /// The built-in and sample plug-ins (scripts/check-localization.py checks that nothing is missing).
+    /// The built-in, preinstalled and sample plug-ins (scripts/check-localization.py checks that nothing is missing).
     func testOurOwnPluginsAreTranslated() throws {
         let top = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../..").standardizedFileURL
         var count = 0
-        for folder in ["App/BuiltinPlugins", "Samples"] {
+        for folder in ["App/BuiltinPlugins", "App/PreinstalledPlugins", "Samples"] {
             let folder = top.appendingPathComponent(folder)
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { throw XCTSkip("not in the app's repository") }
             for name in names.sorted() {

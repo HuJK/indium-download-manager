@@ -143,6 +143,18 @@ public final class MarketClient: @unchecked Sendable {
         return target
     }
 
+    // MARK: - Icons
+
+    /// The picture of a plugin in the list at `list`; nil: it has none.
+    public func icon(_ entry: MarketEntry, list: URL) async throws -> Data? {
+        guard let name = entry.icon, let url = MarketIcon.url(of: entry, list: list) else { return nil }
+        let data = try await fetch(url, limit: MarketIcon.maxSize)
+        guard MarketIcon.matches(data, name) else {
+            throw MarketError.hashMismatch(expected: name, actual: Digest.sha256Hex(data))
+        }
+        return data
+    }
+
     // MARK: - HTTP
 
     /// A file of at most `limit` bytes; redirects are followed (`market-tool`, an author's release).

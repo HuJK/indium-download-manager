@@ -155,6 +155,7 @@ jobs:
           path: |
             site/${{ matrix.list.name }}.json
             site/${{ matrix.list.name }}.json.sig
+            site/icons
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:

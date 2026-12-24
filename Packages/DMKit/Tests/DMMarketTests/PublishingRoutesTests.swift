@@ -99,6 +99,41 @@ final class PublishingRoutesTests: XCTestCase {
         XCTAssertNil(try publish(try self.bundle("one"), try entry(try self.bundle("one"))).locales)
     }
 
+    /// The list has the plugin's picture too: a file next to it, which its signature covers by the file's name.
+    func testTheListHasThePluginsIcon() async throws {
+        let picture = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]), drawing = Data("<svg/>".utf8)
+        func bundle(_ manifest: [String: Any], _ files: [TarArchive.Entry]) throws -> Data {
+            let manifest = ["id": "demo", "name": "Demo", "version": "1.0.0", "type": "task", "operation": ["env": "js", "entry": "a.js", "permissions": [:]] as [String: Any]]
+                .merging(manifest) { _, new in new }
+            return try TarArchive.write([.file("a.js", Data()), .file("plugin.json", try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys))] + files)
+        }
+        let data = try bundle(["icon": "img/a.png"], [.file("img/a.png", picture)])
+        let listed = try publish(data, try entry(data)), name = try XCTUnwrap(listed.icon)
+        XCTAssertEqual(name, "icons/\(Digest.sha256Hex(picture)).png")
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("site/\(name)")), picture)
+
+        let client = MarketClient(transport: StubTransport(), stateStore: MemoryKeyValueStore()), list = URL(string: "https://m.test/lists/store.json")!
+        defer { StubTransport.reset() }
+        StubTransport.serve("https://m.test/lists/\(name)", body: picture)
+        let fetched = try await client.icon(listed, list: list)
+        XCTAssertEqual(fetched, picture)
+        StubTransport.serve("https://m.test/lists/\(name)", body: drawing)
+        let error = await asyncError { try await client.icon(listed, list: list) }
+        XCTAssertEqual(error as? MarketError, .hashMismatch(expected: name, actual: Digest.sha256Hex(drawing)))
+
+        // None, one that is not there, one the app can't show, and one from elsewhere.
+        for (manifest, files) in [([:], []), (["icon": "a.png"], []), (["icon": "a.svg"], [.file("a.svg", drawing)]), (["icon": "../a.png"], [])] as [([String: Any], [TarArchive.Entry])] {
+            let data = try bundle(manifest, files)
+            XCTAssertNil(try publish(data, try entry(data)).icon)
+        }
+        for bad in ["https://else.test/a.png", "icons/../a.png", "icons/\(Digest.sha256Hex(picture)).svg"] {
+            var other = listed
+            other.icon = bad
+            let nothing = try await client.icon(other, list: list)
+            XCTAssertNil(nothing, bad)
+        }
+    }
+
     func testPrebuiltAndClosedSourceAreForListsThatTakeThem() throws {
         let data = try bundle("one"), open = try entry(data, prebuilt), closed = try entry(data) { prebuilt(&$0); $0.closedSource = true }
         assertRefused("only takes plugins it can build from source") { try publish(data, open) }

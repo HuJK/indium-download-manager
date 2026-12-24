@@ -26,6 +26,7 @@
 ```
 <site>/index.json              已簽署的索引（精確位元組被簽署）；有好幾份清單時是 <名稱>.json
 <site>/index.json.sig          base64 Ed25519 簽章
+<site>/icons/<sha256>.png      插件的圖示
 <site>/lists.json              給網頁用：這個站台有哪幾份清單（名稱、檔名、標題、公鑰）
 <site>/index.html …            給人看的市場網頁（範本的 pages/），只顯示，不驗章
 ```
@@ -122,7 +123,8 @@ App 在插件列表、插件設定頁和打開插件時提醒「已下架」或�
 |---|---|---|
 | `id` | 是 | 在市場內唯一。完整 id 為 `<market.id>/<id>`。格式：1–64 個 `[a-z0-9._-]`，首字為英數字。 |
 | `name`, `version`, `summary`, `author` | 是 | 顯示用。`version` 不可含空白。 |
-| `description`, `icon`, `homepage` | 否 | `icon` 與 `homepage` 為 https 網址。 |
+| `description`, `homepage` | 否 | `homepage` 為 https 網址。 |
+| `icon` | 否 | 插件的圖示：`icons/<sha256>.png`（或 `jpg`、`gif`、`webp`、`ico`），放在 index 旁邊。檔名就是內容的雜湊，所以 index 的簽章也管到圖。`market-tool build-index` 從插件包裡取出來（`plugin.json` 的 `icon`、Gopeed 的 `icon`、使用者腳本的 `@icon`）；超過 256 KB 或不是這幾種格式的就不寫。App 和網頁讀不到圖就用預設的圖案。 |
 | `envs` | 是 | 需要的執行環境，例如 `"js"`、`"python@3.13"`、`"linux"`。App 用它判斷能否執行（`MarketEntry.canRun(availableEnvs:appVersion:)`）。不能執行的插件，App 顯示「此版本不支援」，不能安裝。 |
 | `compat` | 否 | 相容層，例如 `"gopeed@2"`、`"userscript@1"`（使用者腳本）。 |
 | `minAppVersion` | 否 | 最低 App 版本（以點分隔的數字比較）。App 現在是 0.3.0，寫 `1.0` 的插件會顯示「此版本不支援」。 |

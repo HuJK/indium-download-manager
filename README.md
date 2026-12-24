@@ -56,10 +56,10 @@
   app 會記住每次拉到的清單，打開「插件管理」時重新拉，打開「插件」分頁時幾小時重新拉一次。上架過的插件不能從清單刪掉（範本的 CI 會擋）。
 - **上限和解鎖**（只有 App Store 版）：免費時同時下載 3 個、還沒下載完的任務最多 3 個；App 內購買三檔，一次付費永久解鎖（初階：下載數:5 任務數:10；進階：下載數:10 任務數:不限；無限：兩個都不限）。
   完整版完全免費，沒有上限。
-- **插件的瀏覽器和登入**：插件可以宣告一個有分頁的瀏覽器（內建的「網頁下載」和「網頁媒體」）；登入視窗用插件自己的網站資料，
+- **插件的瀏覽器和登入**：插件可以宣告一個有分頁的瀏覽器（預裝的「網頁下載」和「網頁媒體」）；登入視窗用插件自己的網站資料，
   解析時需要登入會自動打開，登入完自動重試。
 - **嗅探和 HLS／DASH**：插件的瀏覽器可以掛本機代理，找出網頁裡的影片和音訊；HLS（含 AES-128）和 DASH 下載後存成 MP4。
-  內建插件「網頁媒體」（WebMedia，`App/BuiltinPlugins/web-media`）就是這個，任務預設用網頁標題命名。
+  預裝插件「網頁媒體」（WebMedia，`App/PreinstalledPlugins/web-media`）就是這個，任務預設用網頁標題命名。
 - **MSE 錄製**：網頁自己拼分段播放、找不到清單的影片，可以在「這一頁的媒體」打開錄製，存成 MP4（不重新編碼）。
   不支援有 DRM 的影片；中斷後不能續傳。在 iPhone 背景錄製要靠 iOS 26 的背景許可，還沒實測。
 - **任務類型**：檔案、資料夾，或「完成時決定」：下載完只有一個檔案就只留那個檔案，兩個以上放進同名的資料夾。
@@ -135,11 +135,10 @@
   - 介面是網頁（WKWebView），每個插件的網頁資料互相隔離。
   - 插件的網頁經過操作邏輯連網和建立任務，都要先在 manifest 宣告權限（0.4 以前是 `window.host`）。
   - 設定表單由 App 依 manifest 自動產生。
-- **內建插件**：
+- **預裝插件**：裝好 App 就有，之後和從官方插件目錄安裝的一樣，可以停用、移除、更新。
   - 「網頁下載」：有分頁的瀏覽器（瀏覽器由 App 畫）。網頁的哪些回應算下載由插件判斷，規則在插件的設定頁：標成附件、瀏覽器顯示不了、大於多少 MB、副檔名。
     下載前都會先打開新增下載視窗，取消就交回網頁。設定頁也可以清除網站資料與登入。
   - 「網頁媒體」：同樣的瀏覽器，另外找出網頁裡的影片和音訊。
-  - 「範例插件」：示範如何寫前端插件。
 - **Gopeed 相容**：四種事件都支援。JS 執行環境是 QuickJS-ng。
 - **插件目錄**：
   - 索引用 Ed25519 簽章，插件包用 sha256 驗證。
@@ -325,7 +324,7 @@ python3 -I scripts/check-localization.py --derived Vendor/scratch/dd-Indium-Full
 
 - `--derived` 是 `xcodebuild -derivedDataPath` 的資料夾。`--missing` 把漏翻的和它在哪裡印成 JSON，`--write` 把新的句子加進翻譯表，翻譯留給你填。
 - 要多一種語言：`Translations/App/Localizable.xcstrings`、`Translations/App/InfoPlist.xcstrings`、`Translations/Widgets/Localizable.xcstrings` 各加一種，
-  `project.yml` 的 `CFBundleLocalizations` 加上代碼，內建插件各加一個 `locales/<語言>.json`。
+  `project.yml` 的 `CFBundleLocalizations` 加上代碼，內建和預裝的插件各加一個 `locales/<語言>.json`。
 - 程式裡怎麼寫，見 [docs/architecture.md](docs/architecture.md)「多語言」。
 
 翻譯資料夾以外的程式碼只能有 ASCII 字元，這個腳本檢查：
@@ -339,7 +338,7 @@ python3 -I scripts/check-ascii.py
 | 連結 | 作用 |
 |---|---|
 | `indium://add?url=<網址>` | 打開新建任務視窗，填好這個網址；可以帶多個 `url=`，一個一行 |
-| `indium://browse?url=<網址>` | 在「網頁下載」的瀏覽器開一個新分頁 |
+| `indium://browse?url=<網址>` | 在「網頁下載」的瀏覽器開一個新分頁；沒有它就用別的插件的瀏覽器 |
 | `indium://install?list=<清單網址>&id=<插件 id>` | 打開「插件管理」，停在這個插件（網頁上的「在 Indium 安裝」） |
 | `indium://source?url=<更新源網址>` | 打開「新增更新源」，填好網址（完整版；網頁上的「加入更新源」） |
 | `magnet:?xt=…` | 打開新建任務視窗，填好這個磁力連結（完整版） |
@@ -366,7 +365,7 @@ python3 -I scripts/check-ascii.py
   - App 內含 OpenSSL：送審時的加密出口問題要照實回答。OpenSSL 和 CA 清單都要定期更新（`scripts/build-libtorrent.sh`、`scripts/update-ca-bundle.sh`）。
 - **上傳**：還沒做。
 - **插件目錄**：
-  - 官方插件目錄 2026-12-22 上線，目前只有「媒體嗅探瀏覽器」（`web-media` 0.1.0）；它現在是內建的「網頁媒體」。
+  - 官方插件目錄 2026-12-22 上線，目前有預裝的兩個插件：「網頁下載」和「網頁媒體」。原始碼就在這個 repo 的 `App/PreinstalledPlugins`。
   - 安裝連結用的是 `indium://`；規劃中的通用連結（`https://indium-app.github.io/install/…`）要等插件目錄的網站上線。
   - 被撤銷或下架的插件只是不能再裝，已安裝的照常執行並提醒。撤銷清單在打開「插件管理」或「插件」分頁時更新，App 啟動時不主動拉。
   - 詳見 [docs/market.md](docs/market.md) 的「用戶端檢查」。
@@ -378,7 +377,8 @@ python3 -I scripts/check-ascii.py
 
 ```
 App/                 iOS App（SwiftUI）
-  BuiltinPlugins/    內建插件（網頁下載、網頁媒體、BitTorrent、ed2k、範例插件）
+  BuiltinPlugins/    內建引擎的設定（BitTorrent、ed2k）
+  PreinstalledPlugins/  預裝插件（網頁下載、網頁媒體）
   Licenses/          第三方授權文字
   Plugins/           插件執行：ext:// 檔案服務、WKWebView
   Browser/           插件的瀏覽器（分頁、注入腳本、下載攔截）

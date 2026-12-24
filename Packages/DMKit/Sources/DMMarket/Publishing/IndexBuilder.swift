@@ -40,8 +40,8 @@ public enum IndexBuilder {
     }
 
     /// Reads `registry/plugins/*.json`, the bundles CI got for them (`bundles/<id>.tar`) and their release
-    /// commits (`bundles/<id>.commit`), copies the bundles to `output/bundles/<sha256>.tar` and writes the
-    /// index. Delisted plugins (`minimumVersion: "inf"`) are listed without a bundle.
+    /// commits (`bundles/<id>.commit`), copies the bundles to `output/bundles/<sha256>.tar` and the plugins' pictures to
+    /// `output/icons/`, and writes the index. Delisted plugins (`minimumVersion: "inf"`) are listed without a bundle.
     @discardableResult
     public static func build(registry: URL, bundles: URL, output: URL, options: Options,
                              log: (String) -> Void = { _ in }) throws -> MarketIndex {
@@ -80,6 +80,10 @@ public enum IndexBuilder {
             let sha256 = Digest.sha256Hex(data)
             let target = bundleOutput.appendingPathComponent("\(sha256).tar")
             if !FileManager.default.fileExists(atPath: target.path) { try write(data, to: target) }
+            if let name = listed.icon, let picture = RegistryEntry.icon(try TarArchive.read(data, limits: options.policy.archiveLimits)) {
+                try createDirectory(output.appendingPathComponent("icons", isDirectory: true))
+                try write(picture, to: output.appendingPathComponent(name))
+            }
             plugins.append(listed)
             log("\(entry.id)@\(listed.version) \(entry.origin.rawValue) sha256=\(sha256) size=\(data.count)")
         }
@@ -141,6 +145,7 @@ public enum IndexBuilder {
         var listed = published ?? MarketEntry(id: entry.id, name: entry.port?.name ?? entry.id, version: "0", summary: "", author: "",
                                               envs: [], source: entry.source, bundle: nil)
         listed.bundle = nil
+        listed.icon = nil
         listed.minimumVersion = entry.minimumVersion
         listed.revocationReason = entry.revocationReason
         return listed

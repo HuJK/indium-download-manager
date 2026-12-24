@@ -10,6 +10,9 @@ input[type=search] { width: 100%; margin-top: 12px; padding: 10px 12px; font: in
 .tag.warn { color: #b45309; border-color: #b4530966; }
 details { margin-top: 6px; font-size: 14px; }
 .error { color: #d70015; }
-.card .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.card .head { display: flex; align-items: center; gap: 12px; }
+.card h3 { flex: 1; }
+.card .icon { flex: none; width: 40px; height: 40px; border-radius: 9px; object-fit: contain; }
+div.icon { display: grid; place-items: center; background: var(--line); color: var(--muted); font-weight: 600; }
 .install { flex: none; font-size: 14px; padding: 4px 12px; border-radius: 999px; background: var(--accent); color: #fff; }
 .install:hover { text-decoration: none; opacity: .85; }

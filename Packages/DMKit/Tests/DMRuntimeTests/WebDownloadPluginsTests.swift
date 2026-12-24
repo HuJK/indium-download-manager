@@ -3,21 +3,21 @@ import DMCore
 import Foundation
 import XCTest
 
-/// The two built-in plugins with a browser say themselves what in a page is a download (plan section 10): the same
+/// The two preinstalled plugins with a browser say themselves what in a page is a download (plan section 10): the same
 /// answers from both, by each one's own settings.
 @MainActor
 final class WebDownloadPluginsTests: XCTestCase {
-    private static let ids = ["builtin/webdownload", "builtin/web-media"]
+    private static let ids = ["official/webdownload", "official/web-media"]
     private var root: URL!
     private var registry: PluginRegistry!
     private let logs = LogCollector()
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("web-plugins-\(UUID().uuidString)")
-        let builtin = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../App/BuiltinPlugins").standardizedFileURL
-        guard FileManager.default.fileExists(atPath: builtin.path) else { throw XCTSkip("not in the app's repository") }
+        let plugins = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../App/PreinstalledPlugins").standardizedFileURL
+        guard FileManager.default.fileExists(atPath: plugins.path) else { throw XCTSkip("not in the app's repository") }
         registry = PluginRegistry(layout: StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support")),
-                                  builtinDirectory: builtin)
+                                  builtinDirectory: nil, preinstalled: .init(directory: plugins, namespace: "official"))
     }
 
     override func tearDown() async throws {

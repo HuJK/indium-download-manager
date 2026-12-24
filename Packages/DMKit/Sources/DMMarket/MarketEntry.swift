@@ -94,6 +94,7 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
     public var summary: String
     public var description: String?
     public var author: String
+    /// `MarketIcon`: "icons/<sha256>.png" and the like, next to the index.
     public var icon: String?
     public var homepage: String?
     public var envs: [String]

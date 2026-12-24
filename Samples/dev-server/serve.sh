@@ -64,7 +64,7 @@ release() {
 }
 release sample-resolver "$ROOT/Samples/gopeed-sample-resolver"
 release sample-media "$ROOT/Samples/gopeed-sample-media"
-release hello "$ROOT/App/BuiltinPlugins/hello"
+release hello "$ROOT/Samples/indium-plugin-hello"
 
 echo "==> building and signing the dev market index"
 rm -rf "$WWW/market"

@@ -189,7 +189,7 @@ def program_texts(folder):
 
 
 def check_plugins(languages):
-    for file in sorted(glob.glob(os.path.join(ROOT, "App/BuiltinPlugins/*/plugin.json")) + glob.glob(os.path.join(ROOT, "Samples/*/plugin.json"))):
+    for file in sorted(glob.glob(os.path.join(ROOT, "App/*Plugins/*/plugin.json")) + glob.glob(os.path.join(ROOT, "Samples/*/plugin.json"))):
         name, folder, manifest = os.path.relpath(file, ROOT), os.path.dirname(file), json.load(open(file, encoding="utf-8"))
         if manifest.get("language") != SOURCE: yield f"{name}: written in {manifest.get('language')}, not {SOURCE}"
         translated = dict(manifest.get("locales", {}))
@@ -202,7 +202,7 @@ def check_plugins(languages):
         # A single word may be a name, the same everywhere (Kad): then no language has it.
         texts = [where for where, text_ in plugin_texts(manifest).items() if " " in text_ or any(text(l, where) for l in translated)]
         texts += [("texts", key) for key in sorted(asked | {k for l in translated.values() for k in l.get("texts", {})})]
-        for language in sorted(set(languages if "BuiltinPlugins" in name else ["zh-Hant"]) | set(translated)):
+        for language in sorted(set(languages if name.startswith("App/") else ["zh-Hant"]) | set(translated)):
             for where in texts:
                 value = text(language, where)
                 if not value: yield f"{name}: no {language}: {'.'.join(where)}"

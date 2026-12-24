@@ -55,10 +55,14 @@ targetTemplates:
       - path: App
         excludes:
           - "BuiltinPlugins/**"
+          - "PreinstalledPlugins/**"
           - "Licenses/**"
           - "Info-*.plist"
       - path: Translations/App
       - path: App/BuiltinPlugins
+        type: folder
+        buildPhase: resources
+      - path: App/PreinstalledPlugins
         type: folder
         buildPhase: resources
       - path: App/Licenses

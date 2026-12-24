@@ -52,7 +52,7 @@ For stores (what the template's scripts call):
               [--previous <published index.json> [--previous-pubkey <key>]]
               [--market <market.json> --list <name>] --out <dir>
       Read <registry>/plugins/*.json, <bundles>/<id>.tar and <id>.commit, write <out>/<index-name> and
-      <out>/bundles/<sha256>.tar. In --bundle-url, {id}, {version} and {sha256} are filled in; without
+      <out>/bundles/<sha256>.tar, and the plugins' icons to <out>/icons/. In --bundle-url, {id}, {version} and {sha256} are filled in; without
       any it is a prefix for <sha256>.tar. With --previous, every plugin in the published index must
       still be listed, no published version may change, and the serial must be higher.
   sign (--key-file <file> | --key-env <VAR>) <index.json>

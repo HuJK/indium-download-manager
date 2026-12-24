@@ -105,7 +105,20 @@ public final class PluginRegistry {
     /// What the user reads, best first. iOS starts the app again when it changes.
     @ObservationIgnored public let languages: [String]
 
-    public init(layout: StorageLayout, builtinDirectory: URL?, secrets: SecretStore? = nil,
+    /// Plugins that come with the app and are ordinary plugins of an update source all the same.
+    public struct Preinstalled: Sendable {
+        /// Holds a folder for each plugin.
+        public var directory: URL
+        /// The update source they are from.
+        public var namespace: String
+
+        public init(directory: URL, namespace: String) {
+            self.directory = directory
+            self.namespace = namespace
+        }
+    }
+
+    public init(layout: StorageLayout, builtinDirectory: URL?, preinstalled: Preinstalled? = nil, secrets: SecretStore? = nil,
                 excludedBuiltins: Set<String> = [], languages: [String] = Locale.preferredLanguages) {
         self.languages = languages
         self.layout = layout
@@ -113,6 +126,32 @@ public final class PluginRegistry {
         self.excludedBuiltins = excludedBuiltins
         self.secrets = secrets
         reload()
+        if let preinstalled { install(preinstalled) }
+    }
+
+    /// Copies them in the first time the app has them. From then on they are like any other plugin (user decision
+    /// 2026-12-25): turned off, updated from their source, or removed, and one the user removed stays away. A new version of
+    /// the app brings its newer ones with it.
+    private func install(_ preinstalled: Preinstalled) {
+        let record = layout.pluginStateDir.appendingPathComponent("preinstalled.json")
+        let before = Set((try? JSONDecoder().decode([String].self, from: Data(contentsOf: record))) ?? [])
+        var brought = before
+        let folders = (try? FileManager.default.contentsOfDirectory(at: preinstalled.directory, includingPropertiesForKeys: nil)) ?? []
+        for folder in folders {
+            guard let manifest = try? PluginManifest.load(from: folder) else { continue }
+            let id = "\(preinstalled.namespace)/\(manifest.id)"
+            if let there = plugin(id) {
+                brought.insert(id)
+                guard PluginVersion.isBelow(there.manifest.version, minimum: manifest.version) else { continue }
+            } else if brought.contains(id) { continue }
+            do {
+                try install(from: folder, namespace: preinstalled.namespace)
+                brought.insert(id)
+            } catch { NSLog("[plugins] \(id) cannot be installed: \(error)") }
+        }
+        guard brought != before else { return }
+        try? FileManager.default.createDirectory(at: layout.pluginStateDir, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(brought.sorted()).write(to: record, options: .atomic)
     }
 
     public func plugin(_ id: String) -> InstalledPlugin? { plugins.first { $0.id == id } }
@@ -293,9 +332,13 @@ public final class PluginRegistry {
         let target = layout.pluginsDir.appendingPathComponent(namespace).appendingPathComponent(manifest.id)
         let fm = FileManager.default
         try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Copied first: with no room left for the new version, the old one stays.
+        let copy = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: copy) }
+        try fm.copyItem(at: source, to: copy)
         if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
         try setReviewed("\(namespace)/\(manifest.id)", reviewed)
-        try fm.copyItem(at: source, to: target)
+        try fm.moveItem(at: copy, to: target)
         let first = installedFile("\(namespace)/\(manifest.id)")
         if !fm.fileExists(atPath: first.path) {
             try? fm.createDirectory(at: first.deletingLastPathComponent(), withIntermediateDirectories: true)

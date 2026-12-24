@@ -1,5 +1,7 @@
+import ImageIO
 import SwiftUI
 import DMCore
+import DMMarket
 
 struct PluginsView: View {
     @Environment(AppModel.self) private var model
@@ -159,21 +161,64 @@ struct Chip: View {
     }
 }
 
+/// An installed plugin's picture, or a symbol.
 struct PluginIcon: View {
     let plugin: InstalledPlugin
 
     var body: some View {
+        IconTile(picture: plugin.manifest.icon.flatMap { PluginPicture.of(plugin.directory.appendingPathComponent($0)) },
+                 symbol: plugin.manifest.showsWebsites ? "safari" : "puzzlepiece.extension")
+    }
+}
+
+/// The same for a plugin that is not installed: its list has the picture.
+struct OfferIcon: View {
+    @Environment(AppModel.self) private var model
+    let offer: PluginOffer
+    @State private var picture: UIImage?
+
+    var body: some View {
+        IconTile(picture: picture, symbol: "puzzlepiece.extension")
+            .task(id: offer.entry.icon) { picture = await model.markets.icon(offer) }
+    }
+}
+
+private struct IconTile: View {
+    let picture: UIImage?
+    let symbol: String
+
+    var body: some View {
         Group {
-            if let name = plugin.manifest.icon,
-               let image = UIImage(contentsOfFile: plugin.directory.appendingPathComponent(name).path) {
-                Image(uiImage: image).resizable().scaledToFit()
+            if let picture {
+                Image(uiImage: picture).resizable().scaledToFit()
             } else {
-                Image(systemName: plugin.manifest.showsWebsites ? "safari" : "puzzlepiece.extension")
-                    .font(.title2)
-                    .foregroundStyle(.blue)
+                Image(systemName: symbol).font(.title2).foregroundStyle(.blue)
             }
         }
         .frame(width: 40, height: 40)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 9))
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+    }
+}
+
+/// Plugin authors' pictures, as small as they are shown: a small file can hold a huge picture.
+@MainActor
+enum PluginPicture {
+    private static let known = NSCache<NSString, UIImage>()
+
+    static func of(_ file: URL) -> UIImage? {
+        let changed = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+        let key = "\(file.path) \(changed?.timeIntervalSince1970 ?? 0)" as NSString
+        if let picture = known.object(forKey: key) { return picture }
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+              let size = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = size[kCGImagePropertyPixelWidth] as? Int, let height = size[kCGImagePropertyPixelHeight] as? Int,
+              max(width, height) <= 4096,
+              let small = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 160] as CFDictionary) else { return nil }
+        let picture = UIImage(cgImage: small)
+        known.setObject(picture, forKey: key)
+        return picture
     }
 }

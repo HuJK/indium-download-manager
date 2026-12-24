@@ -1,3 +1,0 @@
-{
-  "include": ["plugin.json", "locales", "operation.js", "ui"]
-}
