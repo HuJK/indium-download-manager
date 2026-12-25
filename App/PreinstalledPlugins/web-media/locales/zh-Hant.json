@@ -15,6 +15,9 @@
     "extensions": {
       "title": "下載這些副檔名的檔案",
       "description": "例如 zip, iso, pdf"
+    },
+    "openApps": {
+      "title": "允許網頁打開其他 App"
     }
   },
   "browser": {

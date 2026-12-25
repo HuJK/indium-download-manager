@@ -15,6 +15,9 @@
     "extensions": {
       "title": "Dateien mit diesen Endungen laden",
       "description": "Zum Beispiel zip, iso, pdf"
+    },
+    "openApps": {
+      "title": "Webseiten dürfen andere Apps öffnen"
     }
   },
   "browser": {

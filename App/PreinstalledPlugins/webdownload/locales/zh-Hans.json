@@ -15,6 +15,9 @@
     "extensions": {
       "title": "下载这些扩展名的文件",
       "description": "例如 zip, iso, pdf"
+    },
+    "openApps": {
+      "title": "允许网页打开其他 App"
     }
   },
   "browser": {

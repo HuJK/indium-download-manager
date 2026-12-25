@@ -15,6 +15,9 @@
     "extensions": {
       "title": "이 확장자의 파일 다운로드",
       "description": "예: zip, iso, pdf"
+    },
+    "openApps": {
+      "title": "페이지에서 다른 앱을 열도록 허용"
     }
   },
   "browser": {

@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import DMApple
 import DMCore
 
 /// The app's login window (plan section 1.7): the address and lock are drawn by the app, the page is
@@ -210,7 +211,7 @@ extension LoginSession: WKNavigationDelegate, WKUIDelegate {
         // Sign-in pages go through other sites (single sign-on); only odd schemes are kept out.
         let allowed = ["http", "https", "about", "blob", "data", "javascript"].contains(scheme)
         if navigationAction.shouldPerformDownload { return (.cancel, preferences) }
-        return (allowed ? .allow : .cancel, preferences)
+        return (allowed ? .allowHere : .cancel, preferences)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {

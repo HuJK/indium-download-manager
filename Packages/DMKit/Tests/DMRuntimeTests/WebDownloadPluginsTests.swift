@@ -89,6 +89,25 @@ final class WebDownloadPluginsTests: XCTestCase {
         for name in ["pdf", "a.gz", "a.html"] { try await check(false, types, response: ["name": .string(name)]) }
     }
 
+    /// Links other apps take stay in the page until the user turns them on.
+    func testOtherAppsOpenAsTheSettingSays() async throws {
+        for id in Self.ids {
+            let plugin = try XCTUnwrap(registry.plugin(id), id)
+            XCTAssertEqual(plugin.manifest.operation?.permissions.web?.leaving, .event, id)
+            let field = plugin.manifest.settings?.first { $0.name == "openApps" }
+            XCTAssertEqual(field?.value, .bool(false), id)
+            for on in [false, true] {
+                let host = OperationLogicHost { plugin in
+                    PluginScriptContext(plugin: plugin, settings: ["openApps": .bool(on)], storage: self.registry.storage(for: plugin.id),
+                                        transport: StubTransport(), logger: self.logs.logger)
+                }
+                let answer = await host.dispatch(plugin, "openApp", .object(["url": .string("https://a.test/")]))
+                XCTAssertEqual(answer?.boolValue, on, id)
+                host.stopAll()
+            }
+        }
+    }
+
     /// Without an answer (no handler, or it failed) the app goes by what every browser does.
     func testWhetherAnEventWasHeard() async throws {
         let plugin = try XCTUnwrap(registry.plugin(Self.ids[0]))

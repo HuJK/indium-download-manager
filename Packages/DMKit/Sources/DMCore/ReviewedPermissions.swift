@@ -48,6 +48,7 @@ extension AreaPermissions {
             }
             let sniffed = (web.sniff ?? []).filter { !(allowed?.sniffs($0) ?? false) }
             if !sniffed.isEmpty { out.append("web.sniff: " + sniffed.joined(separator: ", ")) }
+            if web.leaving != .off, allowed?.leaving ?? .off == .off { out.append("web.openApps") }
             if allowed?.hiddenOnly == true, web.hiddenOnly != true { out.append("web.hiddenOnly") }
             if allowed == nil, out.allSatisfy({ !$0.hasPrefix("web") }) { out.append("web") }
         }
@@ -73,6 +74,7 @@ extension AreaPermissions {
             if more.script == "page" || mine.script == nil { mine.script = more.script }
             let sniff = (mine.sniff ?? []) + (more.sniff ?? []).filter { !(mine.sniff ?? []).contains($0) }
             mine.sniff = sniff.isEmpty ? nil : sniff
+            if mine.leaving == .off { mine.openApps = more.openApps }
             // Only as long as every area opens hidden pages only.
             if web != nil { mine.hiddenOnly = mine.hiddenOnly == true && more.hiddenOnly == true ? true : nil }
             mine.downloads = mine.downloads ?? more.downloads
@@ -125,6 +127,7 @@ extension WebPermissions {
         out.sniff = sniff.map { asked in
             asked.contains("all") && !limit.sniffs("all") ? (limit.sniff ?? []) : asked.filter(limit.sniffs)
         }
+        if limit.leaving == .off { out.openApps = nil }
         out.hiddenOnly = hiddenOnly == true || limit.hiddenOnly == true ? true : nil
         return out
     }

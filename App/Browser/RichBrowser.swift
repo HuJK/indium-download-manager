@@ -801,9 +801,17 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             }
             #endif
         } else if !["about", "blob", "data", "javascript"].contains(scheme) {
+            // Another app's own scheme.
+            if action.targetFrame?.isMainFrame ?? true, id == browser.activeID, await browser.mayLeave(for: url, from: self) {
+                Task { await UIApplication.shared.open(url) }
+            }
             return .cancel
         }
-        guard action.shouldPerformDownload else { return .allow }
+        guard action.shouldPerformDownload else {
+            // WebKit tries other apps only for a whole page of another site.
+            guard action.targetFrame?.isMainFrame ?? true, scheme == "http" || scheme == "https", url.host != pageURL?.host else { return .allowHere }
+            return await browser.mayLeave(for: url, from: self) ? .allow : .allowHere
+        }
         if isHandedOver { return .cancel }
         if BrowserRequest.canReplay(action.request) {
             // `<a download>`: the background route, like "Download Link". Never wait on the web view inside a
@@ -832,7 +840,8 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             if isWhole { _ = await program.downloads.decide(action, in: webView) }
             return .cancel
         }
-        return await program.downloads.decide(action, in: webView)
+        let policy = await program.downloads.decide(action, in: webView)
+        return policy == .allow ? .allowHere : policy
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {

@@ -354,16 +354,19 @@ public struct WebPermissions: Codable, Hashable, Sendable {
     /// Items of the app's long-press menu: the built-in "download", or the plugin's own items.
     public var linkMenu: [PluginLinkMenuItem]?
     public var sniff: [String]?
+    /// Whether a page may leave for another app: "off" (the default), "on" or "event". See `leaving`.
+    public var openApps: String?
     /// Only pages that are not shown (the engine area's limit, plan section 14).
     public var hiddenOnly: Bool?
 
     public init(navigate: [HostPattern] = [], script: String? = nil, downloads: [String: String]? = nil,
-                linkMenu: [PluginLinkMenuItem]? = nil, sniff: [String]? = nil, hiddenOnly: Bool? = nil) {
+                linkMenu: [PluginLinkMenuItem]? = nil, sniff: [String]? = nil, openApps: String? = nil, hiddenOnly: Bool? = nil) {
         self.navigate = navigate
         self.script = script
         self.downloads = downloads
         self.linkMenu = linkMenu
         self.sniff = sniff
+        self.openApps = openApps
         self.hiddenOnly = hiddenOnly
     }
 
@@ -374,6 +377,7 @@ public struct WebPermissions: Codable, Hashable, Sendable {
         downloads = try c.decodeIfPresent([String: String].self, forKey: .downloads)
         linkMenu = try c.decodeIfPresent([PluginLinkMenuItem].self, forKey: .linkMenu)
         sniff = try c.decodeIfPresent([String].self, forKey: .sniff)
+        openApps = try c.decodeIfPresent(String.self, forKey: .openApps)
         hiddenOnly = try c.decodeIfPresent(Bool.self, forKey: .hiddenOnly)
     }
 
@@ -381,6 +385,9 @@ public struct WebPermissions: Codable, Hashable, Sendable {
     public func handling(_ source: WebDownloadSource) -> WebDownloadHandling {
         downloads?[source.rawValue].flatMap(WebDownloadHandling.init(rawValue:)) ?? .on
     }
+
+    /// What happens to a link another app takes. Not declared, or not known: `off`.
+    public var leaving: WebAppLinks { openApps.flatMap(WebAppLinks.init(rawValue:)) ?? .off }
 
     /// Whether the long-press menu has the built-in "Download Link".
     public var offersLinkDownload: Bool { linkMenu?.contains { $0.id == "download" } ?? false }
@@ -412,6 +419,17 @@ public enum WebDownloadHandling: String, Sendable {
     /// opens the new-task window; the user agrees or gives it back to the page.
     case on
     /// The operation logic says what is a download, and asks for its task (`download` event).
+    case event
+}
+
+/// What the app does with a link in the plugin's web pages that another app takes: a universal link (https) or an app's
+/// own scheme (user decision 2026-12-25: the plugin says).
+public enum WebAppLinks: String, Sendable {
+    /// A page never leaves the app: an https link opens in the page, an app's own scheme does nothing.
+    case off
+    /// The other app opens, as from Safari.
+    case on
+    /// The operation logic says (`openApp` event).
     case event
 }
 

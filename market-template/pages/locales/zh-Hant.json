@@ -3,6 +3,7 @@
   "Connects to: {0}": "連線：{0}",
   "Opens websites: {0}": "開啟網站：{0}",
   "Finds media": "偵測媒體",
+  "Opens other apps": "打開其他 App",
   "Runs code in pages' own environment": "在網頁自己的環境裡執行程式",
   "Reads sign-in data": "讀取登入資料",
   "Uses sign-in data (added by the app)": "使用登入資料（由 app 附上）",

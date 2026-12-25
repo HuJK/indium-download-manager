@@ -354,8 +354,9 @@ extension PluginWebPage: WKNavigationDelegate, WKUIDelegate {
             return .cancel
         }
         let policy = await downloads?.decide(action, in: webView) ?? .allow
-        if isWhole, policy == .allow { navigationAllowed(to: url) }
-        return policy
+        guard policy == .allow else { return policy }
+        if isWhole { navigationAllowed(to: url) }
+        return .allowHere
     }
 
     public func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {

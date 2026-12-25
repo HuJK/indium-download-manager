@@ -1170,7 +1170,11 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
   - 影片：網頁寫了 `playsinline` 就留在網頁裡播，沒寫才全螢幕，和 Safari 一樣（`allowsInlineMediaPlayback`；插件的介面頁也是）。
   - `target=_blank` 和 `window.open` 開新分頁，用 WebKit 給的設定，所以新頁面有 `window.opener`（登入、付款的彈出視窗要用）。
     `window.close()` 關掉分頁，回到開它的那一頁。
-  - 主框架只能開 `web.navigate` 列的網站，其他的不開並顯示提示。`about:`、`blob:`、`data:`、`javascript:` 以外的 scheme 都擋掉。
+  - 主框架只能開 `web.navigate` 列的網站，其他的不開並顯示提示。`about:`、`blob:`、`data:`、`javascript:` 以外的 scheme 都不在網頁裡開。
+  - 其他 App（使用者 2026-12-25 定：由插件決定）：`web.openApps` 是 `off`（預設）、`on`、`event`（送 `openApp`，回傳 `true` 才跳）。
+    不跳的時候，通用連結留在網頁裡（`WKNavigationActionPolicy.allowHere`，WebKit 沒有公開名稱的值，Firefox 也這樣寫），App 自己的 scheme 沒有作用；
+    跳的時候，通用連結由 WebKit 開，scheme 由 app 開。登入視窗、隱藏的網頁、交給任務的分頁一律不跳。
+    「網頁下載」「網頁媒體」有設定「允許網頁打開其他 App」，預設關。
   - `magnet:` 連結當成下載。
   - JS 的 `alert` / `confirm` 用網站名稱當標題。
   - 長按連結：在新分頁開啟、下載連結（插件在 `linkMenu` 宣告 `download` 才有）、插件自訂的項目（送 `menu` 事件）、拷貝連結。

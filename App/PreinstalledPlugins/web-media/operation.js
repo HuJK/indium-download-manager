@@ -75,6 +75,9 @@ indium.on('download', async (e) => {
   if (isDownload(e)) await indium.tasks.create({ files: [{ ref: e.ref }] });
 });
 
+// A link another app takes: the user's setting says whether it opens there.
+indium.on('openApp', () => indium.settings.openApps);
+
 // MSE recording: some pages put their video together themselves, so there is no list to find. When this is on, the app sends
 // `mediaSource` as a page is about to play, and the video waits. Making a task moves the page into it to be recorded; without one
 // (the user cancelled) it plays as usual. Older versions of the app don't have this: null.

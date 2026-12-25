@@ -48,6 +48,18 @@ final class BrowserManifestTests: XCTestCase {
         XCTAssertEqual(odd.handling(.user), .on)
     }
 
+    /// A page leaves for another app only when the plugin says so.
+    func testOtherAppsAreOffUnlessDeclared() throws {
+        func leaving(_ web: String) throws -> WebAppLinks? {
+            try decode(#"{ "id": "b", "name": "b", "version": "1", "type": "task", "operation": { "env": "web", "browser": {}, "permissions": { "web": \#(web) } } }"#)
+                .operation?.permissions.web?.leaving
+        }
+        XCTAssertEqual(try leaving(#"{ "navigate": ["*"] }"#), .off)
+        XCTAssertEqual(try leaving(#"{ "openApps": "on" }"#), .on)
+        XCTAssertEqual(try leaving(#"{ "openApps": "event" }"#), .event)
+        XCTAssertEqual(try leaving(#"{ "openApps": "sometimes" }"#), .off)
+    }
+
     /// The external WebView (plan section 0): a plugin whose screen is one website.
     func testAPageCanBeAWebsite() throws {
         func plugin(_ operation: String) throws -> PluginManifest {

@@ -143,6 +143,31 @@ extension RichBrowser {
 
     static let downloadEventWait: Double = 5
 
+    /// Whether a page may leave for another app that takes this link (`web.openApps`). `openApp`: the operation logic says;
+    /// WebKit waits for it, so not for long.
+    func mayLeave(for url: URL, from tab: BrowserTab) async -> Bool {
+        guard !tab.isHandedOver else { return false }
+        switch web.leaving {
+        case .off: return false
+        case .on: return true
+        case .event:
+            guard hasOperationLogic, let host = model?.pluginService.operationHost else { return false }
+            let plugin = plugin, payload: JSHostValue = .object(["url": .string(url.absoluteString), "tab": info(tab)])
+            return await withCheckedContinuation { answer in
+                var waiting: CheckedContinuation<Bool, Never>? = answer
+                func finish(_ yes: Bool) {
+                    waiting?.resume(returning: yes)
+                    waiting = nil
+                }
+                Task { @MainActor in finish(await host.dispatch(plugin, "openApp", payload)?.boolValue == true) }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(Self.downloadEventWait))
+                    finish(false)
+                }
+            }
+        }
+    }
+
     /// `mediaSource`: a page wants to play through a media source while MSE recording is on. The operation
     /// logic makes a task with its code, or does not; then the page plays by itself.
     func offer(_ handle: MediaSourceHandle, from tab: BrowserTab) async {

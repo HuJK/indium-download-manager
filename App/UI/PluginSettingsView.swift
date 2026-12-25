@@ -425,6 +425,7 @@ extension AreaPermissions {
             }
             if web.sniff?.isEmpty == false { w.append(L("Detect media")) }
             if web.handling(.page) != .off || web.handling(.user) != .off { w.append(L("download files from pages")) }
+            if web.leaving != .off { w.append(L("open other apps")) }
             if web.hiddenOnly == true { w.append(L("open only hidden pages")) }
             if !w.isEmpty { lines.append(L("Web pages: \(w.joinedAsList())")) }
         }

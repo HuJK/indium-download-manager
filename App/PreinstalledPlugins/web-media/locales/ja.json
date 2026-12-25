@@ -15,6 +15,9 @@
     "extensions": {
       "title": "この拡張子のファイルをダウンロード",
       "description": "例: zip, iso, pdf"
+    },
+    "openApps": {
+      "title": "ページがほかのアプリを開くことを許可"
     }
   },
   "browser": {

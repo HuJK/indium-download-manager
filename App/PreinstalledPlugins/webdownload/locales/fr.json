@@ -15,6 +15,9 @@
     "extensions": {
       "title": "Télécharger les fichiers portant ces extensions",
       "description": "Par exemple zip, iso, pdf"
+    },
+    "openApps": {
+      "title": "Autoriser les pages à ouvrir d’autres apps"
     }
   },
   "browser": {

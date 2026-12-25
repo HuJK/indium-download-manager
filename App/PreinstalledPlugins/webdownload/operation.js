@@ -16,3 +16,6 @@ function isDownload({ asked, url, response }) {
 indium.on('download', async (e) => {
   if (isDownload(e)) await indium.tasks.create({ files: [{ ref: e.ref }] });
 });
+
+// A link another app takes: the user's setting says whether it opens there.
+indium.on('openApp', () => indium.settings.openApps);

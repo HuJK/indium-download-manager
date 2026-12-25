@@ -15,6 +15,9 @@
     "extensions": {
       "title": "Descargar archivos con estas extensiones",
       "description": "Por ejemplo: zip, iso, pdf"
+    },
+    "openApps": {
+      "title": "Permitir que las páginas abran otras apps"
     }
   },
   "browser": {

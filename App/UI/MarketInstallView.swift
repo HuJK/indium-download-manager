@@ -84,6 +84,7 @@ struct MarketInstallView: View {
         case "web.navigate": return L("Open sites: \(hosts)")
         case "web.script": return value == "page" ? L("Run code in the page's own context") : L("Run code in pages")
         case "web.sniff": return L("Detect media")
+        case "web.openApps": return L("Open other apps")
         case "web.hiddenOnly": return L("Open visible pages")
         case "sockets": return L("Sockets: \(value)")
         case "tasks": return L("Add download tasks")

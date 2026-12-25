@@ -1,7 +1,7 @@
 {
   "id": "webdownload",
   "name": "Web Downloads",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "minAppVersion": "0.4",
   "author": "Indium",
   "icon": "icon.png",
@@ -12,7 +12,8 @@
     { "name": "attachments", "title": "Download files marked as attachments", "type": "boolean", "value": true },
     { "name": "unshowable", "title": "Download files the browser can't show", "type": "boolean", "value": true },
     { "name": "largerThan", "title": "Download files larger than (MB)", "description": "0 = off.", "type": "number", "value": 0 },
-    { "name": "extensions", "title": "Download files with these extensions", "description": "For example zip, iso, pdf", "type": "string", "value": "" }
+    { "name": "extensions", "title": "Download files with these extensions", "description": "For example zip, iso, pdf", "type": "string", "value": "" },
+    { "name": "openApps", "title": "Let pages open other apps", "type": "boolean", "value": false }
   ],
   "operation": {
     "env": "js",
@@ -24,7 +25,8 @@
       "web": {
         "navigate": ["*"],
         "downloads": { "page": "event", "user": "event" },
-        "linkMenu": ["download"]
+        "linkMenu": ["download"],
+        "openApps": "event"
       },
       "tasks": true,
       "engines": ["builtin/http", "builtin/webobj"]

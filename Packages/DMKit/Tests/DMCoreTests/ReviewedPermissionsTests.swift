@@ -23,7 +23,7 @@ final class ReviewedPermissionsTests: XCTestCase {
     func testEveryKindOfPermissionIsHeld() throws {
         let asked = try permissions("""
         {"network":["*"],"cookies":"read","cookiesAdjustable":true,"sockets":["tcp","udp"],"tasks":true,
-         "engines":["market/x"],"storage":true,"web":{"navigate":["a.com","b.com"],"script":"page","sniff":["all"]}}
+         "engines":["market/x"],"storage":true,"web":{"navigate":["a.com","b.com"],"script":"page","sniff":["all"],"openApps":"event"}}
         """)
         XCTAssertEqual(asked.limited(to: asked), asked)
         XCTAssertEqual(asked.beyond(asked), [])
@@ -37,13 +37,14 @@ final class ReviewedPermissionsTests: XCTestCase {
         XCTAssertEqual(held.web?.navigate, hosts(["a.com"]))
         XCTAssertEqual(held.web?.script, "isolated")
         XCTAssertEqual(held.web?.sniff, ["hls"])
+        XCTAssertNil(held.web?.openApps)
         XCTAssertEqual(held.sockets, ["tcp"])
         XCTAssertTrue(held.tasks)
         XCTAssertFalse(held.storage)
         XCTAssertEqual(held.engines, [])
         XCTAssertEqual(held.beyond(reviewed), [])
         XCTAssertEqual(asked.beyond(reviewed), ["network: *", "cookies: read", "cookiesAdjustable", "web.navigate: b.com", "web.script: page",
-                                                "web.sniff: all", "sockets: udp", "engines: market/x", "storage"])
+                                                "web.sniff: all", "web.openApps", "sockets: udp", "engines: market/x", "storage"])
         XCTAssertNil(asked.limited(to: AreaPermissions()).web)
         XCTAssertEqual(try permissions(#"{"navigate":["a.com"]}"#).navigate, hosts(["a.com"]), "the first format")
     }

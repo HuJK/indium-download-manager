@@ -71,6 +71,7 @@ function permissionTags(permissions) {
   if (has(p.network)) tags.push(t('Connects to: {0}', hosts(p.network)));
   if (has(web.navigate)) tags.push(t('Opens websites: {0}', hosts(web.navigate)));
   if (has(web.sniff)) tags.push(t('Finds media'));
+  if (web.openApps === 'on' || web.openApps === 'event') tags.push(t('Opens other apps'));
   if (web.script === 'page') tags.push(t('Runs code in pages\' own environment'));
   if (p.cookies === 'read') tags.push(t('Reads sign-in data'));
   else if (p.cookies === 'managed') tags.push(t('Uses sign-in data (added by the app)'));
