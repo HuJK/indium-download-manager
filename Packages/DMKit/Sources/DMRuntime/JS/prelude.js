@@ -1,7 +1,8 @@
 // DMRuntime Web API prelude. Evaluated once per runtime, before any plugin code.
 //
-// Everything here is built on two native functions installed by JSEngine.swift:
+// Everything here is built on three native functions installed by JSEngine.swift:
 //   __host_call(op, json)        -> '{"v": value}' or '{"e": {"name", "message"}}'
+//   __host_bytes(op, json, bytes) -> an ArrayBuffer, or the '{"e"}' of above
 //   __host_async_start(op, json) -> id; Swift later calls settle(id, envelope)
 // The completion value of this script is { settle, track }, used by the Swift side.
 (() => {
@@ -9,7 +10,9 @@
   const g = globalThis;
   const nativeCall = g.__host_call;
   const nativeAsyncStart = g.__host_async_start;
+  const nativeBytes = g.__host_bytes;
   delete g.__host_async_start;
+  delete g.__host_bytes;
 
   const define = (obj, name, value) =>
     Object.defineProperty(obj, name, { value, writable: true, configurable: true, enumerable: false });
@@ -23,6 +26,7 @@
     SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15,
     TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21,
     QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25,
+    OperationError: 0, DataError: 0,
   };
 
   class DOMException extends Error {
@@ -59,6 +63,13 @@
     const r = JSON.parse(nativeCall(op, args === undefined ? '' : JSON.stringify(args)));
     if (r.e) throw makeError(r.e);
     return r.v;
+  }
+
+  // A host op that takes a Uint8Array (or nothing) and gives an ArrayBuffer.
+  function hostBytes(op, args, bytes) {
+    const r = nativeBytes(op, JSON.stringify(args), bytes && bytes.length ? bytes : undefined);
+    if (typeof r === 'string') throw makeError(JSON.parse(r).e);
+    return r;
   }
 
   const pending = new Map();
@@ -327,43 +338,17 @@
 
   const utf8Decode = (bytes) => utf8DecodeRaw(bytes, false, false)[0];
 
-  const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  const B64_INDEX = new Int16Array(128).fill(-1);
-  for (let i = 0; i < 64; i++) B64_INDEX[B64.charCodeAt(i)] = i;
-  B64_INDEX[45] = 62; // '-' (base64url)
-  B64_INDEX[95] = 63; // '_'
+  // The engine's own, as they are before a plug-in can touch them.
+  const toBase64 = Function.prototype.call.bind(Uint8Array.prototype.toBase64);
+  const fromBase64 = Uint8Array.fromBase64.bind(Uint8Array);
 
   function bytesToBase64(bytes) {
-    const chunks = [];
-    let s = '';
-    const n = bytes.length;
-    let i = 0;
-    for (; i + 2 < n; i += 3) {
-      const v = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-      s += B64[v >> 18] + B64[(v >> 12) & 63] + B64[(v >> 6) & 63] + B64[v & 63];
-      if (s.length >= 16384) { chunks.push(s); s = ''; }
-    }
-    if (i < n) {
-      const v = (bytes[i] << 16) | (i + 1 < n ? bytes[i + 1] << 8 : 0);
-      s += B64[v >> 18] + B64[(v >> 12) & 63] + (i + 1 < n ? B64[(v >> 6) & 63] : '=') + '=';
-    }
-    chunks.push(s);
-    return chunks.join('');
+    return toBase64(bytes);
   }
 
-  // Lenient decoder for host data: ignores padding and characters outside the alphabet.
+  // Padding may be missing.
   function base64ToBytes(str) {
-    const out = new Uint8Array(Math.floor(str.length * 3 / 4) + 3);
-    let p = 0, acc = 0, bits = 0;
-    for (let i = 0; i < str.length; i++) {
-      const c = str.charCodeAt(i);
-      const v = c < 128 ? B64_INDEX[c] : -1;
-      if (v < 0) continue;
-      acc = (acc << 6) | v;
-      bits += 6;
-      if (bits >= 8) { bits -= 8; out[p++] = (acc >> bits) & 255; }
-    }
-    return out.slice(0, p);
+    return fromBase64(str);
   }
 
   expose('btoa', (data) => {
@@ -478,7 +463,7 @@
       if (array.byteLength > 65536) {
         throw new DOMException(`The ArrayBufferView's byte length (${array.byteLength}) exceeds 65536.`, 'QuotaExceededError');
       }
-      const bytes = base64ToBytes(hostCall('crypto.getRandomValues', { length: array.byteLength }));
+      const bytes = new Uint8Array(hostBytes('crypto.getRandomValues', { length: array.byteLength }));
       new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(bytes);
       return array;
     },
@@ -489,19 +474,135 @@
       const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
       return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
     },
-    // Only digest so far (HMAC, keys and ciphers are not provided).
-    subtle: Object.freeze({
-      async digest(algorithm, data) {
-        const name = String(typeof algorithm === 'string' ? algorithm : (algorithm && algorithm.name) || '').toUpperCase();
-        if (!['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'].includes(name)) {
-          throw new DOMException('Unrecognized algorithm name', 'NotSupportedError');
-        }
-        const bytes = toBytes(data);
-        if (!bytes) throw new TypeError('digest expects a BufferSource');
-        return base64ToBytes(hostCall('crypto.digest', { algorithm: name, data: bytesToBase64(bytes) })).buffer;
-      },
-    }),
+    subtle: null,
   };
+
+  // crypto.subtle: hashes, HMAC and AES. The keys' bytes stay in here.
+  const HASH_BLOCKS = { 'SHA-1': 64, 'SHA-256': 64, 'SHA-384': 128, 'SHA-512': 128 };
+  const CIPHERS = { 'AES-CBC': 'CBC', 'AES-CTR': 'CTR', 'AES-GCM': 'GCM' };
+  const KEY_USAGES = ['encrypt', 'decrypt', 'sign', 'verify', 'deriveKey', 'deriveBits', 'wrapKey', 'unwrapKey'];
+  const keyBytes = new WeakMap();
+
+  class CryptoKey {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get [Symbol.toStringTag]() { return 'CryptoKey'; }
+  }
+
+  const refuse = (name, message) => { throw new DOMException(message, name); };
+
+  // An algorithm's name as the standard writes it: one of `known`.
+  function algorithmName(algorithm, ...known) {
+    const name = String(typeof algorithm === 'string' ? algorithm : (algorithm && algorithm.name) || '').toUpperCase();
+    for (const names of known) if (Object.hasOwn(names, name)) return name;
+    return refuse('NotSupportedError', 'Unrecognized algorithm name');
+  }
+
+  function bufferSource(value, what) {
+    return toBytes(value) || (() => { throw new TypeError(`${what} is not a BufferSource`); })();
+  }
+
+  function makeKey(algorithm, bytes, extractable, usages) {
+    const isCipher = algorithm.name !== 'HMAC';
+    const allowed = isCipher ? ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'] : ['sign', 'verify'];
+    usages = Array.from(usages, String);
+    if (usages.some((u) => !KEY_USAGES.includes(u))) throw new TypeError('Unknown key usage');
+    if (!usages.length || usages.some((u) => !allowed.includes(u))) refuse('SyntaxError', 'Cannot create a key using the specified key usages');
+    const key = Object.create(CryptoKey.prototype);
+    const own = { type: 'secret', extractable: !!extractable, algorithm: Object.freeze(algorithm), usages: Object.freeze(KEY_USAGES.filter((u) => usages.includes(u))) };
+    for (const name of Object.keys(own)) Object.defineProperty(key, name, { value: own[name], enumerable: true });
+    keyBytes.set(key, bytes);
+    return key;
+  }
+
+  // The bytes of a key that may do this with that algorithm.
+  function useKey(key, name, usage) {
+    const bytes = keyBytes.get(key);
+    if (!bytes) throw new TypeError('This is not a CryptoKey');
+    if (key.algorithm.name !== name) refuse('InvalidAccessError', 'key.algorithm does not match that of operation');
+    if (!key.usages.includes(usage)) refuse('InvalidAccessError', `key.usages does not permit this operation (${usage})`);
+    return bytes;
+  }
+
+  function jwkName(algorithm) {
+    return algorithm.name === 'HMAC' ? `HS${algorithm.hash.name.slice(4)}` : `A${algorithm.length}${CIPHERS[algorithm.name]}`;
+  }
+
+  // Bytes for a cipher, and which.
+  function runCipher(usage, algorithm, key, data) {
+    const name = algorithmName(algorithm, CIPHERS), bytes = bufferSource(data, 'data');
+    const cipher = { name, key: bytesToBase64(useKey(key, name, usage)) };
+    if (name === 'AES-CTR') {
+      cipher.iv = bytesToBase64(bufferSource(algorithm.counter, 'counter'));
+      cipher.counterLength = Number(algorithm.length);
+      if (!(cipher.counterLength >= 1 && cipher.counterLength <= 128)) refuse('OperationError', 'length is 1 to 128 bits');
+    } else {
+      cipher.iv = bytesToBase64(bufferSource(algorithm.iv, 'iv'));
+    }
+    if (name === 'AES-GCM') {
+      if (algorithm.additionalData !== undefined) cipher.additionalData = bytesToBase64(bufferSource(algorithm.additionalData, 'additionalData'));
+      if (algorithm.tagLength !== undefined && Number(algorithm.tagLength) !== 128) refuse('NotSupportedError', 'tagLength is 128');
+    }
+    return hostBytes(`crypto.${usage}`, { cipher }, bytes);
+  }
+
+  function hmac(usage, algorithm, key, data) {
+    const name = algorithmName(algorithm, { HMAC: 1 }), bytes = useKey(key, name, usage);
+    return hostBytes('crypto.hmac', { hash: key.algorithm.hash.name, key: bytesToBase64(bytes) }, bufferSource(data, 'data'));
+  }
+
+  crypto.subtle = Object.freeze({
+    async digest(algorithm, data) {
+      return hostBytes('crypto.digest', { hash: algorithmName(algorithm, HASH_BLOCKS) }, bufferSource(data, 'data'));
+    },
+    async encrypt(algorithm, key, data) { return runCipher('encrypt', algorithm, key, data); },
+    async decrypt(algorithm, key, data) { return runCipher('decrypt', algorithm, key, data); },
+    async sign(algorithm, key, data) { return hmac('sign', algorithm, key, data); },
+    async verify(algorithm, key, signature, data) {
+      const given = bufferSource(signature, 'signature'), made = new Uint8Array(hmac('verify', algorithm, key, data));
+      let differs = given.length ^ made.length;
+      for (let i = 0; i < made.length; i++) differs |= made[i] ^ given[i];
+      return differs === 0;
+    },
+    async generateKey(algorithm, extractable, usages) {
+      const name = algorithmName(algorithm, CIPHERS, { HMAC: 1 });
+      if (name === 'HMAC') {
+        const hash = algorithmName(algorithm.hash, HASH_BLOCKS), length = algorithm.length === undefined ? HASH_BLOCKS[hash] * 8 : Number(algorithm.length);
+        if (!(length > 0 && length % 8 === 0)) refuse('OperationError', 'length is a number of whole bytes');
+        return makeKey({ name, length, hash: Object.freeze({ name: hash }) }, crypto.getRandomValues(new Uint8Array(length / 8)), extractable, usages);
+      }
+      const length = Number(algorithm.length);
+      if (![128, 192, 256].includes(length)) refuse('OperationError', 'length is 128, 192 or 256');
+      return makeKey({ name, length }, crypto.getRandomValues(new Uint8Array(length / 8)), extractable, usages);
+    },
+    async importKey(format, keyData, algorithm, extractable, usages) {
+      const name = algorithmName(algorithm, CIPHERS, { HMAC: 1 });
+      const made = { name, length: 0 };
+      if (name === 'HMAC') made.hash = Object.freeze({ name: algorithmName(algorithm.hash, HASH_BLOCKS) });
+      let bytes;
+      if (format === 'raw') {
+        bytes = bufferSource(keyData, 'keyData').slice();
+      } else if (format === 'jwk') {
+        if (keyData === null || typeof keyData !== 'object' || keyData.kty !== 'oct' || typeof keyData.k !== 'string') refuse('DataError', 'This is not a JWK with a secret key');
+        try { bytes = fromBase64(keyData.k, { alphabet: 'base64url' }); } catch (_) { refuse('DataError', 'k is not base64url'); }
+        if (keyData.ext === false && extractable) refuse('DataError', 'The key may not be extracted');
+      } else {
+        refuse('NotSupportedError', 'format is "raw" or "jwk"');
+      }
+      made.length = bytes.length * 8;
+      if (name === 'HMAC' ? !bytes.length : ![128, 192, 256].includes(made.length)) refuse('DataError', `A key of ${made.length} bits`);
+      if (format === 'jwk' && keyData.alg !== undefined && keyData.alg !== jwkName(made)) refuse('DataError', 'alg is another algorithm');
+      return makeKey(made, bytes, extractable, usages);
+    },
+    async exportKey(format, key) {
+      const bytes = keyBytes.get(key);
+      if (!bytes) throw new TypeError('This is not a CryptoKey');
+      if (!key.extractable) refuse('InvalidAccessError', 'key is not extractable');
+      if (format === 'raw') return bytes.slice().buffer;
+      if (format !== 'jwk') refuse('NotSupportedError', 'format is "raw" or "jwk"');
+      return { kty: 'oct', k: toBase64(bytes, { alphabet: 'base64url', omitPadding: true }), alg: jwkName(key.algorithm), key_ops: [...key.usages], ext: true };
+    },
+  });
+  expose('CryptoKey', CryptoKey);
   expose('crypto', crypto);
 
   // ---------------------------------------------------------------- structuredClone
@@ -1872,7 +1973,7 @@
 
   function streamState(stream) {
     const s = stream && stream[STREAM];
-    if (!s) throw new TypeError('not a ReadableStream');
+    if (!s) throw new TypeError('not a stream');
     return s;
   }
 
@@ -2006,6 +2107,25 @@
       if (this.locked) return Promise.reject(new TypeError('ReadableStream is locked'));
       return cancelStream(streamState(this), reason);
     }
+    async pipeTo(destination, options) {
+      const o = options || {}, reader = this.getReader(), writer = destination.getWriter();
+      try {
+        for (;;) {
+          if (o.signal && o.signal.aborted) throw o.signal.reason;
+          const { value, done } = await reader.read();
+          if (done) break;
+          await writer.write(value);
+        }
+        if (!o.preventClose) await writer.close();
+      } catch (e) {
+        if (!o.preventCancel) await reader.cancel(e).catch(() => {});
+        if (!o.preventAbort) await writer.abort(e).catch(() => {});
+        throw e;
+      } finally {
+        reader.releaseLock();
+        writer.releaseLock();
+      }
+    }
     async *values(options) {
       const reader = this.getReader();
       try {
@@ -2033,6 +2153,81 @@
     get [Symbol.toStringTag]() { return 'ReadableStream'; }
   }
 
+  // ---------------------------------------------------------------- WritableStream: chunks go to the sink one after another
+
+  class WritableStreamDefaultWriter {
+    constructor(stream) {
+      const s = streamState(stream);
+      if (s.writer) throw new TypeError('WritableStream is locked');
+      s.writer = this;
+      define(this, STREAM, s);
+    }
+    get closed() { return this[STREAM] ? this[STREAM].closed.promise : Promise.reject(new TypeError('writer was released')); }
+    get ready() { return this[STREAM] ? this[STREAM].tail.catch(() => {}) : Promise.reject(new TypeError('writer was released')); }
+    get desiredSize() { const s = this[STREAM]; return s.state === 'writable' ? 1 - s.waiting : s.state === 'closed' ? 0 : null; }
+    write(chunk) { return sinkCall(this[STREAM], (s) => s.sink.write && s.sink.write(chunk, s.controller)); }
+    close() {
+      const s = this[STREAM];
+      const done = sinkCall(s, () => s.sink.close && s.sink.close());
+      if (s && s.state === 'writable') s.state = 'closing';
+      done.then(() => { s.state = 'closed'; s.closed.resolve(); }, () => {});
+      return done;
+    }
+    abort(reason) { return this[STREAM] ? abortSink(this[STREAM], reason) : Promise.reject(new TypeError('writer was released')); }
+    releaseLock() {
+      if (this[STREAM]) this[STREAM].writer = null;
+      this[STREAM] = null;
+    }
+  }
+
+  function sinkCall(s, work) {
+    if (!s) return Promise.reject(new TypeError('writer was released'));
+    if (s.state === 'errored') return Promise.reject(s.error);
+    if (s.state !== 'writable') return Promise.reject(new TypeError('WritableStream is closed'));
+    s.waiting += 1;
+    const done = s.tail.then(() => work(s)).then(() => { s.waiting -= 1; });
+    done.catch((e) => failSink(s, e));
+    s.tail = done;
+    return done;
+  }
+
+  function failSink(s, e) {
+    if (s.state === 'errored' || s.state === 'closed') return;
+    s.state = 'errored';
+    s.error = e;
+    s.closed.reject(e);
+  }
+
+  async function abortSink(s, reason) {
+    if (s.state === 'closed' || s.state === 'errored') return;
+    failSink(s, reason === undefined ? new TypeError('WritableStream was aborted') : reason);
+    if (s.sink.abort) await s.sink.abort(reason);
+  }
+
+  class WritableStream {
+    constructor(sink = {}) {
+      const s = { state: 'writable', sink, writer: null, waiting: 0, error: undefined, closed: {} };
+      s.closed.promise = new Promise((resolve, reject) => { s.closed.resolve = resolve; s.closed.reject = reject; });
+      s.closed.promise.catch(() => {});
+      s.controller = { error: (e) => failSink(s, e) };
+      s.tail = Promise.resolve().then(() => sink.start && sink.start(s.controller)).then(() => {});
+      s.tail.catch((e) => failSink(s, e));
+      define(this, STREAM, s);
+    }
+    get locked() { return streamState(this).writer !== null; }
+    getWriter() { return new WritableStreamDefaultWriter(this); }
+    abort(reason) { return this.locked ? Promise.reject(new TypeError('WritableStream is locked')) : abortSink(streamState(this), reason); }
+    close() {
+      if (this.locked) return Promise.reject(new TypeError('WritableStream is locked'));
+      const writer = this.getWriter(), done = writer.close();
+      writer.releaseLock();
+      return done;
+    }
+    get [Symbol.toStringTag]() { return 'WritableStream'; }
+  }
+
+  expose('WritableStream', WritableStream);
+  expose('WritableStreamDefaultWriter', WritableStreamDefaultWriter);
   expose('ReadableStream', ReadableStream);
   expose('ReadableStreamDefaultReader', ReadableStreamDefaultReader);
   expose('ReadableStreamDefaultController', ReadableStreamDefaultController);

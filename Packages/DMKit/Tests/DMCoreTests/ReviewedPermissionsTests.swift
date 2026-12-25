@@ -20,6 +20,24 @@ final class ReviewedPermissionsTests: XCTestCase {
         XCTAssertEqual(HostPattern.common(hosts(["a.com"]), []), [])
     }
 
+    /// A login it only uses and sockets of its own: each is one thing, both are the login itself (2026-12-25).
+    func testSocketsMakeALoginReadable() throws {
+        let login = try permissions(#"{"network":["a.com"],"cookies":"managed"}"#), sockets = try permissions(#"{"network":["a.com"],"sockets":["tcp"]}"#)
+        let both = try permissions(#"{"network":["a.com"],"cookies":"managed","sockets":["tcp"]}"#)
+        XCTAssertEqual([login, sockets, both].map(\.readsCookies), [false, false, true])
+        XCTAssertEqual(both.beyond(login), ["cookies: read", "sockets: tcp"])
+        XCTAssertEqual(both.beyond(sockets), ["cookies: read"])
+        XCTAssertEqual(both.beyond(both), [])
+        // Whose it is: a site the area may connect to, for an area that has the login.
+        let manifest = try JSONDecoder().decode(PluginManifest.self, from: Data(#"""
+        { "id": "p", "name": "P", "version": "1", "operation": { "entry": "o.js", "permissions": { "network": ["a.com", "*.b.com"], "cookies": "managed" } },
+          "engine": { "entry": "e.js", "permissions": { "network": ["a.com"], "sockets": ["udp"] } } }
+        """#.utf8))
+        let operation = try XCTUnwrap(manifest.operation?.permissions), engine = try XCTUnwrap(manifest.engine?.permissions)
+        XCTAssertEqual(["a.com", "x.b.com", "c.com"].map { manifest.readsCookies(of: $0, in: operation) }, [true, true, false])
+        XCTAssertFalse(manifest.readsCookies(of: "a.com", in: engine))
+    }
+
     func testEveryKindOfPermissionIsHeld() throws {
         let asked = try permissions("""
         {"network":["*"],"cookies":"read","cookiesAdjustable":true,"sockets":["tcp","udp"],"tasks":true,

@@ -33,10 +33,16 @@ public enum BrowserRequest {
 
     /// RFC 6265 matching: domain, path, Secure and expiry. Longer paths first.
     public static func cookieHeader(for url: URL, from cookies: [HTTPCookie], now: Date = Date()) -> String? {
-        guard let host = url.host?.lowercased() else { return nil }
+        let matching = Self.cookies(for: url, from: cookies, now: now)
+        return matching.isEmpty ? nil : matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+    }
+
+    /// Those a browser would send there.
+    public static func cookies(for url: URL, from cookies: [HTTPCookie], now: Date = Date()) -> [HTTPCookie] {
+        guard let host = url.host?.lowercased() else { return [] }
         let path = url.path.isEmpty ? "/" : url.path
         let secure = url.scheme?.lowercased() == "https"
-        let matching = cookies.filter { cookie in
+        return cookies.filter { cookie in
             let domainOK = domainMatches(host: host, cookieDomain: cookie.domain)
             let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
             let pathOK = path == cookiePath || cookiePath == "/" ||
@@ -46,8 +52,6 @@ public enum BrowserRequest {
             return domainOK && pathOK && secureOK && alive
         }
         .sorted { $0.path.count > $1.path.count }
-        guard !matching.isEmpty else { return nil }
-        return matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
     /// RFC 6265 domain matching: a host-only cookie ("example.com") goes to that host only; a domain

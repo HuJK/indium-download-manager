@@ -180,7 +180,7 @@ def program_texts(folder):
     """The texts a plug-in's programs and pages look up (t('...') and T('...')), and all their code."""
     asked, code = set(), ""
     for file in glob.glob(os.path.join(folder, "**/*"), recursive=True):
-        if file.endswith((".js", ".html", ".go")) and "/locales/" not in file and "/test/" not in file:
+        if file.endswith((".js", ".html", ".go", ".rs")) and "/locales/" not in file and "/test/" not in file:
             text = open(file, encoding="utf-8").read()
             code += text
             for m in re.finditer(r"""(?<![\w.])[tT]\((?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")""", text):

@@ -1,5 +1,5 @@
 import CFirewall
-import DMCore
+@testable import DMCore
 import XCTest
 @testable import TorrentKit
 
@@ -605,6 +605,43 @@ final class TorrentEngineTests: XCTestCase {
         XCTAssertEqual(client.store.task(taskID)?.state, .seeding)
         try assertSameFiles(files, source: content,
                             copy: client.layout.downloadsRoot.appendingPathComponent("Keep", isDirectory: true))
+    }
+
+    /// On a disk that is pulled out: midway, while seeding, and before the app starts.
+    func testADiskThatComesAndGoes() async throws {
+        let files = ["part.bin": 1_200_000, "d/e.bin": 30_000]
+        let content = try makeContent(name: "Far", files: files)
+        let seeder = try await startSeeder(content: content, uploadLimit: 256 * 1024)
+        var client = try makeClient()
+        let disk = client.layout.supportRoot.appendingPathComponent("disk")
+        try FileManager.default.createDirectory(at: disk, withIntermediateDirectories: true)
+        let place = try client.layout.places.add(disk).id, places = client.layout.places
+        let taskID = try await client.add(torrent: seeder.torrentData, placement: TaskPlacement(outside: place))
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        try await waitUntil("some progress") { (client.store.task(taskID)?.receivedBytes ?? 0) > 200_000 }
+
+        places.unplugged = [place]
+        try await waitUntil("out of the session") { !client.engine.isInSession(taskID) }
+        try await waitUntil("waits for the disk") { client.store.task(taskID)?.state == .needsUser }
+        XCTAssertTrue(client.store.task(taskID)?.entries.first?.error?.contains("disk") == true)
+
+        places.unplugged = []
+        try await waitUntil("back by itself") { client.engine.isInSession(taskID) }
+        seeder.session.setLimits(seeder.torrent, download: 0, upload: 0)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        try await waitUntil("download finishes") { client.store.task(taskID)?.state == .seeding }
+        try assertSameFiles(files, source: content, copy: disk.appendingPathComponent("Far", isDirectory: true))
+
+        places.unplugged = [place]
+        try await waitUntil("nothing to seed") { client.store.task(taskID)?.state == .completed }
+        client.engine.shutdown()
+
+        client.store.update(taskID) { task in for i in task.entries.indices { task.entries[i].state = .seeding } }
+        client = try makeClient(layout: client.layout)
+        client.engine.restore()
+        XCTAssertFalse(client.engine.isInSession(taskID))
+        XCTAssertEqual(client.store.task(taskID)?.state, .completed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SavePlaces.nowhere.path))
     }
 
     func testRestorePausedPartialDownloadThenFinish() async throws {

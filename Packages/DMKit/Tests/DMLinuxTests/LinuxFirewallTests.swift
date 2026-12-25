@@ -95,7 +95,7 @@ final class LinuxFirewallTests: XCTestCase {
         let archive = root.appendingPathComponent("image.tar.gz"), (size, sha) = try LinuxImageStore.digest(archive)
         let environment = LinuxEnvironment(folder: LinuxDaemonEngineTests.environmentFolder,
                                            catalog: LinuxImageCatalog([LinuxImage(name: "alpine:3.22.8", url: archive, sha256: sha, size: size)]))
-        let guest = try await environment.prepareRoot(key: key, image: "alpine:3.22.8", overlay: nil, stamp: root.appendingPathComponent("stamp"))
+        let guest = try await environment.open(key: key, image: "alpine:3.22.8")
 
         let backend = environment.backend
         let container = try XCTUnwrap(backend.allocate())
@@ -245,7 +245,7 @@ final class LinuxFirewallTests: XCTestCase {
         let archive = root.appendingPathComponent("image.tar.gz"), (size, sha) = try LinuxImageStore.digest(archive)
         let environment = LinuxEnvironment(folder: LinuxDaemonEngineTests.environmentFolder,
                                            catalog: LinuxImageCatalog([LinuxImage(name: "alpine:3.22.8", url: archive, sha256: sha, size: size)]))
-        let guest = try await environment.prepareRoot(key: "scope", image: "alpine:3.22.8", overlay: nil, stamp: root.appendingPathComponent("stamp"))
+        let guest = try await environment.open(key: "scope", image: "alpine:3.22.8")
         let backend = environment.backend
 
         func call(_ rules: FirewallRules, task: [FirewallRules]? = nil, _ targets: [String]) async throws -> [Bool] {

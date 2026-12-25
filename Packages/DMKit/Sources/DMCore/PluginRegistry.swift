@@ -15,9 +15,9 @@ public struct InstalledPlugin: Identifiable, Hashable, Sendable {
     /// Whether the app keeps the plugin's login out of its code and pages (plan section 9, custody):
     /// `cookies` is `none` or `managed`.
     public var cookieCustody: Bool { manifest.permissions.cookies != .read }
-    /// The plugin lets the user choose custody in its settings.
+    /// The plugin lets the user choose custody in its settings. With sockets of its own there is nothing to choose.
     public var cookieCustodyAdjustable: Bool {
-        [manifest.operation, manifest.engine, manifest.runtime].contains { $0?.permissions.cookiesAdjustable == true }
+        manifest.allPermissions.sockets.isEmpty && [manifest.operation, manifest.engine, manifest.runtime].contains { $0?.permissions.cookiesAdjustable == true }
     }
 
     /// When it was first installed; an update does not change it.
@@ -549,6 +549,9 @@ public final class PluginRegistry {
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(saved).write(to: file, options: .atomic)
     }
+
+    /// Each plugin's state folder is in it.
+    public var statesFolder: URL { layout.pluginStateDir }
 
     /// A file of the plugin's own state (e.g. the browser's tabs), in its state folder.
     public func stateFile(_ name: String, for id: String) -> URL {

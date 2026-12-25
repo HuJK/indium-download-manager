@@ -39,6 +39,30 @@ public struct PluginHTTPResponse: Sendable, Equatable {
     }
 }
 
+// As the interface has them (`daemon.request`).
+extension PluginHTTPRequest {
+    var wire: JSHostValue {
+        ["method": .string(method), "path": .string(path), "query": query.map { .string($0) } ?? .null,
+         "headers": .object(headers.mapValues { .string($0) }), "body": .string((body ?? Data()).base64EncodedString())]
+    }
+}
+
+extension PluginHTTPResponse {
+    var wire: JSHostValue {
+        ["status": .number(Double(status)), "headers": .object(headers.mapValues { .string($0) }), "body": .string(body.base64EncodedString())]
+    }
+
+    init(wire: JSHostValue) {
+        let status = wire["status"]?.intValue ?? 200
+        var headers: [String: String] = [:]
+        for (name, value) in wire["headers"]?.objectValue ?? [:] { headers[name.lowercased()] = value.stringValue }
+        for pair in wire["headers"]?.arrayValue ?? [] {
+            if let name = pair.arrayValue?.first?.stringValue { headers[name.lowercased()] = pair.arrayValue?.last?.stringValue }
+        }
+        self.init(status: (100...599).contains(status) ? status : 500, headers: headers, body: wire["body"]?.stringValue.flatMap { Data(base64Encoded: $0) } ?? Data())
+    }
+}
+
 /// `indium.tasks.create` (plan section 7): what the new-task window shows for the user to agree to.
 public struct PluginTaskProposal: Sendable {
     public var plugin: InstalledPlugin
@@ -104,8 +128,23 @@ public struct PluginRequestRef: Sendable {
     }
 }
 
-/// A plugin's operation logic while its pages talk to it (plan section 6): one runtime per plugin
-/// (one for the whole plugin), started by the first request and ended after `idleTimeout` with nothing to do.
+/// Something that needs a plugin's interface (`OperationLogicHost.hold`), as long as it is there.
+@MainActor
+public final class InterfaceHold {
+    private var letGo: (() -> Void)?
+
+    init(_ letGo: @escaping () -> Void) { self.letGo = letGo }
+
+    public func end() {
+        letGo?()
+        letGo = nil
+    }
+}
+
+/// The program behind a plugin's interface (plan section 6): one for the plugin. It is there as long as something needs it
+/// (user decision 2026-12-25): it starts with the first page or tab that opens and ends with the last. Counted are the pages
+/// and tabs that are open, a task's too (`hold`), questions and new-task windows that wait for the user, and events and
+/// requests until they are answered.
 @MainActor
 public final class OperationLogicHost {
     /// The plugin's tasks.
@@ -119,10 +158,11 @@ public final class OperationLogicHost {
     /// A request the app saw and handed to the operation logic as a `ref` (a `download` event):
     /// taken once, by a `tasks.create` that names it. Nil when it is gone (answered, or never existed).
     public var takeRequest: (@MainActor (InstalledPlugin, String) throws -> PluginRequestRef?)?
+    /// The program of a daemon plug-in, which is behind its screen, too.
+    public var daemon: (@MainActor (String) -> PluginDaemonEngine?)?
     /// `indium.browser.*` and the tab objects' calls (plan section 10, point 8): the action and its
     /// arguments; the app's RichWebview answers.
     public var browser: (@MainActor (InstalledPlugin, String, JSHostValue) async throws -> JSHostValue)?
-    public var idleTimeout: TimeInterval = 120
     /// Web pages and questions (`indium.web`, `indium.prompt`).
     public weak var desk: ProgramDesk?
     /// For loading the scripts, and for each slice of JS work.
@@ -134,8 +174,10 @@ public final class OperationLogicHost {
 
     private let context: @MainActor (InstalledPlugin) -> PluginScriptContext
     private var running: [String: Running] = [:]
-    /// Calls waiting for the user (the new-task window of `create`), per plugin: the
-    /// plugin's runtimes are not ended for being idle meanwhile (plan section 7).
+    /// Pages and tabs that are open, per plugin.
+    private var holds: [String: Int] = [:]
+    /// Calls waiting for the user (the new-task window of `create`), per plugin: its programs, a daemon's too, do not end
+    /// meanwhile (plan section 7).
     private var waitingForUser: [String: Int] = [:]
     /// Called when a plugin's wait for the user ended, so its idle runtime can be ended again.
     public var idleAgain: [String: @MainActor () -> Void] = [:]
@@ -154,27 +196,50 @@ public final class OperationLogicHost {
 
     private func waitForUser<T>(_ plugin: InstalledPlugin, _ work: () async throws -> T) async rethrows -> T {
         waitingForUser[plugin.id, default: 0] += 1
-        running[plugin.id]?.idle?.cancel()
         defer {
             waitingForUser[plugin.id, default: 1] -= 1
             if waitingForUser[plugin.id] == 0 { waitingForUser[plugin.id] = nil }
-            if let entry = running[plugin.id] { scheduleIdle(plugin.id, entry) }
+            if let entry = running[plugin.id] { endIfUnused(plugin.id, entry) }
             idleAgain[plugin.id]?()
         }
         return try await work()
     }
 
-    private final class Running {
-        let runtime: JSRuntimeHost
+    /// The program of an interface.
+    private final class Running: ProgramOwner {
+        var runtime: JSRuntimeHost!
+        var calls: ProgramCalls!
         var seat: ProgramSeat?
         var ready: Task<Void, Error>?
-        var idle: Task<Void, Never>?
         var busy = 0
-        init(runtime: JSRuntimeHost) { self.runtime = runtime }
+
+        var host: EngineHost? { nil }
+        var ownSeat: ProgramSeat? { seat }
+        func serves(_ taskID: UUID) -> Bool { false }
+        func end(_ taskID: UUID) {}
+        func moveFolder(_ taskID: UUID, _ move: () -> URL?) {}
+        func seat(_ taskID: UUID) -> ProgramSeat? { nil }
+        func seat(holding code: String) -> ProgramSeat? { seat.flatMap { $0.holds(code) ? $0 : nil } }
     }
 
     public init(context: @escaping @MainActor (InstalledPlugin) -> PluginScriptContext) {
         self.context = context
+    }
+
+    /// A page or a tab of the plugin's opened: its program starts, and stays until the hold ends. Nil: it has none.
+    public func hold(_ plugin: InstalledPlugin) -> InterfaceHold? {
+        if plugin.manifest.type == .daemon { return daemon?(plugin.id)?.hold() }
+        guard let area = plugin.manifest.operation, area.env == "js", area.entry != nil else { return nil }
+        holds[plugin.id, default: 0] += 1
+        let log = context(plugin).logger
+        Task { do { _ = try await start(plugin, area) } catch { log(.error, "the interface's program did not start: \(error.localizedDescription)") } }
+        return InterfaceHold { [weak self] in self?.letGo(plugin.id) }
+    }
+
+    private func letGo(_ pluginID: String) {
+        holds[pluginID, default: 1] -= 1
+        if holds[pluginID] == 0 { holds[pluginID] = nil }
+        if let entry = running[pluginID] { endIfUnused(pluginID, entry) }
     }
 
     /// Whether the plugin's operation logic is running now.
@@ -194,10 +259,9 @@ public final class OperationLogicHost {
             return .error(500, "operation logic failed to start: \(error.localizedDescription)")
         }
         entry.busy += 1
-        entry.idle?.cancel()
         defer {
             entry.busy -= 1
-            scheduleIdle(plugin.id, entry)
+            endIfUnused(plugin.id, entry)
         }
         do {
             let value = try await entry.runtime.evaluate("__indium_request(\(Self.requestValue(request).jsonString))",
@@ -237,6 +301,7 @@ public final class OperationLogicHost {
     public func settingsChanged(_ plugin: InstalledPlugin, _ change: SettingsChange) {
         guard let entry = running[plugin.id] else { return }
         let log = context(plugin).logger
+        entry.calls.settingsChanged(change)
         entry.runtime.submit(PluginScripts.settingsScript(change), timeout: timeout) { result in
             if case .failure(let error) = result { log(.error, "settings failed: \(error.localizedDescription)") }
         }
@@ -251,10 +316,10 @@ public final class OperationLogicHost {
     }
 
     private func post(_ plugin: InstalledPlugin, _ event: String, _ payload: JSHostValue, to function: String) async -> Task<JSHostValue?, Never>? {
+        if plugin.manifest.type == .daemon { return daemon?(plugin.id)?.happened(event, payload) }
         guard let area = plugin.manifest.operation, area.env == "js", area.entry != nil else { return nil }
         guard let entry = try? await start(plugin, area) else { return nil }
         entry.busy += 1
-        entry.idle?.cancel()
         let script = "\(function)(\(JSHostValue.string(event).jsonString), \(payload.jsonString))"
         let timeout = requestTimeout
         let log = context(plugin).logger
@@ -267,7 +332,7 @@ public final class OperationLogicHost {
         return Task { [weak self] in
             defer {
                 entry.busy -= 1
-                self?.scheduleIdle(plugin.id, entry)
+                self?.endIfUnused(plugin.id, entry)
             }
             do {
                 var iterator = results.makeAsyncIterator()
@@ -286,9 +351,9 @@ public final class OperationLogicHost {
     /// Ends the plugin's operation logic (turned off, removed, updated, pulled by its market).
     public func stop(_ pluginID: String) {
         guard let entry = running.removeValue(forKey: pluginID) else { return }
-        entry.idle?.cancel()
         entry.ready?.cancel()
         entry.seat?.end()
+        entry.calls.end()
         entry.runtime.close()
     }
 
@@ -303,11 +368,18 @@ public final class OperationLogicHost {
             try await entry.ready?.value
             return entry
         }
-        let context = context(plugin)
-        let runtime = PluginScripts.makeRuntime(context, area: area, name: "operation", timeout: timeout)
-        registerTasks(runtime, plugin: plugin, allowed: area.permissions.tasks)
-        registerBrowser(runtime, plugin: plugin, allowed: plugin.manifest.showsWebsites)
-        let entry = Running(runtime: runtime)
+        let context = context(plugin), entry = Running()
+        entry.calls = ProgramCalls(context, area: area, owner: entry)
+        let runtime = PluginScripts.makeRuntime(context, area: area, name: "operation", timeout: timeout, calls: entry.calls)
+        entry.runtime = runtime
+        entry.calls.tasks = tasks(for: plugin, allowed: area.permissions.tasks) { [weak runtime] in runtime?.isClosed == false }
+        // A question waits as long as the user does.
+        entry.calls.waiting = { [weak self, weak entry] waits in
+            guard let entry else { return }
+            entry.busy += waits ? 1 : -1
+            if !waits { self?.endIfUnused(plugin.id, entry) }
+        }
+        entry.calls.browser = browser(for: plugin)
         entry.seat = Self.seat(runtime, desk, plugin: plugin, area: area, timeout: requestTimeout)
         running[plugin.id] = entry
         let timeout = self.timeout
@@ -315,7 +387,7 @@ public final class OperationLogicHost {
         entry.ready = Task {
             try await PluginScripts.load(runtime, context, area: area, timeout: timeout)
             for answer in answers {
-                _ = try? await runtime.evaluate("__indium_dispatch('answer', \(answer.jsonString))", timeout: timeout)
+                _ = try? await runtime.evaluate("__indium_call('daemon.answer', \(answer.jsonString))", timeout: timeout)
             }
         }
         do {
@@ -327,82 +399,59 @@ public final class OperationLogicHost {
         return entry
     }
 
-    private func scheduleIdle(_ pluginID: String, _ entry: Running) {
-        guard entry.busy == 0, running[pluginID] === entry, !isWaitingForUser(pluginID) else { return }
-        entry.idle?.cancel()
-        let delay = idleTimeout
-        entry.idle = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(delay, 0) * 1_000_000_000))
-            guard !Task.isCancelled, let self, self.running[pluginID] === entry, entry.busy == 0,
-                  !self.isWaitingForUser(pluginID) else { return }
+    private func endIfUnused(_ pluginID: String, _ entry: Running) {
+        // In a moment: what comes next may have been asked already.
+        Task { @MainActor [weak self] in
+            guard let self, self.running[pluginID] === entry, entry.busy == 0, self.holds[pluginID] == nil, !self.isWaitingForUser(pluginID) else { return }
             self.stop(pluginID)
         }
     }
 
-    /// `indium.tasks`: create and list, if the area declared `permissions.tasks` (an operation
-    /// area, or a daemon's runtime).
-    func registerTasks(_ runtime: JSRuntimeHost, plugin: InstalledPlugin, allowed: Bool) {
-        runtime.registerAsyncOp("indium.tasks") { [weak self] args, completion in
-            guard allowed else {
-                completion(.failure(JSHostError.typeError("this plugin did not declare permissions.tasks")))
-                return nil
-            }
-            let work = Task { @MainActor [weak self, weak runtime] in
-                guard let self else { return completion(.failure(JSRuntimeError.closed)) }
-                do {
-                    let value = try await self.handleTasks(args, plugin: plugin)
-                    if args["action"]?.stringValue == "create", runtime?.isClosed ?? true {
-                        // Nobody to answer: the next runtime gets it.
-                        self.unanswered[plugin.id, default: []].append(.object(["request": args["request"] ?? .null, "task": value]))
-                    }
-                    completion(.success(value))
-                } catch let error as JSHostError {
-                    completion(.failure(error))
-                } catch {
-                    completion(.failure(JSHostError("MessageError", error.localizedDescription)))
+    /// The functions of `tasks` for one program of the plug-in, if its area declared `permissions.tasks` (an interface, or
+    /// a daemon).
+    /// - Parameter isThere: whether the program is still there for an answer; if not, the next one gets it (`daemon.answer`).
+    package func tasks(for plugin: InstalledPlugin, allowed: Bool, isThere: @escaping @MainActor () -> Bool)
+        -> @MainActor (String, JSHostValue) async throws -> JSHostValue {
+        { [weak self] method, params in
+            guard allowed else { throw JSHostError.typeError("this plugin did not declare permissions.tasks") }
+            guard let self else { throw JSRuntimeError.closed }
+            do {
+                let value = try await self.handleTasks(method, params, plugin: plugin)
+                if method == "create", !isThere() {
+                    self.unanswered[plugin.id, default: []].append(["request": params["draft"]?["request"] ?? .null, "task": value])
                 }
+                return value
+            } catch let error as JSHostError {
+                throw error
+            } catch {
+                throw JSHostError("MessageError", error.localizedDescription)
             }
-            return { work.cancel() }
         }
     }
 
     /// Pages and questions of an interface's runtime; its pages' events are `indium.on('page')`.
     static func seat(_ runtime: JSRuntimeHost, _ desk: ProgramDesk?, plugin: InstalledPlugin, area: PluginArea, timeout: TimeInterval) -> ProgramSeat? {
-        let seat = desk?.seat(.interface(UUID()), plugin: plugin, area: area) { [weak runtime] event, done in
+        desk?.seat(.interface(UUID()), plugin: plugin, area: area) { [weak runtime] event, done in
             guard let runtime else { return done() }
-            runtime.submit("__indium_event('page', \(event.jsonString))", timeout: timeout) { _ in
+            runtime.submit("__indium_call('engine.page', \(event.jsonString))", timeout: timeout) { _ in
                 DispatchQueue.main.async { MainActor.assumeIsolated { done() } }
             }
         }
-        ProgramSeat.install(runtime) { [weak seat] _ in seat }
-        return seat
     }
 
-    /// `indium.browser`, if the plugin has a browser (`operation.browser`) or a website as its screen.
-    private func registerBrowser(_ runtime: JSRuntimeHost, plugin: InstalledPlugin, allowed: Bool) {
-        runtime.registerAsyncOp("indium.browser") { [weak self] args, completion in
-            guard allowed else {
-                completion(.failure(JSHostError.typeError("this plugin did not declare operation.browser or a page with a url")))
-                return nil
+    /// The functions of `browser` for the program behind the plug-in's screen, if there is one on it.
+    package func browser(for plugin: InstalledPlugin) -> (@MainActor (String, JSHostValue) async throws -> JSHostValue)? {
+        guard plugin.manifest.showsWebsites else { return nil }
+        return { [weak self] method, params in
+            guard let browser = self?.browser else { throw JSHostError.typeError("no browser here") }
+            do { return try await browser(plugin, method, params) } catch let error as JSHostError { throw error } catch {
+                throw JSHostError("MessageError", error.localizedDescription)
             }
-            let work = Task { @MainActor [weak self] in
-                guard let self, let browser = self.browser else {
-                    return completion(.failure(JSHostError.typeError("no browser here")))
-                }
-                do {
-                    completion(.success(try await browser(plugin, args["action"]?.stringValue ?? "", args)))
-                } catch let error as JSHostError {
-                    completion(.failure(error))
-                } catch {
-                    completion(.failure(JSHostError("MessageError", error.localizedDescription)))
-                }
-            }
-            return { work.cancel() }
         }
     }
 
-    private func handleTasks(_ args: JSHostValue, plugin: InstalledPlugin) async throws -> JSHostValue {
-        switch args["action"]?.stringValue {
+    private func handleTasks(_ method: String, _ args: JSHostValue, plugin: InstalledPlugin) async throws -> JSHostValue {
+        switch method {
         case "mine":
             return .array((mine?(plugin) ?? []).map(\.value))
         case "create":
@@ -419,7 +468,7 @@ public final class OperationLogicHost {
             let origin = draft["origin"]?.stringValue.flatMap(URL.init(string:))
             var files = try Self.files(draft, from: origin)
             guard !files.isEmpty else { throw JSHostError.typeError("tasks.create needs at least one file") }
-            let folder = args["folder"]?.boolValue ?? (files.count > 1)
+            let folder = draft["folder"]?.boolValue ?? (files.count > 1)
             guard folder || files.count == 1 else { throw JSHostError.typeError("tasks.create: a task that is not a folder has one file") }
             // What no engine took by the end goes back; dropped, when there is a task that did without.
             var given: [any TaskHandle] = [], one: (any TaskHandle)?, made = false, waiting: [@MainActor (Bool) -> Void] = []
@@ -449,7 +498,7 @@ public final class OperationLogicHost {
             }
             let proposal = PluginTaskProposal(plugin: plugin, name: draft["name"]?.stringValue, files: files, handle: one, engine: engine,
                                               options: (try? draft["options"]?.decode([String: JSONValue].self)) ?? [:], folder: folder,
-                                              oneFile: args["folder"]?.boolValue == false, origin: origin)
+                                              oneFile: draft["folder"]?.boolValue == false, origin: origin)
             let value = try await waitForUser(plugin, { try await create(proposal) })
             made = !value.isNull
             return value
@@ -458,9 +507,9 @@ public final class OperationLogicHost {
             guard let id = args["id"]?.stringValue.flatMap(UUID.init(uuidString:)) else {
                 throw JSHostError.typeError("a task handle needs a task id")
             }
-            return try await handle(plugin, args["action"]?.stringValue ?? "", id, args)
+            return try await handle(plugin, method, id, args)
         default:
-            throw JSHostError.typeError("unknown tasks action")
+            throw JSHostError.typeError("there is no tasks.\(method)")
         }
     }
 
@@ -477,6 +526,13 @@ public final class OperationLogicHost {
         } catch let error as SubtaskError {
             throw JSHostError.typeError(error.localizedDescription)
         }
+    }
+
+    /// `daemon.request`'s argument, for a script.
+    static func scriptRequest(_ wire: JSHostValue) -> JSHostValue {
+        requestValue(PluginHTTPRequest(method: wire["method"]?.stringValue ?? "GET", path: wire["path"]?.stringValue ?? "/", query: wire["query"]?.stringValue,
+                                       headers: (wire["headers"]?.objectValue ?? [:]).compactMapValues(\.stringValue),
+                                       body: wire["body"]?.stringValue.flatMap { Data(base64Encoded: $0) }))
     }
 
     package static func requestValue(_ request: PluginHTTPRequest) -> JSHostValue {

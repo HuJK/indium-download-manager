@@ -27,8 +27,6 @@ public struct EngineStart: Sendable {
     public var subtasks: [SubtaskStatus] = []
     /// The task's folder: the only place the engine may write.
     public var folder: URL
-    /// Task options changed while the engine was not running.
-    public var pendingOptions: [String: JSONValue]
     /// `Cookie` headers for the files whose request says `cookies: "jar"` (by entry id), read from
     /// the plugin's login data just now. Never stored with the task.
     public var cookieHeaders: [UUID: String] = [:]
@@ -45,13 +43,12 @@ public struct EngineStart: Sendable {
     public var choose = false
 
     public init(taskID: UUID, descriptor: TaskDescriptor, savedState: JSONValue? = nil, transfers: [TransferStatus] = [],
-                folder: URL, pendingOptions: [String: JSONValue] = [:]) {
+                folder: URL) {
         self.taskID = taskID
         self.descriptor = descriptor
         self.savedState = savedState
         self.transfers = transfers
         self.folder = folder
-        self.pendingOptions = pendingOptions
     }
 }
 

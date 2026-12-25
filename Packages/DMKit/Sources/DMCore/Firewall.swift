@@ -103,7 +103,7 @@ public final class Firewall: @unchecked Sendable {
         }
     }
 
-    static func lookUp(_ host: String) async throws -> [IPAddress] {
+    package static func lookUp(_ host: String) async throws -> [IPAddress] {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 var hints = addrinfo()

@@ -36,7 +36,8 @@ extension AreaPermissions {
             if !more.isEmpty { out.append("\(name): " + more.map(\.raw).joined(separator: ", ")) }
         }
         hosts("network", network, limit.network)
-        if cookies > limit.cookies { out.append("cookies: \(cookies.rawValue)") }
+        // With sockets a login that is only used is as good as read: the first time both are there is news, too.
+        if readsCookies, !limit.readsCookies { out.append("cookies: read") } else if cookies > limit.cookies { out.append("cookies: \(cookies.rawValue)") }
         if cookiesAdjustable, !limit.cookiesAdjustable, limit.cookies != .read { out.append("cookiesAdjustable") }
         if let web {
             let allowed = limit.web
@@ -167,6 +168,12 @@ extension PluginManifest {
     /// Everything the plugin may do, over its areas.
     public var allPermissions: AreaPermissions {
         [operation, engine, runtime].compactMap { $0?.permissions }.reduce(AreaPermissions()) { $0.joined($1) }
+    }
+
+    /// Whether the programs of an area may read the cookies the plugin's login has for a site: one the area may connect to.
+    /// (Areas are apart, but what they keep is not: sockets in one count for all.)
+    public func readsCookies(of host: String, in area: AreaPermissions) -> Bool {
+        area.cookies != .none && allPermissions.readsCookies && area.rules.action(name: host) == .allow
     }
 
     /// Holds every area to what the market reviewed. A converted extension or userscript never wrote

@@ -1,0 +1,21 @@
+[package]
+name = "unpack"
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+flate2 = "1.1.11"
+tar = "0.4.47"
+wit-bindgen = { version = "0.64", features = ["async"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+panic = "abort"

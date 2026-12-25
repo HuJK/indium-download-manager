@@ -46,7 +46,7 @@ struct NewTaskView: View {
                 }
             }
             .onChange(of: form.lead?.id ?? EngineRef.http.id, initial: true) { _, engine in
-                if !pickedDirectory { form.directory = model.lastDirectory(for: engine) }
+                if !pickedDirectory { form.spot = model.lastSpot(for: engine) }
             }
             .onChange(of: form.text) { form.changed() }
             .onChange(of: form.draft?.request) { form.changed() }
@@ -231,11 +231,11 @@ struct NewTaskView: View {
                 }
             }
             NavigationLink {
-                DocumentsFolderPicker(root: model.layout.downloadsRoot, owned: model.store.ownedFolders, selection: Binding(
-                    get: { form.directory },
-                    set: { form.directory = $0; pickedDirectory = true; form.folderError = nil }))
+                SaveFolderPicker(selection: Binding(
+                    get: { form.spot },
+                    set: { form.spot = $0; pickedDirectory = true; form.folderError = nil }))
             } label: {
-                LabeledContent("Save In", value: form.directory.map { BuildFlavor.appName + " \u{203A} " + $0.replacingOccurrences(of: "/", with: " \u{203A} ") } ?? BuildFlavor.appName)
+                LabeledContent("Save In", value: form.spot.name(in: model.layout))
             }
             NavigationLink {
                 FirewallView(owner: .task, rules: $form.firewall)
@@ -249,8 +249,12 @@ struct NewTaskView: View {
                 Text(folderError).foregroundStyle(.red)
             } else if one != nil {
                 let shown = TaskPlacement(name: form.fileName.isEmpty ? name : form.fileName).cleanName ?? name
-                let path = (form.directory.map { $0.replacingOccurrences(of: "/", with: " \u{203A} ") + " \u{203A} " } ?? "") + shown
-                Text(L("Saved to: Files app > On My \(UIDevice.current.model) > \(BuildFlavor.appName) > \(path)"))
+                if form.spot.outside != nil {
+                    Text(L("Saved to: \(form.spot.name(in: model.layout) + " \u{203A} " + shown)"))
+                } else {
+                    let path = (form.spot.directory.map { $0.replacingOccurrences(of: "/", with: " \u{203A} ") + " \u{203A} " } ?? "") + shown
+                    Text(L("Saved to: Files app > On My \(UIDevice.current.model) > \(BuildFlavor.appName) > \(path)"))
+                }
             }
         }
     }
@@ -322,7 +326,7 @@ struct NewTaskView: View {
         if form.held != nil { return L("Take over the current download") }
         let engines = Set(form.lines.compactMap { $0.engine?.id })
         guard form.engine == nil, engines.count == 1, let lead = form.lead else { return L("Automatic") }
-        return L("Automatic - \(Self.name(of: lead))")
+        return L("Automatic - \(Self.name(of: model.coordinator.engine(lead, outside: form.spot.outside)))")
     }
 
     @ViewBuilder

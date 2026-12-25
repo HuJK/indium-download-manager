@@ -12,6 +12,9 @@ public struct FFmpeg: MediaCore {
     /// back the next time FFmpeg waits for them (Packages/NativeGate).
     public static func socketsMayBeTakenBack() { indium_media_resume() }
 
+    /// What decodes and encodes video for the Linux environment (`LinuxBackend.setVideo`).
+    public static var videoDevices: UnsafeRawPointer { indium_media_video() }
+
     @discardableResult
     public func run(_ job: MediaJob) async throws -> Data {
         try Task.checkCancellation()

@@ -68,7 +68,7 @@ for option in "$@"; do
         *) die "unknown option: $option" ;;
     esac
 done
-CURRENT="$({ cat "${BASH_SOURCE[0]}" "$BRIDGE"/* "$GATE"/gate*; xcodebuild -version; } | shasum -a 256 | cut -d' ' -f1)"
+CURRENT="$({ cat "${BASH_SOURCE[0]}" "$BRIDGE"/* "$GATE"/gate* "$ROOT/Linux/include/indium_linux.h"; xcodebuild -version; } | shasum -a 256 | cut -d' ' -f1)"
 if [[ $FORCE == 0 && -d "$OUT" && "$(cat "$WORK/fingerprint" 2> /dev/null)" == "$CURRENT" ]]; then
     echo "IndiumMedia.xcframework is up to date"
     exit 0
@@ -174,10 +174,14 @@ build() { # name, sdk, target triple, FFmpeg's flag for the oldest system, cmake
         # shellcheck disable=SC2086
         "$cxx" $flags -std=c++17 -Os -I"$SRC/ffmpeg" -I"$build/ffmpeg" -c "$BRIDGE/$source.cpp" -o "$build/$source.o"
     done
+    for source in videodevice videocodec; do
+        # shellcheck disable=SC2086
+        "$cc" $flags -std=gnu17 -O2 -Wall -Wextra -Wno-deprecated-declarations -I"$ROOT/Linux/include" -I"$SRC/ffmpeg" -I"$build/ffmpeg" -c "$BRIDGE/$source.c" -o "$build/$source.o"
+    done
     local exports; exports="$(grep -oE '\bindium_media_[a-z]+\(' "$BRIDGE/indiummedia.h" | tr -d '(' | sort -u)"
     local extra; extra="$(sed -n 's/^EXTRALIBS-[a-z]*=//p' "$build/ffmpeg/ffbuild/config.mak" | tr ' ' '\n' | grep -vE '^$|^-(lm|pthread|lvpx|lopus|lmp3lame)$' | awk '$0=="-framework"{getline n; if(!s[n]++)print "-framework " n; next} !s[$0]++' | tr '\n' ' ')"
     # shellcheck disable=SC2086,SC2046
-    "$cxx" $flags -dynamiclib -install_name "$id" -o "$base/IndiumMedia" "$build/mediagate.o" "$build/runs.o" "${tools[@]}" \
+    "$cxx" $flags -dynamiclib -install_name "$id" -o "$base/IndiumMedia" "$build/mediagate.o" "$build/runs.o" "$build/videodevice.o" "$build/videocodec.o" "${tools[@]}" \
         "$build"/ffmpeg/libavdevice/libavdevice.a "$build"/ffmpeg/libavfilter/libavfilter.a "$build"/ffmpeg/libavformat/libavformat.a "$build"/ffmpeg/libavcodec/libavcodec.a "$build"/ffmpeg/libswscale/libswscale.a \
         "$build"/ffmpeg/libswresample/libswresample.a "$build"/ffmpeg/libavutil/libavutil.a "$prefix"/lib/libvpx.a "$prefix"/lib/libopus.a "$prefix"/lib/libmp3lame.a \
         $(for f in $exports; do printf -- '-Wl,-exported_symbol,_%s ' "$f"; done) -Wl,-dead_strip $extra -liconv

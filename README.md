@@ -22,6 +22,7 @@
 - **資料夾任務**：一個連結解析出多個檔案時是一個任務，點進去看裡面的檔案，每個檔案各自選引擎。
   可以全部暫停、全部繼續、移除（保留檔案，或連檔案一起刪）。同一個連結解析兩次，會放在不同的資料夾。
 - **下載路徑**：可以選子資料夾當分類，每個引擎記住上次的選擇；現有任務的資料夾不能選，免得刪除那個任務時一起刪掉。
+- **下載到外接硬碟**：也可以選 App 外面的資料夾，沒抓完的檔案直接寫在那裡，不佔手機空間；硬碟拔掉時任務停下來等，接回來自動繼續。
 - **速度和剩餘時間**：所有引擎的任務都有。
 - **插件解析失敗時顯示錯誤**：插件認領了網址卻解析失敗時，以前會改成直接下載那個網頁，現在顯示插件的錯誤。
 - **選引擎改由任務協調器統一處理**：沒有引擎能下載的網址（例如 `ftp:`）在加入時就提示，不再變成一個馬上失敗的任務。
@@ -65,11 +66,12 @@
 - **任務類型**：檔案、資料夾，或「完成時決定」：下載完只有一個檔案就只留那個檔案，兩個以上放進同名的資料夾。
   使用者取的名稱優先；沒有取的話，引擎可以在下載途中用 `setFileName` 取名。引擎只能寫自己的任務資料夾，不能建立符號連結。
 - **不受信任的憑證**：插件的瀏覽器遇到自簽憑證會先警告，由你決定要不要繼續；只對那一張憑證有效，記 7 天。
-- **WASM 環境**：引擎可以是 WASI 模組（例如 Go 的 `GOOS=wasip1`），用 WasmKit 直譯。範例「下載後解壓縮」（`Samples/indium-plugin-unpack`）。
+- **WASM 環境**：引擎和守護進程可以是 WASI 0.3 的 component（Rust 的 `wasm32-wasip3`、Go 的 `componentize-go`；底下也可以用 0.2），用 Wasmtime 執行，iOS 上是直譯。
+  檔案、socket、HTTP、TLS 都是 WASI 標準的，經過 App 的防火牆。範例「下載後解壓縮」（`Samples/indium-plugin-unpack`，Rust）。
 - **守護進程型插件**：整個插件一個常駐的 runtime，吃新建任務視窗的輸入、跑所有任務、回答自己的頁面。
   範例「IPFS（示範）」（`Samples/indium-plugin-ipfs`）：從閘道下載 CAR，逐塊驗證後組回檔案。
 - **Linux 環境**：守護進程型插件可以是一個 Linux 程式，在自己的容器裡跑（ish-arm64 的分支；Alpine 3.22.8，加上插件的 `overlay.zip`）。
-  程式經過宣告的本機通訊埠和 App 溝通，介面也可以由它自己回。範例「多連線下載（Linux 示範）」（`Samples/indium-plugin-linux-fetch`，Go）。
+  程式用 vsock 和 App 溝通，別的 App 連不到；宣告了就能用手機的硬體編解碼影片（`/dev/video0`、`/dev/video1`）。介面也可以由它自己回。範例「多連線下載（Linux 示範）」（`Samples/indium-plugin-linux-fetch`，Go）。
 - **防火牆**：L3 比對解析後的 IP 和埠（連出去、連進來），L4 比對網域。App、每個插件、每個任務各有一份，格式一樣，每一份都放行才連得出去；BT 和 ed2k 也算。
   Indium SE 固定擋 5353 和 49152。細節和管不到的地方見 [docs/architecture.md](docs/architecture.md) 的「防火牆」。
 - **插件從哪裡來**：插件目錄裡標明每個插件是從原始碼編譯、作者自己編譯（未核對原始碼），還是未公開原始碼。
@@ -181,6 +183,12 @@ ed2k 引擎（只有完整版要）：
 
 ```bash
 scripts/build-ed2k.sh
+```
+
+WASM 的執行核心（兩個版本都要；要 Rust，加上 `aarch64-apple-darwin`、`aarch64-apple-ios`、`aarch64-apple-ios-sim` 三個 target，第一次大約 4 分鐘）：
+
+```bash
+Wasm/build.sh
 ```
 
 再產生 Xcode 專案：
@@ -349,14 +357,13 @@ python3 -I scripts/check-ascii.py
   - `fetch` 會先把整個回應下載完（上限 64 MB），`response.body` 不是邊下載邊讀。
   - 插件產生的檔案（blob 網址）在 App 重開後失效，要靠插件在 `onStart` 重新建立。
   - 從插件目錄安裝的插件包要自帶 `plugin.json`，裡面的 id 要等於插件目錄上的 id。從資料夾安裝（完整版）可以只有 `manifest.json`。
-- **執行環境**：JS（QuickJS）、WASM（WASI preview 1，直譯，沒有 socket 和執行緒）、Linux（只有守護進程型）。沒有 Python。
+- **執行環境**：JS（QuickJS）、WASM（WASI 0.3 和 0.2 的 component，沒有執行緒；iOS 上是直譯）、Linux（只有守護進程型）。沒有 Python。
   第一版插件格式的 `backend`、`engine` 只定義了格式，要執行程式請用第二版。
 - **Linux 環境**：
   - 映像檔只有 Alpine 3.22.8；白名單寫在 App 裡，還沒放進插件目錄索引。
   - 實機上沒有多播的 entitlement，iOS 本身會擋多播，防火牆放行 5353 也送不出去。
   - 容器沒有記憶體、CPU 上限。容器看不到別的容器的程式，也不能掛載資料夾；但所有容器在同一個行程裡，模擬器本身的漏洞仍可能突破隔離。
-  - 解除安裝的插件，它的根目錄和映像檔不會自動清掉。
-  - 用的 ish-arm64 分支（GPLv3）公開在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/d672cc82a2b42d44c25cf32ab329e868a8e0ecc6) 的 `indium/platform-linux`，改了分支要一起更新這個連結。
+  - 用的 ish-arm64 分支（GPLv3）公開在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/8a59da6060c53f1ae0e40de6d47329d34114598a) 的 `indium/platform-linux`，改了分支要一起更新這個連結。
 - **ed2k**：只能在前景下載；只收檔案連結，不收伺服器連結和搜尋。
 - **BitTorrent**：
   - 只能在前景下載和做種。
@@ -392,14 +399,15 @@ Packages/DMMedia/    媒體核心：FFmpeg 的 ffmpeg 和 ffprobe
 Packages/NativeGate/ 自己開檔、自己連線的函式庫要過的關卡
 scripts/             編第三方函式庫的腳本、check-localization.py、update-ca-bundle.sh
 Linux/               Linux 環境的橋接層（C）和 build.sh（編 ish-arm64 分支，產生 xcframework）
+Wasm/                程式和 App 之間的函式（wit/indium.wit）、WASM 的執行核心（host，Rust）和 build.sh（產生 xcframework）
 Vendor/              編好的 xcframework 和下載快取（不進 git）
 Packages/DMKit/      跨平台的 core（macOS、Linux 都能測試）
   Sources/DMCore     任務、插件 manifest、權限、傳輸引擎的接口
   Sources/CQuickJS   quickjs-ng（MIT）
   Sources/DMRuntime  JS 執行環境、Gopeed 相容層、網頁和媒體的接口、守護進程
-  Sources/DMWasm     WASM 環境（WasmKit）
-  Sources/DMLinux    Linux 環境（容器、映像檔、本機通訊）
-  Binaries/          Linux/build.sh 產生的 IndiumLinux.xcframework
+  Sources/DMWasm     WASM 環境（Wasmtime）、腳本的底層連線
+  Sources/DMLinux    Linux 環境（容器、映像檔、和程式的通訊）
+  Binaries/          Linux/build.sh、Wasm/build.sh 產生的 xcframework
   Sources/DMMarket   插件目錄索引、簽章、插件包
   Sources/market-tool  插件目錄工具（作者的 publish；商店的檢查、建索引、簽章）
 Packages/DMApple/    Apple 轉接層：URLSession 背景引擎、WKWebView 頁面
@@ -445,6 +453,7 @@ Experiments/         規劃用的小實驗，不屬於 App
 - FFmpeg 9.1 用 LGPL 2.1 的組合，做成獨立的動態 framework，和 libvpx（BSD）、Opus（BSD）、LAME（LGPL 2）一起；改了哪些地方、怎麼編，都在 `Packages/DMMedia/Bridge` 和 `scripts/build-ffmpeg.sh`。
 - libcurl 是 curl-impersonate（MIT）改過的 curl，加上 BoringSSL（Apache License 2.0）、nghttp2（MIT）、Brotli（MIT）、Zstandard（BSD）。
 - ed2k 引擎是 njMule（GPL 第 3 版或更新的版本），只有完整版有；改動在 `Packages/Ed2kKit/patch`。
-- Linux 環境用 iSH 的 ish-arm64 分支（GPLv3，另附 `LICENSE.IOS` 允許經由 App Store 發佈）；分支的原始碼在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/d672cc82a2b42d44c25cf32ab329e868a8e0ecc6)，repo 裡的 `Packages/DMKit/Binaries` 就是從那個 commit 編出來的（`Linux/build.sh`，用 `ISH_SRC` 指定位置）。
-  WASM 環境用 WasmKit（MIT）和 Swift System（Apache License 2.0）。
+- Linux 環境用 iSH 的 ish-arm64 分支（GPLv3，另附 `LICENSE.IOS` 允許經由 App Store 發佈）；分支的原始碼在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/8a59da6060c53f1ae0e40de6d47329d34114598a)，repo 裡的 `Packages/DMKit/Binaries` 就是從那個 commit 編出來的（`Linux/build.sh`，用 `ISH_SRC` 指定位置）。
+- WASM 環境用 Wasmtime（Apache License 2.0 加 LLVM 例外）、rustls、Tokio 和它們用到的 Rust 函式庫（MIT、Apache License 2.0、BSD、ISC 等），
+  版本固定在 `Wasm/host/Cargo.lock`，授權文字由 `Wasm/licenses.py` 收集。
 - Gopeed 擴充的程式碼不在本 repo 裡。相容層是依照 Gopeed 公開的 API 自己實作的，沒有使用 Gopeed 的程式碼（Gopeed 採 GPLv3）。

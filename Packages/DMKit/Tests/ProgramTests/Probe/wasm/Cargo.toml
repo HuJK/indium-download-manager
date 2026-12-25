@@ -1,0 +1,29 @@
+[package]
+name = "probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# The whole plug-in in one program, instead of one for each task.
+daemon = []
+
+[dependencies]
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+wit-bindgen = { version = "0.64", features = ["async"] }
+
+[target.'cfg(target_env = "p3")'.dependencies]
+wasip3 = "0.12.0"
+
+[target.'cfg(target_env = "p2")'.dependencies]
+wasip2 = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

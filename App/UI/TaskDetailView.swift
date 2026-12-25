@@ -91,7 +91,7 @@ struct TaskDetailView: View {
             }
             .environment(\.editMode, $editMode)
             // The title's own menu renames the task.
-            .navigationTitle(Binding(get: { model.store.task(taskID)?.title ?? "" }, set: { try? model.coordinator.edit(taskID, TaskPlacement(title: $0, directory: task.directory)) }))
+            .navigationTitle(Binding(get: { model.store.task(taskID)?.title ?? "" }, set: { try? model.coordinator.edit(taskID, TaskPlacement(title: $0, directory: task.directory, outside: task.outside)) }))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if let url = task.openURL(in: model.layout) {
@@ -136,14 +136,15 @@ private struct TaskFolderRow: View {
 
     var body: some View {
         NavigationLink {
-            DocumentsFolderPicker(root: model.layout.downloadsRoot, owned: model.store.ownedFolders, selection: Binding(
-                get: { model.store.task(task.id)?.directory }, set: move))
+            SaveFolderPicker(selection: Binding(get: { spot(model.store.task(task.id) ?? task) }, set: move))
         } label: {
-            LabeledContent("Save In", value: task.directory.map { BuildFlavor.appName + " \u{203A} " + $0.replacingOccurrences(of: "/", with: " \u{203A} ") } ?? BuildFlavor.appName)
+            LabeledContent("Save In", value: spot(task).name(in: model.layout))
         }
     }
 
-    private func move(to directory: String?) {
-        do { try model.coordinator.edit(task.id, TaskPlacement(directory: directory)) } catch { model.showBanner(error.localizedDescription) }
+    private func spot(_ task: DownloadTask) -> SaveSpot { SaveSpot(outside: task.outside, directory: task.directory) }
+
+    private func move(to spot: SaveSpot) {
+        do { try model.coordinator.edit(task.id, TaskPlacement(directory: spot.directory, outside: spot.outside)) } catch { model.showBanner(error.localizedDescription) }
     }
 }

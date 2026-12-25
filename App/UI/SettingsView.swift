@@ -101,8 +101,7 @@ struct LicensesView: View {
         items.append(("FFmpeg", L("Joining, remuxing and converting media, with LAME, libvpx and Opus - GNU LGPL version 2.1 or later, BSD"), "ffmpeg"))
         items.append(("libcurl", L("curl as changed by curl-impersonate, with BoringSSL, nghttp2, Brotli and Zstandard - curl, MIT, Apache License 2.0, BSD"), "curl"))
         items.append(("QuickJS-ng", L("JavaScript runtime - MIT"), "quickjs-ng"))
-        items.append(("WasmKit", L("Interpreter of the WASM runtime - MIT"), "wasmkit"))
-        items.append(("Swift System", L("System call interface used by WasmKit - Apache License 2.0"), "swift-system"))
+        items.append(("Wasmtime", L("WASM runtime, with rustls, Tokio and the Rust libraries they use - Apache License 2.0, MIT, BSD, ISC"), "wasmtime"))
         items.append((L("iSH (ish-arm64 fork)"), L("Emulator and system call layer of the Linux runtime - GNU GPL version 3 + LICENSE.IOS"), "ish"))
         return items
     }

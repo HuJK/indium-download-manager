@@ -16,15 +16,19 @@ public struct PluginScriptContext: @unchecked Sendable {
     /// The plugin's login data (plan section 9). Given to the code only when it declared
     /// `permissions.cookies` other than `none`.
     public var cookieJar: CookieJar?
-    /// ffmpeg and ffprobe (`indium.ffmpeg`), for the programs of tasks.
+    /// ffmpeg and ffprobe, for the programs of tasks.
     public var media: (any MediaCore)?
+    /// Raw sockets, for scripts.
+    public var sockets: (any SocketCore)?
     /// Where `indium.jar.save` keeps whole sign-in states.
     public var cookieSnapshots: CookieSnapshots?
 
     public init(plugin: InstalledPlugin, settings: [String: JSONValue], storage: KeyValueStore,
                 transport: any HTTPTransport = URLSessionTransport.shared, logger: @escaping PluginLogger,
-                cookieJar: CookieJar? = nil, cookieSnapshots: CookieSnapshots? = nil, policy: LivePolicy? = nil, media: (any MediaCore)? = nil) {
+                cookieJar: CookieJar? = nil, cookieSnapshots: CookieSnapshots? = nil, policy: LivePolicy? = nil, media: (any MediaCore)? = nil,
+                sockets: (any SocketCore)? = nil) {
         self.media = media
+        self.sockets = sockets
         self.policy = policy ?? LivePolicy(plugin.networkPolicy)
         self.plugin = plugin
         self.settings = settings
@@ -36,79 +40,38 @@ public struct PluginScriptContext: @unchecked Sendable {
     }
 }
 
-/// Builds runtimes for a plugin's `js` areas: the prelude, `indium.js`, the area's network policy,
-/// storage and settings, then the area's entry script.
+/// Builds runtimes for a plugin's `js` areas: the prelude, `indium.js`, the area's network policy and the app's functions
+/// (`ProgramCalls`), then the area's entry script.
 enum PluginScripts {
-    /// - Parameter taskRules: of the task a runtime of its own works for (`DownloadTask.firewall`).
-    static func makeRuntime(_ context: PluginScriptContext, area: PluginArea, name: String,
-                            timeout: TimeInterval, taskRules: [FirewallRules]? = nil, connection: ConnectionOptions = ConnectionOptions(),
-                            rulesOfTask: (@Sendable (String) -> [FirewallRules]?)? = nil) -> JSRuntimeHost {
-        let jar = area.permissions.cookies == .none ? nil : context.cookieJar
+    static func makeRuntime(_ context: PluginScriptContext, area: PluginArea, name: String, timeout: TimeInterval, calls: ProgramCalls,
+                            connection: ConnectionOptions = ConnectionOptions(), folder: URL? = nil) -> JSRuntimeHost {
         var configuration = JSRuntimeConfiguration(
-            defaultTimeout: timeout, policy: context.policy, taskRules: taskRules, transport: context.transport,
+            defaultTimeout: timeout, policy: context.policy, taskRules: calls.task.flatMap(calls.places.rules), transport: context.transport,
             logger: context.logger, name: "\(context.plugin.id).\(name)")
-        configuration.cookieJar = jar
+        configuration.cookieJar = area.permissions.cookies == .none ? nil : context.cookieJar
         configuration.connection = connection
-        configuration.media = context.media
-        configuration.rulesOfTask = rulesOfTask
+        configuration.rulesOfTask = { [places = calls.places] in UUID(uuidString: $0).flatMap(places.rules) }
         let runtime = JSRuntimeHost(configuration: configuration)
-        registerJar(runtime, jar: jar, snapshots: context.cookieSnapshots)
-        let storage = context.storage
-        let allowed = area.permissions.storage
-        runtime.registerSyncOp("indium.storage") { args in
-            guard allowed else { throw JSHostError.typeError("this plugin did not declare storage") }
-            let key = args["key"]?.stringValue ?? ""
-            switch args["action"]?.stringValue {
-            case "get": return storage.get(key).map { .string($0) } ?? .null
-            case "set": storage.set(key, args["value"]?.stringValue ?? "")
-            case "remove": storage.remove(key)
-            case "keys": return .array(storage.keys().map { .string($0) })
-            default: throw JSHostError.typeError("unknown storage action")
-            }
-            return .null
-        }
-        return runtime
-    }
-
-    /// `indium.jar` (plan section 9, `managed`): asks about, saves, loads and clears the login data,
-    /// without ever handing cookie values to the plugin.
-    private static func registerJar(_ runtime: JSRuntimeHost, jar: CookieJar?, snapshots: CookieSnapshots?) {
-        runtime.registerAsyncOp("indium.jar") { args, completion in
-            guard let jar else {
-                completion(.failure(JSHostError.typeError("this plugin did not declare permissions.cookies")))
-                return nil
-            }
-            let action = args["action"]?.stringValue ?? ""
-            let name = args["name"]?.stringValue ?? ""
-            let host = args["host"]?.stringValue ?? ""
-            let work = Task {
-                do {
-                    switch action {
-                    case "has":
-                        completion(.success(.bool(await jar.has(host: host, name: name))))
-                    case "clear":
-                        await jar.removeAll()
-                        completion(.success(.null))
-                    case "save", "load", "remove", "list":
-                        guard let snapshots else { throw JSHostError.typeError("saved sign-ins are not available here") }
-                        switch action {
-                        case "save": try await snapshots.save(name, from: jar)
-                        case "load": try await snapshots.load(name, into: jar)
-                        case "remove": try snapshots.remove(name)
-                        default: return completion(.success(.array(snapshots.list().map { .string($0) })))
-                        }
-                        completion(.success(.null))
-                    default:
-                        throw JSHostError.typeError("unknown jar action \(action)")
-                    }
-                } catch let error as JSHostError {
-                    completion(.failure(error))
-                } catch {
-                    completion(.failure(JSHostError.typeError(error.localizedDescription)))
+        runtime.registerSyncOp("app.now") { try calls.now($0["method"]?.stringValue ?? "", $0["params"] ?? .null) }
+        let ask: JSAsyncOp = { args, completion in
+            let work = Task { @MainActor in
+                do { completion(.success(try await calls.ask(args["method"]?.stringValue ?? "", args["params"] ?? .null))) } catch {
+                    completion(.failure(JSHostError(telling: error)))
                 }
             }
             return { work.cancel() }
         }
+        runtime.registerAsyncOp("app.ask", ask)
+        // The user's time, or the app's own work: the program's stands still.
+        runtime.registerWaitingOp("app.wait", ask)
+        let sockets = ScriptSockets(calls, core: context.sockets, folder: folder)
+        runtime.registerWaitingOp("net") { args, completion in
+            let work = Task {
+                do { completion(.success(try await sockets.call(args))) } catch { completion(.failure(JSHostError(telling: error))) }
+            }
+            return { work.cancel() }
+        }
+        return runtime
     }
 
     /// Loads `indium.js`, the settings and the entry script.
@@ -116,24 +79,13 @@ enum PluginScripts {
                      timeout: TimeInterval) async throws {
         guard let entry = area.entry else { throw JSRuntimeError.setupFailed("the area names no entry script") }
         _ = try await runtime.evaluate(try Prelude.source("indium"), filename: "indium.js", timeout: timeout)
-        let settings = JSHostValue.object(context.settings.compactMapValues { JSHostValue(json: $0) })
-        let install = JSHostValue.object([
-            "settings": settings,
-            "languages": .array(context.plugin.languages.map { .string($0) }),
-            "language": context.plugin.manifest.textLanguage.map { .string($0) } ?? .null,
-            "texts": .object(context.plugin.manifest.programTexts.mapValues { .string($0) }),
-        ])
-        _ = try await runtime.evaluate("__indium_install(\(install.jsonString))",
-                                       timeout: timeout)
         _ = try await runtime.evaluate(try source(context.plugin.directory, entry), filename: entry, timeout: timeout)
     }
 
     /// What tells a running runtime that the user saved the settings.
     static func settingsScript(_ change: SettingsChange) -> String {
-        let value = JSHostValue.object(["settings": .object(change.settings.compactMapValues { JSHostValue(json: $0) }),
-                                        "changed": .array(change.changed.map { .string($0) })])
         // One that is still loading reads them itself.
-        return "typeof __indium_settings === 'function' ? __indium_settings(\(value.jsonString)) : null"
+        "typeof __indium_call === 'function' ? __indium_call('engine.settings', \(JSHostValue.object(EngineOps.settings(change)).jsonString)) : null"
     }
 
     /// Reads a script inside the plugin folder.

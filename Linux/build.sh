@@ -6,6 +6,7 @@
 #   ISH_SRC   the fork's checkout (default: ../../ish-arm64 next to this repo)
 #   WORK      the build folder (default: ./.build-linux)
 #   MESON     meson to use (default: from PATH)
+#   ONLY_MAC  set: only the slice DMKit's tests need, the others as they were built before
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
@@ -50,11 +51,11 @@ build_slice() {  # sdk, min-version flag
             CC_FOR_BUILD="env -u SDKROOT xcrun clang" "$MESON" setup "$dir" "$ISH_SRC" --cross-file "$(cross_file "$sdk" "$minflag")" "${args[@]}"
         fi
     fi
-    ninja -C "$dir" libish.a libish_emu.a libfakefs.a >/dev/null
+    ninja -C "$dir" libish.a libish_emu.a libfakefs.a > "$dir/build.log" || { grep -E -A6 "error:" "$dir/build.log"; return 1; }
     # The bridge gets the flags the fork's own kernel/init.c was compiled with.
-    python3 -I - "$dir" "$here/bridge/ilx_bridge.c" "$dir/ilx_bridge.o" <<'PY'
-import json, shlex, subprocess, sys
-build, source, output = sys.argv[1:]
+    python3 -I - "$dir" "$here"/bridge/*.c <<'PY'
+import json, os, shlex, subprocess, sys
+build, *sources = sys.argv[1:]
 for entry in json.load(open(f"{build}/compile_commands.json")):
     if entry["file"].endswith("kernel/init.c"):
         args = shlex.split(entry["command"])
@@ -70,14 +71,16 @@ for a in args:
     if a in ("-MD",) or a.endswith("kernel/init.c"):
         continue
     keep.append(a)
-subprocess.run(keep + ["-Wno-unused-parameter", "-c", source, "-o", output], cwd=entry["directory"], check=True)
+for source in sources:
+    output = f"{build}/{os.path.basename(source)[:-2]}.o"
+    subprocess.run(keep + ["-Wno-unused-parameter", "-c", source, "-o", output], cwd=entry["directory"], check=True)
 PY
-    xcrun libtool -static -o "$dir/libIndiumLinux.a" "$dir/libish.a" "$dir/libish_emu.a" "$dir/libfakefs.a" "$dir/ilx_bridge.o" 2>/dev/null
+    xcrun libtool -static -o "$dir/libIndiumLinux.a" "$dir/libish.a" "$dir/libish_emu.a" "$dir/libfakefs.a" "$dir"/ilx_*.o 2>/dev/null
 }
 
 build_slice macosx -mmacosx-version-min=14.0
-build_slice iphonesimulator -mios-simulator-version-min=17.0
-build_slice iphoneos -miphoneos-version-min=17.0
+[ -n "${ONLY_MAC:-}" ] || build_slice iphonesimulator -mios-simulator-version-min=17.0
+[ -n "${ONLY_MAC:-}" ] || build_slice iphoneos -miphoneos-version-min=17.0
 
 headers="$WORK/headers"
 rm -rf "$headers" && mkdir -p "$headers"

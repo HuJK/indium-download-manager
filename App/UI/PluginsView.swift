@@ -63,7 +63,7 @@ private struct PluginRow: View {
     let onRun: () -> Void
     let onSettings: () -> Void
 
-    private var runnable: Bool { plugin.manifest.mainPage != nil || plugin.manifest.operation?.browser != nil }
+    private var runnable: Bool { plugin.manifest.mainPage != nil || plugin.manifest.screen?.browser != nil }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -92,7 +92,7 @@ private struct PluginRow: View {
                 }
             }
             Spacer()
-            if !plugin.builtin || plugin.manifest.settings?.isEmpty == false || plugin.manifest.operation?.browser != nil {
+            if !plugin.builtin || plugin.manifest.settings?.isEmpty == false || plugin.manifest.screen?.browser != nil {
                 Button(action: onSettings) { Image(systemName: "slider.horizontal.3") }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Settings")
@@ -113,7 +113,7 @@ private struct PluginRow: View {
         if manifest.type == .daemon { labels.append(L("Daemon")) }
         if manifest.type == .script { labels.append(L("Attached Script")) }
         if manifest.website != nil { labels.append(L("Website")) } else if manifest.mainPage != nil { labels.append(L("Interface")) }
-        if manifest.operation?.browser != nil { labels.append(L("Browser")) }
+        if manifest.screen?.browser != nil { labels.append(L("Browser")) }
         if manifest.engine != nil { labels.append(L("Engine")) }
         if manifest.isGopeedCompat { labels.append("Gopeed") }
         if manifest.isUserscriptCompat { labels.append(L("Userscripts")) }

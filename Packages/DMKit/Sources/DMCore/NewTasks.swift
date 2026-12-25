@@ -49,18 +49,21 @@ public struct EngineAnswer: Sendable {
 }
 
 extension EngineAnswer {
-    /// What a program answers to `add`, whatever it is written in: null (not for it), true (as it is), `{ name?, files }`,
-    /// or `{ needs: "login" | "settings", account?, message? }`.
+    /// What a program answers to `engine.add`: "no", "asIs", `{ files: { name?, files } }`, `{ needsLogin: { account?, message? } }`
+    /// or `{ needsSettings: message }`.
     public init?(json: JSONValue, to offer: EngineOffer, plugin: InstalledPlugin) throws {
-        if json == .null || json == .bool(false) { return nil }
+        if json.stringValue == "no" { return nil }
         self.init()
-        if json == .bool(true) { return }
-        if let needs = json["needs"]?.stringValue {
-            throw PluginNeedsUser(pluginID: plugin.id, pluginName: plugin.manifest.name, kind: needs == "settings" ? .settings : .login(json["account"]?.stringValue),
-                                  message: json["message"]?.stringValue)
+        if json.stringValue == "asIs" { return }
+        func needs(_ kind: PluginNeedsUser.Kind, _ message: JSONValue?) -> PluginNeedsUser {
+            PluginNeedsUser(pluginID: plugin.id, pluginName: plugin.manifest.name, kind: kind, message: message?.stringValue)
         }
-        guard let files = json["files"]?.arrayValue else { throw UserFacingError(L("\"\(plugin.manifest.name)\" gave an answer the app can't read")) }
-        name = json["name"]?.stringValue
+        if let login = json["needsLogin"] { throw needs(.login(login["account"]?.stringValue), login["message"]) }
+        if let message = json["needsSettings"] { throw needs(.settings, message) }
+        guard let listing = json["files"], let files = listing["files"]?.arrayValue else {
+            throw UserFacingError(L("\"\(plugin.manifest.name)\" gave an answer the app can't read"))
+        }
+        name = listing["name"]?.stringValue
         self.files = try files.map { file in
             let file = try ResolvedFile(json: file, base: offer.request)
             guard file.request.ref == nil else { throw SubtaskError.noHandles }
@@ -381,13 +384,14 @@ extension TaskCoordinator {
     private func take(_ plan: EnginePlan, keep: Set<Int>?, _ open: OpenOffer, for id: UUID) throws {
         guard let old = store.task(id) else { return plan.release() }
         let made = try NewTask([(plan, keep)], source: old.source)
-        let folder = made.task.folderName.map { old.kind == .folder ? $0 : freeFolderName(old.chosenName ?? $0, in: old.directory) }
+        let folder = made.task.folderName.map { old.kind == .folder ? $0 : freeFolderName(old.chosenName ?? $0, in: old.directory, of: old.outside) }
         store.update(id) { task in
             let rules = task.descriptor?.firewall
             task.source = made.task.source
             (task.engine, task.kind, task.entries, task.bySubtasks) = (made.task.engine, made.task.kind, made.task.entries, made.task.bySubtasks)
             task.descriptor = made.task.descriptor
             task.descriptor?.firewall = rules
+            task.engine = engine(task.engine, outside: task.outside)
             task.folderName = folder
             if !task.hasOwnTitle { task.title = folder ?? made.task.title }
             if task.kind != .folder, let name = task.chosenName { task.entries[0].name = name }

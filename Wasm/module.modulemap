@@ -1,0 +1,4 @@
+module CIndiumWasm {
+    header "indium_wasm.h"
+    export *
+}

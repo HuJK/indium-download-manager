@@ -47,12 +47,13 @@ final class DocumentationExamplesTests: XCTestCase {
         XCTAssertFalse(pages.isEmpty)
         let runtime = JSRuntimeHost(configuration: JSRuntimeConfiguration(defaultTimeout: 10))
         defer { runtime.close() }
+        runtime.registerSyncOp("app.now") { _ in .object([:]) }
         _ = try await runtime.evaluate(try Prelude.source("indium"), filename: "indium.js")
         var functions = 0, manifests = 0
         for page in pages {
             let text = try String(contentsOf: page, encoding: .utf8), name = page.lastPathComponent
             for path in Set(text.matches(of: #/indium((?:\.[A-Za-z][A-Za-z0-9]*)+)/#).map { String($0.1.dropFirst()) }) {
-                if ["settings.", "js", "go"].contains(where: { path.hasPrefix($0) }) { continue } // a plugin's own values, file names
+                if ["settings.", "js", "wit"].contains(where: { path.hasPrefix($0) }) { continue } // a plugin's own values, file names
                 let there = try await runtime.evaluate("'\(path)'.split('.').reduce((at, key) => at == null ? at : at[key], indium) !== undefined", as: Bool.self)
                 XCTAssertTrue(there, "\(name): indium.\(path)")
                 functions += 1
@@ -86,6 +87,7 @@ final class DocumentationExamplesTests: XCTestCase {
         let folder = Self.folder.appendingPathComponent("../content/docs").standardizedFileURL
         let runtime = JSRuntimeHost(configuration: JSRuntimeConfiguration(defaultTimeout: 10))
         defer { runtime.close() }
+        runtime.registerSyncOp("app.now") { _ in .object([:]) }
         _ = try await runtime.evaluate(try Prelude.source("indium"), filename: "indium.js")
         let all = try await runtime.evaluate("""
         Object.entries(Object.getOwnPropertyDescriptors(indium)).flatMap(([name, { value }]) =>
@@ -201,7 +203,7 @@ final class DocumentationExamplesTests: XCTestCase {
     func testLocker() async throws {
         let plugin = try install("locker"), file = "https://dl.locker.example/secret.zip"
         StubTransport.stub(file, .init(body: Data("inside".utf8)))
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         let desk = ProgramDesk(coordinator: coordinator), user = FakeUser(), page = FakePage()
         var opened = 0
         desk.prompter = user
@@ -236,7 +238,7 @@ final class DocumentationExamplesTests: XCTestCase {
     /// Its program ended while the subtask went on: all it gets is another start.
     func testLockerStartedAgain() async throws {
         let plugin = try install("locker"), ref = plugin.engineRef!
-        let engine = ScriptEngine(ref: ref, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: ref, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
         for (state, error) in [(TaskState.completed, nil), (.failed, "HTTP 404")] as [(TaskState, String?)] {
@@ -261,7 +263,7 @@ final class DocumentationExamplesTests: XCTestCase {
     func testInbox() async throws {
         let plugin = try install("inbox")
         for name in ["1", "2", "3"] { StubTransport.stub("https://a.test/\(name).txt", .init(body: Data(name.utf8))) }
-        let engine = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
+        let engine = PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
         engine.idleTimeout = 0.3
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
@@ -303,7 +305,7 @@ final class DocumentationExamplesTests: XCTestCase {
     }
 
     private func run(_ plugin: InstalledPlugin) throws {
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
     }

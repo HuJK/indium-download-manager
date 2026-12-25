@@ -59,18 +59,18 @@ extension AppModel {
     private static let lastDirectoriesKey = "lastDirectories"
 
     /// Where the new-task window starts for an engine: the folder chosen last time, unless it is gone
-    /// or became a task's own; nil is the top.
-    func lastDirectory(for engine: String) -> String? {
+    /// or became a task's own, or its disk is not connected: then the top of the app's own space.
+    func lastSpot(for engine: String) -> SaveSpot {
         let saved = UserDefaults.standard.dictionary(forKey: Self.lastDirectoriesKey) as? [String: String]
-        guard let folder = saved?[engine], store.ownedFolders.owner(of: folder) == nil else { return nil }
+        guard let spot = saved?[engine].map(SaveSpot.init(text:)), store.ownedFolders.owner(of: spot.directory, in: spot.outside) == nil else { return SaveSpot() }
         var isFolder: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: layout.directory(folder).path, isDirectory: &isFolder), isFolder.boolValue else { return nil }
-        return folder
+        guard FileManager.default.fileExists(atPath: layout.directory(spot.directory, in: spot.outside).path, isDirectory: &isFolder), isFolder.boolValue else { return SaveSpot() }
+        return spot
     }
 
-    func rememberDirectory(_ directory: String?, for engine: String) {
+    func remember(_ spot: SaveSpot, for engine: String) {
         var saved = UserDefaults.standard.dictionary(forKey: Self.lastDirectoriesKey) as? [String: String] ?? [:]
-        saved[engine] = directory
+        saved[engine] = spot == SaveSpot() ? nil : spot.text
         UserDefaults.standard.set(saved, forKey: Self.lastDirectoriesKey)
     }
 }

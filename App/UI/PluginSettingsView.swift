@@ -90,7 +90,7 @@ struct PluginSettingsView: View {
                 if plugin.manifest.showsWebsites {
                     BrowserPreferencesSection(plugin: plugin)
                 }
-                if plugin.manifest.operation?.browser?.attach != nil {
+                if plugin.manifest.screen?.browser?.attach != nil {
                     AttachedScriptsSection(plugin: plugin)
                 }
                 if plugin.manifest.type == .script {
@@ -119,7 +119,7 @@ struct PluginSettingsView: View {
                     Section {
                         NavigationLink {
                             FirewallView(owner: .plugin(declared: current.declaredFirewall, name: current.manifest.name,
-                                                        pages: current.manifest.operation?.permissions.web != nil),
+                                                        pages: current.manifest.screen?.permissions.web != nil),
                                          rules: Binding(get: { model.plugins.plugin(plugin.id)?.userFirewall ?? FirewallRules() },
                                                         set: { model.plugins.saveFirewall($0, for: plugin.id) }))
                         } label: {
@@ -325,7 +325,7 @@ private struct PermissionsSection: View {
                 ForEach(areas, id: \.0) { name, area in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(manifest.type == .script ? L("Scripts") : name).font(.subheadline.weight(.medium))
-                        Text(manifest.type == .script ? area.permissions.scriptSummary : area.permissions.summary)
+                        Text(manifest.type == .script ? area.permissions.scriptSummary : area.permissions.summary(in: manifest.allPermissions))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -406,7 +406,10 @@ private struct BrowserPreferencesSection: View {
 
 extension AreaPermissions {
     /// One line per kind of permission, for the settings page and the market's install link.
-    var summary: String {
+    var summary: String { summary(in: self) }
+
+    /// - Parameter all: what the plugin may do in all its areas.
+    func summary(in all: AreaPermissions) -> String {
         let p = self
         var lines: [String] = []
         if !p.network.isEmpty {
@@ -414,6 +417,7 @@ extension AreaPermissions {
         }
         switch p.cookies {
         case .read: lines.append(p.cookiesAdjustable ? L("Read logins (can be changed to managed in settings)") : L("Read logins"))
+        case .managed where all.readsCookies: lines.append(L("Read logins (it makes its own connections)"))
         case .managed: lines.append(p.cookiesAdjustable ? L("Use logins (attached by the app; can be changed to not managed in settings)") : L("Use logins (attached by the app)"))
         case .none: if p.cookiesAdjustable { lines.append(L("Doesn't touch logins (can be changed to not managed in settings)")) }
         }
@@ -494,7 +498,7 @@ private struct ScriptHostsSection: View {
         let rules = written?.includes ?? scripts.flatMap { $0.matches + ($0.includes ?? []) }
         let excluded = written?.excludes ?? scripts.flatMap { ($0.excludes ?? []) + ($0.excludeMatches ?? []) }
         let hosts = model.plugins.enabledPlugins.compactMap { host -> (InstalledPlugin, AttachMode)? in
-            guard let mode = host.manifest.operation?.browser?.attach?.mode(for: plugin.id) else { return nil }
+            guard let mode = host.manifest.screen?.browser?.attach?.mode(for: plugin.id) else { return nil }
             return (host, mode)
         }
         Section {

@@ -30,8 +30,6 @@ public struct JSRuntimeConfiguration: Sendable {
     /// The plugin's login data for `fetch(url, { credentials: "jar" })` (plan section 9); nil when
     /// the plugin declared `cookies: none`.
     public var cookieJar: CookieJar?
-    /// ffmpeg and ffprobe, for the programs of tasks.
-    public var media: (any MediaCore)?
 
     public init(memoryLimit: Int = 64 << 20, defaultTimeout: TimeInterval = 30,
                 network: NetworkPolicy = .denyAll, policy: LivePolicy? = nil, taskRules: [FirewallRules]? = nil, transport: any HTTPTransport = URLSessionTransport.shared,

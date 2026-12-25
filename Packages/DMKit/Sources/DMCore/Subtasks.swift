@@ -198,7 +198,8 @@ extension TaskCoordinator {
         // A plain download, unless it is asked for in a way only libcurl can do. A handle says itself where it goes.
         let wanted = order.engine ?? handle?.engine.id ?? (order.files.allSatisfy(\.request.connection.isEmpty) ? EngineRef.http.id : EngineRef.libcurl.id)
         guard wanted == TaskDescriptor.auto || EngineRef.takesSubtasks(wanted) else { throw SubtaskError.notBuiltIn(wanted) }
-        let ref = try subtaskEngine(wanted, for: order.files.map(\.request), handle: handle)
+        let chosen = try subtaskEngine(wanted, for: order.files.map(\.request), handle: handle)
+        let ref = handle == nil ? engine(chosen, outside: parent.outside) : chosen
         let form = selector.declaration(for: ref.id)?.form(with: handle?.kind)
         var entries = try order.files.map { file -> TaskEntry in
             // "sub/a.bin" is as good as a name with a path.
@@ -226,6 +227,7 @@ extension TaskCoordinator {
             task.entries = entries
         }
         task.subtask = Subtask(parent: parentID, firewall: order.firewall, entry: entry)
+        task.outside = parent.outside
         store.add(task)
         begin(task.id, with: handle)
         return task.id

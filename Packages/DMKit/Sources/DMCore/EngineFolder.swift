@@ -5,17 +5,29 @@ import Foundation
 /// other plugins' files, the task list). The environments do not let it make one, and what the app
 /// itself writes, reads or moves by a path from an engine is checked here again.
 public enum EngineFolder {
-    /// `path` inside `folder`. Throws when the path is not a plain relative one, or when a part of it
-    /// that is there already is a symbolic link.
-    public static func url(_ path: String, in folder: URL) throws -> URL {
-        let parts = path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
-        guard !path.hasPrefix("/"), !parts.isEmpty, !parts.contains(".."), !path.contains("\0") else {
+    /// The names in a path of an engine's, as they are: nothing is changed about them. Throws when it is not a plain relative
+    /// path.
+    public static func parts(_ path: String) throws -> [String] {
+        let parts = path.split(separator: "/").map(String.init).filter { $0 != "." }
+        // (A "\\" is a character like any other, but nowhere a way out.)
+        guard !path.hasPrefix("/"), !parts.isEmpty, !path.contains("\0"), !path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..") else {
             throw EngineContractError.pathOutsideTaskFolder(path)
         }
+        return parts
+    }
+
+    /// `path` inside `folder`. Throws when the path is not a plain relative one, or when a part of it
+    /// that is there already is a symbolic link.
+    /// - Parameter making: something is to be made there: a name that is not there yet and cannot be made as it is throws
+    ///   `FolderAbilities.Refusal`.
+    public static func url(_ path: String, in folder: URL, making: Bool = false) throws -> URL {
         var url = folder
-        for part in parts where part != "." {
+        lazy var abilities = FolderAbilities(of: folder)
+        for part in try parts(path) {
             url.appendPathComponent(part)
-            if isLink(url) { throw EngineContractError.pathOutsideTaskFolder(path) }
+            let type = type(of: url)
+            if type == S_IFLNK { throw EngineContractError.pathOutsideTaskFolder(path) }
+            if making, type == nil { try abilities.check(part) }
         }
         return url
     }
@@ -34,8 +46,6 @@ public enum EngineFolder {
             try? FileManager.default.removeItem(at: url)
         }
     }
-
-    private static func isLink(_ url: URL) -> Bool { type(of: url) == S_IFLNK }
 
     /// What is there itself, not what a link leads to; nil when there is nothing.
     private static func type(of url: URL) -> mode_t? {

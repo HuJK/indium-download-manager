@@ -17,12 +17,9 @@ extension RichBrowser {
         case task
     }
 
-    var hasOperationLogic: Bool {
-        guard let area = plugin.manifest.operation else { return false }
-        return area.env == "js" && area.entry != nil
-    }
+    var hasOperationLogic: Bool { plugin.manifest.hasScreenProgram }
 
-    var toolbar: [PluginToolbarItem] { plugin.manifest.operation?.browser?.toolbar ?? [] }
+    var toolbar: [PluginToolbarItem] { plugin.manifest.screen?.browser?.toolbar ?? [] }
 
     /// Sends an event; the answer is not waited for. Events keep their order (`post`, one at a time).
     func send(_ event: String, _ payload: [String: JSHostValue]) {
@@ -109,11 +106,10 @@ extension RichBrowser {
         var headers: [String: JSHostValue] = [:]
         if let referer = tab.pageURL { headers["Referer"] = .string(referer.absoluteString) }
         let payload: [String: JSHostValue] = [
-            "ref": .string(ref), "kind": .string("download"), "asked": .bool(asked), "by": .string(source.rawValue),
+            "ref": .string(ref), "asked": .bool(asked), "by": .string(source.rawValue),
             "content": .string(["http", "https"].contains(scheme) ? "http" : ["blob", "data"].contains(scheme) ? scheme : "other"),
             "url": .string(scheme == "data" ? "data:" : url.absoluteString), "method": .string(method), "headers": .object(headers),
             "response": .object(response), "tab": info(tab),
-            "from": .object(["page": .string(tab.id.uuidString), "url": tab.pageURL.map { .string($0.absoluteString) } ?? .null]),
             "can": .object(["reissue": .bool(reissue), "resume": .bool(resume), "background": .bool(resume)]),
         ]
         let plugin = plugin
@@ -176,7 +172,7 @@ extension RichBrowser {
         requestRefs[ref] = PluginRequestRef(request: handle.request, name: MediaSourceHandle.file(handle.title),
                                             engine: handle.engine.id, handle: handle, reissue: false)
         await host.dispatch(plugin, "mediaSource", .object([
-            "ref": .string(ref), "kind": .string("mediaSource"), "title": .string(handle.title), "tab": info(tab),
+            "ref": .string(ref), "title": .string(handle.title), "tab": info(tab),
             "url": tab.pageURL.map { .string($0.absoluteString) } ?? .null,
         ]))
         if requestRefs.removeValue(forKey: ref) != nil { handle.release() }
@@ -196,7 +192,7 @@ extension RichBrowser {
         if let size { response["size"] = .number(Double(size)) }
         let title = [title, tab.title].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
         let payload: JSHostValue = .object([
-            "ref": .string(ref), "kind": .string("fullscreen"), "media": .string(media), "url": url.map { .string($0.absoluteString) } ?? .null,
+            "ref": .string(ref), "media": .string(media), "url": url.map { .string($0.absoluteString) } ?? .null,
             "title": .string(title ?? ""), "duration": duration.map { .number($0) } ?? .null, "currentTime": position.map { .number($0) } ?? .null,
             "response": .object(response), "tab": info(tab),
         ])

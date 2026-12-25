@@ -546,7 +546,7 @@ final class PluginFormatTests: XCTestCase {
 
     /// The engine of a plugin, as the app registers it.
     private func run(_ plugin: InstalledPlugin) throws {
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
     }

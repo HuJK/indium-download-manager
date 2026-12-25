@@ -32,10 +32,11 @@
     插件格式第二版和 Gopeed 轉換（`GopeedConversion`）；
     傳輸引擎的接口（`DownloadEngine`、只能前景的 `ForegroundOnlyEngine`）；
     HTTP 用戶端接口（`HTTPTransport`，見下面「HTTP 用戶端接口」）和它的 URLSession 實作；以接口為底的下載引擎（`HTTPDownloadEngine`）
-  - `CQuickJS` + `DMRuntime`：JS 執行環境、插件的操作邏輯（`OperationLogicHost`）和引擎（`GopeedEngine`、`ScriptEngine`）、
-    守護進程型插件（`DaemonEngine`）、Gopeed 相容層；網頁的接口（`PluginWebPageProvider`）、媒體的接口（`MediaMuxer`）
-  - `DMWasm`：WASM 環境（`WasmEngine`），用 WasmKit 0.2.2 直譯 WASI preview 1 模組
-  - `DMLinux`：Linux 環境（`LinuxDaemonEngine`、`LinuxEnvironment`），底下是 ish-arm64 分支編成的
+  - `CQuickJS` + `DMRuntime`：JS 執行環境、插件的操作邏輯（`OperationLogicHost`）和引擎（`PluginTaskEngine`、`PluginDaemonEngine`、`GopeedEngine`）、
+    程式和 app 之間的函式（`Program/`）、Gopeed 相容層；網頁的接口（`PluginWebPageProvider`）、媒體的接口（`MediaCore`）
+  - `DMWasm`：WASM 環境（`WasmProgram`）和腳本的底層連線（`HostSockets`），底下是 `Wasm/host`（Rust，Wasmtime）編成的
+    `Binaries/IndiumWasm.xcframework`（`Wasm/build.sh` 產生）
+  - `DMLinux`：Linux 環境（`LinuxProgram`、`LinuxEnvironment`），底下是 ish-arm64 分支編成的
     `Binaries/IndiumLinux.xcframework`（`Linux/build.sh` 產生，只有 iOS 和 macOS）
   - `DMMarket`：市場索引、簽章、插件包。簽章在 Apple 上用 CryptoKit，其他平台用 swift-crypto。
   - `DMTestSupport`：只給測試用的本機 HTTP 伺服器，和 HTTP 用戶端接口、下載引擎的共用測試案例（DMKit 和 DMCurl 都跑同一套）。
@@ -129,7 +130,7 @@ Task 可以建立子任務，呼叫約定和 UI 邏輯「創建任務」相同�
 ### handle（`TaskHandle`，DMCore）
 
 - handle 是 app 裡的某個記憶體物件，可以對它做指定的操作（使用者 2026-12-24 定）。插件拿到的是代號，用代號呼叫它的方法；它只存在記憶體裡。
-- 三個環境的方法一樣，走同一個 `ProgramSeat.handle`：JS 是一個物件；wasm 是 `call()` 的 `handle` 要求；Linux 是原本那條連線上的 `handle` 呼叫。
+- 三個環境的方法一樣，是介面的 `picked.*` 和 `web.*`（`ProgramSeat`），第一個參數是代號；JS 包成一個物件。
 
   | handle | 方法 |
   |---|---|
@@ -166,7 +167,7 @@ Task 可以建立子任務，呼叫約定和 UI 邏輯「創建任務」相同�
 - 名稱：使用者取的（`chosenName`）最優先，引擎改不掉；沒有取時引擎可以叫 `setFileName(name)`（`engineName`）。
   - 引擎回報的檔名只是它在任務資料夾裡的路徑；使用者的名字沒有副檔名時補上檔案的。
   - 檔案和未知型到完成才用到名稱。資料夾型沒有名稱時先在工作資料夾寫，取名後 app 把整個資料夾搬進下載位置，只能取一次
-    （引擎照常寫：JS 換路徑時鎖住 `indium.fs`，Wasm 和 Linux 靠開著的資料夾，Linux 再告訴核心新路徑 `ilx_mount_moved`）。
+    （引擎照常寫：JS 換路徑時鎖住 `indium.fs`，WASM 和 Linux 靠開著的資料夾，Linux 再告訴核心新路徑 `ilx_mount_moved`）。
 - 一個任務是一個 `DownloadTask`、一個引擎，裡面有一個或好幾個檔案。相簿是一個，一次貼上、合併的一堆網址是一個。
 - 下載列表一個任務一列：進度、大小、速度、剩餘時間，失敗或等使用者時寫原因（`DownloadTask.trouble`）。
 - **有些檔案失敗**：其他的照常下載，最後任務算失敗，寫出幾個失敗；重試只抓失敗的。
@@ -176,6 +177,15 @@ Task 可以建立子任務，呼叫約定和 UI 邏輯「創建任務」相同�
   - 「做種中」代表檔案已經下載完，但引擎還在提供上傳，App 不能回收這個引擎。
 - 檔案的存放位置：
   - 存在 App 的 Documents 資料夾，「檔案」App 裡看得到。
+  - 也可以放在 App 外面的資料夾，例如外接硬碟（2026-12-25，`SavePlaces`）：使用者用系統的選擇器選一次，之後靠 security-scoped bookmark
+    （`places.json`）找到。任務記 `outside`（哪一個位置）和 `directory`（它裡面的路徑）。
+    - 沒抓完的檔案放在那裡的 `.indium/<位置>/`，所以不佔手機的空間；抓完在同一顆碟上改名。
+    - 背景 URLSession 只能先寫在手機裡，所以 `builtin/http` 的下載在這裡改由 `builtin/libcurl` 直接寫，App 不在前景時要有背景執行許可才會繼續。
+    - 開始前檢查剩下的空間和單檔上限（FAT32 的 4 GB）（`StorageLayout.obstacle`）。
+    - 碟不見了，任務停在「需要處理」，每 3 秒看一次，接回來自動繼續（`TaskCoordinator.lookAtDisks`）。
+      BT 的種子這時離開 libtorrent，接回來重新加入並檢查；做種中的就算完成，不會自己再做種。
+    - 沒抓完還是先放在手機裡的：ed2k（aMule 核心的暫存資料夾）、網頁自己組出來的檔案（MSE 錄製、blob），抓完才搬過去。
+    - 收到資料之後不能換到別的碟。iCloud 雲碟的資料夾不能選：系統會自己把檔案收走。
   - 資料夾任務放在 `Documents/<資料夾名>/`，裡面再照檔案的子資料夾放。
     資料夾名在建立時就決定，之後不改。先建立、之後才有清單的任務例外：拿到清單後才決定它是檔案還是資料夾、叫什麼名字。
   - 每個資料夾任務有自己的資料夾：磁碟上已經有同名的時加上編號。所以移除任務和檔案時，整個資料夾一起刪。
@@ -280,7 +290,7 @@ Task 請內建引擎替它抓東西（第 0 節的「子任務」）。
 - 防火牆：父插件的規則由 `pluginRules` 帶入，父任務寫的只能再加；插件的規則改了會重新套用（`pluginRulesChanged`）。
 - 父任務聽到的（`SubtaskEvent`）：`progress`（一秒幾次）、`finished`、`failed`、`state`；啟動時拿到全部的現況（`start.children`）。
 - 父任務在等子任務、子任務的引擎能背景下載時，app 進背景就只結束父任務的程式（`subtasksGoOn`）；子任務做完再叫醒它。
-- API：JS `indium.create(…)`、守護進程 `indium.task(id).create(…)`、`onChild`；Wasm 的 `create`、`child`；Linux 的 `call` `create`、`child`。
+- API：介面的 `subtasks.*` 和 `engine.child`；JS 是 `indium.create(…)`、守護進程 `indium.task(id).create(…)`、`onChild`。
 - `builtin/hls` 的清單、金鑰和分段另外用 `TransferService`（`Transfers.swift`、`BackgroundTransferService`）：一個獨立的背景 URLSession，
   紀錄在 `transfers.json`。它是引擎內部的零件，插件碰不到。
 
@@ -291,7 +301,7 @@ Task 請內建引擎替它抓東西（第 0 節的「子任務」）。
 | 型別 | 做什麼 |
 |---|---|
 | `ProgramDesk` | 全 app 一個。記著每個任務的網頁、問到一半的問題和答案，決定問題何時顯示 |
-| `ProgramSeat` | 一次執行一個。`web`、`prompt` 兩個呼叫，各環境送同樣的參數；程式結束時 `end()` |
+| `ProgramSeat` | 一次執行一個。介面的 `web`、`prompt`、`picked`；程式結束時 `end()` |
 | `ProgramPage` | 一個網頁。`ProgramWebPage`（DMApple）是程式自己開的，`TabPage`（App）是從插件瀏覽器移進來的分頁 |
 | `ProgramPrompter` | 畫面。App 的 `PromptPresenter`：表單、網站、插件自己的頁面 |
 
@@ -299,7 +309,7 @@ Task 請內建引擎替它抓東西（第 0 節的「子任務」）。
 - **壽命**：自己開的網頁和 `ProgramSeat` 同進退。移進來的活到任務結束；app 重開後就沒有了。
 - **導覽**：整頁導覽要過 `web.navigate`、使用者替插件設的規則、任務的規則。頁面裡的圖片和腳本只過插件的規則。
 - **下載**：`ProgramDownloads` 不問使用者，送 `download` 事件給程式。能重新請求的交出網址；`blob:`、`data:`、表單的回應是 `builtin/webobj` 的 handle，子任務接手才讓 WebKit 存檔。
-- **`ref`**：一個只能用一次，事件處理完就失效（送訊息的環境是 10 秒）。
+- **`ref`**：一個只能用一次，事件處理完就失效（不回答的 Linux 程式是 10 秒）。
 - **錄製**：`RecordablePage` 讓分頁和程式的網頁走同一條錄製路。轉給 `builtin/webmse` 的子任務之後，父任務還能操作網頁，不能關。
 - **問題**：`TaskPrompt` 跟著任務存檔，任務變成「需要處理」，不占下載名額。答案只放記憶體，可能是密碼。程式結束後才回答的，任務會重新開始，同一個 `id` 再問就馬上拿到。
 - **何時顯示**：app 在前景，而且使用者剛新增或繼續任務、正在看它，或是解析中的操作邏輯在問。其他時候前景跳提示、背景發本機通知（`provisional`，不會跳出詢問權限的視窗），點了才顯示。
@@ -639,7 +649,26 @@ URLSession 引擎的細節：
   DMApple 的 `StreamToolsTests`（ffmpeg 做的加密 H.264＋AAC 和 HEVC＋AAC 片段，輸出用 AVFoundation 讀、每一幀都能解碼）；
   模擬器上從嗅探到的 `.m3u8` 下載成 MP4（ffprobe：H.264 160x120 75 幀、AAC 立體聲、3.04 秒，`ffmpeg -f null` 解碼沒有錯誤）。
 
-### 插件的引擎（`GopeedEngine`、`ScriptEngine`、`DaemonEngine`，DMRuntime；`WasmEngine`，DMWasm）
+### 程式和 app 之間的函式（`Wasm/wit/indium.wit`；`Program/`，DMRuntime）
+
+2026-12-25 改成這樣：介面只定義一次，寫在 `Wasm/wit/indium.wit`，五種執行方式（JS、WASM 各有任務和守護進程，Linux 只有守護進程）用同一批函式、同樣的參數。
+
+| 型別 | 做什麼 |
+|---|---|
+| `ProgramCalls` | 程式呼叫的全部函式，在這裡回答。`now` 是馬上回的，`ask` 是要等的。新的函式只加在 WIT 和這裡 |
+| `Program` | 一支在跑的程式：`call("engine.start", …)`、接手任務的資料夾、結束。實作有 `ScriptProgram`、`WasmProgram`、`LinuxProgram` |
+| `ProgramEnvironment` | `env` 對應到哪一種 `Program` |
+| `PluginTaskEngine`、`PluginDaemonEngine` | 只有兩個引擎：一個任務一支程式，或整個插件一支。跑哪種環境都一樣 |
+| `ProgramSockets` | 底層連線能不能用：看宣告、防火牆、查過的網域 |
+
+- 傳法：JS 是 `indium.js` 包成 `indium.*`；WASM 照 WIT 的型別自動轉成 JSON（`Wasm/host/src/json.rs`，不為每個函式各寫一份）；Linux 是一行一個 JSON，用名稱呼叫。
+- JSON 的規則寫在 WIT 檔的開頭和網站的「介面」頁。
+- 測試 `ProgramTests`：同一個插件（`Tests/ProgramTests/Probe`）用 JS、Rust、Go 各寫一份，五種執行方式跑同一串情境，答案必須一樣。WASM 有三種：Rust 配 0.3、Rust 配 0.2、Go。
+  `InterfaceTests` 對照 WIT 和 `ProgramCalls`、`indium.js`，少一個函式就失敗。
+- **登入和底層連線**（使用者 2026-12-25 定）：插件同時宣告了登入（`cookies`）和 `sockets`，就當作讀得到登入（`AreaPermissions.readsCookies`）：
+  `jar.read` 給它宣告的網站的 cookie，安裝畫面寫「讀取登入資料」，更新時第一次同時要這兩樣會再問。只有登入的用得到、看不到。
+
+### 插件的引擎（`GopeedEngine`、`PluginTaskEngine`、`PluginDaemonEngine`，DMRuntime）
 
 有引擎區的任務插件和守護進程型插件，每個啟用的插件註冊一個引擎，id 就是插件 id（`PluginService.syncEngines`）。安裝、移除、
 啟用、停用插件時重新同步；新註冊的引擎接回上次還在下載的任務（`TaskCoordinator.restartRunning`）。
@@ -654,11 +683,9 @@ URLSession 引擎的細節：
 
   哪些擴充的事件會跑，和 Gopeed 一樣看 manifest 的 `match.urls`（比對原始網址）或 `match.labels`（比對請求的 label）。每個擴充仍各自一個沙盒，權限和儲存分開。
   只有任務事件、比對所有網址的擴充（tor）沒有 `onResolve`：使用者貼的連結沒有人解析時，也交給 `builtin/gopeed`（`.torrent` 除外）。
-- **為 Indium 寫的插件**：`ScriptEngine`，每個任務一個 QuickJS runtime，跑引擎區的 `entry`（API 見下面「插件的 JS API」）。
-  引擎區 `env: "wasm"` 的是 `WasmEngine`，每個任務一個 WASM 模組（見下面「WASM 環境」）。
-- **守護進程型**：`DaemonEngine`，整個插件一個 QuickJS runtime（見下面「守護進程型插件」）。
-- `ScriptEngine` 和 `DaemonEngine` 的回報（`indium.progress` 等）和 `indium.fs` 是同一份程式（`EngineOps`）：
-  引擎區的 runtime 只服務一個任務；守護進程的每個呼叫帶任務代號。
+- **為 Indium 寫的插件**：`PluginTaskEngine`，每個任務一支程式：`env: "js"` 是 QuickJS（API 見下面「插件的 JS API」），`env: "wasm"` 是 WASM（見下面「WASM 環境」）。
+- **守護進程型**：`PluginDaemonEngine`，整個插件一支程式：JS、WASM 或 Linux（見下面「守護進程型插件」）。
+- 任務的程式只服務一個任務；守護進程的每個呼叫帶任務代號。
 - `start` 多帶 `files`：任務的每個檔案（`name`、`path`、`size`），引擎照它把檔案寫在任務資料夾的 `path/name`。
 - 引擎回報的檔案都不是任務新增時那一個（例如壓縮檔解開成別的檔案），第一個就頂替它（同一個項目改名），
   之後的再加新項目。只有一個檔案的任務才用檔名當任務名稱。
@@ -672,7 +699,7 @@ URLSession 引擎的細節：
 
 | 欄位 | 說明 | 目前 |
 |---|---|---|
-| `type` | `task`（任務型）、`daemon`（守護進程型）或 `script`（附加腳本型，見下面「使用者腳本和附加腳本」） | ✅（守護進程型只有 `js`） |
+| `type` | `task`（任務型）、`daemon`（守護進程型）或 `script`（附加腳本型，見下面「使用者腳本和附加腳本」） | ✅ |
 | `operation` | 操作區：操作邏輯（`entry`）和介面網頁（`pages`） | ✅ |
 | `engine` | 引擎區：`env: "js"`、`env: "wasm"`，或 `modules: ["gopeed"]`（轉換的 Gopeed 擴充）。`accepts` 認得哪些輸入（網址規則、副檔名、scheme）、`parameters` 一個任務收什麼、`newTask` 新建任務視窗的欄位；守護進程的在 `runtime` | ✅ |
 | `runtime` | 守護進程型的執行環境：`env`、`entry`、`pages`、`permissions`；`linux` 另有 `image`、`overlay`、`init`、`args`、`port`、`ui` | `js` ✅；`linux` ✅ |
@@ -741,7 +768,8 @@ URLSession 引擎的細節：
 - 操作邏輯 `indium.operation.onRequest(async (req) => …)`：`req` 有 `method`、`path`、`query`、`headers`、`body`
   （不是文字時是 `bodyBase64`）、`json()`。回 `{ status, headers, body }`（`body` 是物件就送 JSON）、`{ bodyBase64 }`，
   或直接回一個值（JSON，200）。丟出錯誤是 500，沒註冊是 404。回應裡的 `Set-Cookie`、CSP 不會交給頁面。
-- **整個插件一個操作邏輯**：第一個請求時啟動，之後的請求都由同一個 runtime 回答（狀態留著），閒置 2 分鐘停掉。
+- **整個插件一個操作邏輯**，用引用計數決定壽命（使用者 2026-12-25 定）：畫面或分頁打開時啟動，最後一個需要它的沒了就結束，不等閒置。
+  算數的是開著的頁面和分頁（包括交給任務的，`OperationLogicHost.hold`）、等使用者的提問和新建任務視窗、還沒回答完的請求和事件。
   插件停用、移除或更新時也停掉（`PluginService.syncEngines`）。
 - 一個請求最久 15 分鐘（`tasks.create` 要等使用者）；JS 每段執行仍然是 60 秒上限。
 - 還沒做：串流回應和 server-sent events（現在整個回應一次交回）。
@@ -758,7 +786,7 @@ URLSession 引擎的細節：
 
 - 插件交來的單一檔案，視窗的「自動」只問內建引擎，不會再轉給別的插件（瀏覽器交來的下載也是）；指名的引擎照樣先問它的 `onAdd`。
 - `{ ref }`：`download` 事件或嗅探給的代號，app 換成自己留著的請求。
-- 等使用者回答的時間不算閒置（`OperationLogicHost.waitForUser`）：插件的 runtime 不會因為閒置被結束。
+- 等使用者回答時（`OperationLogicHost.waitForUser`），插件的程式不會結束。
 - handle 的判斷在 `PluginTaskHandles`（DMRuntime）：守護進程型、插件開著、任務的 `managedBy` 是它。任務詳細頁顯示
   「由「X」管理」和「收回管理權」；停用或解除安裝插件時一起收回（`TaskCoordinator.releaseHandles`）；任務刪掉就沒了。
 - `indium.on('task', (e) => …)`（2026-12-22）：這個插件的任務（`mine()` 列的，加上它有 handle 的）換狀態或被刪掉（`state: "removed"`）時收到
@@ -781,8 +809,8 @@ URLSession 引擎的細節：
   `tasks.create`，網頁下載（代理接手前先問、長按「下載連結」、`<a download>`、WebKit 存的 blob／data），
   `GM_download`。一次只開一個，其他的排隊，等上一個完全關掉才開（`openQueuedNewTask`）。等視窗回答的地方用 `AppModel.askNewTask`（回新加的任務 ID）。沒有不經過視窗的路。
   App 在背景時建立任務直接回錯誤（`AppModel.requireForeground`，看 `scenePhase`），更新已有的任務不受影響。
-- 固定欄位：「任務名稱」（預設檔名）、「檔名」或「資料夾名稱」、「下載位置」（`DocumentsFolderPicker`：Documents 底下的資料夾，
-  可以新增；註腳寫出在「檔案」App 裡的位置）。
+- 固定欄位：「任務名稱」（預設檔名）、「檔名」或「資料夾名稱」、「下載位置」（`SaveFolderPicker`：Documents 底下的資料夾，
+  可以新增；下面是 App 外面用過的位置，左滑可以拿掉）。
   - **任務的資料夾不能選**（2026-12-22，`OwnedFolders`）：資料夾任務的資料夾和它裡面的都不行，因為刪除那個任務和檔案時整個資料夾會刪掉。
     選擇器把它們顯示成灰色，寫出是哪個任務的；按「下載」時再檢查一次（`TaskCoordinator.checkFolder`）；改路徑（`edit`）也檢查。
     沒問使用者就加進來的，協調器改放最上層。任務移除之後，留下的資料夾就能選。
@@ -798,7 +826,7 @@ URLSession 引擎的細節：
 創建任務只和引擎區互動（使用者 2026-12-24 定）。內建、JS、wasm、Linux、守護進程都是同一個契約 `DownloadEngine.add(EngineOffer) -> EngineAnswer?`。
 
 - **問誰**：網址照 `EngineSelector.candidates`（網址規則 > 副檔名 > scheme），檔案照副檔名（`candidates(forFile:)`）。指定了引擎時只問那一個。
-- **怎麼回答**（插件是 `onAdd(request, options)`；wasm、Linux 收到 `call` 的 `add`）：
+- **怎麼回答**（介面的 `engine.add`；下面是 JS 的 `onAdd(request, options)`）：
 
   | 回答 | 意思 |
   |---|---|
@@ -1021,7 +1049,7 @@ indium.engine.onPriority(({ files }) => { ... });   // 使用者在播的檔案�
 - `indium.storage`、`indium.settings`、`indium.log`、`MessageError`。
 - 設定頁改的值按「儲存」才存（`PluginRegistry.saveSettings`），只通知一次、列出改了哪些：正在跑的 UI 邏輯、引擎（每個任務的 runtime）先拿到新的
   `indium.settings`，有註冊的再收到 `indium.on('settings', ({ settings, changed }) => …)`。沒在跑的不會為此啟動，下次啟動時讀。
-  WASM 是 `next` 回的 `{"type":"settings"}`；Linux 是 `settings` 訊息，`hello` 之後也先送一次；守護進程只收到一次。Gopeed 擴充每次執行都重讀，沒有通知。
+  介面是 `context.settings` 和 `engine.settings`；守護進程只收到一次。Gopeed 擴充每次執行都重讀，沒有通知。
 - 守護進程另外有 `indium.daemon.onTasks`、`indium.task(id)`（見「守護進程型插件」）。
 - 名稱是這份實作的提案（規劃文件第 17 節）。
 
@@ -1043,7 +1071,7 @@ indium.engine.onPriority(({ files }) => { ... });   // 使用者在播的檔案�
 - **隔離與資源限制**：
   - 每個 `JSRuntimeHost` 有自己的執行緒和事件迴圈。
   - 有記憶體上限（預設 64 MB）和執行時間上限，超時的話 App 會從 C 端中斷執行。
-- **橋接**：JS 和 Swift 之間只有兩個原生函式，一個同步、一個非同步。Web API 都是在 JS 前置腳本裡用這兩個函式實作的：
+- **橋接**：JS 和 Swift 之間只有三個原生函式，一個同步、一個非同步，都用 JSON；第三個同步地收 `Uint8Array`、還 `ArrayBuffer`，給加密用。Web API 都是在 JS 前置腳本裡用這些函式實作的：
   - fetch、XHR、URL、TextEncoder、計時器、AbortController、Blob、FormData
   - 安全的 `crypto.getRandomValues`
 - **`fetch` 的規則**：
@@ -1051,39 +1079,44 @@ indium.engine.onPriority(({ files }) => { ... });   // 使用者在播的檔案�
   - 不使用 App 的 cookie；需要 cookie 時由插件自己放在 header 裡。
 - **Gopeed 相容層**：每個事件都開一個新的 runtime（有 blob 網址的除外，見下一節）。
 - **為 Indium 寫的插件**：操作邏輯一個，引擎每次 `onAdd` 開一個、每個任務一個，守護進程整個插件一個（`PluginScripts`）。
-- **`crypto.subtle.digest`**：SHA-1、SHA-256、SHA-384、SHA-512（CryptoKit；其他平台 swift-crypto）。HMAC、金鑰、加解密還沒有。
+- **加密**（`ProgramCrypto`，每種環境共用）：SHA-1、SHA-256、SHA-384、SHA-512、HMAC、AES-CBC、AES-CTR、AES-GCM。
+  CryptoKit 和 CommonCrypto；其他平台 swift-crypto（`Crypto`、`CryptoExtras`）。
+  - JS 是 `crypto.subtle`，金鑰的內容留在前置腳本裡。`Fixtures/crypto` 的 272 項和 Node.js 逐行相同。
+  - WASM 是介面的 `crypto`，資料直接從程式的記憶體讀，不經過 JSON（`ask_bytes`）。Linux 也能呼叫，但它有 CPU 的指令，不需要。
+  - CommonCrypto 的 AES-CTR 只有後 64 個 bit 會進位，所以跨過去時由我們分成兩段。
+- **base64**：JS 用 QuickJS 內建的 `toBase64`、`fromBase64`，`fetch`、檔案和 socket 的資料都經過它。
 - **串流**：前置腳本有最基本的 `ReadableStream`（預設 reader、pull、cancel、async 迭代、`Blob.stream()`）。`fetch` 的 `response.body` 是 `ReadableStream`，但 fetch 會先把整個回應下載完，再一次交出。
 
-### WASM 環境（`env: "wasm"`，`WasmEngine`、`WasmInstance`，DMWasm）
+### WASM 環境（`env: "wasm"`，`WasmProgram`，DMWasm；`Wasm/host`，Rust）
 
-引擎區可以是一個 WASI preview 1 模組（例如 Go 的 `GOOS=wasip1 GOARCH=wasm`），每個任務一個。
-直譯器是 WasmKit 0.2.2（MIT）：0.3 以後要 iOS 18／macOS 15，這個專案要支援 iOS 17，所以固定在 0.2.2，
-swift-system 也固定在 1.5.x（1.6 以後和 WasmKit 0.2 的 SystemExtras 衝突）。
+使用者 2026-12-25 定：WASM 用 WASI 0.3（wasip3）的 component，每個平台同一種檔案；底下的 WASI 0.2 也收。執行的是 Wasmtime 52，包在一個 C 介面後面（`Wasm/include/indium_wasm.h`）。
 
-- **檔案**：任務資料夾掛在 `/task`，只看得到它；`..` 走不出去（WASI 的路徑解析一層一層檢查）。stdin 是空的，
-  stdout、stderr 一行一行進插件的紀錄。
-- **記憶體**：上限預設 256 MB（`MemoryLimiter`）。WasmKit 的記憶體存取不檢查邊界，`indium` 匯入的每個緩衝區
-  都先檢查在不在記憶體裡，不在就讓模組陷入錯誤。
-- **`indium` 匯入**（JSON 訊息，鍵照字母排序）：
+- **iOS 用 Pulley 直譯**（iOS 不讓 app 產生程式碼），其他平台可以用 Cranelift 編譯。Mac 的測試也用 Pulley，和 iOS 一樣。
+  不預留位址空間、不靠訊號攔越界（`memory_reservation(0)`、`signals_based_traps(false)`）。
+- **每個實例一條執行緒**，自己的 tokio。`engine.start` 可以一直不回來，其他函式同時叫得動。時鐘每 20 毫秒動一次（epoch），所以無窮迴圈的程式也停得下來。
+- 編譯結果存在 `Caches/IndiumWasm/<插件>/`，檔案沒變就直接讀；Wasmtime 換版本會自己重編。
+- **檔案**：任務是 `/task`；守護進程是 `/data` 和 `/tasks/<任務 id>`。WASI 只認得一開始就有的資料夾，所以 `/tasks` 底下的由 `folders.rs` 轉到那個任務的資料夾，任務來了才有。
+  不能建符號連結：程式自己走不出去，但替它搬檔案的 app 會。
+- **網路**：`wasi:sockets` 每次綁定、聽、連、收、送都先問 app（`socket.allow`），查網域也由 app 查（`socket.resolve`）；`wasi:http` 變成 app 的 `http.fetch`；
+  `wasi:tls`（草案）用 rustls，憑證由系統判斷（`rustls-platform-verifier`）。守護進程的 `wasi:sockets` 只看插件的規則，WASI 沒有地方標是哪個任務。
+- **記憶體**：上限 1 GB。位元組多的函式（`picked.read`、`http.fetch`、`daemon.request`）用固定的型別，不走一般的轉換：那樣一個位元組要 40 個位元組。
+- **WASI 0.2**：格式一樣，只是函式另有一套，所以兩套都接（`system.rs` 的 `add_to_linker`）。HTTP 和 socket 的檢查兩套共用；查網域（`names.rs`）和 `/tasks`（`folders.rs`）各接一次。
+  需要它的例子是 Go：`componentize-go` 編出來的，檔案和時鐘走 0.2，連線和我們的介面走 0.3。
+- **不支援 preview 1**：核心模組會說要用 `wasm32-wasip3` 編。以前的 WasmKit 沒有 `poll_oneoff`，Go 的模組一做垃圾回收就當掉。
+- 速度（iPhone 16 Pro，2026-12-25）：解壓 deflate 2.2 MB/s、sha256 9.1 MB/s；3.4 MB 的模組編譯 1.7 秒。函式庫每個平台約 24 MB，連進 app 只留用得到的。
+- **建置**：`Wasm/build.sh` 編 macOS、模擬器、iOS 三份，只露出自己的函式；`Wasm/licenses.py` 產生 `App/Licenses/wasmtime.txt`。
+- **範例**：`Samples/indium-plugin-unpack`（下載後解壓縮，Rust）。下載 zip、tar、tar.gz、gz，解開後照壓縮檔的資料夾放好；
+  擋掉 `..`，解開超過 8 GB 或 10 萬個檔案就停。
 
-  | 匯入 | 做什麼 |
-  |---|---|
-  | `next(buf, cap) -> len` | 等下一則訊息（`call`、`start`、`update`、`stop`、`child`、`page`、`answer`…），寫進緩衝區 |
-  | `poll(buf, cap) -> len` | 同上，沒有訊息就回 0，不等 |
-  | `call(req, reqLen, buf, cap) -> len` | 一個要求（`progress`、`files`、`state`、`save`、`reply`、`create`、`child`、`web`、`handle`、`prompt`、`setFileName`、`log`…），回答寫進緩衝區；`web`、`handle`、`prompt` 先回 `id`，結果是 `answer` 訊息；錯誤回 `{"error": …}` |
-  | `result(buf, cap) -> len` | 上一則太長、放不進緩衝區的訊息或回答：回傳的長度大於 `cap` 時，用更大的緩衝區再拿一次 |
+### 腳本的底層連線（`indium.net`，`ScriptSockets`；`HostSockets`，DMWasm；`Wasm/host/src/net.rs`）
 
-- **子任務**：`create` 的回答是子任務的 id；進度、完成、失敗用 `child` 訊息送來。
-  只在等子任務的模組會被結束，子任務完成時用新的 `start`（帶 `children`）重新啟動。
-- **停止**：`stop` 訊息之後模組要自己結束；過了期限強制結束（`kill`，下一次匯入呼叫就停）。
-- **WasmKit 0.2 的坑**：WASI 不會關閉模組開的檔案，執行完由 App 關掉 3–255 號檔案描述元；
-  `Store.resourceLimiter` 是 SPI（`@_spi(Fuzzing) import WasmKit`）。
-- **範例**：`Samples/indium-plugin-unpack`（下載後解壓縮，Go）。下載 zip、tar、tar.gz、gz，解開後照壓縮檔的資料夾放好；
-  擋掉絕對路徑和 `..`，解開超過 8 GB 或 10 萬個檔案就停。Mac 上 release 版 8 MB 的 gzip 約 2.5 秒；模擬器上 3 MB 的 tar.gz 幾秒內完成。
+- `connect` 照 WinterTC 的 Sockets API；另外有 `listen`、`bind`（UDP），和直接在 socket 與檔案之間搬的 `save`、`sendFile`。
+- 查網域和防火牆在 Swift 問（`ProgramSockets`），通過了才交給 Rust 連；連進來的、收到的封包也先問再給程式。TLS 和 WASM 的是同一份。
+- 等它的時間不算程式的時間（`registerWaitingOp`）。
 
-### 守護進程型插件（`type: "daemon"`，`DaemonEngine`，DMRuntime）
+### 守護進程型插件（`type: "daemon"`，`PluginDaemonEngine`，DMRuntime）
 
-整個插件一個 QuickJS runtime（`runtime.env: "js"`）：吃新建任務視窗的輸入、跑這個插件所有的任務、回答自己頁面的 `/api/…`。
+整個插件一支程式（`runtime.env`：`js`、`wasm` 或 `linux`）：吃新建任務視窗的輸入、跑這個插件所有的任務、回答自己頁面的 `/api/…`、聽自己瀏覽器的事件。
 
 ```js
 indium.daemon.onTasks((tasks) => { /* 啟動後第一件事：[{ task, title, state, descriptor, saved }] */ });
@@ -1097,12 +1130,14 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
 - **任務**：`start`、`update`、`stop`、`child` 和引擎區一樣，只是每則都帶 `task`。回報用 `indium.task(id)`。
   事件處理要很快回來，工作在 runtime 裡繼續跑。處理失敗的任務標成失敗。
 - **資料夾**：`indium.fs` 是插件自己的資料夾（`PluginState/<id>/data`），所有任務共用；`indium.task(id).fs` 是那個任務的資料夾。
-- **何時在跑**：有任務在跑（包括在前景等子任務）、頁面或新建任務視窗在問它。都沒有 30 秒就結束，
+- **何時在跑**：有任務在跑（包括在前景等子任務）、頁面或分頁開著、頁面或新建任務視窗在問它。都沒有 30 秒就結束，
   下次有事再啟動，先收到 `tasks`，再收到要接著做的任務的 `start`。
 - **每個任務的防火牆**：`runtime.parameters` 沒列 `firewall` 就不載入。`indium.task(id).fetch` 由 app 套那個任務的規則；直接用 `fetch` 的只有插件的規則。
 - **背景**：只在等子任務的任務讓子任務繼續、runtime 結束；子任務完成時用新的 `start`（帶 `children`）接著做。
   其他還在跑的任務標成「需要前景」。
-- **提出任務**：宣告 `permissions.tasks` 的守護進程也有 `indium.tasks.create`、`mine`（`OperationLogicHost.registerTasks`）；
+- **瀏覽器**：`runtime` 也可以宣告 `browser`、`scripts`；函式是介面的 `browser.*`，事件是 `daemon.browser`（JS 照樣是 `indium.browser`、`indium.on`）。
+  哪一區在畫面後面由 `PluginManifest.screen` 決定。
+- **提出任務**：宣告 `permissions.tasks` 的守護進程也有 `indium.tasks.create`、`mine`（`OperationLogicHost.tasks(for:)`）；
   `engine: "self"` 是自己。
 - **任務 handle**（2026-12-22）：`indium.tasks.create` 建立、使用者同意的資料夾任務歸這個守護進程管，可以 `add`、`info`、`pause`、
   `resume`（見「提出任務」）。描述檔換過時 `update` 也帶 `files`，守護進程照新的檔案清單繼續。等使用者回答時 runtime 不會因為閒置結束；
@@ -1145,7 +1180,7 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
 - **網址**：`http`、`https` 換成由 app 開（`http.c` → `WebRequest`），用同一套網路層：防火牆、轉址檢查、登入、代理、系統的憑證。讀得慢時先放掉連線，之後用 `Range` 接著要。
   其他協定（TCP、UDP、RTP、RTMP）是 FFmpeg 自己的連線，經過關卡問防火牆。
 - **誰在用**：
-  - 引擎區和守護進程的 `indium.ffmpeg`、`indium.ffprobe`；wasm 的 `ffmpeg`、`ffmpegStop`、`ffprobe`（`MediaCall`、`WasmMedia`）。守護進程的 `indium.task(id).ffmpeg` 另外套那個任務的規則。
+  - 引擎區和守護進程的 `indium.ffmpeg`、`indium.ffprobe`，就是介面的 `media.*`（`MediaRuns`），三種環境都有。守護進程的另外套那個任務的規則。
   - Gopeed 的 `runtime.ffmpeg.merge`、`convert`（`MediaWorkspace`）。
   - HLS、DASH 的 TS 轉 fMP4（`AppleStreamTools`、`MediaCore.fragment`）。原本自己寫的 TS 解析和 AVFoundation 合併拿掉了。
 - **背景**：只在前景跑。JS 的執行環境結束時一起停。
@@ -1251,7 +1286,7 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
 
 ### 操作邏輯和瀏覽器（`RichBrowser+Operation.swift`，App；`OperationLogicHost.post`，DMRuntime）
 
-插件同時有操作邏輯（`env: "js"`、`entry`）和 `browser` 時，瀏覽器把發生的事送給操作邏輯，操作邏輯也能操作瀏覽器
+插件同時有操作邏輯（`env: "js"`、`entry`；守護進程就是它自己）和 `browser` 時，瀏覽器把發生的事送給它，它也能操作瀏覽器
 （architecture-next.md 第 10 節第 3、4、8 點）。沒有操作邏輯的插件照宣告運作，不收事件。
 
 ```js
@@ -1479,7 +1514,7 @@ L3 的表在 C（`CFirewall`），整個行程一份：Linux 環境和 libtorren
   網頁裡連 `localhost`、`127.0.0.1` 的請求（WebKit 不把它們交給代理）和 WebRTC；App 自己拿插件目錄、更新的連線。
 - 49152 是裝置配對服務常用的埠，不是保證的埠，所以固定的那條只擋得住常見的情況。
 
-### Linux 環境（`runtime.env: "linux"`，`LinuxDaemonEngine`，DMLinux）
+### Linux 環境（`runtime.env: "linux"`，`LinuxProgram`，DMLinux）
 
 守護進程型插件也可以是一個 Linux 程式，app 用 ish-arm64 的分支（使用者模式的 ARM64 模擬器加 Linux 系統呼叫層，
 GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
@@ -1493,26 +1528,42 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 ```
 
 - **映像檔**：`image` 只能是 app 內建清單裡的名稱加版本（`LinuxImageCatalog`；目前只有 Alpine 3.22.8 aarch64
-  minirootfs，約 4 MB），不能寫 `latest`，上限 512 MB。第一次用到時下載，檢查大小和 sha256 後存在
-  `Application Support/Indium/Linux/images/<sha256>.tar.gz`。
-- **容器**：所有 Linux 插件共用一個 fakefs（`Linux/fs`，SQLite 存權限和擁有者）。每個插件的根目錄是 `/c/<插件>/root`：
-  映像檔加上插件包裡的 `overlay`（tar、tar.gz 或 zip；zip 照 Unix 權限，沒有就目錄 0755、檔案 0644；
-  `..`、經過符號連結的項目、裝置檔都略過）。
-  映像檔或 overlay 改了（看 sha256）才重建，否則沿用，所以程式寫進根目錄的東西會留到下次更新。
+  minirootfs，約 4 MB），不能寫 `latest`，上限 512 MB。第一次用到時下載，檢查大小和 sha256。
+- **根目錄**（`LinuxEnvironment`；fork 的 `fs/layerfs.h`）：每個插件一個檔案系統，寫的東西疊在兩層唯讀的映像上面。都在
+  `Application Support/Indium/Linux`：
+  - `images/<sha256>.erofs`、`plugins/<sha256>.erofs`：映像檔和插件包裡的 `overlay`，各轉一次，用同一份的插件共用，沒有插件用就刪掉。
+    格式是不壓縮的 EROFS（`Linux/bridge/ilx_image.c` 直接從 tar、tar.gz 或 zip 轉；fork 的 `fs/erofs.c` 讀），檔案可以直接從映像對應到記憶體。
+    zip 照 Unix 權限，沒有就目錄 0755、檔案 0644；`..`、經過符號連結的項目、裝置檔都略過。
+    `overlay` 的資料夾蓋住映像裡的連結時（Debian 的 `/bin`）拒絕，不然連結後面的檔案會全部不見。
+  - `storage/<插件>/root/`：寫過的東西。`fs.db`（SQLite）記名稱、屬性、連結、64 KB 以下的內容和「映像裡的哪些檔案刪掉了」，
+    更大的內容各是一個 `data/<編號>`。所以 Linux 的檔名、權限、連結、改名都不經過主機的檔案系統，刪掉的空間會還回去。
+    小檔案開著的時候在記憶體，關閉、`fsync`、每 5 秒和 App 離開前景時寫回。
+  - `storage/<插件>/volumes/<雜湊>/`：`runtime.volumes` 的每個資料夾，格式一樣，第一次用到時複製當時的內容。
+  - `storage/<插件>/root.json`：`root/` 是疊在哪兩層上面寫的。和現在的不同（插件或映像更新）就整個清掉重來，只留 volume 和
+    `/indium/data`，清掉的檔案最多列 20 個在插件的紀錄。
 - **掛載**：插件自己的資料夾（`PluginState/<id>/data`）在 `/indium/data`；每個在跑的任務的資料夾在
-  `/indium/tasks/<任務 id>`，任務結束就卸載。另外有 `/dev`（null、zero、full、random、urandom）、`/tmp`、`/proc`、
+  `/indium/tasks/<任務 id>`，任務結束就卸載。另外有 `/dev`（null、zero、full、random、urandom、shm）、`/tmp`、`/proc`、
   主機 DNS 寫成的 `/etc/resolv.conf`。
+- **影片編解碼**（`runtime.devices: ["video"]`；fork 的 `fs/video.c`、`Packages/DMMedia/Bridge/videodevice.c`、`videocodec.c`）：
+  `/dev/video0` 解碼、`/dev/video1` 編碼，照 V4L2 有狀態編解碼器的介面，現成的 ffmpeg 用 `h264_v4l2m2m` 這類編解碼器就能用。
+  - fork 只做核心才做得到的事：複製呼叫裡的指標、等待、把緩衝區對應進容器。其他都在一張函式表（`struct ilx_video`）後面，別的後端可以共用。
+  - 表的另一邊是佇列、控制項、事件和一條工作執行緒，編解碼交給 App 裡那份 FFmpeg 的 libavcodec，它再用 VideoToolbox。
+  - 硬體解碼中途失敗時（App 進背景，系統收回硬體），從上一張關鍵畫面起用軟體重解一次，已經交出去的不再交，程式看不出來。
+  - 上限：同時 8 個，緩衝區一共 384 MB。
+- **檔名**：App 的資料夾裡外看到的一樣（`FolderAbilities`），磁碟放不下的名稱給 `EINVAL`、`EILSEQ`、`ENAMETOOLONG`，連結、管線、裝置給 `EPERM`。
+  容器自己的根目錄收 Linux 的所有名稱。每個掛載點能放什麼在 `/sys/fs/indium/<major>:<minor>/`，`/proc/self/mounts` 寫 `direct` 或 `escape`。
+- **和 Linux 一樣**：`DMLinuxTests/files` 照種子做幾千個隨機的檔案操作，`linux.txt` 是真的 Linux 做同樣操作的結果（`record.sh`），容器要一模一樣。
 - **關在裡面**（fork 裡用 `task->container` 判斷，2026-12-23）：容器裡的程式是 root，但不能 `mount`、`umount`
   （以前可以用 `real` 掛載 app 沙盒裡的任何資料夾，卸載 tmpfs 還會讓 app 結束），看不到也不能發信號給別的容器的程序
   （以前可以讀寫它們的記憶體），`/proc/mounts` 不寫主機的路徑，沒有 `/proc/ish`。`DMLinuxTests/jail` 是一個試著跑出來的程式。
 - **啟動**：以 root 跑 `init` 和 `args`，工作目錄 `/`，環境變數 `PATH`、`HOME=/root`、`LANG=C.UTF-8`、
-  `INDIUM_PROTOCOL=0`、`INDIUM_PORT`、`INDIUM_TOKEN`、`INDIUM_DATA`、`INDIUM_TASKS`。stdout、stderr 一行一行進插件的紀錄。
-  程式要聽 `127.0.0.1:port`，app 每 0.1 秒試一次，最多 60 秒（第一次要下載和展開映像檔，另外最多 15 分鐘）。
-- **通訊**：TCP 上每行一個 JSON。app 先送 `hello`（帶 `token`），之後 `settings`（`settings`、`changed`，存檔時再送）、`tasks`、`event`（`start` 多帶 `folder` 和 `mark`）、
-  `call`（`add`、`request`）；程式回 `op`（`progress`、`files`、`state`、`save`、`setFileName`，參數同 `indium.*`）、
-  `reply`、`log`，`call` 的 `create`、`child` 是子任務，`web`、`prompt` 是網頁和詢問。回報經過和 JS 引擎相同的 `EngineReport`。
+  `INDIUM_PROTOCOL=0`、`INDIUM_PORT`、`INDIUM_DATA`、`INDIUM_TASKS`。stdout、stderr 一行一行進插件的紀錄。
+  程式要用 `AF_VSOCK` 聽 `port`，app 每 0.1 秒試一次，最多 60 秒（第一次要下載和展開映像檔，另外最多 15 分鐘）。
+- **通訊**：vsock 上每行一個 JSON（fork 的 `fs/vsock.c`）。只有 app 開得了連線（`ilx_connect`，直接交一對主機 socket），埠是容器自己的，
+  所以不必密碼，也不佔裝置的埠。app 先送 `hello`，之後兩邊都是 `call`（介面的函式名稱和參數）和 `reply`。
+  程式呼叫時不寫 `id` 就沒有回答；app 呼叫的只有 `engine.add`、`daemon.request` 一定要回答。`engine.start` 多帶 `folder` 和 `mark`。
 - **頁面**：`ui.serve: "runtime"` 時整頁（不只 `/api/…`）都交給程式回答，入口是 `ui.start`。
-- **一個接一個**：同一個插件的容器共用根目錄、掛載點和通訊埠，下一個要等上一個收乾淨才啟動（`LinuxEnvironment.close`／`waitUntilClosed`）。
+- **一個接一個**：同一個插件的容器共用根目錄和掛載點，下一個要等上一個收乾淨才啟動（`LinuxEnvironment.close`／`waitUntilClosed`）。
   2026-12-22 以前，閒置關掉的 Linux 插件在同一次執行期間再也啟動不了：準備根目錄時對已經掛著 procfs 的 `/proc` 再建一次資料夾，回 EPERM。
 - **何時在跑**：和 QuickJS 的守護進程一樣，閒置 30 秒結束；結束時先送 SIGTERM，5 秒後 SIGKILL，
   卸載所有資料夾，釋放容器編號（最多 63 個）。程式自己結束時，還在跑、不是在等子任務的任務標成失敗。
@@ -1529,7 +1580,7 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
     誰在等也改成每次等待記一次（原本每個 poll 成員記一次，等待中成員有增減就對不上，task 結束後還留在清單上），task 結束時拿掉。
 - **chroot**：分支修了絕對路徑的符號連結和 `..` 會走出 chroot 的問題（`fs/path.c`）。這只是把檔案分開，不是安全邊界：
   所有容器在同一個行程、同一個模擬器裡。
-- **建置**：`Linux/build.sh` 用 meson 編分支的 macOS、iOS 模擬器、iOS 三份靜態庫，加上 `Linux/bridge/ilx_bridge.c`
+- **建置**：`Linux/build.sh` 用 meson 編分支的 macOS、iOS 模擬器、iOS 三份靜態庫，加上 `Linux/bridge/`
   （MIT，介面在 `Linux/include/indium_linux.h`），做成 xcframework。分支的路徑用 `ISH_SRC` 指定。
 - **範例**：`Samples/indium-plugin-linux-fetch`（多連線下載，Go）：`mfetch://` 連結用好幾條 Range 連線一起下載，
   自己回整個介面（環境資訊、進度、防火牆測試）。
@@ -1553,7 +1604,7 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 - `web.navigate`、`web.downloads`、`web.linkMenu`、`web.script`：插件的瀏覽器照它們做，見上面「插件的瀏覽器」。
 - `web.sniff`：要嗅探的媒體；有它或 `web.downloads` 不是全部 `off` 時，插件的網頁走本機代理，見上面「本機代理」。
 
-`cookies` 決定能不能帶上登入（`managed`）、讀得到 cookie（`read`）；`engines` 只檢查別的插件的引擎（內建的誰都能用）；`sockets` 只有 Linux 環境用得到；
+`cookies` 決定能不能帶上登入（`managed`）、讀得到 cookie（`read`）；`engines` 只檢查別的插件的引擎（內建的誰都能用）；`sockets` 是底層連線，三種環境都要宣告；
 設定頁把各區的權限寫成一句話給使用者看。
 從市場安裝時，索引裡審查過的 `permissions` 是上限（`PluginManifest.limit(to:)`，存在 `PluginState/<id>/reviewed.json`，每次載入都套用），見 [market.md](market.md) 的「用戶端檢查」。
 

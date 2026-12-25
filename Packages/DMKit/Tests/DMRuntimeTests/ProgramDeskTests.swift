@@ -62,11 +62,11 @@ final class ProgramDeskTests: XCTestCase {
 
     /// A plugin with an engine area only, running.
     @discardableResult
-    private func engine(_ script: String, parameters: String = "", files: [String: String] = [:], timeout: TimeInterval = 60) throws -> (InstalledPlugin, ScriptEngine) {
+    private func engine(_ script: String, parameters: String = "", files: [String: String] = [:], timeout: TimeInterval = 60) throws -> (InstalledPlugin, PluginTaskEngine) {
         let plugin = try install("p", #"""
         "engine": { "env": "js", "entry": "e.js"\#(parameters), "permissions": { "web": { "navigate": ["a.test", "*.a.test"], "sniff": ["mse"] } } }
         """#, files.merging(["e.js": script]) { $1 })
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         engine.desk = desk
         engine.timeout = timeout
@@ -191,7 +191,7 @@ final class ProgramDeskTests: XCTestCase {
           indium.progress({ phase: said.join() });
         });
         """])
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         engine.desk = desk
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
@@ -399,7 +399,7 @@ final class ProgramDeskTests: XCTestCase {
           return { files: [{ name: answer.name + page.title, request: 'https://a.test/f' }] };
         });
         """, "pick.html": "<p>"])
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.desk = desk
         let offer = EngineOffer(TaskRequest(url: URL(string: "https://a.test/x")!))
         async let adding = engine.add(offer)
@@ -465,7 +465,7 @@ final class ProgramDeskTests: XCTestCase {
           indium.task(task).progress({ phase: 'n' + answer.n });
         });
         """], type: "daemon")
-        let daemon = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
+        let daemon = PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
         daemon.coordinator = coordinator
         daemon.desk = desk
         coordinator.register(daemon, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))

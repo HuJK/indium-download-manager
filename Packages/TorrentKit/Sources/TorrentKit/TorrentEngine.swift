@@ -82,6 +82,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     @ObservationIgnored private var leaving: [UUID: TorrentID] = [:]
     /// Tasks to seed again as soon as their old torrent has left the session.
     @ObservationIgnored private var seedWhenGone: Set<UUID> = []
+    /// The same for unfinished ones.
+    @ObservationIgnored private var startWhenGone: Set<UUID> = []
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var lastResumeSweep = Date()
     @ObservationIgnored private var isShutDown = false
@@ -434,13 +436,38 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     }
 
     /// Where the task's folder (or file) goes: the downloads root, or the folder the user picked in it.
-    private func root(of task: DownloadTask) -> URL { layout.directory(for: task) }
+    private func root(of task: DownloadTask) -> URL {
+        let root = layout.directory(for: task)
+        if task.outside != nil { TorrentSession.allow(folder: layout.root(for: task)) }
+        return root
+    }
+
+    /// Whether the disk a task saves to is connected.
+    private func hasDisk(_ task: DownloadTask) -> Bool { task.outside.map { layout.places.url($0) != nil } ?? true }
+
+    /// The disk is gone, and with it all libtorrent has open there. The torrent leaves the session; what is unfinished is added
+    /// anew when the disk is back (the coordinator starts it), and checked then. What only seeded is complete.
+    private func lostDisk(_ r: Running, _ task: DownloadTask) {
+        unregister(r)
+        leaving[task.id] = r.torrent
+        session.remove(r.torrent)
+        endWithoutDisk(task)
+    }
+
+    private func endWithoutDisk(_ task: DownloadTask) {
+        if !task.entries.isEmpty, task.entries.allSatisfy({ [.seeding, .completed].contains($0.state) }) { return markCompleted(task.id) }
+        if task.state != .paused { markFailed(task.id, layout.obstacle(task)?.message ?? "") }
+    }
 
     /// Re-adds unfinished and seeding libtorrent tasks from the store. Call once after launch.
     public func restore() {
         guard !isShutDown else { return }
         let ours = store.allTasks.filter { $0.engine.id == ref.id }
         for task in ours where running[task.id] == nil && task.runsOnEngine && !task.isWaitingInQueue && task.state != .completed {
+            guard hasDisk(task) else {
+                endWithoutDisk(task)
+                continue
+            }
             guard hasTorrent(task) else {
                 if [.queued, .downloading, .needsForeground].contains(task.state) { start(task.id) }
                 continue
@@ -471,6 +498,10 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             return
         }
         guard listing[taskID] == nil, let task = store.task(taskID), task.engine.id == ref.id, task.state != .completed, let request = task.entries.first?.request else { return }
+        if leaving[taskID] != nil {
+            startWhenGone.insert(taskID)
+            return
+        }
         if hasTorrent(task) { return attachNow(task) }
         if let hash = request.labels[Self.infoHashLabel], let contents = known.first(where: { $0.infoHash == hash }) { return fill(taskID, contents) }
         store.update(taskID) { task in
@@ -526,6 +557,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             }
             return
         }
+        if let task = store.task(taskID), !hasDisk(task) { return lostDisk(r, task) }
         r.userPaused = true
         session.pause(r.torrent)
         requestResumeData(r.torrent)
@@ -547,6 +579,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         }
         leaving[taskID] = nil
         seedWhenGone.remove(taskID)
+        startWhenGone.remove(taskID)
         try? FileManager.default.removeItem(at: resumeFileURL(taskID))
         try? FileManager.default.removeItem(at: torrentFileURL(taskID))
         store.remove(taskID)
@@ -742,7 +775,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         if task.subtask != nil { return base }
         var taken = Set<String>()
         let place = FileNames.sanitizePath(task.directory ?? "").lowercased()
-        for other in store.tasks where other.id != task.id && FileNames.sanitizePath(other.directory ?? "").lowercased() == place {
+        for other in store.tasks where other.id != task.id && other.outside == task.outside && FileNames.sanitizePath(other.directory ?? "").lowercased() == place {
             if let folder = other.folderName { taken.insert(folder.lowercased()) }
             if other.kind == .file {
                 for entry in other.entries {
@@ -758,7 +791,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         var candidate = base
         var n = 1
         while taken.contains(candidate.lowercased())
-            || FileManager.default.fileExists(atPath: layout.directory(task.directory).appendingPathComponent(candidate).path) {
+            || FileManager.default.fileExists(atPath: layout.directory(for: task).appendingPathComponent(candidate).path) {
             candidate = Self.numbered(base, n, isFolder: isFolder)
             n += 1
         }
@@ -850,6 +883,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             session.remove(r.torrent)
             return
         }
+        guard hasDisk(task) else { return lostDisk(r, task) }
         var progress: [Int64]?
         if st.hasMetadata, !st.isChecking, st.totalWantedDone != r.lastDone || r.lastDone < 0 {
             progress = session.fileProgress(r.torrent, expectedCount: max(r.fileCount, 1))
@@ -984,6 +1018,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
                 leaving[taskID] = nil
                 if store.task(taskID)?.subtask != nil { markCompleted(taskID) }
                 if seedWhenGone.remove(taskID) != nil { startSeeding(taskID) }
+                if startWhenGone.remove(taskID) != nil { start(taskID) }
             }
         case .deleted, .deleteFailed:
             if let cleanup = pendingCleanup.removeValue(forKey: alert.torrent) {

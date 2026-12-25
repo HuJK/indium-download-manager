@@ -163,6 +163,33 @@ final class PreludeTests: XCTestCase {
         XCTAssertEqual(value["unknown"], "NotSupportedError")
     }
 
+    /// The same as in Node.js: Fixtures/crypto.
+    func testSubtleIsAsElsewhere() async throws {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/crypto")
+        let expected = try JSONDecoder().decode([String].self, from: Data(contentsOf: folder.appendingPathComponent("expected.json")))
+        let value = try await host.evaluate(try String(contentsOf: folder.appendingPathComponent("subtle.js"), encoding: .utf8))
+        let said = (value.arrayValue ?? []).map { $0.stringValue ?? "" }
+        XCTAssertEqual(said.count, expected.count)
+        for (said, expected) in zip(said, expected) { XCTAssertEqual(said, expected) }
+    }
+
+    func testBase64() async throws {
+        let value = try await host.evaluate("""
+        (() => {
+          const all = Uint8Array.from({ length: 256 }, (_, i) => i), text = btoa(String.fromCharCode(...all));
+          let refused = 0;
+          for (const bad of ['a', 'ab=c', '*', 'abcde']) { try { atob(bad); } catch (e) { refused += e.name === 'InvalidCharacterError'; } }
+          return { same: atob(text) === String.fromCharCode(...all), text: text.slice(0, 20), end: text.slice(-8),
+                   some: [btoa(''), btoa('a'), btoa('ab'), btoa('abc'), atob(' YW\\nJj '), atob('YQ'), atob('YR==')], refused };
+        })()
+        """)
+        XCTAssertEqual(value["same"], true)
+        XCTAssertEqual(value["text"], "AAECAwQFBgcICQoLDA0O")
+        XCTAssertEqual(value["end"], "/P3+/w==")
+        XCTAssertEqual(value["some"], ["", "YQ==", "YWI=", "YWJj", "abc", "a", "a"])
+        XCTAssertEqual(value["refused"], 4)
+    }
+
     func testGetRandomValuesAndUUID() async throws {
         let value = try await host.evaluate("""
         (() => {

@@ -1,0 +1,627 @@
+/// What a plug-in's program and the app say to each other. This is the only definition: every environment has the same
+/// functions, with the same arguments.
+///
+/// - WebAssembly: a component that exports `engine` (world `task`), or `engine` and `daemon` (world `daemon`).
+/// - Linux: the same functions by name (`report.progress`), as JSON over the app's connection.
+/// - JavaScript: `indium.*`, which is these functions in the shape a script likes.
+///
+/// In JSON names are written in camelCase, a record is an object, a list of pairs with a text first is an object too, a
+/// variant's case is its name ("completed") or an object with it ({ "failed": "..." }), bytes are base64, `any` is the
+/// value itself, and what is not there is left out.
+///
+/// Reading and writing files, and connections, are not here: they are what the environment itself has (WASI, system calls, `fetch`).
+package indium:plugin@0.1.0;
+
+interface types {
+  /// A value of JSON, as its text.
+  record any { json: string }
+
+  /// `name` is what JavaScript calls it: "TypeError", "NotAllowedError"... With "MessageError" the user reads `message` as it is.
+  record error { name: string, message: string }
+
+  type task-id = string;
+
+  record request {
+    url: string,
+    method: option<string>,
+    headers: list<tuple<string, string>>,
+    body: option<string>,
+    /// "jar": with the plug-in's login.
+    cookies: option<string>,
+    proxy: option<string>,
+    fingerprint: option<string>,
+    skip-verify: option<bool>,
+    /// The plug-in's own notes.
+    labels: list<tuple<string, string>>,
+  }
+
+  /// A file to download.
+  record file-spec {
+    name: option<string>,
+    /// The folder it goes to, inside the task's.
+    path: option<string>,
+    size: option<u64>,
+    /// Neither this nor `ref`: in an answer to `add`, the request that was asked about.
+    request: option<request>,
+    /// What a page found (`page-detail`), instead of `request`.
+    ref: option<string>,
+    labels: list<tuple<string, string>>,
+  }
+
+  enum task-state { queued, downloading, paused, needs-foreground, needs-user, seeding, completed, failed, removed }
+
+  /// Without `account` it is the plug-in's first.
+  record login { account: option<string>, message: option<string> }
+
+  record subtask-file { path: string, size: option<u64>, received: u64 }
+
+  record subtask {
+    id: string,
+    engine: string,
+    state: task-state,
+    received: u64,
+    expected: option<u64>,
+    files: list<subtask-file>,
+    error: option<string>,
+    /// It goes on by itself once the user has signed in.
+    needs-login: bool,
+  }
+
+  /// A web page nobody sees. `given`: a tab the plug-in's interface handed over; `moved`: a subtask has it.
+  record page { id: string, url: option<string>, title: string, loading: bool, given: bool, moved: bool }
+
+  /// A file the user picked; the app's own copy.
+  record picked-file { handle: string, name: string, size: u64, %type: option<string> }
+}
+
+// ---- What a program asks of the app ----
+
+interface log {
+  enum level { debug, info, warn, error }
+  write: func(level: level, message: string);
+}
+
+/// What the program should know of the plug-in and the user.
+interface context {
+  use types.{any};
+  settings: func() -> list<tuple<string, any>>;
+  /// What the user reads, best first.
+  languages: func() -> list<string>;
+  /// The plug-in's own language the app shows.
+  language: func() -> option<string>;
+  /// The texts of that language's file.
+  texts: func() -> list<tuple<string, string>>;
+}
+
+/// How a task goes. Nothing comes back; what is wrong is in the plug-in's log.
+interface report {
+  use types.{any, task-id, login};
+
+  record amounts {
+    received: u64,
+    expected: option<u64>,
+    /// Bytes a second.
+    rate: option<u64>,
+    upload-rate: option<u64>,
+    phase: option<string>,
+    /// Values of the manifest's `taskInfo`.
+    info: list<tuple<string, any>>,
+  }
+
+  /// A film that is played by time, in seconds.
+  record film { %from: f64, to: f64, live: bool, lost: list<tuple<f64, f64>> }
+
+  record file {
+    path: string,
+    size: option<u64>,
+    received: option<u64>,
+    /// What can be read already: it plays while it downloads.
+    ready: option<list<tuple<u64, u64>>>,
+    film: option<film>,
+  }
+
+  /// After `completed`, `failed` and `needs-login` the program is over.
+  variant task-status { running, seeding, completed, failed(string), needs-user(string), needs-login(login) }
+
+  progress: func(task: task-id, progress: amounts);
+  /// All the files, every time.
+  files: func(task: task-id, files: list<file>);
+  state: func(task: task-id, state: task-status);
+  /// Comes back as `saved` when the task starts again.
+  save: func(task: task-id, value: any);
+  set-file-name: func(task: task-id, name: string);
+}
+
+/// Downloads the app does for a task, into its folder.
+interface subtasks {
+  use types.{any, error, task-id, file-spec, subtask};
+
+  record order {
+    files: list<file-spec>,
+    /// A built-in engine, or "auto".
+    engine: option<string>,
+    options: list<tuple<string, any>>,
+    /// More rules than the plug-in's own.
+    firewall: option<any>,
+  }
+
+  create: async func(task: task-id, order: order) -> result<subtask, error>;
+  pause: async func(task: task-id, id: string) -> result<_, error>;
+  resume: async func(task: task-id, id: string) -> result<_, error>;
+  remove: async func(task: task-id, id: string) -> result<_, error>;
+}
+
+/// Web pages. `task` is the one a page is for; none: the program itself.
+interface web {
+  use types.{any, error, task-id, page};
+
+  record load { url: option<string>, until: option<string>, timeout: option<f64>, user-agent: option<string>, %record: option<string> }
+
+  open: async func(task: option<task-id>, options: load) -> result<page, error>;
+  pages: async func(task: option<task-id>) -> result<list<page>, error>;
+  navigate: async func(page: string, options: load) -> result<page, error>;
+  state: async func(page: string) -> result<page, error>;
+  back: async func(page: string) -> result<_, error>;
+  forward: async func(page: string) -> result<_, error>;
+  reload: async func(page: string) -> result<_, error>;
+  stop: async func(page: string) -> result<_, error>;
+  /// `body` is the body of an async function of `arg`.
+  evaluate: async func(page: string, body: string, arg: any) -> result<any, error>;
+  /// `run-at`: "start" or "end".
+  add-script: async func(page: string, source: string, run-at: option<string>) -> result<_, error>;
+  /// `kind`: "mse".
+  %record: async func(page: string, kind: string, on: bool) -> result<_, error>;
+  close: async func(page: string) -> result<_, error>;
+}
+
+/// The file the user picked.
+interface picked {
+  use types.{error, task-id};
+  read: async func(handle: string, offset: u64, length: u32) -> result<list<u8>, error>;
+  /// Copies it into the task's folder.
+  save: async func(handle: string, path: string) -> result<_, error>;
+}
+
+/// The folders a program has: a task's, and a daemon's own.
+interface files {
+  use types.{error, task-id};
+
+  /// What the disk under a folder can do. Everything in it looks the same from outside: a name the disk would change cannot
+  /// be made (EINVAL, EILSEQ, ENAMETOOLONG), nor can links (EPERM).
+  record abilities {
+    /// "apfs", "exfat"... For people: decide by the others.
+    %type: string,
+    /// "direct": as said above. "escape": any name is fine (the root of a container).
+    mode: string,
+    /// "a" and "A" are two files.
+    case-sensitive: bool,
+    /// The two ways to write an accent are one name.
+    normalized: bool,
+    /// "utf8", or "bytes": any.
+    names: string,
+    /// Characters no name can have, besides "/".
+    forbidden: string,
+    /// No name can end with a dot or a space, or be "CON", "NUL"...
+    reserved: bool,
+    max-name: u32,
+    max-file: option<u64>,
+    /// Holes in a file take no room.
+    sparse: bool,
+    permissions: bool,
+  }
+
+  /// Without `task`: of a daemon's own folder.
+  info: func(task: option<task-id>) -> result<abilities, error>;
+}
+
+/// Questions for the user. They wait as long as the user does, and the same `id` gets the same answer.
+interface prompt {
+  use types.{any, error, task-id, page as web-page};
+
+  record question { id: option<string>, title: option<string>, message: option<string> }
+  record choice { label: string, value: any }
+  /// As in the manifest's `settings`.
+  record field {
+    name: string,
+    title: string,
+    %type: string,
+    description: option<string>,
+    value: option<any>,
+    options: list<choice>,
+    required: option<bool>,
+  }
+  record offered { name: string, path: option<string>, size: option<u64> }
+  variant opened { page(web-page), answer(any) }
+
+  /// None: the user closed it.
+  form: async func(task: option<task-id>, fields: list<field>, question: question) -> result<option<list<tuple<string, any>>>, error>;
+  /// The places of those the user ticked.
+  files: async func(task: option<task-id>, files: list<offered>) -> result<option<list<u32>>, error>;
+  /// A page of the plug-in's own.
+  page: async func(task: option<task-id>, entry: string, params: any, question: question) -> result<option<any>, error>;
+  /// A website, for the user to do something on. It stays until `end`.
+  web: async func(task: option<task-id>, url: string, question: question) -> result<option<opened>, error>;
+  /// Until the user closes that website.
+  closed: async func(task: option<task-id>, id: string) -> result<_, error>;
+  end: async func(task: option<task-id>, id: string, answer: any) -> result<_, error>;
+}
+
+/// Texts the app keeps for the plug-in, through updates. All its programs see the same.
+interface storage {
+  use types.{error};
+  get: func(key: string) -> result<option<string>, error>;
+  set: func(key: string, value: string) -> result<_, error>;
+  remove: func(key: string) -> result<_, error>;
+  keys: func() -> result<list<string>, error>;
+}
+
+/// Hashes and AES, which the app computes with the processor's instructions for them. The same as crypto.subtle in JavaScript.
+/// `hash` is "SHA-1", "SHA-256", "SHA-384" or "SHA-512".
+interface crypto {
+  use types.{error};
+
+  record cipher {
+    /// "AES-CBC" (with PKCS #7 padding), "AES-CTR", or "AES-GCM" (its tag is the last 16 bytes).
+    name: string,
+    /// 16, 24 or 32 bytes.
+    key: list<u8>,
+    /// 16 bytes, for "AES-GCM" 12 or more. For "AES-CTR" the first counter.
+    iv: list<u8>,
+    /// How many of the counter's bits count up; none: all 128.
+    counter-length: option<u32>,
+    /// What "AES-GCM" vouches for, too.
+    additional-data: option<list<u8>>,
+  }
+
+  digest: func(hash: string, data: list<u8>) -> result<list<u8>, error>;
+  hmac: func(hash: string, key: list<u8>, data: list<u8>) -> result<list<u8>, error>;
+  encrypt: func(cipher: cipher, data: list<u8>) -> result<list<u8>, error>;
+  /// "OperationError": it was altered, or the key is another.
+  decrypt: func(cipher: cipher, data: list<u8>) -> result<list<u8>, error>;
+}
+
+/// The login the user gave the plug-in.
+interface jar {
+  use types.{error};
+  record cookie { name: string, value: string, domain: string, path: string, secure: bool, http-only: bool, expires: option<f64> }
+
+  has: async func(host: string, name: string) -> result<bool, error>;
+  /// The cookies for an address. Only with permissions.cookies "read", or for a program with sockets of its own.
+  read: async func(url: string) -> result<list<cookie>, error>;
+  clear: async func() -> result<_, error>;
+  save: async func(name: string) -> result<_, error>;
+  load: async func(name: string) -> result<_, error>;
+  remove: async func(name: string) -> result<_, error>;
+  %list: async func() -> result<list<string>, error>;
+}
+
+/// ffmpeg in the task's folder.
+interface media {
+  use types.{any, error, task-id};
+  record progress { seconds: option<f64>, bytes: option<u64>, speed: option<f64>, frame: option<u64> }
+
+  /// `credentials`: "jar" to read addresses with the login.
+  ffmpeg: async func(task: task-id, args: list<string>, credentials: option<string>) -> result<_, error>;
+  ffprobe: async func(task: task-id, args: list<string>, credentials: option<string>) -> result<any, error>;
+  /// ffmpeg, to be watched: `next` waits for how far it is, and is none when it is done.
+  start: async func(task: task-id, args: list<string>, credentials: option<string>) -> result<string, error>;
+  next: async func(id: string) -> result<option<progress>, error>;
+  stop: async func(id: string) -> result<_, error>;
+}
+
+/// An HTTP request the app makes, as a browser would.
+interface http {
+  use types.{error, task-id};
+  record fetch-request {
+    url: string,
+    method: option<string>,
+    headers: list<tuple<string, string>>,
+    body: option<list<u8>>,
+    /// "jar": with the plug-in's login.
+    credentials: option<string>,
+    /// "follow", "manual" or "error".
+    redirect: option<string>,
+    proxy: option<string>,
+    fingerprint: option<string>,
+    skip-verify: option<bool>,
+    /// Seconds.
+    timeout: option<f64>,
+    /// Held to this task's firewall too.
+    task: option<task-id>,
+  }
+  record response { status: u16, url: string, redirected: bool, headers: list<tuple<string, string>>, body: list<u8> }
+  fetch: async func(request: fetch-request) -> result<response, error>;
+}
+
+/// New tasks, which the user confirms in the new-task window. For daemons.
+interface tasks {
+  use types.{any, error, task-id, file-spec, task-state};
+  record draft {
+    files: list<file-spec>,
+    name: option<string>,
+    folder: option<bool>,
+    engine: option<string>,
+    options: list<tuple<string, any>>,
+    origin: option<string>,
+    /// Comes back with `daemon.answer`, when the program ended before the user did.
+    request: option<string>,
+  }
+  /// With `managed` the program may go on adding files, pause and resume it.
+  record task-handle { id: task-id, managed: bool }
+  record summary { id: task-id, title: string, state: task-state, received: u64, expected: option<u64>, engine: string }
+  record task-file { id: string, name: string, path: string, state: task-state, received: u64, expected: option<u64> }
+  record task-info { id: task-id, title: string, state: task-state, received: u64, expected: option<u64>, files: list<task-file> }
+
+  /// None: the user cancelled.
+  create: async func(draft: draft) -> result<option<task-handle>, error>;
+  mine: async func() -> result<list<summary>, error>;
+  handle: async func(id: task-id) -> result<option<task-handle>, error>;
+  add: async func(id: task-id, files: list<file-spec>) -> result<list<string>, error>;
+  info: async func(id: task-id) -> result<task-info, error>;
+  pause: async func(id: task-id) -> result<_, error>;
+  resume: async func(id: task-id) -> result<_, error>;
+}
+
+/// The plug-in's own browser (`browser` in the manifest). For daemons.
+interface browser {
+  use types.{any, error};
+
+  /// `discarded`: its page is not in memory. `task`: a task has it.
+  record tab { id: string, url: option<string>, title: string, loading: bool, active: bool, progress: f64, discarded: bool, task: bool }
+  /// What a response says of itself.
+  record response { status: option<u16>, name: option<string>, %type: option<string>, size: option<u64>, attachment: option<bool>, can-show: option<bool> }
+  /// `reissue`: it can be asked for again, without the page.
+  record able { reissue: bool, resume: bool, background: bool }
+  /// Media a page has loaded. `ref` is good until the tab closes; `playing`: the one a player has now.
+  record found {
+    ref: string,
+    media: string,
+    url: string,
+    method: string,
+    headers: list<tuple<string, string>>,
+    response: response,
+    can: able,
+    playing: bool,
+  }
+
+  tabs: async func() -> result<list<tab>, error>;
+  open: async func(url: option<string>, active: bool) -> result<tab, error>;
+  /// The browser comes to the front of the plug-in's screen.
+  present: async func() -> result<_, error>;
+  set-badge: async func(button: string, text: string) -> result<_, error>;
+  open-panel: async func(button: string) -> result<_, error>;
+  close-panel: async func() -> result<_, error>;
+  /// `kind`: "mse". Without `on` it only tells; none: nobody has said.
+  %record: async func(kind: string, on: option<bool>) -> result<option<bool>, error>;
+  /// `kind`: "fullscreen".
+  detect: async func(kind: string, on: option<bool>) -> result<option<bool>, error>;
+  /// The next navigation goes to the background session: once, within so many seconds.
+  background-route: async func(on: bool, timeout: option<f64>) -> result<bool, error>;
+  navigate: async func(tab: string, url: string) -> result<_, error>;
+  reload: async func(tab: string) -> result<_, error>;
+  back: async func(tab: string) -> result<_, error>;
+  forward: async func(tab: string) -> result<_, error>;
+  stop: async func(tab: string) -> result<_, error>;
+  activate: async func(tab: string) -> result<_, error>;
+  close: async func(tab: string) -> result<_, error>;
+  state: async func(tab: string) -> result<tab, error>;
+  requests: async func(tab: string) -> result<list<found>, error>;
+  /// `body` is the body of an async function of `arg`.
+  evaluate: async func(tab: string, body: string, arg: any) -> result<any, error>;
+}
+
+// ---- What the app asks of a program ----
+
+interface engine {
+  use types.{any, error, task-id, request, file-spec, subtask, page as web-page, picked-file, login};
+
+  /// An address or a file the user has. `url` is there, or `file`.
+  record offer {
+    url: option<string>,
+    method: option<string>,
+    headers: list<tuple<string, string>>,
+    body: option<string>,
+    proxy: option<string>,
+    fingerprint: option<string>,
+    skip-verify: option<bool>,
+    file: option<picked-file>,
+    name: option<string>,
+    size: option<u64>,
+  }
+  record listing { name: option<string>, files: list<file-spec> }
+  variant answer {
+    /// Not for this plug-in.
+    no,
+    /// The offer itself is what to download.
+    as-is,
+    files(listing),
+    needs-login(login),
+    needs-settings(option<string>),
+  }
+
+  record descriptor {
+    /// One for each file, in the order of `files`.
+    requests: list<request>,
+    input: option<string>,
+    name: option<string>,
+    options: list<tuple<string, any>>,
+    settings: list<tuple<string, any>>,
+    firewall: option<list<any>>,
+  }
+  record task-file { name: string, path: string, size: option<u64> }
+  enum task-kind { file, folder, unknown }
+  /// What somebody plays: `rank` 1 now, 2 next. Bytes and seconds that are needed first.
+  record wanted-file { path: string, rank: u32, ranges: list<tuple<u64, u64>>, times: list<tuple<f64, f64>> }
+
+  record begin {
+    task: task-id,
+    descriptor: descriptor,
+    files: list<task-file>,
+    kind: task-kind,
+    /// The name the user gave it, which stays.
+    name: option<string>,
+    /// What `report.save` kept.
+    saved: option<any>,
+    children: list<subtask>,
+    pages: list<web-page>,
+    priority: list<wanted-file>,
+    file: option<picked-file>,
+    /// The user has not seen a list yet and wants to choose (`prompt.files`).
+    choose: bool,
+    /// Where the task's folder is for this program: "/task", or "/tasks/<id>" for a daemon.
+    folder: string,
+    /// Linux: the number to put on the task's sockets (SO_MARK).
+    mark: option<u32>,
+  }
+
+  variant change { options(list<tuple<string, any>>), descriptor(descriptor) }
+
+  enum child-news { progress, finished, failed, state }
+
+  record page-navigation { state: string, error: option<string> }
+  record page-message { data: any, url: option<string>, main-frame: bool }
+  record page-download {
+    ref: string,
+    url: string,
+    method: option<string>,
+    name: option<string>,
+    size: option<u64>,
+    mime: option<string>,
+    /// "http", "blob", "data" or "other".
+    content: string,
+  }
+  record page-media { ref: string, title: option<string>, url: option<string> }
+  /// A `ref` is good until the function returns: for a `subtasks.create`.
+  variant page-detail {
+    navigation(page-navigation),
+    message(page-message),
+    download(page-download),
+    media-source(page-media),
+    /// Who closed it: "program", "page", "user" or "task".
+    closed(string),
+  }
+
+  /// "pause", "background" or "cancel".
+  enum stop-reason { pause, background, cancel }
+
+  /// Is this for the plug-in, and which files are there? There is no task yet.
+  add: async func(offer: offer, options: list<tuple<string, any>>) -> result<answer, error>;
+  /// The task starts, goes on, or the program was started again. The program may stay in here for as long as it works; the
+  /// others are called meanwhile.
+  start: async func(begin: begin) -> result<_, error>;
+  update: async func(task: task-id, change: change, files: list<task-file>) -> result<_, error>;
+  child: async func(task: task-id, news: child-news, child: subtask) -> result<_, error>;
+  page: async func(task: option<task-id>, page: web-page, detail: page-detail) -> result<_, error>;
+  priority: async func(task: task-id, files: list<wanted-file>) -> result<_, error>;
+  stop: async func(task: task-id, reason: stop-reason);
+  settings: async func(settings: list<tuple<string, any>>, changed: list<string>);
+}
+
+interface daemon {
+  use types.{any, error, task-id};
+  use tasks.{task-handle, summary};
+  use engine.{descriptor};
+  use browser.{tab, response, able};
+
+  record known-task { task: task-id, title: string, state: string, descriptor: option<descriptor>, saved: option<any> }
+  record page-request { method: string, path: string, query: option<string>, headers: list<tuple<string, string>>, body: list<u8> }
+  record page-response { status: u16, headers: list<tuple<string, string>>, body: list<u8> }
+
+  /// `reason`: "user", "window", "link" or "plugin".
+  record tab-created { tab: tab, reason: string, url: option<string>, opener: option<tab> }
+  /// `by`: "user", "page", "plugin" or "task".
+  record tab-closed { tab: tab, by: string }
+  record tab-itself { tab: tab }
+  record tab-navigation { tab: tab, state: string, error: option<string> }
+  record tab-button { button: string, tab: option<tab> }
+  record tab-menu { item: string, url: string, text: option<string>, tab: tab }
+  /// `asked`: the user or the page wants a download; else a response is about to be shown. `by`: "page" or "user".
+  record tab-download {
+    ref: string,
+    asked: bool,
+    by: string,
+    content: string,
+    url: string,
+    method: string,
+    headers: list<tuple<string, string>>,
+    response: response,
+    can: able,
+    tab: tab,
+  }
+  record tab-sniffed { ref: string, media: string, url: string, method: string, headers: list<tuple<string, string>>, response: response, can: able, tab: tab }
+  record tab-fullscreen {
+    ref: string,
+    media: string,
+    url: option<string>,
+    title: string,
+    duration: option<f64>,
+    current-time: option<f64>,
+    response: response,
+    tab: tab,
+  }
+  record tab-media { ref: string, title: string, url: option<string>, tab: tab }
+  record tab-leaving { url: string, tab: tab }
+  record tab-message { data: any, url: option<string>, main-frame: bool, tab: tab }
+
+  /// From the plug-in's browser. A `ref` goes into the files of a `tasks.create`, before the function returns.
+  variant browser-event {
+    tab-created(tab-created),
+    tab-closed(tab-closed),
+    /// A task owns the page now.
+    tab-transferred(tab-itself),
+    tab-activated(tab-itself),
+    navigation(tab-navigation),
+    toolbar(tab-button),
+    menu(tab-menu),
+    download(tab-download),
+    sniff(tab-sniffed),
+    fullscreen(tab-fullscreen),
+    media-source(tab-media),
+    /// The page wants to leave for another app.
+    open-app(tab-leaving),
+    /// `host.post` in one of the plug-in's scripts.
+    message(tab-message),
+  }
+
+  /// First of all: the tasks the app has for it.
+  tasks: async func(tasks: list<known-task>);
+  /// From a page of the plug-in's own.
+  request: async func(request: page-request) -> result<page-response, error>;
+  /// One of its tasks has another state.
+  task: async func(task: summary);
+  /// False: it does not care, and the app does what every browser would. For `open-app`: whether the page may.
+  browser: async func(event: browser-event) -> result<bool, error>;
+  /// The user answered a `tasks.create` of a program that had ended.
+  answer: async func(request: option<string>, task: option<task-handle>);
+}
+
+world app {
+  import log;
+  import context;
+  import report;
+  import subtasks;
+  import web;
+  import picked;
+  import prompt;
+  import storage;
+  import crypto;
+  import jar;
+  import media;
+  import http;
+  import files;
+}
+
+/// `type: "task"`: one instance for each task.
+world task {
+  include app;
+  export engine;
+}
+
+/// `type: "daemon"`: one instance for the whole plug-in.
+world daemon-program {
+  include app;
+  import tasks;
+  import browser;
+  export engine;
+  export daemon;
+}

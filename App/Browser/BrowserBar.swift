@@ -280,7 +280,7 @@ struct BrowserBar: View {
         .accessibilityLabel("Tabs: \(browser.tabs.count)")
     }
 
-    private var toolbar: [PluginToolbarItem] { browser.plugin.manifest.operation?.browser?.toolbar ?? [] }
+    private var toolbar: [PluginToolbarItem] { browser.plugin.manifest.screen?.browser?.toolbar ?? [] }
 
     /// The plugin's own buttons, with the numbers its operation logic sets. A single one has room for its name.
     private var pluginButtons: some View {
@@ -311,7 +311,7 @@ struct BrowserBar: View {
 
     /// At the start of the address, as in Safari.
     private var menu: some View {
-        let running = browser.plugin.manifest.operation?.browser?.attach == nil ? 0 : ScriptsMenu.running(in: browser)
+        let running = browser.plugin.manifest.screen?.browser?.attach == nil ? 0 : ScriptsMenu.running(in: browser)
         return Menu {
             if !warned, unsafe, let url {
                 // The way back, as long as the certificate is accepted.
@@ -331,7 +331,7 @@ struct BrowserBar: View {
                 if browser.capturedCount > 0 { Text("\(browser.capturedCount) added") }
                 Image(systemName: "arrow.down.circle")
             }
-            if browser.plugin.manifest.operation?.browser?.attach != nil { ScriptsMenu(browser: browser) }
+            if browser.plugin.manifest.screen?.browser?.attach != nil { ScriptsMenu(browser: browser) }
             Section { Button(closeTitle, systemImage: "xmark", action: close) }
         } label: {
             Image(systemName: "list.bullet.below.rectangle").font(.callout.weight(.medium))

@@ -41,18 +41,6 @@ final class LinuxDaemonEngineTests: XCTestCase {
         if let root { try? FileManager.default.removeItem(at: root) }
     }
 
-    func testTheDaemonIsToldWhatTheUserReads() throws {
-        var plugin = try installSample()
-        plugin.languages = ["fr", "en"]
-        plugin.manifest.language = "zh-Hant"
-        var texts = PluginTexts(name: "Demo")
-        texts.texts = ["Hi": "Hello"]
-        plugin.manifest.locales = ["en": texts]
-        plugin.manifest = plugin.manifest.localized(for: plugin.languages)
-        XCTAssertEqual(LinuxDaemonEngine.hello(to: plugin, token: "t"),
-                       ["type": "hello", "token": "t", "version": 0, "languages": ["fr", "en"], "language": "en", "texts": ["Hi": "Hello"]])
-    }
-
     func testTheSampleRunsInItsContainerDownloadsInPiecesAndIsHeldToTheFirewall() async throws {
         let payload = Data((0..<3_000_000).map { UInt8(($0 * 7 + $0 / 4096) % 251) })
         let server = try TestHTTPServer { request in
@@ -71,9 +59,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
         let plugin = try installSample()
         XCTAssertTrue(plugin.manifest.servesPagesFromRuntime)
         let environment = try makeEnvironment()
-        let engine = LinuxDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, environment: environment,
-                                       stateFolder: registry.stateFile("data", for: plugin.id).deletingLastPathComponent(),
-                                       logger: log.logger)
+        let engine = self.engine(plugin, environment)
         engine.coordinator = coordinator
         engine.idleTimeout = 600
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
@@ -143,8 +129,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
     /// `web` and `prompt` as lines: replies that come later, and pages' events.
     func testATaskOpensAPageAndAsksTheUser() async throws {
         let plugin = try installAsker()
-        let engine = LinuxDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, environment: try makeEnvironment(),
-                                       stateFolder: registry.stateFile("data", for: plugin.id).deletingLastPathComponent(), logger: log.logger)
+        let engine = self.engine(plugin, try makeEnvironment())
         let desk = ProgramDesk(coordinator: coordinator), user = Asked(), page = Page()
         desk.prompter = user
         desk.openPage = { _ in page }
@@ -232,9 +217,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
     func testItStartsAgainAfterItWasIdle() async throws {
         let server = try TestHTTPServer { _ in .init(headers: [("Content-Type", "application/octet-stream")], body: Data(count: 1000)) }
         let plugin = try installSample()
-        let engine = LinuxDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, environment: try makeEnvironment(),
-                                       stateFolder: registry.stateFile("data", for: plugin.id).deletingLastPathComponent(),
-                                       logger: log.logger)
+        let engine = self.engine(plugin, try makeEnvironment())
         engine.coordinator = coordinator
         engine.idleTimeout = 0.3
         for round in 1...4 {
@@ -247,32 +230,6 @@ final class LinuxDaemonEngineTests: XCTestCase {
             }
             try await waitUntil("closed when idle") { !engine.isRunning }
         }
-    }
-
-    /// The app's folders in a container: no program makes a symbolic link there, which would lead the app
-    /// out of them; in the container's own files it can.
-    func testNoLinksInTheAppsFolders() async throws {
-        let shared = root.appendingPathComponent("shared"), pack = root.appendingPathComponent("pack"), others = root.appendingPathComponent("others")
-        let fm = FileManager.default
-        for folder in [shared, pack, others] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
-        try Data("a".utf8).write(to: pack.appendingPathComponent("a.txt"))
-        try fm.createSymbolicLink(atPath: pack.appendingPathComponent("out").path, withDestinationPath: others.path)
-        try fm.createSymbolicLink(atPath: shared.appendingPathComponent("old").path, withDestinationPath: others.path)
-        let archive = root.appendingPathComponent("pack.tar"), tar = Process()
-        tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        tar.arguments = ["-cf", archive.path, "-C", pack.path, "a.txt", "out"]
-        try tar.run()
-        tar.waitUntilExit()
-
-        let backend = try makeEnvironment().backend, guest = "/links-\(UUID().uuidString)"
-        let place = Self.environmentFolder
-        try await backend.run { try backend.boot(folder: place.appendingPathComponent("fs"), temporary: place.appendingPathComponent("tmp")) }
-        try await backend.run {
-            try backend.mount(shared, at: guest)
-            try? backend.importArchive(archive, into: guest)
-            backend.unmount(guest)
-        }
-        XCTAssertEqual(try fm.contentsOfDirectory(atPath: shared.path), ["a.txt"])
     }
 
     /// A container's root user cannot reach the app's files, another container's, or its processes
@@ -303,16 +260,18 @@ final class LinuxDaemonEngineTests: XCTestCase {
         let environment = try makeEnvironment(), backend = environment.backend
         try await environment.boot()
         func start(_ who: String, _ arguments: [String]) async throws -> (number: Int32, data: URL, root: String) {
-            let data = root.appendingPathComponent(who), guest = "/\(name)/\(who)/root"
+            let data = root.appendingPathComponent(who), guest = "/c/\(name)-\(who)"
             try fm.createDirectory(at: data, withIntermediateDirectories: true)
             let number = try XCTUnwrap(backend.allocate())
             let log = root.appendingPathComponent(who + ".log")
             fm.createFile(atPath: log.path, contents: nil)
             let output = try FileHandle(forWritingTo: log), archive = root.appendingPathComponent(who + ".tar")
+            let place = root.appendingPathComponent("storage-" + who), layer = root.appendingPathComponent(who + ".erofs")
             try await backend.run {
-                try backend.importArchive(archive, into: guest)
-                try backend.prepareRoot(guest)
-                try backend.mount(data, at: guest + "/indium/data")
+                try fm.createDirectory(at: place, withIntermediateDirectories: true)
+                try LinuxBackend.makeLayer(archive, at: layer)
+                try backend.openRoot(guest, store: place, layers: [layer])
+                try backend.mount(data, in: guest, at: "/indium/data")
                 _ = try backend.start(number, network: [], root: guest, argv: ["/jail", who] + arguments, env: ["PATH=/"],
                                       output: output.fileDescriptor)
             }
@@ -325,14 +284,13 @@ final class LinuxDaemonEngineTests: XCTestCase {
         let log = mover.data.appendingPathComponent("sub/log.txt"), moved = root.appendingPathComponent("moved")
         try await waitUntil("the mover runs") { (try? String(contentsOf: log, encoding: .utf8)) == "before\n" }
         try fm.moveItem(at: mover.data, to: moved)
-        try await backend.run { try backend.moved(moved, at: mover.root + "/indium/data") }
+        try await backend.run { try backend.moved(moved, in: mover.root, at: "/indium/data") }
         try Data("go".utf8).write(to: moved.appendingPathComponent("go"))
         try await waitUntil("the mover is done") { backend.count(mover.number) == 0 }
         XCTAssertEqual(try fm.subpathsOfDirectory(atPath: moved.path).sorted(), ["also.txt", "go", "sub", "sub/log.txt", "sub/new.txt"])
         XCTAssertEqual(try String(contentsOf: moved.appendingPathComponent("sub/log.txt"), encoding: .utf8), "before\nafter\n")
         XCTAssertFalse(fm.fileExists(atPath: mover.data.path))
-        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("mover.log"), encoding: .utf8)
-            .replacingOccurrences(of: mover.root, with: ""), "/indium/data /indium/data/sub/log.txt\n")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("mover.log"), encoding: .utf8), "/indium/data /indium/data/sub/log.txt\n")
 
         let attacker = try await start("attacker", [host.path, victim.root])
         let report = root.appendingPathComponent("attacker.log")
@@ -341,16 +299,10 @@ final class LinuxDaemonEngineTests: XCTestCase {
         XCTAssertEqual(backend.count(victim.number), 1, "the other container still runs")
         backend.signal(victim.number, 9)
         try await waitUntil("ended") { backend.count(victim.number) == 0 }
-        await backendCleanUp(backend, [victim, mover, attacker].map { ($0.number, $0.root) }, "/" + name)
-    }
-
-    private func backendCleanUp(_ backend: LinuxBackend, _ containers: [(number: Int32, root: String)], _ folder: String) async {
-        _ = try? await backend.run {
-            for container in containers {
-                backend.unmount(container.root + "/indium/data")
-                backend.release(container.number)
-            }
-            try backend.removeTree(folder)
+        for container in [victim, mover, attacker] {
+            let closed = await environment.close(root: container.root)
+            XCTAssertTrue(closed, container.root)
+            backend.release(container.number)
         }
     }
 
@@ -364,6 +316,14 @@ final class LinuxDaemonEngineTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    private func engine(_ plugin: InstalledPlugin, _ environment: LinuxEnvironment) -> PluginDaemonEngine {
+        PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: registry.stateFile("data", for: plugin.id),
+                           environment: .linux(environment)) { [registry, log] in
+            PluginScriptContext(plugin: plugin, settings: registry!.settingValues(for: plugin.id), storage: registry!.storage(for: plugin.id), logger: log.logger,
+                                policy: registry!.policy(of: plugin.id))
+        }
+    }
 
     /// The sample with its overlay built from source (needs Go).
     private func installSample() throws -> InstalledPlugin {

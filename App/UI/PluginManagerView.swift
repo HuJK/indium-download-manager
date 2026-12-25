@@ -184,7 +184,7 @@ extension PluginManagerView {
     private func installLocal(_ result: Result<URL, Error>) {
         importError = nil
         do {
-            var folder = try result.get()
+            let folder = try result.get()
             let scoped = folder.startAccessingSecurityScopedResource()
             defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
             if !folder.hasDirectoryPath {

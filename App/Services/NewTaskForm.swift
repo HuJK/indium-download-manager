@@ -98,8 +98,7 @@ final class NewTaskForm {
     var fileName: String
     /// What the request filled in: left alone, it stays the request's.
     private(set) var defaults: TaskNames
-    /// A folder under Documents; nil: Documents itself.
-    var directory: String?
+    var spot = SaveSpot()
     /// The task's own rules, besides the app's and its plug-in's.
     var firewall = FirewallRules()
 
@@ -409,9 +408,9 @@ final class NewTaskForm {
 
     /// The names only where there is one task to have them.
     private func placement(_ isOnly: Bool) -> TaskPlacement {
-        guard isOnly else { return TaskPlacement(directory: directory, firewall: firewall) }
+        guard isOnly else { return TaskPlacement(directory: spot.directory, outside: spot.outside, firewall: firewall) }
         return TaskPlacement(title: taskTitle == defaults.title ? nil : taskTitle, name: fileName == defaults.file ? nil : fileName,
-                             directory: directory, defaults: defaults, firewall: firewall)
+                             directory: spot.directory, outside: spot.outside, defaults: defaults, firewall: firewall)
     }
 
     /// The page got its title only now: what the user did not touch follows.
@@ -430,7 +429,7 @@ final class NewTaskForm {
         isWorking = true
         defer { isWorking = false }
         do {
-            try coordinator.checkFolder(directory)
+            try coordinator.checkFolder(spot.directory, in: spot.outside)
         } catch {
             folderError = error.localizedDescription
             return false
@@ -444,7 +443,7 @@ final class NewTaskForm {
         // A list that came this moment: the user has not seen it yet.
         if choose, unseen.contains(where: { ($0.files?.count ?? 0) > 1 }) { return false }
         let units = units
-        if let engine = units[0].engine { model.rememberDirectory(directory, for: engine.id) }
+        if let engine = units[0].engine { model.remember(spot, for: engine.id) }
         var titles: [String] = []
         for unit in units {
             unit.lines.forEach { $0.problem = nil }

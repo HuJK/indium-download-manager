@@ -88,6 +88,16 @@ public protocol TransferService: AnyObject {
     func statuses(taskID: UUID) -> [TransferStatus]
     /// Forgets the task's finished, failed and cancelled transfers.
     func forget(taskID: UUID)
+    /// Whether transfers of the task stop when the app is suspended.
+    func needsForeground(taskID: UUID) -> Bool
+    func enterBackground()
+    func enterForeground()
+}
+
+extension TransferService {
+    public func needsForeground(taskID: UUID) -> Bool { false }
+    public func enterBackground() {}
+    public func enterForeground() {}
 }
 
 /// The transfer records, kept in one JSON file so an engine learns how its transfers went even when
@@ -161,14 +171,21 @@ public final class HTTPTransferService: TransferService {
     public var resolvePolicy: ((TransferJob) -> NetworkPolicy?)?
     public let ledger: TransferLedger
     private let transport: any HTTPTransport
-    private let stagingDir: URL
+    /// Where a transfer's file is until it is whole.
+    private let staging: (TransferJob) -> URL
     private let timeout: TimeInterval
-    private var running: [UUID: Task<Void, Never>] = [:]
+    private var running: [UUID: (token: UUID, work: Task<Void, Never>)] = [:]
+    /// Told to stop, and maybe still writing: the next one for the same file waits.
+    private var stopping: [UUID: Task<Void, Never>] = [:]
 
-    public init(ledger: TransferLedger, transport: any HTTPTransport, stagingDir: URL, timeout: TimeInterval = 60) {
+    public convenience init(ledger: TransferLedger, transport: any HTTPTransport, stagingDir: URL, timeout: TimeInterval = 60) {
+        self.init(ledger: ledger, transport: transport, timeout: timeout) { _ in stagingDir }
+    }
+
+    public init(ledger: TransferLedger, transport: any HTTPTransport, timeout: TimeInterval = 60, staging: @escaping (TransferJob) -> URL) {
         self.ledger = ledger
         self.transport = transport
-        self.stagingDir = stagingDir
+        self.staging = staging
         self.timeout = timeout
     }
 
@@ -184,22 +201,34 @@ public final class HTTPTransferService: TransferService {
         launch(job)
     }
 
+    private func file(_ job: TransferJob, _ ending: String) -> URL { staging(job).appendingPathComponent("transfer-\(job.id.uuidString).\(ending)") }
+
     private func launch(_ job: TransferJob) {
-        let partial = stagingDir.appendingPathComponent("transfer-\(job.id.uuidString).part")
-        let resume = stagingDir.appendingPathComponent("transfer-\(job.id.uuidString).resume")
+        let partial = file(job, "part"), resume = file(job, "resume")
         let work = Job(request: job.sentRequest, parts: FileParts(partial, record: resume), transport: transport, timeout: timeout,
                        policy: resolvePolicy?(job))
-        let id = job.id
-        running[id] = Task { [weak self] in
+        let id = job.id, token = UUID(), previous = stopping.removeValue(forKey: id)
+        running[id] = (token, Task { [weak self] in
+            await previous?.value
             let outcome = await work.run { [weak self] received, expected in
-                Task { @MainActor [weak self] in self?.progress(id, received, expected) }
+                Task { @MainActor [weak self] in self?.progress(id, token, received, expected) }
             }
-            self?.finish(job, outcome, partial: partial, resume: resume)
+            self?.finish(job, token, outcome, partial: partial, resume: resume)
+        })
+    }
+
+    private func stop(_ id: UUID) {
+        guard let work = running.removeValue(forKey: id)?.work else { return }
+        work.cancel()
+        stopping[id] = work
+        Task { [weak self] in
+            await work.value
+            if self?.stopping[id] == work { self?.stopping[id] = nil }
         }
     }
 
-    private func progress(_ id: UUID, _ received: Int64, _ expected: Int64?) {
-        guard running[id] != nil, let record = ledger.records[id] else { return }
+    private func progress(_ id: UUID, _ token: UUID, _ received: Int64, _ expected: Int64?) {
+        guard running[id]?.token == token, let record = ledger.records[id] else { return }
         ledger.update(id, save: false) {
             $0.receivedBytes = received
             if let expected { $0.expectedBytes = expected }
@@ -207,8 +236,9 @@ public final class HTTPTransferService: TransferService {
         onEvent?(record.job.taskID, .progress(id: id, received: received, expected: expected))
     }
 
-    private func finish(_ job: TransferJob, _ outcome: Job.Outcome, partial: URL, resume: URL) {
-        guard running.removeValue(forKey: job.id) != nil else { return } // cancelled meanwhile
+    private func finish(_ job: TransferJob, _ token: UUID, _ outcome: Job.Outcome, partial: URL, resume: URL) {
+        guard running[job.id]?.token == token else { return } // stopped meanwhile
+        running[job.id] = nil
         switch outcome {
         case .finished(let staged, _):
             do {
@@ -236,10 +266,13 @@ public final class HTTPTransferService: TransferService {
     }
 
     public func cancel(_ id: UUID) {
-        running.removeValue(forKey: id)?.cancel()
+        stop(id)
         ledger.update(id) { if $0.phase == .running { $0.phase = .cancelled } }
-        for suffix in ["part", "resume"] {
-            try? FileManager.default.removeItem(at: stagingDir.appendingPathComponent("transfer-\(id.uuidString).\(suffix)"))
+        guard let job = ledger.records[id]?.job else { return }
+        let files = ["part", "resume"].map { file(job, $0) }, closing = stopping[id]
+        Task {
+            await closing?.value
+            files.forEach { try? FileManager.default.removeItem(at: $0) }
         }
     }
 
@@ -251,6 +284,40 @@ public final class HTTPTransferService: TransferService {
     public func statuses(taskID: UUID) -> [TransferStatus] { ledger.statuses(taskID: taskID) }
 
     public func forget(taskID: UUID) { ledger.forget(taskID: taskID) }
+
+    public func needsForeground(taskID: UUID) -> Bool { ledger.records.values.contains { $0.job.taskID == taskID && $0.status.phase == .running } }
+
+    /// What is here stays, and goes on from there.
+    public func enterBackground() {
+        Array(running.keys).forEach(stop)
+    }
+
+    public func enterForeground() { resumeUnfinished() }
+}
+
+/// Two services as one: `outside` has the transfers of tasks that save outside the app's own space, `own` the others.
+@MainActor
+public final class TransfersByPlace: TransferService {
+    public var onEvent: ((UUID, TransferEvent) -> Void)? { didSet { both.forEach { $0.onEvent = onEvent } } }
+    public var resolveDestination: ((TransferJob) -> URL?)? { didSet { both.forEach { $0.resolveDestination = resolveDestination } } }
+    public var resolvePolicy: ((TransferJob) -> NetworkPolicy?)? { didSet { both.forEach { $0.resolvePolicy = resolvePolicy } } }
+    private let own: any TransferService, outside: any TransferService
+    private let isOutside: (UUID) -> Bool
+    private var both: [any TransferService] { [own, outside] }
+
+    /// - Parameter isOutside: of a task.
+    public init(own: any TransferService, outside: any TransferService, isOutside: @escaping (UUID) -> Bool) {
+        (self.own, self.outside, self.isOutside) = (own, outside, isOutside)
+    }
+
+    public func start(_ job: TransferJob) { (isOutside(job.taskID) ? outside : own).start(job) }
+    public func cancel(_ id: UUID) { both.forEach { $0.cancel(id) } }
+    public func cancelAll(taskID: UUID) { both.forEach { $0.cancelAll(taskID: taskID) } }
+    public func statuses(taskID: UUID) -> [TransferStatus] { both.flatMap { $0.statuses(taskID: taskID) } }
+    public func forget(taskID: UUID) { both.forEach { $0.forget(taskID: taskID) } }
+    public func needsForeground(taskID: UUID) -> Bool { both.contains { $0.needsForeground(taskID: taskID) } }
+    public func enterBackground() { both.forEach { $0.enterBackground() } }
+    public func enterForeground() { both.forEach { $0.enterForeground() } }
 }
 
 /// Shared by the transfer services.
@@ -263,8 +330,8 @@ public enum TransferFiles {
         guard fm.fileExists(atPath: staged.path) else { throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: staged.path]) }
         // `job.file` is the engine's: no link in its folder may lead somewhere else.
         var folder = destination
-        for _ in job.file.split(whereSeparator: { $0 == "/" || $0 == "\\" }) { folder.deleteLastPathComponent() }
-        _ = try EngineFolder.url(job.file, in: folder)
+        for _ in try EngineFolder.parts(job.file) { folder.deleteLastPathComponent() }
+        _ = try EngineFolder.url(job.file, in: folder, making: true)
         try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
         try fm.moveItem(at: staged, to: destination)

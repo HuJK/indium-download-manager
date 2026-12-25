@@ -76,6 +76,7 @@ final class OperationLogicHostTests: XCTestCase {
         });
         """)
         let host = host()
+        _ = host.hold(plugin) // a page is open
         var first = try json(await host.request(plugin, PluginHTTPRequest(path: "/api/count", query: "a=1")))
         XCTAssertEqual(first["count"] as? Int, 1)
         XCTAssertEqual(first["method"] as? String, "GET")
@@ -120,15 +121,60 @@ final class OperationLogicHostTests: XCTestCase {
         XCTAssertEqual(try json(r4)["count"] as? Int, 1)
     }
 
-    func testIdleOperationLogicEnds() async throws {
-        let plugin = try install("idle", tasks: false, script: "indium.operation.onRequest(() => 'ok');")
+    /// It is there from the first thing that needs it to the last (2026-12-25): a page, a tab, a question, a request.
+    func testAnInterfaceIsThereAsLongAsSomethingNeedsIt() async throws {
+        let plugin = try install("used", tasks: true, script: """
+        let count = 0;
+        indium.operation.onRequest(async (req) => {
+          if (req.path === '/api/slow') await new Promise((resolve) => setTimeout(resolve, 150));
+          if (req.path === '/api/make') await indium.tasks.create({ files: ['https://site.test/a'] });
+          return { count: ++count };
+        });
+        """)
         let host = host()
-        host.idleTimeout = 0.2
-        let r5 = await host.request(plugin, PluginHTTPRequest(path: "/api/x"))
-        XCTAssertEqual(r5.status, 200)
+        func ended() async -> Bool {
+            for _ in 0..<100 where host.isRunning(plugin.id) { try? await Task.sleep(nanoseconds: 5_000_000) }
+            return !host.isRunning(plugin.id)
+        }
+        func count(_ path: String = "/api/x") async throws -> Int? { try json(await host.request(plugin, PluginHTTPRequest(path: path)))["count"] as? Int }
+        // Nothing is open: it is there for one request.
+        var answer = try await count()
+        XCTAssertEqual(answer, 1)
+        var isOver = await ended()
+        XCTAssertTrue(isOver)
+        // A page opens, and starts it; a second one keeps it when the first closes.
+        let page = try XCTUnwrap(host.hold(plugin)), tab = try XCTUnwrap(host.hold(plugin))
+        for _ in 0..<100 where !host.isRunning(plugin.id) { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertTrue(host.isRunning(plugin.id))
-        try await Task.sleep(nanoseconds: 600_000_000)
-        XCTAssertFalse(host.isRunning(plugin.id))
+        answer = try await count()
+        XCTAssertEqual(answer, 1)
+        page.end()
+        page.end()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        answer = try await count()
+        XCTAssertEqual(answer, 2)
+        // The last one closes while it still answers: it ends after that.
+        async let slow = count("/api/slow")
+        try await Task.sleep(nanoseconds: 50_000_000)
+        tab.end()
+        answer = try await slow
+        XCTAssertEqual(answer, 3)
+        isOver = await ended()
+        XCTAssertTrue(isOver)
+        // The user is asked: as long as they like.
+        var agree: CheckedContinuation<Void, Never>?
+        host.create = { _ in
+            await withCheckedContinuation { agree = $0 }
+            return .null
+        }
+        async let made = count("/api/make")
+        for _ in 0..<100 where agree == nil { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertTrue(host.isRunning(plugin.id))
+        agree?.resume()
+        answer = try await made
+        XCTAssertEqual(answer, 1)
+        isOver = await ended()
+        XCTAssertTrue(isOver)
     }
 
     func testNoHandlerOrBrokenScriptAnswersWithAnError() async throws {
@@ -338,6 +384,7 @@ final class OperationLogicHostTests: XCTestCase {
         indium.operation.onRequest(async () => seen);
         """)
         let host = host()
+        _ = host.hold(plugin) // a page is open
         var calls: [String] = []
         host.browser = { _, action, args in
             calls.append(action + (args["tab"]?.stringValue.map { "@" + $0 } ?? "") + (args["url"]?.stringValue.map { " " + $0 } ?? "")
@@ -382,7 +429,7 @@ final class OperationLogicHostTests: XCTestCase {
         host.browser = { _, _, _ in .array([]) }
         let answer = try JSONSerialization.jsonObject(with: await host.request(plugin, PluginHTTPRequest(path: "/api/x")).body,
                                                       options: .fragmentsAllowed) as? String
-        XCTAssertEqual(answer, "TypeError: this plugin did not declare operation.browser or a page with a url")
+        XCTAssertEqual(answer, "TypeError: this plugin did not declare a browser or a page with a url")
     }
 
     func testAnEventStartsTheOperationLogicAndAFailingHandlerIsLogged() async throws {
@@ -390,6 +437,7 @@ final class OperationLogicHostTests: XCTestCase {
         indium.on('navigation', async () => { throw new Error('nope') });
         """)
         let host = host()
+        _ = host.hold(plugin) // a page is open
         XCTAssertFalse(host.isRunning(plugin.id))
         let answer = await host.dispatch(plugin, "navigation", .object([:]))
         XCTAssertNil(answer)
@@ -530,6 +578,7 @@ final class OperationLogicHostTests: XCTestCase {
         indium.operation.onRequest(async () => seen);
         """)
         let host = host()
+        _ = host.hold(plugin) // a page is open
         // Posted while it starts (the app's browser chains them like this), then many in a row.
         var chain: Task<Void, Never>?
         for i in 0..<20 {

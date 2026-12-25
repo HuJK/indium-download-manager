@@ -45,7 +45,7 @@ final class DaemonEngineTests: XCTestCase {
         indium.engine.onUpdate((update) => indium.log('update ' + update.options.size));
         """.utf8).write(to: dir.appendingPathComponent("e.js"))
         let plugin = try registry.install(from: dir, namespace: "local")
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
         let task = DownloadTask(title: "a", kind: .unknown, engine: plugin.engineRef!, entries: [TaskEntry(name: "a", request: TaskRequest(url: URL(string: "https://a.test/")!))])
@@ -92,13 +92,15 @@ final class DaemonEngineTests: XCTestCase {
             "e.js": "indium.engine.onStart(async () => { indium.progress({ phase: 'ready ' + indium.settings.quality }); });"
                 + listen.replacingOccurrences(of: "WHO", with: "engine").replacingOccurrences(of: "DONE", with: "indium.state('completed')"),
         ])
-        let engine = ScriptEngine(ref: task.engineRef!, area: task.manifest.engine!, store: store) { self.context(task) }
+        let engine = PluginTaskEngine(ref: task.engineRef!, area: task.manifest.engine!, store: store) { self.context(task) }
         engine.coordinator = coordinator
         engines[task.id] = engine
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(task)))
         // Nobody runs: nobody is started for it.
         save(task, ["speed": .number(2)])
         XCTAssertFalse(operations.isRunning(task.id))
+        let page = operations.hold(task)
+        defer { page?.end() }
         let first = await operations.request(task, PluginHTTPRequest(path: "/api/x"))
         XCTAssertEqual(String(decoding: first.body, as: UTF8.self), #""720""#)
         let request = TaskRequest(url: URL(string: "https://names.example.test/a")!)
@@ -116,7 +118,7 @@ final class DaemonEngineTests: XCTestCase {
             "d.js": listen.replacingOccurrences(of: "WHO", with: "daemon").replacingOccurrences(of: "DONE", with: "")
                 + "indium.operation.onRequest(async () => indium.settings.quality);",
         ])
-        let own = DaemonEngine(plugin: daemon, ref: daemon.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(daemon) }
+        let own = PluginDaemonEngine(plugin: daemon, ref: daemon.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(daemon) }
         own.coordinator = coordinator
         engines[daemon.id] = own
         _ = await own.request(PluginHTTPRequest(path: "/api/x"))
@@ -152,11 +154,11 @@ final class DaemonEngineTests: XCTestCase {
             let plugin = try registry.install(from: dir, namespace: "local"), ref = try XCTUnwrap(plugin.engineRef)
             let engine: ForegroundOnlyEngine
             if type == "daemon" {
-                let daemon = DaemonEngine(plugin: plugin, ref: ref, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
+                let daemon = PluginDaemonEngine(plugin: plugin, ref: ref, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
                 daemon.coordinator = coordinator
                 engine = daemon
             } else {
-                let own = ScriptEngine(ref: ref, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+                let own = PluginTaskEngine(ref: ref, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
                 own.coordinator = coordinator
                 engine = own
             }
@@ -223,7 +225,7 @@ final class DaemonEngineTests: XCTestCase {
         let plugin = try registry.install(from: dir, namespace: "local")
         XCTAssertEqual(plugin.engineRef?.id, plugin.id)
 
-        let engine = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store,
+        let engine = PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store,
                                   dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
         engine.idleTimeout = 0.3
         engine.coordinator = coordinator
@@ -277,7 +279,7 @@ final class DaemonEngineTests: XCTestCase {
         });
         """.utf8).write(to: dir.appendingPathComponent("daemon.js"))
         let plugin = try registry.install(from: dir, namespace: "local")
-        let engine = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store,
+        let engine = PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store,
                                   dataFolder: root.appendingPathComponent("data2")) { self.context(plugin) }
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
@@ -323,11 +325,11 @@ final class DaemonEngineTests: XCTestCase {
             let plugin = try registry.install(from: dir, namespace: "local"), ref = try XCTUnwrap(plugin.engineRef)
             let engine: ForegroundOnlyEngine
             if type == "daemon" {
-                let daemon = DaemonEngine(plugin: plugin, ref: ref, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
+                let daemon = PluginDaemonEngine(plugin: plugin, ref: ref, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
                 daemon.coordinator = coordinator
                 engine = daemon
             } else {
-                let own = ScriptEngine(ref: ref, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+                let own = PluginTaskEngine(ref: ref, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
                 own.coordinator = coordinator
                 engine = own
             }
@@ -368,7 +370,7 @@ final class DaemonEngineTests: XCTestCase {
         """.utf8).write(to: dir.appendingPathComponent("daemon.js"))
         for host in ["a", "b"] { StubTransport.stub("https://\(host).example.test/", .init(body: Data(host.utf8))) }
         let plugin = try registry.install(from: dir, namespace: "local")
-        let engine = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data3")) { self.context(plugin) }
+        let engine = PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data3")) { self.context(plugin) }
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
         var task = DownloadTask(title: "x", kind: .file, engine: plugin.engineRef!, entries: [TaskEntry(name: "x", request: TaskRequest(url: URL(string: "rules:x")!))])
@@ -401,7 +403,7 @@ final class DaemonEngineTests: XCTestCase {
         });
         """.utf8).write(to: dir.appendingPathComponent("d.js"))
         let plugin = try registry.install(from: dir, namespace: "local")
-        let engine = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
+        let engine = PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
         engine.coordinator = coordinator
         engine.timeout = 1.5
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
@@ -448,7 +450,7 @@ final class DaemonEngineTests: XCTestCase {
         let plugin = try registry.install(from: sample, namespace: "local")
         registry.setSetting("gateway", value: .string("https://gw.example.test/"), for: plugin.id)
         let data = root.appendingPathComponent("ipfs-data")
-        let engine = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: data) { self.context(plugin) }
+        let engine = PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: data) { self.context(plugin) }
         engine.idleTimeout = 0.2
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))

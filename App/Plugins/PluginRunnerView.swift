@@ -16,7 +16,7 @@ struct PluginRunnerView: View {
 
     /// Above the browser's floating controls, and the plugin's own buttons when it has some.
     private var browserBannerOffset: CGFloat {
-        BrowserBar.height + 12 + (plugin.manifest.operation?.browser?.toolbar?.isEmpty == false ? 48 : 0)
+        BrowserBar.height + 12 + (plugin.manifest.screen?.browser?.toolbar?.isEmpty == false ? 48 : 0)
     }
 
     var body: some View {
@@ -35,7 +35,7 @@ struct PluginRunnerView: View {
                         if hasBrowser, hasPage {
                             // A plugin with its own page and a browser: the browser is one tap away.
                             Button { showingBrowser = true } label: { Image(systemName: "safari") }
-                                .accessibilityLabel(plugin.manifest.operation?.browser?.title ?? L("Browser"))
+                                .accessibilityLabel(plugin.manifest.screen?.browser?.title ?? L("Browser"))
                         } else if !hasBrowser {
                             Button { model.exitPlugin(showDownloads: true) } label: {
                                 Image(systemName: "arrow.down.circle")
@@ -93,6 +93,7 @@ struct PluginWebView: UIViewRepresentable {
         config.websiteDataStore = model.dataStore(for: plugin.id)
         let plugin = self.plugin
         let service: PluginService = model.pluginService
+        context.coordinator.hold = service.operationHost.hold(plugin)
         config.setURLSchemeHandler(PluginSchemeHandler(root: plugin.directory, allPaths: plugin.manifest.servesPagesFromRuntime) { await service.request(plugin, $0) },
                                    forURLScheme: PluginSchemeHandler.scheme)
 
@@ -114,7 +115,12 @@ struct PluginWebView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {}
 
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.hold?.end() }
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        /// The plugin's program is there as long as the page is.
+        var hold: InterfaceHold?
+
         /// Plugin pages may only navigate within their own ext:// origin.
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             let scheme = action.request.url?.scheme?.lowercased()

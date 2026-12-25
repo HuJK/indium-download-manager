@@ -11,7 +11,7 @@ enum BrowserScripts {
     /// The world the scripts run in: their own (the default), or the page's (`web.script: "page"`).
     /// Every plugin has its own world, so a host and the scripts it lets in cannot reach each other.
     static func world(for plugin: InstalledPlugin) -> WKContentWorld {
-        .plugin(plugin.id, plugin.manifest.operation?.permissions.web)
+        .plugin(plugin.id, plugin.manifest.screen?.permissions.web)
     }
 
     /// Whether a script talks to the app: grants that go through it, or, in its own world, messages
@@ -60,7 +60,7 @@ enum BrowserScripts {
         // A page-world script with a channel starts with the document even when it runs at the end:
         // what it keeps from the page's built-in objects is taken before the page's own scripts run.
         let early = channel != nil && world == .page && !menu
-        return (plugin.manifest.operation?.scripts ?? []).compactMap { script in
+        return (plugin.manifest.screen?.scripts ?? []).compactMap { script in
             guard let source = read(script.file), let rules = rulesJSON(script) else { return nil }
             let requires = (script.requires ?? []).compactMap(read).joined(separator: "\n;\n")
             if plugin.manifest.userscript?.unwrap == true {

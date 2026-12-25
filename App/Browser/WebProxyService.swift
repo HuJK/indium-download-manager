@@ -120,7 +120,7 @@ final class WebProxyService {
             }
             returnKeptCookies(of: plugin.id, from: kept, to: store)
         }
-        guard custody || hasRules(plugin) || plugin.manifest.operation?.permissions.web?.usesProxy == true else {
+        guard custody || hasRules(plugin) || plugin.manifest.screen?.permissions.web?.usesProxy == true else {
             // Neither any more: its pages go direct.
             if stores.removeValue(forKey: plugin.id) != nil { store.proxyConfigurations = [] }
             return

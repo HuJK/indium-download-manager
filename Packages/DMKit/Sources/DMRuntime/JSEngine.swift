@@ -5,13 +5,15 @@ import Foundation
 /// One QuickJS runtime + context and its bridge to Swift.
 /// Confined to its executor's thread: every method must be called from there.
 ///
-/// Bridge: two native functions, `__host_call(op, json)` (sync, returns an envelope string) and
+/// Bridge: three native functions, `__host_call(op, json)` (sync, returns an envelope string),
 /// `__host_async_start(op, json)` (returns an id; the prelude turns it into a Promise that Swift
-/// settles later through the prelude's `settle(id, envelope)`).
+/// settles later through the prelude's `settle(id, envelope)`), and `__host_bytes(op, json, Uint8Array)` (sync, for many bytes:
+/// returns an ArrayBuffer, or an envelope with the error).
 final class JSEngine: @unchecked Sendable {
     private enum Magic: Int32 {
         case call = 0
         case asyncStart = 1
+        case bytes = 2
     }
 
     private struct Evaluation {
@@ -26,6 +28,8 @@ final class JSEngine: @unchecked Sendable {
     let logger: PluginLogger
     var syncOps: [String: JSSyncOp] = [:]
     var asyncOps: [String: JSAsyncOp] = [:]
+    /// The bytes are the script's own, and only there during the call.
+    var bytesOps: [String: (JSHostValue, Data) throws -> Data] = [:]
     private(set) var isClosed = false
 
     private let rt: OpaquePointer
@@ -264,6 +268,7 @@ final class JSEngine: @unchecked Sendable {
         JS_SetPropertyStr(ctx, global, "__host_call", qjs_new_host_function(ctx, "__host_call", 2, Magic.call.rawValue))
         JS_SetPropertyStr(ctx, global, "__host_async_start",
                           qjs_new_host_function(ctx, "__host_async_start", 2, Magic.asyncStart.rawValue))
+        JS_SetPropertyStr(ctx, global, "__host_bytes", qjs_new_host_function(ctx, "__host_bytes", 3, Magic.bytes.rawValue))
     }
 
     fileprivate func dispatch(magic: Int32, argc: Int, argv: UnsafeMutablePointer<JSValue>?) -> JSValue {
@@ -297,8 +302,26 @@ final class JSEngine: @unchecked Sendable {
             return newString(runSync(op: op, args: args))
         case .asyncStart:
             return JS_NewInt32(ctx, startAsync(op: op, args: args))
+        case .bytes:
+            return runBytes(op: op, args: args, argc >= 3 && !qjs_is_undefined(argv[2]) ? argv[2] : nil)
         case nil:
             return qjs_throw_internal_error(ctx, "unknown host function")
+        }
+    }
+
+    private func runBytes(op: String, args: JSHostValue, _ array: JSValue?) -> JSValue {
+        var data = Data()
+        if let array {
+            var count = 0
+            guard let bytes = JS_GetUint8Array(ctx, &count, array) else { return qjs_exception() }
+            data = Data(bytesNoCopy: bytes, count: count, deallocator: .none)
+        }
+        do {
+            guard let handler = bytesOps[op] else { throw JSHostError.typeError("unknown host op: \(op)") }
+            let answer = try handler(args, data)
+            return answer.withUnsafeBytes { JS_NewArrayBufferCopy(ctx, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
+        } catch {
+            return newString(HostEnvelope.failure(error))
         }
     }
 

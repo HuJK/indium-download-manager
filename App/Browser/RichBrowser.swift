@@ -18,7 +18,7 @@ import DMMarket
 final class RichBrowser {
     /// Its plugin; only the login mode changes while the browser lives (`AppModel.setCookieCustody`).
     private(set) var plugin: InstalledPlugin
-    private(set) var tabs: [BrowserTab] = []
+    private(set) var tabs: [BrowserTab] = [] { didSet { holdProgram() } }
     private(set) var activeID: UUID?
     /// Downloads handed on from this browser since it opened (the badge on the downloads button).
     var capturedCount = 0
@@ -40,7 +40,7 @@ final class RichBrowser {
     }
     /// Tabs a task owns now: not on screen and out of the user's reach. The operation logic and the scripts in
     /// their pages work with them as before, until the task lets go (`taskEnded`).
-    @ObservationIgnored private(set) var taskTabs: [BrowserTab] = []
+    @ObservationIgnored private(set) var taskTabs: [BrowserTab] = [] { didSet { holdProgram() } }
     /// Bumped by `indium.browser.present()`: the plugin's screen shows the browser.
     var presentRequests = 0
     /// Downloads waiting for the operation logic's answer, by the code it was given.
@@ -55,6 +55,7 @@ final class RichBrowser {
     @ObservationIgnored var pageDownloads: [(tab: UUID, url: URL?, task: UUID)] = []
     /// What the proxy sniffed in each tab, newest last (plan section 10, sniffing).
     @ObservationIgnored var sniffed: [UUID: [SniffedRequest]] = [:]
+    @ObservationIgnored private var hold: InterfaceHold?
     /// The last event sent: the next one waits for it to be queued.
     @ObservationIgnored var eventChain: Task<Void, Never>?
 
@@ -76,7 +77,7 @@ final class RichBrowser {
     }
 
     var active: BrowserTab? { tabs.first { $0.id == activeID } }
-    var web: WebPermissions { plugin.manifest.operation?.permissions.web ?? WebPermissions() }
+    var web: WebPermissions { plugin.manifest.screen?.permissions.web ?? WebPermissions() }
 
     /// One website instead of a browser: no address bar, no tabs, no attached scripts.
     var isSingle: Bool { plugin.manifest.website != nil }
@@ -84,7 +85,7 @@ final class RichBrowser {
     var popup: BrowserTab? { isSingle && activeID != tabs.first?.id ? active : nil }
 
     var homeURL: URL {
-        plugin.manifest.website?.url ?? URL(string: plugin.manifest.operation?.browser?.home ?? "") ?? URL(string: "about:blank")!
+        plugin.manifest.website?.url ?? URL(string: plugin.manifest.screen?.browser?.home ?? "") ?? URL(string: "about:blank")!
     }
 
     // MARK: Tabs
@@ -131,6 +132,14 @@ final class RichBrowser {
         controller.removeAllUserScripts()
         addUserScripts(to: controller, recordsMedia: on)
         added.forEach(controller.addUserScript)
+    }
+
+    /// The plugin's program is there as long as a tab is, a task's too.
+    private func holdProgram() {
+        if tabs.isEmpty, taskTabs.isEmpty {
+            hold?.end()
+            hold = nil
+        } else if hold == nil { hold = model?.pluginService.operationHost.hold(plugin) }
     }
 
     /// The tab a web view belongs to, a task's too.
@@ -239,7 +248,7 @@ final class RichBrowser {
 
     /// The enabled script plugins this browser lets run (`browser.attach`), on or off.
     var attachableScripts: [AttachableScript] {
-        guard let model, plugin.manifest.operation?.browser?.attach != nil else { return [] }
+        guard let model, plugin.manifest.screen?.browser?.attach != nil else { return [] }
         return ScriptAttachment.available(for: plugin, among: model.plugins.enabledPlugins,
                                           isRevoked: { model.plugins.isRevoked($0) })
     }

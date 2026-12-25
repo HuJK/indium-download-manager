@@ -7,9 +7,9 @@ import DMMedia
 import DMRuntime
 import DMWasm
 
-/// The app side of plugins (plan sections 4-6): one engine per enabled plugin with an engine area - a ScriptEngine (`js`) or WasmEngine (`wasm`) for plugins written for Indium - or
-/// a DaemonEngine for a daemon plugin (its one runtime also answers its pages), or
-/// a LinuxDaemonEngine for a daemon plugin in the Linux environment (its own container).
+/// The app side of plugins (plan sections 4-6): one engine per enabled plugin that downloads. A `PluginTaskEngine` runs a
+/// program for each task, a `PluginDaemonEngine` one for the whole plugin (which also answers its pages), in whatever
+/// environment the plugin names.
 /// Kept in step with the registry: installing, removing or turning a plugin on or off registers or
 /// removes its engine.
 @MainActor
@@ -27,8 +27,8 @@ final class PluginService {
     private var operationVersions: [String: String] = [:]
     /// Plugin id -> the version its registered engine was made from.
     private var engineVersions: [String: String] = [:]
-    /// Daemon plugins' runtimes, by plugin id.
-    private var daemons: [String: DaemonRuntime] = [:]
+    /// Those of daemon plugins, by plugin id.
+    private var daemons: [String: PluginDaemonEngine] = [:]
     /// The Linux environment: one for the app, made when the first Linux plugin is turned on.
     private let linuxFolder: URL
     private var linux: LinuxEnvironment?
@@ -53,6 +53,7 @@ final class PluginService {
         desk.plugin = { [weak registry] in registry?.plugin($0) }
         operationHost = OperationLogicHost(context: { [unowned self] in self.context($0) })
         operationHost.desk = desk
+        operationHost.daemon = { [weak self] in self?.daemons[$0] }
         // The Task every Gopeed extension shares; which of them have a say is asked for each event.
         let gopeed = GopeedEngine(store: store, blobs: blobs) { [weak self] in
             self.map { service in registry.gopeedExtensions.compactMap(service.gopeedHost) } ?? []
@@ -63,7 +64,7 @@ final class PluginService {
         // `indium.on('task', ...)`: a plugin's tasks as they change state.
         let events = PluginTaskEvents(store: store) { [weak self] id, payload in
             self?.operationHost.notify(id, "task", payload)
-            (self?.daemons[id] as? DaemonEngine)?.notify("task", payload)
+            self?.daemons[id]?.taskChanged(payload["task"] ?? .null)
         }
         coordinator.onTaskChange = { [desk] in
             events.changed($0)
@@ -103,6 +104,10 @@ final class PluginService {
         let active = Dictionary(registry.enabledPlugins.map { ($0.id, $0.manifest.version) }, uniquingKeysWith: { a, _ in a })
         for (id, version) in operationVersions where active[id] != version { operationHost.stop(id) }
         operationVersions = active
+        CompiledPrograms.keep(only: registry.plugins.map(\.id))
+        if linux != nil || FileManager.default.fileExists(atPath: linuxFolder.path) {
+            Task { [linuxEnvironment, states = registry.statesFolder] in await linuxEnvironment.clean(states: states) }
+        }
         let wanted = Dictionary(registry.enabledPlugins.compactMap { plugin -> (String, InstalledPlugin)? in
             plugin.engineRef == nil ? nil : (plugin.id, plugin)
         }, uniquingKeysWith: { a, _ in a })
@@ -114,7 +119,7 @@ final class PluginService {
         for (id, plugin) in wanted where engineVersions[id] != plugin.manifest.version {
             guard let declaration = EngineDeclaration.plugin(plugin), let engine = makeEngine(plugin) else { continue }
             daemons.removeValue(forKey: id)?.shutDown()
-            if let daemon = engine as? DaemonRuntime { daemons[id] = daemon }
+            if let daemon = engine as? PluginDaemonEngine { daemons[id] = daemon }
             coordinator.register(engine, declaration: declaration)
             engineVersions[id] = plugin.manifest.version
             coordinator.restartRunning(engine: id)
@@ -131,65 +136,54 @@ final class PluginService {
 
     /// The app is in front again (see `LinuxEnvironment.resume`).
     func resumeLinux(afterSuspension: Bool) { linux?.resume(afterSuspension: afterSuspension) }
+    func saveLinux() { linux?.save() }
 
     /// The app was suspended: connections libcurl kept for reuse may be gone (docs/architecture-next.md, "reclaimed
     /// sockets").
     func forgetConnections() { CurlTransport.forgetConnections() }
 
-    private func makeLinuxEngine(_ plugin: InstalledPlugin, ref: EngineRef) -> DownloadEngine? {
-        guard LinuxBackend.isAvailable else { return nil }
-        let environment: LinuxEnvironment
-        if let linux {
-            environment = linux
-        } else {
-            environment = LinuxEnvironment(folder: linuxFolder)
-            linux = environment
+    private var linuxEnvironment: LinuxEnvironment {
+        if linux == nil { LinuxBackend.shared.setVideo(FFmpeg.videoDevices) }
+        let environment = linux ?? LinuxEnvironment(folder: linuxFolder)
+        linux = environment
+        return environment
+    }
+
+    /// Where the programs of an area run; nil: not on this platform, or in this edition.
+    private func environment(_ env: String) -> ProgramEnvironment? {
+        switch env {
+        case "js": return .script
+        case "wasm": return .wasm
+        case "linux":
+            guard LinuxBackend.isAvailable else { return nil }
+            return .linux(linuxEnvironment)
+        default: return nil
         }
-        let engine = LinuxDaemonEngine(plugin: plugin, ref: ref, store: store, environment: environment,
-                                       stateFolder: registry.stateFile("data", for: plugin.id).deletingLastPathComponent(),
-                                       settings: { [weak registry] in registry?.settingValues(for: plugin.id) ?? [:] },
-                                       logger: { [weak registry] level, line in
-                                           Task { @MainActor in registry?.log(plugin.id, "[\(level.rawValue)] \(line)") }
-                                       })
-        engine.coordinator = coordinator
-        engine.desk = desk
-        return engine
     }
 
     private func makeEngine(_ plugin: InstalledPlugin) -> DownloadEngine? {
         guard let ref = plugin.engineRef else { return nil }
         if plugin.manifest.type == .daemon {
-            if plugin.manifest.runtime?.env == "linux" { return makeLinuxEngine(plugin, ref: ref) }
-            guard plugin.manifest.runtime?.env == "js" else { return nil }
-            let engine = DaemonEngine(plugin: plugin, ref: ref, store: store,
-                                      dataFolder: registry.stateFile("data", for: plugin.id)) { [unowned self] in self.context(plugin) }
+            guard let environment = environment(plugin.manifest.runtime?.env ?? "") else { return nil }
+            let engine = PluginDaemonEngine(plugin: plugin, ref: ref, store: store, dataFolder: registry.stateFile("data", for: plugin.id),
+                                            environment: environment) { [unowned self] in self.context(plugin) }
             engine.coordinator = coordinator
             engine.desk = desk
             engine.operations = operationHost
             return engine
         }
-        guard let area = plugin.manifest.engine else { return nil }
-        switch area.env {
-        case "js":
-            let engine = ScriptEngine(ref: ref, area: area, store: store) { [unowned self] in self.context(plugin) }
-            engine.coordinator = coordinator
-            engine.desk = desk
-            return engine
-        case "wasm":
-            let engine = WasmEngine(ref: ref, area: area, store: store) { [unowned self] in self.context(plugin) }
-            engine.coordinator = coordinator
-            engine.desk = desk
-            return engine
-        default:
-            return nil
-        }
+        guard let area = plugin.manifest.engine, area.env != "linux", let environment = environment(area.env) else { return nil }
+        let engine = PluginTaskEngine(ref: ref, area: area, store: store, environment: environment) { [unowned self] in self.context(plugin) }
+        engine.coordinator = coordinator
+        engine.desk = desk
+        return engine
     }
 
-    /// The user changed a plugin's rules. The runtimes read them from the registry's `LivePolicy`; a container has
-    /// a table of its own.
+    /// The user changed a plugin's rules. Programs in the app read them from the registry's `LivePolicy`; a container has a
+    /// table of its own.
     func firewallChanged(_ id: String) {
         guard let plugin = registry.plugin(id) else { return }
-        (daemons[id] as? LinuxDaemonEngine)?.firewallChanged(plugin.userFirewall)
+        daemons[id]?.firewallChanged(plugin.userFirewall)
     }
 
     // MARK: Runtimes
@@ -209,7 +203,7 @@ final class PluginService {
                             storage: registry.storage(for: plugin.id), transport: transport, logger: logger(plugin),
                             cookieJar: cookieJar?(plugin.id),
                             cookieSnapshots: CookieSnapshots(directory: registry.stateFile("jar", for: plugin.id)),
-                            policy: registry.policy(of: plugin.id), media: FFmpeg())
+                            policy: registry.policy(of: plugin.id), media: FFmpeg(), sockets: HostSockets())
     }
 
     /// The firewall of a Gopeed task: that of the extension it came from and of those that take part in it, together.
@@ -239,13 +233,3 @@ final class PluginService {
             plugin: plugin)
     }
 }
-
-/// What the app asks of a daemon plugin's runtime, in QuickJS or in the Linux environment.
-@MainActor
-protocol DaemonRuntime: AnyObject {
-    func request(_ request: PluginHTTPRequest) async -> PluginHTTPResponse
-    func shutDown()
-}
-
-extension DaemonEngine: DaemonRuntime {}
-extension LinuxDaemonEngine: DaemonRuntime {}

@@ -1,9 +1,7 @@
 import DMCore
 import Foundation
 
-/// `add`: a plugin's engine is asked about an address, or a file the user picked, before there is a task. The same
-/// message everywhere: `indium.engine.onAdd(request, options)` in a script, `{ type: "call", method: "add", params: {
-/// request, options } }` for a module and for a daemon in Linux.
+/// `engine.add`: a plugin's engine is asked about an address, or a file the user picked, before there is a task.
 package enum EngineAdd {
     /// The user waits as long as they like, and so may the program.
     package static let patience: TimeInterval = 24 * 3600
@@ -19,7 +17,7 @@ package enum EngineAdd {
         }
         request["name"] = offer.name.map { .string($0) }
         request["size"] = offer.size.map { .number(Double($0)) }
-        return ["request": .object(request), "options": .object(offer.options.compactMapValues { JSHostValue(json: $0) })]
+        return ["offer": .object(request), "options": .object(offer.options.compactMapValues { JSHostValue(json: $0) })]
     }
 
     /// Asks a daemon, which goes on whatever becomes of the question: whoever cancelled does not wait for its answer any more.
@@ -29,16 +27,22 @@ package enum EngineAdd {
         let leaving = Leaving()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            return try await withCheckedThrowingContinuation { continuation in leaving.leave = ask { continuation.resume(with: $0) } }
+            return try await withCheckedThrowingContinuation { continuation in
+                leaving.leave = ask { result in
+                    // The first one counts: an answer, or the end of the program.
+                    guard !leaving.isOver else { return }
+                    leaving.isOver = true
+                    continuation.resume(with: result)
+                }
+            }
         } onCancel: {
             Task { @MainActor in leaving.leave?() }
         }
     }
 
-    @MainActor private final class Leaving { var leave: (@MainActor () -> Void)? }
-
-    package static func script(_ params: [String: JSHostValue]) -> String {
-        "__indium_add(\((params["request"] ?? .null).jsonString), \((params["options"] ?? .null).jsonString))"
+    @MainActor private final class Leaving {
+        var leave: (@MainActor () -> Void)?
+        var isOver = false
     }
 
     package static func answer(_ value: JSHostValue, to offer: EngineOffer, of plugin: InstalledPlugin) throws -> EngineAnswer? {

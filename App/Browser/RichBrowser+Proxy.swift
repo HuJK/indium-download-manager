@@ -148,7 +148,7 @@ struct SniffedRequest {
         var response: [String: JSHostValue] = [:]
         if let type { response["type"] = .string(type) }
         if let size { response["size"] = .number(Double(size)) }
-        return .object(["ref": .string(ref), "kind": .string("sniffed"), "media": .string(media), "content": .string("http"),
+        return .object(["ref": .string(ref), "media": .string(media),
                         "url": .string(url.absoluteString), "method": .string("GET"),
                         "headers": .object(request.headers["Referer"].map { ["Referer": .string($0)] } ?? [:]),
                         "response": .object(response),
@@ -362,7 +362,6 @@ extension RichBrowser {
         var payload: [String: JSHostValue] = [:]
         if case .object(let object) = item.value { payload = object }
         payload["tab"] = info(tab)
-        payload["from"] = .object(["page": .string(tab.id.uuidString), "url": tab.pageURL.map { .string($0.absoluteString) } ?? .null])
         send("sniff", payload)
     }
 

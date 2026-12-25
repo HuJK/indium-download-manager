@@ -1,8 +1,3 @@
-#if canImport(CryptoKit)
-import CryptoKit
-#else
-import Crypto
-#endif
 import DMCore
 import Foundation
 #if canImport(FoundationNetworking)
@@ -19,7 +14,7 @@ extension JSEngine {
             return .null
         }
 
-        syncOps["crypto.getRandomValues"] = { args in
+        bytesOps["crypto.getRandomValues"] = { args, _ in
             let count = args["length"]?.intValue ?? 0
             guard (0...65536).contains(count) else {
                 throw JSHostError("QuotaExceededError", "getRandomValues length \(count) exceeds 65536")
@@ -33,24 +28,9 @@ extension JSEngine {
                 withUnsafeBytes(of: generator.next() as UInt64) { bytes.append(contentsOf: $0) }
             }
             bytes.removeLast(bytes.count - count)
-            return .string(Data(bytes).base64EncodedString())
+            return Data(bytes)
         }
-
-        // crypto.subtle.digest
-        syncOps["crypto.digest"] = { args in
-            guard let data = args["data"]?.stringValue.flatMap({ Data(base64Encoded: $0) }) else {
-                throw JSHostError.typeError("digest expects bytes")
-            }
-            let digest: Data
-            switch args["algorithm"]?.stringValue {
-            case "SHA-1": digest = Data(Insecure.SHA1.hash(data: data))
-            case "SHA-256": digest = Data(SHA256.hash(data: data))
-            case "SHA-384": digest = Data(SHA384.hash(data: data))
-            case "SHA-512": digest = Data(SHA512.hash(data: data))
-            default: throw JSHostError("NotSupportedError", "Unrecognized algorithm name")
-            }
-            return .string(digest.base64EncodedString())
-        }
+        for method in ProgramCrypto.methods { bytesOps[method] = { try ProgramCrypto.run(method, $0, $1) } }
 
         asyncOps["sleep"] = { [executor] args, completion in
             let ms = max(0, args["ms"]?.doubleValue ?? 0)

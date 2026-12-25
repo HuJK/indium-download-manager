@@ -82,6 +82,8 @@ final class AppModel {
     let backgroundSessionIdentifier: String
     /// Delegated transfers (plan section 5) on a background URLSession of their own.
     let transfers: BackgroundTransferService
+    /// Those, and the app's own for tasks that save on another disk.
+    private let transfersByPlace: TransfersByPlace
     /// iOS 26's continued processing task for engines that stop with the app (plan section 12).
     let permits: BackgroundPermitService
     /// The downloads Live Activity.
@@ -212,7 +214,6 @@ final class AppModel {
         transfers = BackgroundTransferService(
             ledger: TransferLedger(fileURL: layout.supportRoot.appendingPathComponent("transfers.json")),
             identifier: (Bundle.main.bundleIdentifier ?? "org.hujk.indium") + ".transfers", stagingDir: layout.stagingDir)
-        coordinator.transfers = transfers
         permits = BackgroundPermitService(coordinator: coordinator)
         coordinator.backgroundPermits = permits
         liveActivity = LiveActivityService(store: store, coordinator: coordinator)
@@ -240,6 +241,10 @@ final class AppModel {
         pluginService = PluginService(registry: plugins, coordinator: coordinator, store: store,
                                       blobs: blobs, webPages: webPages,
                                       linuxFolder: layout.supportRoot.appendingPathComponent("Linux", isDirectory: true))
+        let direct = HTTPTransferService(ledger: TransferLedger(fileURL: layout.supportRoot.appendingPathComponent("transfers-outside.json")),
+                                         transport: pluginService.curl) { [store] job in store.task(job.taskID).map(layout.staging) ?? layout.stagingDir }
+        transfersByPlace = TransfersByPlace(own: transfers, outside: direct) { [store] in store.task($0)?.outside != nil }
+        coordinator.transfers = transfersByPlace
         markets = MarketService(layout: layout, plugins: plugins)
         #if HAS_BITTORRENT
         do {
@@ -382,7 +387,7 @@ final class AppModel {
         let suspended = active && suspension.enteredForeground()
         if !active { suspension.enteredBackground() }
         if suspended { socketsMayBeTakenBack() }
-        if active { pluginService.resumeLinux(afterSuspension: suspended) }
+        if active { pluginService.resumeLinux(afterSuspension: suspended) } else { pluginService.saveLinux() }
         if active { coordinator.appWillEnterForeground() } else { coordinator.appDidEnterBackground() }
         // Before iOS suspends the app: what stays on the Lock Screen has to be true.
         if !active { liveActivity.refresh() }
@@ -592,7 +597,7 @@ final class AppModel {
             runningPlugin = nil
             newTask = NewTaskRequest(subject: .links(targets.map(LinkText.text(of:)).joined(separator: "\n")))
         case "browse":
-            let browsing = plugins.enabledPlugins.filter { $0.manifest.operation?.browser != nil }
+            let browsing = plugins.enabledPlugins.filter { $0.manifest.screen?.browser != nil }
             guard ["http", "https"].contains(target.scheme?.lowercased() ?? ""),
                   let plugin = browsing.first(where: { $0.id == OfficialSource.store.id + "/webdownload" }) ?? browsing.first else { return }
             newTask = nil

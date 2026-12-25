@@ -91,9 +91,13 @@ public struct PluginManifest: Hashable, Sendable {
     /// What the new-task window may hand this plugin (only the address is compared).
     public var accepts: PluginAccepts? { taskArea?.accepts }
 
-    /// The operation area's permissions: what the plugin's pages and operation logic may do (and,
-    /// for a daemon, its runtime's).
-    public var permissions: AreaPermissions { (type == .daemon ? runtime : operation)?.permissions ?? AreaPermissions() }
+    /// The area behind the plugin's own screen, its pages and its browser: `operation`, or a daemon's `runtime`.
+    public var screen: PluginArea? { type == .daemon ? runtime : operation }
+    /// Whether a program of the plugin's answers its pages and hears of its browser.
+    public var hasScreenProgram: Bool { type == .daemon ? runtime != nil : operation?.env == "js" && operation?.entry != nil }
+
+    /// What the plugin's screen and the program behind it may do.
+    public var permissions: AreaPermissions { screen?.permissions ?? AreaPermissions() }
 
     /// Runtime environments this plugin needs; the market uses the same list to hide plugins we can't run.
     /// Pages ("web") need none.
@@ -108,18 +112,18 @@ public struct PluginManifest: Hashable, Sendable {
             let start = runtime?.ui?["start"]?.stringValue ?? "/"
             return PluginPage(id: "main", title: nil, entry: String(start.drop(while: { $0 == "/" })))
         }
-        return (type == .daemon ? runtime : operation)?.pages?.first
+        return screen?.pages?.first
     }
 
     /// The website a plugin's main screen is (`pages` with `url`): the external WebView. It is the
     /// app's browser (`browser`) with one page, without the address bar, tabs and attached scripts.
     public var website: PluginPage? {
-        guard type != .daemon, operation?.browser == nil, let page = operation?.pages?.first, page.url != nil else { return nil }
+        guard !servesPagesFromRuntime, screen?.browser == nil, let page = screen?.pages?.first, page.url != nil else { return nil }
         return page
     }
 
     /// Whether the plugin shows websites on its own screen, in either of the two ways.
-    public var showsWebsites: Bool { operation?.browser != nil || website != nil }
+    public var showsWebsites: Bool { screen?.browser != nil || website != nil }
 
     /// A daemon that serves its own pages (`runtime.ui.serve: "runtime"`, plan section 13): every
     /// path of its page goes to the daemon, not to the plugin folder.
@@ -196,9 +200,9 @@ public struct PluginArea: Codable, Hashable, Sendable {
     public var parameters: [PluginParameter]?
     /// Engine area (a daemon's runtime): more fields for the new-task window; their values are the task's options.
     public var newTask: [PluginField]?
-    /// Operation area: the plugin's browser, drawn by the app (RichWebview, plan section 10 point 8).
+    /// Operation area (a daemon's runtime): the plugin's browser, drawn by the app (RichWebview, plan section 10 point 8).
     public var browser: PluginBrowser?
-    /// Operation area: scripts put into every external page of the plugin (its browser tabs, pages
+    /// Operation area (a daemon's runtime): scripts put into every external page of the plugin (its browser tabs, pages
     /// it opens); never into the app's login window.
     public var scripts: [PluginPageScript]?
     // Daemon runtimes on Linux (plan section 13); read here, used from stage 7.
@@ -207,6 +211,11 @@ public struct PluginArea: Codable, Hashable, Sendable {
     public var `init`: String?
     public var args: [String]?
     public var port: Int?
+    /// Folders of the container that outlive an update: the rest of its root starts anew when the image or the overlay changes.
+    public var volumes: [String]?
+    /// What the container has besides the usual: `video`, the hardware that decodes and encodes video as /dev/video0 and /dev/video1.
+    public var devices: [String]?
+    public static let video = "video"
     public var ui: JSONValue?
 
     public init(env: String, entry: String? = nil, modules: [String]? = nil, pages: [PluginPage]? = nil,
@@ -240,7 +249,22 @@ public struct PluginArea: Codable, Hashable, Sendable {
         `init` = try c.decodeIfPresent(String.self, forKey: .`init`)
         args = try c.decodeIfPresent([String].self, forKey: .args)
         port = try c.decodeIfPresent(Int.self, forKey: .port)
+        volumes = try c.decodeIfPresent([String].self, forKey: .volumes)
+        if let bad = volumes?.first(where: { !Self.isVolume($0) }) {
+            throw DecodingError.dataCorruptedError(forKey: .volumes, in: c, debugDescription: "not a folder for a volume: \(bad)")
+        }
+        devices = try c.decodeIfPresent([String].self, forKey: .devices)
+        if let bad = devices?.first(where: { $0 != Self.video }) {
+            throw DecodingError.dataCorruptedError(forKey: .devices, in: c, debugDescription: "no such device: \(bad)")
+        }
         ui = try c.decodeIfPresent(JSONValue.self, forKey: .ui)
+    }
+
+    /// A folder by its full path, and not one the app puts there itself.
+    static func isVolume(_ path: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
+        return path.hasPrefix("/") && parts.allSatisfy { !["", ".", ".."].contains($0) } && !path.contains("\0")
+            && !["indium", "proc", "sys", "dev", "tmp"].contains(parts.first ?? "")
     }
 
     public func uses(_ module: String) -> Bool { (modules ?? []).contains(module) }
@@ -330,6 +354,10 @@ public struct AreaPermissions: Codable, Hashable, Sendable {
         storage = try c.decodeIfPresent(Bool.self, forKey: .storage) ?? false
         firewall = try c.decodeIfPresent(FirewallRules.self, forKey: .firewall)
     }
+
+    /// Whether a plugin that may do this may see its login's cookies: it says so, or it has the login and sockets of its own
+    /// (user decision 2026-12-25). With those nothing the app kept to itself would be safe with it, so the user is told so.
+    public var readsCookies: Bool { cookies == .read || cookies == .managed && !sockets.isEmpty }
 
     /// Hosts its web views may navigate to.
     public var navigate: [HostPattern] { web?.navigate ?? [] }
@@ -758,7 +786,7 @@ extension PluginManifest: Codable {
         operation = try c.decodeIfPresent(PluginArea.self, forKey: .operation)
         engine = try c.decodeIfPresent(PluginArea.self, forKey: .engine)
         runtime = try c.decodeIfPresent(PluginArea.self, forKey: .runtime)
-        if operation?.browser != nil, operation?.pages?.contains(where: { $0.url != nil }) == true {
+        if let screen, screen.browser != nil, screen.pages?.contains(where: { $0.url != nil }) == true {
             throw DecodingError.dataCorruptedError(forKey: .operation, in: c,
                 debugDescription: "a plugin shows a browser or one website (a page with a url), not both")
         }

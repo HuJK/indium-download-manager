@@ -1,9 +1,9 @@
 import DMCore
 import Foundation
 
-/// One run of a plugin's program at the desk: `indium.web`, `indium.prompt`, and what the app has for it and it works with
-/// by a code (`handle`): web pages, a file the user picked. For a task's engine, for a daemon, or for an interface.
-/// Every environment sends the same arguments.
+/// One run of a plugin's program at the desk: `web`, `prompt` and `picked` of the interface (Wasm/wit/indium.wit), and what
+/// the app has for it and it works with by a code: web pages, a file the user picked. For a task's engine, for a daemon,
+/// or for an interface.
 @MainActor
 public final class ProgramSeat {
     package enum Owner: Hashable {
@@ -34,7 +34,6 @@ public final class ProgramSeat {
     private var files: [String: PickedFile] = [:]
     /// Where `save` puts them; nil: there is no task yet.
     package var folder: (@MainActor () -> URL?)?
-    private var work: [UUID: Task<Void, Never>] = [:]
     private var isOver = false
 
     init(_ owner: Owner, plugin: InstalledPlugin, web: WebPermissions?, desk: ProgramDesk,
@@ -50,8 +49,6 @@ public final class ProgramSeat {
     package func end() {
         guard !isOver else { return }
         isOver = true
-        work.values.forEach { $0.cancel() }
-        work = [:]
         refs.values.forEach { $0.handle?.release() }
         refs = [:]
         desk?.ended(self)
@@ -61,29 +58,16 @@ public final class ProgramSeat {
     /// from `prompt.web`.
     package var pages: JSHostValue { .array((desk?.pages(of: owner) ?? []).filter { desk?.isAsked($0) != true }.map(value)) }
 
-    /// Runs a call for a program that hears the answer in a message.
-    package func run(_ call: @escaping @MainActor (ProgramSeat) async throws -> JSHostValue,
-                     _ done: @escaping @MainActor (Result<JSHostValue, Error>) -> Void) {
-        let id = UUID()
-        work[id] = Task { [weak self] in
-            guard let self else { return }
-            let result: Result<JSHostValue, Error>
-            do { result = .success(try await call(self)) } catch { result = .failure(error) }
-            self.work[id] = nil
-            if !self.isOver { done(result) }
-        }
-    }
-
-    /// The calls by name, for the environments that send messages.
-    package nonisolated static let names = ["web", "prompt", "handle"]
-    /// How long a code lasts for a program that does not say when it is through with an event, in nanoseconds.
-    package nonisolated static let codeLifetime: UInt64 = 10_000_000_000
-
-    package func call(_ name: String, _ args: JSHostValue) async throws -> JSHostValue {
-        switch name {
-        case "web": try await web(args)
-        case "handle": try await handle(args)
-        default: try await prompt(args)
+    package func call(_ method: String, _ args: JSHostValue) async throws -> JSHostValue {
+        guard !isOver, let desk else { throw Self.over }
+        let parts = method.split(separator: ".", maxSplits: 1).map(String.init), name = parts.last ?? ""
+        switch parts.first {
+        case "prompt": return try await prompt(name, args)
+        case "picked": return try await picked(name, args)
+        default:
+            guard let code = args["page"]?.stringValue else { return try await web(name, args) }
+            guard let page = desk.pages(of: owner).first(where: { $0.id == code }) else { throw JSHostError("InvalidStateError", "the page is closed") }
+            return try await use(page, name, args)
         }
     }
 
@@ -102,14 +86,8 @@ public final class ProgramSeat {
     /// Whether this code is of something it has.
     package func holds(_ code: String) -> Bool { files[code] != nil || desk?.pages(of: owner).contains { $0.id == code } == true }
 
-    /// `{ handle, method, ... }`: a method of the thing behind a code.
-    package func handle(_ args: JSHostValue) async throws -> JSHostValue {
-        guard !isOver, let desk else { throw Self.over }
-        let code = args["handle"]?.stringValue ?? "", method = args["method"]?.stringValue ?? ""
-        if let page = desk.pages(of: owner).first(where: { $0.id == code }) { return try await use(page, method, args) }
-        guard let file = files[code] else {
-            throw JSHostError("InvalidStateError", code.hasPrefix("f_") ? "the file is gone" : "the page is closed")
-        }
+    private func picked(_ method: String, _ args: JSHostValue) async throws -> JSHostValue {
+        guard let file = files[args["handle"]?.stringValue ?? ""] else { throw JSHostError("InvalidStateError", "the file is gone") }
         switch method {
         case "read":
             guard let offset = args["offset"]?.doubleValue.flatMap({ Int64(exactly: $0) }), let length = args["length"]?.doubleValue.flatMap({ Int(exactly: $0) }) else {
@@ -130,28 +108,28 @@ public final class ProgramSeat {
 
     // MARK: Pages
 
-    package func web(_ args: JSHostValue) async throws -> JSHostValue {
-        guard !isOver, let desk else { throw Self.over }
-        let action = args["action"]?.stringValue ?? ""
-        if action == "open" {
-            let page = try desk.open(self, userAgent: args["userAgent"]?.stringValue)
-            do {
-                if args["record"]?.stringValue == "mse" { try record(page, true) }
-                if let url = args["url"], !url.isNull { try await navigate(page, args) }
-            } catch {
-                page.end()
-                throw error
-            }
-            return value(page)
+    private func web(_ method: String, _ args: JSHostValue) async throws -> JSHostValue {
+        guard let desk else { throw Self.over }
+        guard method == "open" else {
+            if method == "pages" { return pages }
+            throw JSHostError.typeError("web.\(method) needs a page")
         }
-        if action == "pages" { return pages }
-        throw JSHostError.typeError("web: \"open\" and \"pages\"; the rest are methods of a page (handle)")
+        let options = args["options"] ?? .null
+        let page = try desk.open(self, userAgent: options["userAgent"]?.stringValue)
+        do {
+            if options["record"]?.stringValue == "mse" { try record(page, true) }
+            if let url = options["url"], !url.isNull { try await navigate(page, options) }
+        } catch {
+            page.end()
+            throw error
+        }
+        return value(page)
     }
 
     private func use(_ page: any ProgramPage, _ method: String, _ args: JSHostValue) async throws -> JSHostValue {
         switch method {
         case "navigate":
-            try await navigate(page, args)
+            try await navigate(page, args["options"] ?? .null)
             return value(page)
         case "state":
             return value(page)
@@ -196,24 +174,16 @@ public final class ProgramSeat {
         var code: String?
         switch event {
         case .navigation(let state, let error):
-            payload["type"] = "navigation"
-            payload["state"] = .string(state)
-            payload["error"] = error.map { .string($0) }
+            payload["detail"] = ["navigation": ["state": .string(state), "error": error.map { .string($0) } ?? .null]]
         case .message(let data, let url, let mainFrame):
-            payload["type"] = "message"
-            payload["data"] = data
-            payload["url"] = url.map { .string($0.absoluteString) } ?? .null
-            payload["mainFrame"] = .bool(mainFrame)
+            payload["detail"] = ["message": ["data": data, "url": url.map { .string($0.absoluteString) } ?? .null, "mainFrame": .bool(mainFrame)]]
         case .found(let kind, let ref, let details):
             let name = "p_" + UUID().uuidString.prefix(8).lowercased()
             refs[name] = ref
             code = name
-            payload.merge(details) { $1 }
-            payload["type"] = .string(kind)
-            payload["ref"] = .string(name)
+            payload["detail"] = .object([kind: .object(details.merging(["ref": .string(name)]) { $1 })])
         case .closed(let by):
-            payload["type"] = "closed"
-            payload["by"] = .string(by)
+            payload["detail"] = ["closed": .string(by)]
         }
         if let id = owner.task { payload["task"] = .string(id.uuidString) }
         tellProgram(.object(payload)) { [weak self] in
@@ -255,32 +225,28 @@ public final class ProgramSeat {
 
     // MARK: Questions
 
-    /// `ask`: `{ value }`, `{ page }` (a website that is on screen now), or null when the user closed it. `closed`:
-    /// until they close that website. `end`: the program is done with it.
-    package func prompt(_ args: JSHostValue) async throws -> JSHostValue {
-        guard !isOver, let desk else { throw Self.over }
-        let id = args["id"]?.stringValue ?? ""
-        switch args["action"]?.stringValue {
-        case "ask":
-            let prompt = try prompt(from: args)
-            if prompt.kind == .files, let known = desk.known(prompt, for: owner.task) { return ["value": .array(known.map { .number(Double($0)) }), "id": .string(prompt.id)] }
-            switch try await desk.ask(prompt, self) {
-            case .answered(let value): return ["value": JSHostValue(json: value) ?? .null, "id": .string(prompt.id)]
-            case .shown:
-                let page = desk.pages(of: owner).last { desk.isAsked($0) }
-                return ["page": page.map(value) ?? .null, "id": .string(prompt.id)]
-            case .cancelled: return .null
-            case .failed(let error): throw error
-            case .left: throw CancellationError()
-            }
+    private func prompt(_ method: String, _ args: JSHostValue) async throws -> JSHostValue {
+        guard let desk else { throw Self.over }
+        switch method {
         case "closed":
-            await desk.waitForClose(id, self)
+            await desk.waitForClose(args["id"]?.stringValue ?? "", self)
+            return .null
         case "end":
-            desk.finish(id, try args["value"]?.decode(JSONValue.self), self)
-        default:
-            throw JSHostError.typeError("unknown prompt action")
+            desk.finish(args["id"]?.stringValue ?? "", try args["answer"]?.decode(JSONValue.self), self)
+            return .null
+        default: break
         }
-        return .null
+        let prompt = try question(method, args)
+        if prompt.kind == .files, let known = desk.known(prompt, for: owner.task) { return .array(known.map { .number(Double($0)) }) }
+        switch try await desk.ask(prompt, self) {
+        case .answered(let value):
+            let answer = JSHostValue(json: value) ?? .null
+            return prompt.kind == .web ? ["answer": answer] : answer
+        case .shown: return ["page": desk.pages(of: owner).last { desk.isAsked($0) }.map(value) ?? .null]
+        case .cancelled: return .null
+        case .failed(let error): throw error
+        case .left: throw CancellationError()
+        }
     }
 
     /// Waits until a program may show a page of its own (a Gopeed extension's window).
@@ -291,11 +257,10 @@ public final class ProgramSeat {
         guard case .shown = try await desk.ask(prompt, self) else { throw CancellationError() }
     }
 
-    private func prompt(from args: JSHostValue) throws -> TaskPrompt {
-        guard let kind = args["kind"]?.stringValue.flatMap(TaskPrompt.Kind.init(rawValue:)), kind != .open else {
-            throw JSHostError.typeError("a prompt is a form, a list of files, a web or a page")
-        }
-        func text(_ key: String) -> String? { args[key]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } }
+    private func question(_ method: String, _ args: JSHostValue) throws -> TaskPrompt {
+        guard let kind = TaskPrompt.Kind(rawValue: method), kind != .open else { throw JSHostError.typeError("there is no prompt.\(method)") }
+        let about = args["question"] ?? .null
+        func text(_ key: String) -> String? { (about[key] ?? args[key])?.stringValue.flatMap { $0.isEmpty ? nil : $0 } }
         let title = text("title") ?? plugin.manifest.name
         var prompt = TaskPrompt(id: text("id") ?? "\(kind.rawValue):\(title)", kind: kind, plugin: plugin.id, title: title, message: text("message"))
         switch kind {
@@ -329,29 +294,4 @@ public final class ProgramSeat {
     }
 
     private nonisolated static let over = JSHostError("InvalidStateError", "the program is not running here any more")
-}
-
-extension ProgramSeat {
-    /// `indium.web`, `indium.prompt` and `indium.handle` in a script's runtime.
-    /// - Parameter seat: whose call it is, from its arguments.
-    nonisolated static func install(_ runtime: JSRuntimeHost, seat: @escaping @MainActor @Sendable (JSHostValue) -> ProgramSeat?) {
-        func op(_ call: @escaping @MainActor @Sendable (ProgramSeat, JSHostValue) async throws -> JSHostValue) -> JSAsyncOp {
-            { args, completion in
-                let work = Task { @MainActor in
-                    guard let seat = seat(args) else { return completion(.failure(over)) }
-                    do { completion(.success(try await call(seat, args))) } catch let error as JSHostError {
-                        completion(.failure(error))
-                    } catch is CancellationError {
-                        completion(.failure(JSHostError("AbortError", "the program ended")))
-                    } catch {
-                        completion(.failure(JSHostError("Error", error.localizedDescription)))
-                    }
-                }
-                return { work.cancel() }
-            }
-        }
-        runtime.registerAsyncOp("indium.web", op { try await $0.web($1) })
-        runtime.registerAsyncOp("indium.handle", op { try await $0.handle($1) })
-        runtime.registerWaitingOp("indium.prompt", op { try await $0.prompt($1) })
-    }
 }

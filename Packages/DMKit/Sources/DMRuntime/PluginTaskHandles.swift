@@ -46,7 +46,7 @@ public struct PluginTaskHandles {
             coordinator.resume(id)
             return .bool(true)
         case "add":
-            let files = try OperationLogicHost.files(args["draft"] ?? .null, from: task.source.originURL)
+            let files = try OperationLogicHost.files(args, from: task.source.originURL)
             if files.contains(where: { $0.request.ref != nil }) {
                 throw JSHostError.typeError("a handle's add takes urls, not refs")
             }

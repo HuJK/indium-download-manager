@@ -1,5 +1,5 @@
-// The plugin API of Indium's own plugins (plugin format v2, docs/architecture-next.md sections 4-6),
-// on top of the DMRuntime prelude. One script per area:
+// The plugin API of Indium's own plugins for scripts (plugin format v2, docs/architecture-next.md sections 4-6), on top of
+// the DMRuntime prelude: the functions of Wasm/wit/indium.wit in the shape a script likes. One script per area:
 //
 //   Operation logic (operation.entry):
 //     indium.operation.onRequest(async (req) => response)
@@ -71,7 +71,7 @@
 //         returned or thrown: the app opens the login window or the settings page, then asks again.
 //       It may connect, open web pages, ask the user and read the settings; there is no folder, no report and no subtask yet.
 //     A plugin without onStart: the app fetches the files itself, each with a subtask on the engine that fits.
-//     indium.engine.onStart(async (start) => ...)      start: { task, descriptor, saved, children, options, pages,
+//     indium.engine.onStart(async (start) => ...)      start: { task, descriptor, saved, children, pages,
 //                                                              files: [{ name, path, size }] (where each goes),
 //                                                              kind: "file" | "folder" | "unknown", name, choose, file }
 //       descriptor.requests: what the task is made of, in the order of files. file: the file the user picked, or null.
@@ -135,7 +135,7 @@
 //            await indium.ffprobe("file") -> { streams, format, chapters }, or ([arguments]) -> its JSON.
 //     Task folder: indium.fs.writeText(path, text), appendText, readText(path), writeBase64, appendBase64,
 //                  readBase64(path, offset?, length?) (a piece: at most 16 MB), size(path), exists(path),
-//                  move(from, to), remove(path), list()
+//                  move(from, to), remove(path), list(), info() (what its disk can do; a name it would change is refused)
 //
 //   Daemon (type "daemon", runtime.entry): one runtime for the whole plugin, ended when nothing needs it
 //   (and at any time) and started again; the app keeps the task records:
@@ -171,48 +171,55 @@
     if (typeof fn !== 'function') throw new TypeError(`${name} expects a function`);
     handlers[name] = fn;
   };
-  const call = (op, args) => host.call('indium.' + op, args || {});
+
+  // The functions of Wasm/wit/indium.wit, by name. `now` comes back at once, `ask` with a promise, and `wait` is an `ask` that takes
+  // the user's time or the app's own work: the program's stands still.
+  const now = (method, params) => host.call('app.now', { method, params: params || {} });
+  const start = (op) => (method, params) => host.start(op, { method, params: params || {} });
+  const ask = (method, params) => start('app.ask')(method, params).promise;
+  const wait = (method, params) => start('app.wait')(method, params).promise;
+  // Of one task: what a daemon says of those it works for. A program that is for one task needs no name.
+  const of = (task, args) => (task == null ? args || {} : Object.assign({ task }, args));
+  const text = (value) => (value == null ? null : String(value));
+  const number = (value) => (typeof value === 'number' ? value : null);
 
   const storage = Object.freeze({
-    get: (key) => call('storage', { action: 'get', key: String(key) }),
-    set: (key, value) => { call('storage', { action: 'set', key: String(key), value: String(value) }); },
-    remove: (key) => { call('storage', { action: 'remove', key: String(key) }); },
-    keys: () => call('storage', { action: 'keys' }),
+    get: (key) => now('storage.get', { key: String(key) }),
+    set: (key, value) => { now('storage.set', { key: String(key), value: String(value) }); },
+    remove: (key) => { now('storage.remove', { key: String(key) }); },
+    keys: () => now('storage.keys'),
   });
 
-  const makeFs = (fsCall) => Object.freeze({
-    writeText: (path, text) => { fsCall({ action: 'write', path: String(path), text: String(text) }); },
-    appendText: (path, text) => { fsCall({ action: 'write', path: String(path), text: String(text), append: true }); },
-    readText: (path) => fsCall({ action: 'read', path: String(path) }),
-    writeBase64: (path, data) => { fsCall({ action: 'write', path: String(path), base64: String(data) }); },
-    appendBase64: (path, data) => { fsCall({ action: 'write', path: String(path), base64: String(data), append: true }); },
-    readBase64: (path, offset, length) => fsCall(offset == null ? { action: 'read', path: String(path), base64: true }
-      : { action: 'read', path: String(path), base64: true, offset: Number(offset), length: Number(length) }),
-    size: (path) => fsCall({ action: 'size', path: String(path) }),
-    exists: (path) => fsCall({ action: 'exists', path: String(path) }),
-    move: (from, to) => { fsCall({ action: 'move', path: String(from), to: String(to) }); },
-    remove: (path) => { fsCall({ action: 'remove', path: String(path) }); },
-    list: () => fsCall({ action: 'list' }),
-  });
-  const fs = makeFs((args) => call('fs', args));
-
-  const normalizeRequest = (r) => {
-    if (typeof r === 'string') return { url: r };
-    if (!r || typeof r.url !== 'string') throw new TypeError('a request needs a url');
-    return { url: r.url, method: r.method, headers: r.headers, body: r.body, cookies: r.cookies, labels: r.labels,
-      proxy: r.proxy, fingerprint: r.fingerprint, skipVerify: r.skipVerify };
+  // Scripts have no files of their own: this is not one of the interface's functions.
+  const makeFs = (task) => {
+    const fsCall = (args) => host.call('fs', of(task, args));
+    return Object.freeze({
+      writeText: (path, text) => { fsCall({ action: 'write', path: String(path), text: String(text) }); },
+      appendText: (path, text) => { fsCall({ action: 'write', path: String(path), text: String(text), append: true }); },
+      readText: (path) => fsCall({ action: 'read', path: String(path) }),
+      writeBase64: (path, data) => { fsCall({ action: 'write', path: String(path), base64: String(data) }); },
+      appendBase64: (path, data) => { fsCall({ action: 'write', path: String(path), base64: String(data), append: true }); },
+      readBase64: (path, offset, length) => fsCall(offset == null ? { action: 'read', path: String(path), base64: true }
+        : { action: 'read', path: String(path), base64: true, offset: Number(offset), length: Number(length) }),
+      size: (path) => fsCall({ action: 'size', path: String(path) }),
+      exists: (path) => fsCall({ action: 'exists', path: String(path) }),
+      move: (from, to) => { fsCall({ action: 'move', path: String(from), to: String(to) }); },
+      remove: (path) => { fsCall({ action: 'remove', path: String(path) }); },
+      list: () => fsCall({ action: 'list' }),
+      info: () => now('files.info', of(task, {})),
+    });
   };
 
-  // The plugin's login data (permissions.cookies "managed"): never the values, only whether a cookie
-  // is there, and whole sign-in states saved by the app under a name.
-  const jarCall = (action, extra) => host.start('indium.jar', Object.assign({ action }, extra || {})).promise;
+  // The plugin's login (permissions.cookies): whether a cookie is there, whole sign-ins kept by the app under a name, and
+  // the cookies themselves for those that may read them.
   const jar = Object.freeze({
-    has: (site, name) => jarCall('has', { host: String(site), name: String(name) }),
-    clear: () => jarCall('clear'),
-    save: (name) => jarCall('save', { name: String(name) }),
-    load: (name) => jarCall('load', { name: String(name) }),
-    remove: (name) => jarCall('remove', { name: String(name) }),
-    list: () => jarCall('list'),
+    has: (site, name) => ask('jar.has', { host: String(site), name: String(name) }),
+    read: (url) => ask('jar.read', { url: String(url) }),
+    clear: () => ask('jar.clear'),
+    save: (name) => ask('jar.save', { name: String(name) }),
+    load: (name) => ask('jar.load', { name: String(name) }),
+    remove: (name) => ask('jar.remove', { name: String(name) }),
+    list: () => ask('jar.list'),
   });
 
   // A message shown to the user as it is (resolve: next to the input; engine: the task's error).
@@ -224,55 +231,50 @@
   }
   if (!g.MessageError) Object.defineProperty(g, 'MessageError', { value: MessageError, writable: true, configurable: true });
 
+  const normalizeRequest = (r) => {
+    if (typeof r === 'string') return { url: r };
+    if (!r || typeof r.url !== 'string') throw new TypeError('a request needs a url');
+    return { url: r.url, method: r.method, headers: r.headers, body: r.body, cookies: r.cookies, labels: r.labels,
+      proxy: r.proxy, fingerprint: r.fingerprint, skipVerify: r.skipVerify };
+  };
   // A file as programs name it: an address, or { name, path, size, url | request | ref, labels }.
   const normalizeTask = (item, own) => {
-    let t = typeof item === 'string' ? { request: item } : (item || {});
-    // A request the app saw (a download event's `ref`): the app fills in the request itself.
-    // One or the other: with it there is no address, header or cookie to give.
-    // A tab of the plugin's own browser: it moves into the task (engine "self" with "webview" in its parameters).
-    if (t.webview) t = Object.assign({}, t, { ref: 'tab:' + (t.webview.id || t.webview) });
-    if (t.ref) {
-      if (t.url || t.request) throw new TypeError('a file has either a ref or a url / request, not both');
-      t = Object.assign({}, t, { request: { url: 'indium-ref:' + encodeURIComponent(String(t.ref)) } });
-    }
-    const file = { name: t.name ? String(t.name) : '', path: t.path ? String(t.path) : '', size: typeof t.size === 'number' ? t.size : null };
+    const t = typeof item === 'string' ? { request: item } : (item || {});
+    // What the app saw (an event's `ref`), or a tab of the plugin's own browser that moves into the task (engine "self" with
+    // "webview" in its parameters). The app has the request: there is no address, header or cookie to give.
+    const ref = t.webview ? 'tab:' + (t.webview.id || t.webview) : t.ref;
+    if (ref && (t.url || t.request)) throw new TypeError('a file has either a ref or a url / request, not both');
+    const file = { name: t.name ? String(t.name) : null, path: t.path ? String(t.path) : null, size: number(t.size) };
     if (t.labels) file.labels = t.labels;
-    // In an engine's list: the request it was asked about.
-    if (own !== true || t.request || t.url) file.request = normalizeRequest(t.request || t.url);
+    if (ref) file.ref = String(ref);
+    // In an engine's list it may be left out: the request it was asked about.
+    else if (own !== true || t.request || t.url) file.request = normalizeRequest(t.request || t.url);
     return file;
   };
-  const normalizeDraft = (draft) => ({
-    name: draft.name ? String(draft.name) : null,
-    engine: draft.engine ? String(draft.engine) : null,
-    options: draft.options || {},
-    origin: draft.origin ? String(draft.origin) : null,
-    files: (draft.files || []).map((file) => normalizeTask(file)),
-  });
+  const normalizeFiles = (files) => (Array.isArray(files) ? files : [files]).map((file) => normalizeTask(file));
 
   // Task handles (plan section 7): a daemon that created a task keeps adding files to it without
   // asking again. Anyone else gets the plain answer (`{ id }`).
-  const taskCall = (action, args) => host.start('indium.tasks', Object.assign({ action }, args || {})).promise;
   const makeHandle = (info) => {
     if (!info || typeof info !== 'object' || !info.id) return null;
     const id = String(info.id);
     if (!info.managed) return Object.freeze({ id, managed: false });
-    const call = (action, extra) => taskCall(action, Object.assign({ id }, extra || {}));
     return Object.freeze({
       id,
       managed: true,
-      add: (files) => call('add', { draft: normalizeDraft({ files: Array.isArray(files) ? files : [files] }) }),
-      info: () => call('info'),
-      pause: () => call('pause'),
-      resume: () => call('resume'),
+      add: (files) => ask('tasks.add', { id, files: normalizeFiles(files) }),
+      info: () => ask('tasks.info', { id }),
+      pause: () => ask('tasks.pause', { id }),
+      resume: () => ask('tasks.resume', { id }),
     });
   };
 
   // RichWebview (operation.browser): tabs are plain snapshots with methods that ask the app.
-  const browserCall = (action, args) => host.start('indium.browser', Object.assign({ action }, args || {})).promise;
+  const body = (script) => (typeof script === 'function' ? `return await (${script.toString()})(arg);` : String(script));
   const makeTab = (info) => {
     if (!info || typeof info !== 'object') return null;
     const id = String(info.id);
-    const tabCall = (action, extra) => browserCall(action, Object.assign({ tab: id }, extra || {}));
+    const tabCall = (method, extra) => ask('browser.' + method, Object.assign({ tab: id }, extra || {}));
     return Object.freeze(Object.assign({}, info, {
       navigate: (url) => tabCall('navigate', { url: String(url) }),
       reload: () => tabCall('reload'),
@@ -283,25 +285,22 @@
       close: () => tabCall('close'),
       requests: () => tabCall('requests'),
       state: async () => makeTab(await tabCall('state')),
-      evaluate: (script, arg) => tabCall('evaluate', {
-        body: typeof script === 'function' ? `return await (${script.toString()})(arg);` : String(script),
-        arg: arg === undefined ? null : arg,
-      }),
+      evaluate: (script, arg) => tabCall('evaluate', { body: body(script), arg: arg === undefined ? null : arg }),
     }));
   };
   const browser = Object.freeze({
-    tabs: async () => (await browserCall('tabs')).map(makeTab),
-    open: async (opts) => makeTab(await browserCall('open', {
+    tabs: async () => (await ask('browser.tabs')).map(makeTab),
+    open: async (opts) => makeTab(await ask('browser.open', {
       url: opts && opts.url ? String(opts.url) : null, active: !(opts && opts.active === false) })),
-    present: () => browserCall('present'),
-    setBadge: (button, text) => browserCall('setBadge', { button: String(button), text: text == null ? '' : String(text) }),
-    openPanel: (button) => browserCall('openPanel', { button: String(button) }),
-    closePanel: () => browserCall('closePanel'),
+    present: () => ask('browser.present'),
+    setBadge: (button, text) => ask('browser.setBadge', { button: String(button), text: text == null ? '' : String(text) }),
+    openPanel: (button) => ask('browser.openPanel', { button: String(button) }),
+    closePanel: () => ask('browser.closePanel'),
     // MSE recording, and the detection of videos that go full screen, on or off; without `on` they only tell which.
-    record: (kind, on) => browserCall('record', { kind: String(kind), on: typeof on === 'boolean' ? on : null }),
-    detect: (kind, on) => browserCall('detect', { kind: String(kind), on: typeof on === 'boolean' ? on : null }),
+    record: (kind, on) => ask('browser.record', { kind: String(kind), on: typeof on === 'boolean' ? on : null }),
+    detect: (kind, on) => ask('browser.detect', { kind: String(kind), on: typeof on === 'boolean' ? on : null }),
     // The next navigation goes to the background session (plan section 10): once, within `timeout` seconds.
-    backgroundRoute: (opts) => browserCall('backgroundRoute', {
+    backgroundRoute: (opts) => ask('browser.backgroundRoute', {
       on: !(opts === false || (opts && opts.on === false)),
       timeout: opts && typeof opts.timeout === 'number' ? opts.timeout : null,
     }),
@@ -310,249 +309,384 @@
   // A subtask: a snapshot with methods.
   const makeChild = (task, info) => {
     const id = String(info.id);
-    const act = (action) => () => host.start('indium.child', Object.assign({ id, action }, task == null ? {} : { task })).promise;
+    const act = (action) => () => ask('subtasks.' + action, of(task, { id }));
     return Object.freeze(Object.assign({}, info, { id, pause: act('pause'), resume: act('resume'), remove: act('remove') }));
   };
 
   // Pages of the program's own (`indium.web`), files it was given, and what it asks the user (`indium.prompt`). The app
-  // has the pages and the files; the program has a code for each, and calls their methods with it.
-  const of = (task, args) => (task == null ? args : Object.assign({ task }, args));
-  const methodOf = (task, handle) => (method, extra) => host.start('indium.handle', of(task, Object.assign({}, extra || {}, { handle, method }))).promise;
-  const makeFile = (task, info) => {
-    const use = methodOf(task, String(info.handle));
+  // has the pages and the files; the program has a code for each.
+  const makeFile = (info) => {
+    const handle = String(info.handle);
     return Object.freeze({
       name: info.name, size: info.size, type: info.type,
-      read: async (offset, length) => g.__dm_bytes.fromBase64(await use('read', { offset: Number(offset), length: Number(length) })),
-      save: async (path) => { await use('save', { path: String(path) }); },
+      read: async (offset, length) => g.__dm_bytes.fromBase64(await ask('picked.read', { handle, offset: Number(offset), length: Number(length) })),
+      save: async (path) => { await ask('picked.save', { handle, path: String(path) }); },
     });
   };
-  const body = (script) => (typeof script === 'function' ? `return await (${script.toString()})(arg);` : String(script));
-  const makePage = (task, info) => {
+  const load = (o) => ({ url: text(o.url), until: text(o.until), timeout: number(o.timeout), userAgent: text(o.userAgent), record: text(o.record) });
+  const makePage = (info) => {
     if (!info || typeof info !== 'object') return null;
-    const id = String(info.id);
-    const pageCall = methodOf(task, id);
+    const page = String(info.id);
+    const does = (method) => () => ask('web.' + method, { page });
     return Object.freeze(Object.assign({}, info, {
-      navigate: async (url, opts) => makePage(task, await pageCall('navigate', Object.assign({}, opts || {}, { url: String(url) }))),
-      back: () => pageCall('back'),
-      forward: () => pageCall('forward'),
-      reload: () => pageCall('reload'),
-      stop: () => pageCall('stop'),
-      state: async () => makePage(task, await pageCall('state')),
-      evaluate: (script, arg) => pageCall('evaluate', { body: body(script), arg: arg === undefined ? null : arg }),
-      addScript: (script, opts) => pageCall('addScript', {
-        source: typeof script === 'function' ? `(${script.toString()})();` : String(script), runAt: opts && opts.runAt ? String(opts.runAt) : 'start' }),
-      record: (kind, on) => pageCall('record', { kind: String(kind), on: on !== false }),
-      close: () => pageCall('close'),
+      navigate: async (url, opts) => makePage(await ask('web.navigate', { page, options: load(Object.assign({}, opts || {}, { url })) })),
+      back: does('back'),
+      forward: does('forward'),
+      reload: does('reload'),
+      stop: does('stop'),
+      close: does('close'),
+      state: async () => makePage(await ask('web.state', { page })),
+      evaluate: (script, arg) => ask('web.evaluate', { page, body: body(script), arg: arg === undefined ? null : arg }),
+      addScript: (script, opts) => ask('web.addScript', {
+        page, source: typeof script === 'function' ? `(${script.toString()})();` : String(script), runAt: opts && opts.runAt ? String(opts.runAt) : 'start' }),
+      record: (kind, on) => ask('web.record', { page, kind: String(kind), on: on !== false }),
     }));
   };
   const makeWeb = (task) => Object.freeze({
-    open: async (opts) => {
-      const o = typeof opts === 'string' ? { url: opts } : (opts || {});
-      return makePage(task, await host.start('indium.web', of(task, { action: 'open', url: o.url == null ? null : String(o.url),
-        userAgent: o.userAgent, record: o.record, timeout: o.timeout, until: o.until })).promise);
-    },
-    pages: async () => (await host.start('indium.web', of(task, { action: 'pages' })).promise).map((p) => makePage(task, p)),
+    open: async (opts) => makePage(await ask('web.open', of(task, { options: load(typeof opts === 'string' ? { url: opts } : (opts || {})) }))),
+    pages: async () => (await ask('web.pages', of(task))).map(makePage),
   });
   const makePrompt = (task) => {
-    const promptCall = (args) => host.start('indium.prompt', of(task, args)).promise;
-    const ask = (kind, o) => promptCall(Object.assign({}, o || {}, { action: 'ask', kind }));
-    const plain = (kind) => async (o) => {
-      const answer = await ask(kind, o);
-      return answer ? answer.value : null;
-    };
+    const about = (o) => ({ id: text(o.id), title: text(o.title), message: text(o.message) });
     return Object.freeze({
-      form: plain('form'),
+      form: async (o) => wait('prompt.form', of(task, { fields: (o && o.fields) || [], question: about(o || {}) })),
       files: async (list) => {
         const files = Array.from(list || []);
-        const answer = await ask('files', { files: files.map((f) => {
+        const chosen = await wait('prompt.files', of(task, { files: files.map((f) => {
           const { name, path, size } = typeof f === 'string' ? { name: f } : f;
-          return { name: String(name), path: path ? String(path) : '', size: typeof size === 'number' ? size : null };
-        }) });
-        return answer ? answer.value.map((i) => files[i]) : null;
+          return { name: String(name), path: text(path) || '', size: number(size) };
+        }) }));
+        return chosen ? chosen.map((i) => files[i]) : null;
       },
-      page: plain('page'),
+      page: async (o) => wait('prompt.page', of(task, { entry: text(o && o.entry), params: (o && o.params) === undefined ? null : o.params, question: about(o || {}) })),
       web: async (o, work) => {
         if (typeof work !== 'function') throw new TypeError('prompt.web expects a function that watches the page');
-        const opened = await ask('web', o);
+        const question = about(o || {});
+        const id = question.id = question.id || 'web:' + (question.title || '');
+        const opened = await wait('prompt.web', of(task, { url: text(o && o.url), question }));
         if (!opened) return null;
-        if (!opened.page) return opened.value;
-        const { id } = opened;
+        if (!opened.page) return opened.answer;
         // The user closing the page ends the wait, whatever the function still does.
-        const closed = promptCall({ action: 'closed', id }).then(() => null);
-        let value = null;
+        const closed = wait('prompt.closed', of(task, { id })).then(() => null);
+        let answer = null;
         try {
-          value = await Promise.race([Promise.resolve(makePage(task, opened.page)).then(work), closed]);
-          return value === undefined ? (value = null) : value;
+          answer = await Promise.race([Promise.resolve(makePage(opened.page)).then(work), closed]);
+          return answer === undefined ? (answer = null) : answer;
         } finally {
-          await promptCall({ action: 'end', id, value });
+          await wait('prompt.end', of(task, { id, answer }));
         }
       },
     });
   };
 
-  // ffmpeg and ffprobe (MediaCore): `id` tells runs apart for their progress.
-  const watchers = new Map();
-  let runs = 0;
-  const media = (tool, args, task, opts) => {
-    const id = ++runs;
-    const o = opts || {};
-    if (typeof o.onProgress === 'function') watchers.set(id, o.onProgress);
-    const { id: op, promise } = host.start('indium.media', Object.assign({
-      id, tool, args: Array.from(args || []), credentials: o.credentials == null ? null : String(o.credentials) }, task == null ? {} : { task }));
-    const signal = o.signal;
-    const ended = promise.finally(() => watchers.delete(id));
-    if (!signal) return ended;
-    return new Promise((resolve, reject) => {
-      const stop = () => { watchers.delete(id); host.cancel(op); reject(signal.reason); };
-      if (signal.aborted) return stop();
-      signal.addEventListener('abort', stop, { once: true });
-      ended.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  // Raw sockets (permissions.sockets), held to the firewall: `connect` is that of WinterTC's Sockets API. Large things go
+  // between a socket and a file of the program's folder without coming here (`save`, `sendFile`).
+  const bytesOf = (chunk) => {
+    const data = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : g.__dm_bytes.toBytes(chunk);
+    if (!data) throw new TypeError('a socket takes bytes or a string');
+    return g.__dm_bytes.toBase64(data);
+  };
+  const makeNet = (task) => {
+    // Gives back [answer, base64 of what was read].
+    const net = (method, params, data) => host.start('net', of(task, { method, params, data: data === undefined ? null : data })).promise;
+    const addressOf = (value) => {
+      if (value && typeof value === 'object') return { hostname: String(value.hostname), port: Number(value.port) };
+      const u = new URL('tcp://' + String(value));
+      return { hostname: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port) };
+    };
+    const written = ({ address, port }) => (address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`);
+    const makeSocket = (opening, options, tls) => {
+      const over = {};
+      over.promise = new Promise((resolve, reject) => { Object.assign(over, { resolve, reject }); });
+      over.promise.catch(() => {});
+      let id = null, info = null, isOver = false, hasRead = false, hasWritten = false;
+      const opened = opening.then((i) => {
+        id = i.socket;
+        info = i;
+        return { remoteAddress: written(i.remote), localAddress: written(i.local) };
+      });
+      opened.catch((e) => { isOver = true; over.reject(e); });
+      const finish = async (e) => {
+        if (isOver) return;
+        isOver = true;
+        if (e === undefined) over.resolve(); else over.reject(e);
+        await opened.then(() => net('close', { socket: id }), () => {});
+      };
+      const use = async (method, params, data) => {
+        await opened;
+        if (isOver) throw new DOMException('the socket is closed', 'InvalidStateError');
+        try { return await net(method, Object.assign({ socket: id }, params || {}), data); } catch (e) {
+          if (e.name !== 'InvalidStateError' && e.name !== 'NotAllowedError' && e.name !== 'TypeError') finish(e);
+          throw e;
+        }
+      };
+      const half = async (which) => {
+        if (which === 'read') hasRead = true; else hasWritten = true;
+        if ((hasRead && hasWritten) || (hasRead && !options.allowHalfOpen)) await finish();
+      };
+      // Nothing is read before somebody asks: until then it may still become TLS, or go to a file.
+      const readable = new ReadableStream({
+        pull: async (controller) => {
+          const [answer, data] = await use('read', { length: 65536 });
+          if (!answer.ended) return controller.enqueue(g.__dm_bytes.fromBase64(data));
+          controller.close();
+          return half('read');
+        },
+        cancel: () => half('read'),
+      }, { highWaterMark: 0 });
+      const writable = new WritableStream({
+        write: (chunk) => use('write', {}, bytesOf(chunk)).then(() => {}),
+        close: async () => { await use('end'); await half('write'); },
+        abort: () => finish(),
+      });
+      // `offset`, `length`: of the file. Without a length: until the end.
+      const between = (method) => async (path, opts) => {
+        const o = opts || {};
+        let bytes = 0;
+        for (;;) {
+          const left = o.length == null ? null : Number(o.length) - bytes;
+          if (left !== null && left <= 0) return bytes;
+          const [answer] = await use(method, { path: String(path), offset: Number(o.offset || 0) + bytes, length: left });
+          bytes += answer.bytes;
+          if (typeof o.onProgress === 'function') o.onProgress(bytes);
+          if (answer.ended) {
+            if (method === 'save') await half('read');
+            return bytes;
+          }
+        }
+      };
+      return Object.freeze({
+        readable, writable, opened, closed: over.promise,
+        secureTransport: tls, upgraded: tls === 'on' && options.secureTransport === 'starttls',
+        close: async () => { await finish(); },
+        startTls: (opts) => {
+          if (tls !== 'starttls') throw new TypeError("startTls needs secureTransport: 'starttls'");
+          const { alpn, sni } = Object.assign({}, options, opts || {});
+          const upgraded = opened.then(() => net('startTls', { socket: id, serverName: sni || options.hostname, alpn: alpn || null })).then(() => info);
+          return makeSocket(upgraded, options, 'on');
+        },
+        save: between('save'),
+        sendFile: between('sendFile'),
+      });
+    };
+    const answerOf = (promise) => promise.then(([answer]) => answer);
+    return Object.freeze({
+      connect: (address, opts) => {
+        const { hostname, port } = addressOf(address);
+        const options = Object.assign({ secureTransport: 'off', allowHalfOpen: false }, opts || {}, { hostname });
+        const tls = options.secureTransport === 'on' ? { serverName: options.sni || hostname, alpn: options.alpn || null } : null;
+        return makeSocket(answerOf(net('connect', { hostname, port, tls })), options, options.secureTransport);
+      },
+      // For others to connect to ("listen" in permissions.sockets). accept: the next one.
+      listen: async (opts) => {
+        const o = opts || {};
+        const { socket, local } = await answerOf(net('listen', { hostname: text(o.hostname), port: number(o.port) }));
+        return Object.freeze({
+          port: local.port,
+          accept: async () => makeSocket(Promise.resolve(await answerOf(net('accept', { socket }))), Object.assign({ allowHalfOpen: false }, o), 'off'),
+          close: async () => { await net('close', { socket }); },
+        });
+      },
+      // UDP. send(data, "host:port"), receive() -> { data, address, port }.
+      bind: async (opts) => {
+        const o = opts || {};
+        const { socket, local } = await answerOf(net('bind', { hostname: text(o.hostname), port: number(o.port) }));
+        return Object.freeze({
+          port: local.port,
+          send: async (data, address) => { await net('send', Object.assign({ socket }, addressOf(address)), bytesOf(data)); },
+          receive: async () => {
+            const [from, data] = await net('receive', { socket });
+            return Object.assign({ data: g.__dm_bytes.fromBase64(data) }, from);
+          },
+          close: async () => { await net('close', { socket }); },
+        });
+      },
     });
   };
 
-  // The engine reports; a daemon's name their task.
-  function reports(task) {
-    const with_ = (args) => (task == null ? args : Object.assign({ task }, args));
-    const r = {
-      id: task,
-      progress: (p) => { call('progress', with_(Object.assign({}, p || {}))); },
-      files: (list) => { call('files', with_({ files: Array.isArray(list) ? list : [] })); },
-      state: (s) => { call('state', with_(typeof s === 'string' ? { state: s } : Object.assign({}, s || {}))); },
-      save: (value) => { call('save', with_({ value: value === undefined ? null : value })); },
-      create: async (draft) => {
-        const d = draft || {};
-        const { engine, files, options } = normalizeDraft(d);
-        return makeChild(task, await host.start('indium.create', with_({ files, engine, options, firewall: d.firewall || null })).promise);
-      },
-      setFileName: (name) => { call('setFileName', with_({ name: String(name) })); },
-      ffmpeg: async (args, opts) => { await media('ffmpeg', args, task, opts); },
-      ffprobe: async (what, opts) => JSON.parse(await media('ffprobe', ['-of', 'json'].concat(
-        Array.isArray(what) ? what : ['-show_format', '-show_streams', '-show_chapters', String(what)]), task, opts)),
-      web: makeWeb(task),
-      prompt: makePrompt(task),
+  // ffmpeg and ffprobe (MediaCore).
+  const makeMedia = (task) => {
+    const words = (args, o) => of(task, { args: Array.from(args || []), credentials: text(o.credentials) });
+    // `signal` lets go of it, which ends it.
+    const run = (method, params, signal) => {
+      const { id, promise } = start('app.wait')(method, params);
+      if (!signal) return promise;
+      return new Promise((resolve, reject) => {
+        const stop = () => { host.cancel(id); reject(signal.reason); };
+        if (signal.aborted) return stop();
+        signal.addEventListener('abort', stop, { once: true });
+        promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+      });
     };
-    if (task != null) {
-      r.fs = makeFs((args) => call('fs', with_(args)));
-      r.fetch = (input, init) => g.fetch(input, Object.assign({}, init, { task }));
-    }
-    return task == null ? r : Object.freeze(r);
-  }
+    return {
+      ffmpeg: async (args, opts) => {
+        const o = opts || {};
+        if (typeof o.onProgress !== 'function') { await run('media.ffmpeg', words(args, o), o.signal); return; }
+        const id = await run('media.start', words(args, o), o.signal);
+        try {
+          for (let report; (report = await run('media.next', { id }, o.signal));) o.onProgress(report);
+        } catch (e) {
+          ask('media.stop', { id }).catch(() => {});
+          throw e;
+        }
+      },
+      ffprobe: (what, opts) => run('media.ffprobe', words(
+        Array.isArray(what) ? what : ['-show_format', '-show_streams', '-show_chapters', String(what)], opts || {}), opts && opts.signal),
+    };
+  };
+
+  // What can be read of a file: so many bytes from its start, or [[from, to], ...].
+  const ready = (file) => (typeof file.ready === 'number' ? Object.assign({}, file, { ready: file.ready > 0 ? [[0, file.ready]] : [] }) : file);
+  const status = (s) => {
+    if (!s || typeof s !== 'object' || s.needsLogin === undefined) return s;
+    const { needsLogin, message } = s;
+    return { needsLogin: { account: typeof needsLogin === 'string' ? needsLogin : null, message: text(message) } };
+  };
+  // What a program says of a task and has done for it.
+  const makeTask = (task) => Object.assign({
+    progress: (p) => { now('report.progress', of(task, { progress: p || {} })); },
+    files: (list) => { now('report.files', of(task, { files: Array.isArray(list) ? list.map(ready) : [] })); },
+    state: (s) => { now('report.state', of(task, { state: status(s) })); },
+    save: (value) => { now('report.save', of(task, { value: value === undefined ? null : value })); },
+    setFileName: (name) => { now('report.setFileName', of(task, { name: String(name) })); },
+    create: async (draft) => {
+      const d = draft || {};
+      return makeChild(task, await ask('subtasks.create', of(task, { order: {
+        files: normalizeFiles(d.files || []), engine: text(d.engine), options: d.options || {}, firewall: d.firewall || null } })));
+    },
+    web: makeWeb(task),
+    prompt: makePrompt(task),
+    fs: makeFs(task),
+    net: makeNet(task),
+  }, makeMedia(task));
 
   const NEEDS = Symbol('indium.needs');
   const needs = (kind, account, message) => {
-    const value = { needs: kind, account: account == null ? null : String(account), message: message == null ? null : String(message) };
+    const value = { needs: kind, account: text(account), message: text(message) };
     Object.defineProperty(value, NEEDS, { value: true });
     return Object.freeze(value);
   };
   const isNeeds = (v) => !!v && typeof v === 'object' && (v[NEEDS] === true || v.needs === 'login' || v.needs === 'settings');
 
-  const reader = { languages: Object.freeze([]), language: null, texts: Object.freeze({}) };
-  const indium = {
+  const indium = Object.assign({
     MessageError,
-    get languages() { return reader.languages; },
-    get language() { return reader.language; },
-    get texts() { return reader.texts; },
+    languages: Object.freeze(now('context.languages')),
+    language: now('context.language'),
+    texts: Object.freeze(now('context.texts')),
     needsLogin: (account, message) => needs('login', account, message),
     needsSettings: (message) => needs('settings', null, message),
-    settings: {},
+    settings: now('context.settings'),
     storage,
-    fs,
     jar,
     log: (...args) => console.log(...args),
     operation: Object.freeze({ onRequest: on('request') }),
     on: (event, fn) => on('event:' + String(event))(fn),
     browser,
     tasks: Object.freeze({
-      mine: () => host.start('indium.tasks', { action: 'mine' }).promise,
+      mine: () => ask('tasks.mine'),
       create: async (draft) => {
         const d = draft || {};
-        return makeHandle(await taskCall('create', {
-          draft: normalizeDraft(d),
-          folder: d.folder == null ? null : !!d.folder,
+        return makeHandle(await ask('tasks.create', { draft: {
+          files: normalizeFiles(d.files || []), name: d.name ? String(d.name) : null, folder: d.folder == null ? null : !!d.folder,
+          engine: d.engine ? String(d.engine) : null, options: d.options || {}, origin: d.origin ? String(d.origin) : null,
           // The plugin's own name for this ask, handed back by onAnswer if the runtime ends first.
-          request: d.request == null ? null : String(d.request),
-        }));
+          request: text(d.request),
+        } }));
       },
-      onAnswer: (fn) => on('answer')((p) => fn(p && p.request, makeHandle(p && p.task))),
-      handle: async (id) => makeHandle(await taskCall('handle', { id: String(id) })),
+      onAnswer: on('answer'),
+      handle: async (id) => makeHandle(await ask('tasks.handle', { id: String(id) })),
     }),
     engine: Object.freeze({
       onAdd: on('add'), onStart: on('start'), onUpdate: on('update'), onStop: on('stop'), onChild: on('child'), onPage: on('page'),
       onPriority: on('priority'),
     }),
     daemon: Object.freeze({ onTasks: on('tasks') }),
-    task: (id) => reports(String(id)),
-  };
-  Object.assign(indium, reports(null));
-  delete indium.id;
+    task: (id) => {
+      const task = String(id);
+      return Object.freeze(Object.assign(makeTask(task), { id: task, fetch: (input, init) => g.fetch(input, Object.assign({}, init, { task })) }));
+    },
+  }, makeTask(null));
   Object.defineProperty(g, 'indium', { value: Object.freeze(indium), writable: false, configurable: false });
 
-  const define = (name, value) => Object.defineProperty(g, name, { value, writable: false, configurable: true });
-  define('__indium_media', (id, report) => {
-    const watch = watchers.get(id);
-    if (watch) watch(report);
-  });
-  define('__indium_install', (config) => {
-    Object.assign(indium.settings, (config && config.settings) || {});
-    reader.languages = Object.freeze(((config && config.languages) || []).map(String));
-    reader.language = (config && config.language) || null;
-    reader.texts = Object.freeze({ ...((config && config.texts) || {}) });
-  });
-  // The user saved the settings: new values first, then whoever asked (`indium.on('settings')`).
-  define('__indium_settings', async (change) => {
-    const now = change.settings || {};
-    for (const key of Object.keys(indium.settings)) if (!(key in now)) delete indium.settings[key];
-    Object.assign(indium.settings, now);
-    const fn = handlers['event:settings'];
-    if (typeof fn === 'function') await fn({ settings: indium.settings, changed: change.changed || [] });
-    return null;
-  });
-  define('__indium_has', (name) => typeof handlers[name] === 'function');
-  define('__indium_dispatch', async (name, payload) => {
+  // ---- What the app calls ----
+
+  const handle = async (name, ...args) => {
     const fn = handlers[name];
-    if (typeof fn !== 'function') return null;
-    if (payload && payload.child) payload.child = makeChild(payload.task, payload.child);
-    if (payload && payload.file) payload.file = makeFile(payload.task, payload.file);
-    if (payload && payload.page) payload.page = makePage(payload.task, payload.page);
-    if (payload && payload.pages) payload.pages = payload.pages.map((p) => makePage(payload.task, p));
-    if (payload && payload.children) payload.children = payload.children.map((c) => makeChild(payload.task, c));
-    const value = await fn(payload);
-    return value === undefined ? null : value;
-  });
-  // Whether an address, or a file, is for this engine, and what is there: null, true, { name, files } or { needs }.
-  define('__indium_add', async (request, options) => {
-    const fn = handlers.add;
-    if (typeof fn !== 'function') return true;
-    if (request.file) request.file = makeFile(null, request.file);
+    return typeof fn === 'function' ? fn(...args) : undefined;
+  };
+  // Whether an address, or a file, is for this engine, and what is there.
+  const add = async ({ offer, options }) => {
+    if (typeof handlers.add !== 'function') return 'asIs';
+    if (offer.file) offer.file = makeFile(offer.file);
     let result;
     try {
-      result = await fn(Object.freeze(request), options || {});
+      result = await handlers.add(Object.freeze(offer), options || {});
     } catch (e) {
       if (isNeeds(e)) result = e; else throw e;
     }
-    if (result === true) return true;
-    if (!result) return null;
-    if (isNeeds(result)) return { needs: String(result.needs), account: result.account || null, message: result.message || null };
-    const { files } = result;
-    if (!Array.isArray(files)) throw new TypeError('onAdd answers null, true or { name, files }');
-    return { name: result.name ? String(result.name) : null, files: files.map((file) => normalizeTask(file, true)) };
+    if (result === true) return 'asIs';
+    if (!result) return 'no';
+    if (isNeeds(result)) {
+      return result.needs === 'login' ? { needsLogin: { account: text(result.account), message: text(result.message) } } : { needsSettings: text(result.message) };
+    }
+    if (!Array.isArray(result.files)) throw new TypeError('onAdd answers null, true or { name, files }');
+    return { files: { name: result.name ? String(result.name) : null, files: result.files.map((file) => normalizeTask(file, true)) } };
+  };
+  // What happened, under its name: { closed: "user" } is { type: "closed", by: "user" }.
+  const happened = (page, detail) => {
+    const [type, value] = Object.entries(detail)[0];
+    return Object.assign({ type }, typeof value === 'string' ? { by: value } : value, { page: makePage(page) });
+  };
+  const methods = {
+    'engine.starts': () => typeof handlers.start === 'function',
+    'engine.add': add,
+    'engine.start': ({ begin }) => handle('start', Object.assign({}, begin, {
+      children: begin.children.map((c) => makeChild(begin.task, c)), pages: begin.pages.map(makePage), file: begin.file ? makeFile(begin.file) : null })),
+    'engine.update': ({ task, change, files }) => handle('update', Object.assign({ task, files }, change)),
+    'engine.child': ({ task, news, child }) => handle('child', { task, type: news, child: makeChild(task, child) }),
+    // A page of no task is the interface's, or a daemon's own.
+    'engine.page': ({ task, page, detail }) => {
+      const event = happened(page, detail);
+      return task == null && handlers['event:page'] ? handle('event:page', event) : handle('page', Object.assign({ task }, event));
+    },
+    'engine.priority': (event) => handle('priority', event),
+    'engine.stop': (event) => handle('stop', event),
+    // The user saved the settings: new values first, then whoever asked (`indium.on('settings')`).
+    'engine.settings': ({ settings, changed }) => {
+      for (const key of Object.keys(indium.settings)) if (!(key in settings)) delete indium.settings[key];
+      Object.assign(indium.settings, settings);
+      return handle('event:settings', { settings: indium.settings, changed });
+    },
+    'daemon.tasks': ({ tasks }) => handle('tasks', tasks),
+    'daemon.task': ({ task }) => handle('event:task', Object.freeze({ type: 'task', task })),
+    // { tabCreated: {...} }, as `indium.on` has it. Whether a page may leave is for the handler to say.
+    'daemon.browser': async ({ event }) => {
+      const [name, payload] = Object.entries(event)[0];
+      return name === 'openApp' ? (await g.__indium_event(name, payload)) === true : heard(name, payload);
+    },
+    'daemon.answer': ({ request, task }) => handle('answer', request, makeHandle(task)),
+  };
+  const define = (name, value) => Object.defineProperty(g, name, { value, writable: false, configurable: true });
+  define('__indium_call', async (method, params) => {
+    const value = await methods[method](params);
+    return value === undefined ? null : value;
   });
-  // An event from the app: tab payloads become tab objects.
+  // An event for the interface: tab payloads become tab objects.
   define('__indium_event', async (name, payload) => {
     const fn = handlers['event:' + name];
     if (typeof fn !== 'function') return null;
     const e = Object.assign({ type: String(name) }, payload || {});
     for (const key of ['tab', 'opener']) if (e[key]) e[key] = makeTab(e[key]);
-    if (e.page && name === 'page') e.page = makePage(null, e.page);
     const value = await fn(Object.freeze(e));
     return value === undefined ? null : value;
   });
   // For events where making no task is an answer, too: whether a handler heard it to its end.
-  define('__indium_heard', async (name, payload) => {
+  const heard = async (name, payload) => {
     if (typeof handlers['event:' + name] !== 'function') return false;
-    await globalThis.__indium_event(name, payload);
+    await g.__indium_event(name, payload);
     return true;
-  });
+  };
+  define('__indium_heard', heard);
   // A page's /api/... request: always answers { status, headers, body | bodyBase64 }.
   define('__indium_request', async (req) => {
     const fn = handlers.request;

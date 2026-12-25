@@ -144,16 +144,16 @@ final class NewTaskTests: XCTestCase {
         func read(_ text: String) throws -> EngineAnswer? {
             try EngineAnswer(json: JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)), to: EngineOffer(TaskRequest(url: URL(string: "https://a.test/dir/page")!, headers: ["X": "1"])), plugin: plugin)
         }
-        XCTAssertNil(try read("null"))
-        XCTAssertNil(try read("true")?.files)
-        XCTAssertNotNil(try read("true"))
-        let list = try XCTUnwrap(try read(#"{ "name": "Album", "files": [{ "name": "a", "url": "a.bin" }, "https://b.test/b", { "name": "c", "request": { "url": "/c", "labels": { "n": "1" } }, "size": 3 }] }"#))
+        XCTAssertNil(try read(#""no""#))
+        XCTAssertNil(try read(#""asIs""#)?.files)
+        XCTAssertNotNil(try read(#""asIs""#))
+        let list = try XCTUnwrap(try read(#"{ "files": { "name": "Album", "files": [{ "name": "a", "url": "a.bin" }, "https://b.test/b", { "name": "c", "request": { "url": "/c", "labels": { "n": "1" } }, "size": 3 }] } }"#))
         XCTAssertEqual(list.name, "Album")
         XCTAssertEqual(list.files?.map(\.request.url.absoluteString), ["https://a.test/dir/a.bin", "https://b.test/b", "https://a.test/c"])
         XCTAssertEqual(list.files?.last?.request.labels, ["n": "1"])
-        XCTAssertThrowsError(try read(#"{ "needs": "login", "account": "x", "message": "m" }"#)) { XCTAssertEqual(($0 as? PluginNeedsUser)?.kind, .login("x")) }
-        XCTAssertThrowsError(try read(#"{ "needs": "settings" }"#)) { XCTAssertEqual(($0 as? PluginNeedsUser)?.kind, .settings) }
-        for bad in ["3", "{}", #"{ "files": 1 }"#, #"{ "files": [{ "url": 3 }] }"#] { XCTAssertThrowsError(try read(bad), bad) }
+        XCTAssertThrowsError(try read(#"{ "needsLogin": { "account": "x", "message": "m" } }"#)) { XCTAssertEqual(($0 as? PluginNeedsUser)?.kind, .login("x")) }
+        XCTAssertThrowsError(try read(#"{ "needsSettings": null }"#)) { XCTAssertEqual(($0 as? PluginNeedsUser)?.kind, .settings) }
+        for bad in ["null", "3", "{}", #"{ "files": [] }"#, #"{ "files": { "files": [{ "url": 3 }] } }"#] { XCTAssertThrowsError(try read(bad), bad) }
     }
 
     // MARK: One task of several lines

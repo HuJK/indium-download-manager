@@ -69,7 +69,7 @@ public struct LinuxImageCatalog: Sendable {
     }
 }
 
-/// Downloaded images, one file per hash, checked before use.
+/// The images as layers, one file per hash. An archive is checked before it is made one, and not kept.
 public final class LinuxImageStore: @unchecked Sendable {
     public let folder: URL
     private let session: URLSession
@@ -79,37 +79,39 @@ public final class LinuxImageStore: @unchecked Sendable {
         self.session = session
     }
 
-    public func cached(_ image: LinuxImage) -> URL {
-        folder.appendingPathComponent("\(image.sha256).tar.gz")
-    }
-
-    /// The image's file, downloaded and checked first when needed.
-    public func file(for image: LinuxImage) async throws -> URL {
-        let target = cached(image)
-        if FileManager.default.fileExists(atPath: target.path) { return target }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let downloaded: URL
+    /// The image's layer, made of its archive first when needed.
+    func layer(for image: LinuxImage) async throws -> URL {
+        let layer = folder.appendingPathComponent("\(image.sha256).erofs")
+        if FileManager.default.fileExists(atPath: layer.path) { return layer }
+        let archive: URL
         if image.url.isFileURL {
-            downloaded = image.url
+            archive = image.url
         } else {
             let (temporary, response) = try await session.download(from: image.url)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 try? FileManager.default.removeItem(at: temporary)
                 throw UserFacingError(L("Couldn't download the Linux image (HTTP \(http.statusCode))"))
             }
-            downloaded = temporary
+            archive = temporary
         }
-        defer { if !image.url.isFileURL { try? FileManager.default.removeItem(at: downloaded) } }
-        let (size, hash) = try Self.digest(downloaded)
+        defer { if !image.url.isFileURL { try? FileManager.default.removeItem(at: archive) } }
+        let (size, hash) = try Self.digest(archive)
         guard size == image.size, hash == image.sha256 else {
             throw UserFacingError(L("The Linux image \"\(image.name)\" doesn't match its hash"))
         }
-        let partial = target.appendingPathExtension("part")
-        try? FileManager.default.removeItem(at: partial)
-        try FileManager.default.copyItem(at: downloaded, to: partial)
-        try? FileManager.default.removeItem(at: target)
-        try FileManager.default.moveItem(at: partial, to: target)
-        return target
+        try Self.make(layer, of: archive)
+        return layer
+    }
+
+    /// A layer is there as a whole or not at all.
+    static func make(_ layer: URL, of archive: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: layer.path) { return }
+        try fm.createDirectory(at: layer.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let part = layer.appendingPathExtension(UUID().uuidString)
+        defer { try? fm.removeItem(at: part) }
+        try LinuxBackend.makeLayer(archive, at: part)
+        do { try fm.moveItem(at: part, to: layer) } catch { if !fm.fileExists(atPath: layer.path) { throw error } }
     }
 
     /// Size and sha256 of a file.

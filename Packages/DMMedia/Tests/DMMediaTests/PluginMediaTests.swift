@@ -2,9 +2,7 @@ import DMCore
 import DMMedia
 import DMRuntime
 import DMTestSupport
-import DMWasm
 import Foundation
-import WAT
 import XCTest
 
 /// ffmpeg in the hands of plug-ins: a script's and a daemon's `indium.ffmpeg`, a module's `ffmpeg`, held to the task's
@@ -71,7 +69,7 @@ final class PluginMediaTests: XCTestCase {
           indium.state('completed');
         });
         """.utf8)])
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         engines.append(engine)
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
@@ -86,44 +84,6 @@ final class PluginMediaTests: XCTestCase {
         XCTAssertTrue(refused[2].contains("firewall") && refused[3].contains("firewall"), "\(refused)")
         XCTAssertEqual(refused[4], "AbortError")
         XCTAssertTrue(FileManager.default.fileExists(atPath: layout.downloadsRoot.appendingPathComponent("film.mp4").path))
-    }
-
-    func testAModuleHearsOfItsRunAndAsksForFacts() async throws {
-        let make = #"{"op":"ffmpeg","args":["-f","lavfi","-i","testsrc=size=160x120:rate=10:duration=2","-c:v","h264_videotoolbox","m.mp4"]}"#
-        let look = #"{"op":"ffprobe","args":["-show_streams","m.mp4"]}"#
-        let files = #"{"op":"files","files":[{"path":"m.mp4","size":1,"received":1}]}"#, save = #"{"op":"save","value":"#, done = #"{"op":"state","state":"completed"}"#
-        func data(_ at: Int, _ text: String) -> String { "(data (i32.const \(at)) \"\(text.replacingOccurrences(of: "\"", with: "\\\""))\")" }
-        let module = try wat2wasm("""
-        (module
-          (import "indium" "next" (func $next (param i32 i32) (result i32)))
-          (import "indium" "call" (func $call (param i32 i32 i32 i32) (result i32)))
-          (memory (export "memory") 2)
-          \(data(0, make)) \(data(512, look)) \(data(768, files)) \(data(1024, done)) \(data(20000, save))
-          (func (export "_start")
-            (local $len i32)
-            (drop (call $next (i32.const 40000) (i32.const 8192)))
-            (drop (call $call (i32.const 0) (i32.const \(make.utf8.count)) (i32.const 40000) (i32.const 8192)))
-            (block $done
-              (loop $wait
-                (drop (call $next (i32.const 40000) (i32.const 8192)))
-                ;; {"event":"finished", ...}
-                (br_if $done (i32.eq (i32.load8_u (i32.const 40010)) (i32.const 102)))
-                (br $wait)))
-            ;; what ffprobe says is saved as it came
-            (local.set $len (call $call (i32.const 512) (i32.const \(look.utf8.count)) (i32.const \(20000 + save.utf8.count)) (i32.const 16000)))
-            (i32.store8 (i32.add (i32.const \(20000 + save.utf8.count)) (local.get $len)) (i32.const 125))
-            (drop (call $call (i32.const 20000) (i32.add (local.get $len) (i32.const \(save.utf8.count + 1))) (i32.const 40000) (i32.const 8192)))
-            (drop (call $call (i32.const 768) (i32.const \(files.utf8.count)) (i32.const 40000) (i32.const 8192)))
-            (drop (call $call (i32.const 1024) (i32.const \(done.utf8.count)) (i32.const 40000) (i32.const 8192)))))
-        """)
-        let plugin = try install(#"{ "id": "wasmfilm", "name": "W", "version": "1", "type": "task", "engine": { "env": "wasm", "entry": "m.wasm" } }"#, ["m.wasm": Data(module)])
-        let engine = WasmEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
-        engine.coordinator = coordinator
-        engines.append(engine)
-        coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
-        let task = try await run(plugin, "m.mp4")
-        XCTAssertEqual(task.state, .completed, task.entries[0].error ?? "")
-        XCTAssertEqual(task.engineState?["streams"]?.arrayValue?.first?["codec_name"]?.stringValue, "h264")
     }
 
     func testConversionsKeepWhatIsRightAlready() async throws {

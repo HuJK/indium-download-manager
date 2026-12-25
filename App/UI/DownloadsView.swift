@@ -137,9 +137,9 @@ extension DownloadTask {
     func openURL(in layout: StorageLayout) -> URL? {
         let url: URL?
         if kind == .folder, let folder = folderName {
-            url = layout.directory(directory).appendingPathComponent(folder)
+            url = layout.directory(directory, in: outside).appendingPathComponent(folder)
         } else {
-            url = entries.first?.savedPath.map { layout.downloadsRoot.appendingPathComponent($0) }
+            url = entries.first?.savedPath.map { layout.root(outside).appendingPathComponent($0) }
         }
         guard let url, FileManager.default.fileExists(atPath: url.path) else { return nil }
         return url

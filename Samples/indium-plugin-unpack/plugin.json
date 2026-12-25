@@ -1,7 +1,7 @@
 {
   "id": "unpack",
   "name": "Unpack After Download",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Indium",
   "language": "en",
   "summary": "Unpacks .zip, .tar.gz, .tgz and .gz by itself after downloading, keeping the archive's folders. A sample plug-in for the WASM runtime.",
