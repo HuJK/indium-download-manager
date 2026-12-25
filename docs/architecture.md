@@ -1167,6 +1167,7 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
     沒有 `panel` 的按鈕送 `toolbar` 事件給操作邏輯。按鈕上可以有操作邏輯設的數字（`setBadge`，最多 4 個字）。
   - 新建任務視窗和底部的提示在插件畫面上也看得到（`newTaskSheet`、`banner`）。
 - 網頁的行為：
+  - 影片：網頁寫了 `playsinline` 就留在網頁裡播，沒寫才全螢幕，和 Safari 一樣（`allowsInlineMediaPlayback`；插件的介面頁也是）。
   - `target=_blank` 和 `window.open` 開新分頁，用 WebKit 給的設定，所以新頁面有 `window.opener`（登入、付款的彈出視窗要用）。
     `window.close()` 關掉分頁，回到開它的那一頁。
   - 主框架只能開 `web.navigate` 列的網站，其他的不開並顯示提示。`about:`、`blob:`、`data:`、`javascript:` 以外的 scheme 都擋掉。

@@ -89,6 +89,7 @@ struct PluginWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
         config.websiteDataStore = model.dataStore(for: plugin.id)
         let plugin = self.plugin
         let service: PluginService = model.pluginService

@@ -90,6 +90,8 @@ final class RichBrowser {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
         config.applicationNameForUserAgent = Self.safariUserAgentSuffix
+        // As in Safari: a video stays in the page when the page says so (`playsinline`).
+        config.allowsInlineMediaPlayback = true
         let controller = BrowserContentController()
         if hasOperationLogic {
             // `host.post` for the plugin's scripts: `message` events (plan section 10, point 3).
