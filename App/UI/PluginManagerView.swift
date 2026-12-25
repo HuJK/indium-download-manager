@@ -48,7 +48,7 @@ struct PluginManagerView: View {
                             .swipeActions {
                                 if !plugin.builtin {
                                     // Not `role: .destructive`: the row would go before the user confirmed.
-                                    Button { removing = plugin } label: { Label("Remove", systemImage: "trash") }.tint(.red)
+                                    Button { removing = plugin } label: { Label("Remove", systemImage: "trash") }.tint(.red).labelStyle(.iconOnly)
                                 }
                             }
                     }

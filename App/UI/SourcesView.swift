@@ -17,7 +17,7 @@ struct SourcesView: View {
                     SourceRow(source: source) { shown = source }
                         .swipeActions {
                             // Not `role: .destructive`: the row would go before the user confirmed.
-                            Button { removing = source } label: { Label("Delete", systemImage: "trash") }.tint(.red)
+                            Button { removing = source } label: { Label("Delete", systemImage: "trash") }.tint(.red).labelStyle(.iconOnly)
                         }
                 }
                 .onMove { from, to in

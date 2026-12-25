@@ -81,12 +81,15 @@ struct FileListSection: View {
             ForEach(items) { item in
                 let url = model.place(of: item, in: owner), changes = model.canChange(item, in: owner)
                 row(item)
-                    .swipeActions(edge: .leading) { if let url { FileActions(url: url) } }
+                    .swipeActions(edge: .leading) { if let url { FileActions(url: url).labelStyle(.iconOnly) } }
                     // Not `role: .destructive`: the row would go before the user confirmed.
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if changes {
-                            deleteButton(item).tint(.red)
-                            renameButton(item).tint(.orange)
+                            Group {
+                                deleteButton(item).tint(.red)
+                                renameButton(item).tint(.orange)
+                            }
+                            .labelStyle(.iconOnly)
                         }
                     }
                     .contextMenu {

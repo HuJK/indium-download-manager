@@ -86,13 +86,19 @@ private struct TaskActions: ViewModifier {
         let url = task.openURL(in: model.layout)
         content
             .swipeActions(edge: .leading) {
-                pauseResumeButton
-                if let url { FileActions(url: url) }
+                Group {
+                    pauseResumeButton
+                    if let url { FileActions(url: url) }
+                }
+                .labelStyle(.iconOnly)
             }
             // Not `role: .destructive`: the row would go before the user confirmed.
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                removeButton(withFiles: true).tint(.red)
-                removeButton(withFiles: false, label: L("Remove Task")).tint(.orange)
+                Group {
+                    removeButton(withFiles: true).tint(.red)
+                    removeButton(withFiles: false).tint(.orange)
+                }
+                .labelStyle(.iconOnly)
             }
             .contextMenu {
                 pauseResumeButton
@@ -102,11 +108,13 @@ private struct TaskActions: ViewModifier {
             }
     }
 
-    private func removeButton(withFiles: Bool, label: String? = nil, role: ButtonRole? = nil) -> some View {
+    private func removeButton(withFiles: Bool, role: ButtonRole? = nil) -> some View {
         let title = withFiles ? L("Remove Task and Files") : L("Remove Task (Keep Files)")
         return Button(role: role) {
             deletion = Deletion(title: L("Remove \"\(task.title)\"?"), button: title) { model.delete(task.id, deleteFiles: withFiles) }
-        } label: { Label(label ?? title, systemImage: withFiles ? "trash" : "minus.circle") }
+        } label: { Label(title, systemImage: withFiles ? "trash" : "minus.circle") }
+            // Where only the icon is shown, it would be read as "Delete".
+            .accessibilityLabel(title)
     }
 
     @ViewBuilder
