@@ -110,7 +110,8 @@ final class PluginLanguagesTests: XCTestCase {
         XCTAssertEqual(written.localized(for: ["zh-Hant-TW"]).programTexts, [:], "the original needs none")
         XCTAssertEqual(written.localized(for: ["tlh"]).name, "ghItlh", "a language the app itself does not have")
         XCTAssertEqual(written.localized(for: ["fr"]).name, "Demo")
-        XCTAssertEqual(Set(english.allNames), ["Demo", "One line", "ghItlh"], "and the original is what is shown to others")
+        XCTAssertEqual(Set(english.allNames), Set(written.allNames), "found by any of its names, whatever the reader's language")
+        XCTAssertTrue(Set(english.allNames).isSuperset(of: ["Demo", "ghItlh", "\u{793A}\u{7BC4}"]))
         XCTAssertEqual(try JSONDecoder().decode(PluginManifest.self, from: JSONEncoder().encode(written)), written)
     }
 

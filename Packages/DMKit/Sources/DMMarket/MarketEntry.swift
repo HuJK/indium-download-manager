@@ -189,6 +189,8 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
         guard let chosen = LanguageTag.choose(for: preferred, source: language, fallback: defaultLanguage,
                                               translated: (locales ?? [:]).keys.sorted()), let texts = locales?[chosen] else { return self }
         var entry = self
+        // The original stays findable (`allNames`).
+        if let language, locales?[language] == nil { entry.locales?[language] = Texts(name: name, summary: summary, description: description) }
         if let name = texts.name, !name.isEmpty { entry.name = name }
         if let summary = texts.summary, !summary.isEmpty { entry.summary = summary }
         if let description = texts.description, !description.isEmpty { entry.description = description }

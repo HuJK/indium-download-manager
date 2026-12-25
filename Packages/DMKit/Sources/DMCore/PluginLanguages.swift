@@ -154,6 +154,8 @@ extension PluginManifest {
                                         translated: (locales ?? [:]).keys.sorted())
         manifest.textLanguage = chosen ?? language
         guard let chosen, let texts = locales?[chosen] else { return manifest }
+        // The original stays findable (`allNames`).
+        if let language, locales?[language] == nil { manifest.locales?[language] = PluginTexts(name: name, summary: summary) }
         func fill(_ text: inout String, _ new: String?) { if let new, !new.isEmpty { text = new } }
         func fill(_ text: inout String?, _ new: String?) { if let new, !new.isEmpty { text = new } }
         manifest.programTexts = texts.texts ?? [:]

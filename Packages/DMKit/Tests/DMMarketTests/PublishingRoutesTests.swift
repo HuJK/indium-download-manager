@@ -90,7 +90,7 @@ final class PublishingRoutesTests: XCTestCase {
         XCTAssertEqual(listed.locales, ["en": .init(name: "Demo", summary: "One line", description: "Long"), "ja": .init(name: "\u{30C7}\u{30E2}")])
         let japanese = listed.localized(for: ["ja-JP"]), french = listed.localized(for: ["fr"]), chinese = listed.localized(for: ["zh-Hant-TW"])
         XCTAssertEqual([japanese.name, japanese.summary, french.name, french.description, chinese.name, chinese.summary], ["\u{30C7}\u{30E2}", "\u{4E00}\u{884C}", "Demo", "Long", "\u{793A}\u{7BC4}", "\u{4E00}\u{884C}"])
-        XCTAssertTrue(Set(chinese.allNames).isSuperset(of: ["\u{793A}\u{7BC4}", "Demo", "\u{30C7}\u{30E2}"]))
+        for one in [chinese, japanese, french] { XCTAssertTrue(Set(one.allNames).isSuperset(of: ["\u{793A}\u{7BC4}", "Demo", "\u{30C7}\u{30E2}"])) }
         XCTAssertEqual(try japanese.verifiedAuthorKey(), author.key, "still the same plugin")
 
         let bad = try bundle(["en.json": "["]), unknown = try bundle([:], ["defaultLanguage": "ko"])

@@ -116,7 +116,7 @@ function localized(plugin) {
   const tag = bestLanguage(navigator.languages || [navigator.language || 'en'], all)
     || (plugin.defaultLanguage ? bestLanguage([plugin.defaultLanguage], all) : plugin.language && bestLanguage(['en'], all));
   const texts = (tag && tag !== plugin.language && locales[tag]) || {};
-  return { ...plugin, name: texts.name || plugin.name, summary: texts.summary || plugin.summary, description: texts.description || plugin.description };
+  return { ...plugin, original: [plugin.name, plugin.summary], name: texts.name || plugin.name, summary: texts.summary || plugin.summary, description: texts.description || plugin.description };
 }
 
 // The plugin's picture lies next to the list, named by its hash; without one: the first letter of its name.
@@ -134,7 +134,7 @@ function pluginIcon(plugin, listURL) {
 function pluginCard(plugin, listURL) {
   const card = el('article', 'card');
   const names = Object.values(plugin.locales || {}).flatMap((texts) => [texts.name, texts.summary]);
-  card.dataset.search = [plugin.id, plugin.name, plugin.summary, plugin.author, ...names].join(' ').toLowerCase();
+  card.dataset.search = [plugin.id, plugin.name, plugin.summary, plugin.author, ...names, ...plugin.original].join(' ').toLowerCase();
   const title = el('h3', null, plugin.name);
   title.append(el('span', 'ver', plugin.version));
   const head = el('div', 'head');
