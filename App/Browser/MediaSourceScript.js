@@ -6,7 +6,7 @@
 // of it, and WebKit has no video to pause behind other apps. What somebody watches in the app comes first: the
 // element jumps there, and back for what was left out. It is over when nothing is missing.
 (() => {
-  const NAME = '__NAME__';
+  const NAME = '__NAME__', WHEN = '__WHEN__'; // 'fullscreen': the page plays, and is asked about when a video goes full screen
   const port = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[NAME];
   const Real = window.ManagedMediaSource || window.MediaSource;
   if (!port || !Real || Object.prototype.hasOwnProperty.call(window, NAME)) return;
@@ -15,7 +15,9 @@
   const frame = Math.random().toString(36).slice(2) + Date.now().toString(36);
   const media = HTMLMediaElement.prototype;
   const own = (o, key) => Object.getOwnPropertyDescriptor(o, key);
-  let count = 0, taken = false, refused = null;
+  let count = 0, taken = false, refused = null, range = null;
+  const LONG = 7200, BACK = 600; // s: of a video longer than that, from so long before where it is
+  const PACE = 20000; // ms: media that comes only as fast as time goes by for so long is a broadcast's
 
   // Without a timer: those are slowed down out of sight.
   const channel = new MessageChannel(), jobs = [];
@@ -160,9 +162,28 @@
 
   class Buffer extends EventTarget {
     #s; #id = ++count; #reader = new Reader(); #ranges = {}; #had = {}; #end = null;
-    updating = false; appendWindowStart = 0; appendWindowEnd = Infinity;
+    #busy = false; #start = 0; #stop = Infinity;
     #mode = 'segments'; #offset = 0;
-    constructor(source, type) { super(); this.#s = source; send({ k: 'open', s: source.id, b: frame + '.' + this.#id, type: String(type) }); }
+    // While the page is only watched: the real one, which gets everything too.
+    #real = null;
+    constructor(source, type, real = null) {
+      super();
+      this.#s = source; this.#real = real;
+      if (real) for (const n of ['updatestart', 'update', 'updateend', 'error', 'abort', 'bufferedchange']) real.addEventListener(n, () => { if (this.#real) this.dispatchEvent(new Event(n)); });
+      send({ k: 'open', s: source.id, b: frame + '.' + this.#id, type: String(type) });
+    }
+    get real() { return this.#real; }
+    // From here on it is ours alone, with what the real one still has.
+    detach() {
+      const left = this.#real.buffered, list = [...Array(left.length).keys()].map((i) => [left.start(i), left.end(i)]);
+      for (const kind of Object.keys(this.#ranges)) this.#ranges[kind] = both(this.#ranges[kind], list);
+      this.#real = null;
+    }
+    get updating() { return this.#real ? this.#real.updating : this.#busy; }
+    get appendWindowStart() { return this.#start; }
+    set appendWindowStart(t) { if (this.#real) this.#real.appendWindowStart = t; this.#start = +t; }
+    get appendWindowEnd() { return this.#stop; }
+    set appendWindowEnd(t) { if (this.#real) this.#real.appendWindowEnd = t; this.#stop = +t; }
     get audioTracks() { return []; }
     get videoTracks() { return []; }
     get textTracks() { return []; }
@@ -171,23 +192,23 @@
       if (this.updating) fail('InvalidStateError', 'the source buffer is updating');
     }
     get mode() { return this.#mode; }
-    set mode(m) { this.#usable(); this.#mode = m; this.#end = null; }
+    set mode(m) { this.#usable(); if (this.#real) this.#real.mode = m; this.#mode = m; this.#end = null; }
     get timestampOffset() { return this.#offset; }
-    set timestampOffset(o) { this.#usable(); this.#offset = +o; this.#end = null; }
+    set timestampOffset(o) { this.#usable(); if (this.#real) this.#real.timestampOffset = o; this.#offset = +o; this.#end = null; }
     get spans() { return Object.values(this.#ranges).reduce((a, b) => (a ? both(a, b) : b), null) || []; }
-    get buffered() { return ranges(this.spans); }
+    get buffered() { return this.#real ? this.#real.buffered : ranges(this.spans); }
     // All it ever got, also what the page removed since.
     get had() { return Object.values(this.#had).reduce((a, b) => (a ? both(a, b) : b), null) || []; }
     // One of its tracks has this part.
     covers(from, to) { return Object.values(this.#had).some((list) => list.some(([a, b]) => a <= from + JOIN && b >= to - JOIN)); }
     #work(job) {
-      this.updating = true;
+      this.#busy = true;
       soon(() => {
         this.dispatchEvent(new Event('updatestart'));
         let ok = true;
         try { job(); } catch (e) { ok = false; }
-        if (!this.updating) return; // abort() ended it
-        this.updating = false;
+        if (!this.#busy) return; // abort() ended it
+        this.#busy = false;
         if (!ok) this.dispatchEvent(new Event('error')); else this.dispatchEvent(new Event('update'));
         this.dispatchEvent(new Event('updateend'));
         this.#s.step();
@@ -197,13 +218,15 @@
       this.#usable();
       if (!ArrayBuffer.isView(data) && !(data instanceof ArrayBuffer)) throw new TypeError('not an ArrayBuffer');
       const u = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
-      this.#s.reopen();
+      if (this.#real) { this.#real.appendBuffer(data); if (this.#s.deaf) return; } else this.#s.reopen();
       const at = { o: this.#offset, from: this.appendWindowStart, seq: this.#mode === 'sequence' };
       if (Number.isFinite(this.appendWindowEnd)) at.to = this.appendWindowEnd;
       for (let i = 0; i < u.length; i += 4194304) send({ k: 'data', s: this.#s.id, b: frame + '.' + this.#id, d: encode(u.subarray(i, i + 4194304)), ...at });
       const copy = u.slice();
-      this.#work(() => {
-        for (const f of this.#reader.read(copy)) {
+      if (this.#real) { try { this.#take(copy); } catch (_) {} } else this.#work(() => this.#take(copy));
+    }
+    #take(u) {
+        for (const f of this.#reader.read(u)) {
           if (f.init) {
             for (const t of this.#reader.tracks.values()) { this.#ranges[t.kind] = this.#ranges[t.kind] || []; if (t.kind === 'vide') this.#s.size = [t.width, t.height]; }
             if (this.#reader.locked) send({ k: 'locked', s: this.#s.id });
@@ -221,23 +244,25 @@
           this.#s.reaches(to);
           this.#s.came(from, to);
         }
-      });
     }
     abort() {
       if (this.#s.readyState !== 'open') fail('InvalidStateError');
-      const was = this.updating;
-      this.updating = false;
+      if (this.#real) this.#real.abort();
+      const was = this.#busy;
+      this.#busy = false;
       this.#reader.reset();
-      this.appendWindowStart = 0; this.appendWindowEnd = Infinity;
+      this.#start = 0; this.#stop = Infinity;
       send({ k: 'reset', s: this.#s.id, b: frame + '.' + this.#id });
       if (was) { this.dispatchEvent(new Event('abort')); this.dispatchEvent(new Event('updateend')); }
     }
     remove(from, to) {
       this.#usable();
+      const drop = () => { for (const kind of Object.keys(this.#ranges)) this.#ranges[kind] = cut(this.#ranges[kind], from, to); };
+      if (this.#real) { this.#real.remove(from, to); return drop(); }
       this.#s.reopen();
-      this.#work(() => { for (const kind of Object.keys(this.#ranges)) this.#ranges[kind] = cut(this.#ranges[kind], from, to); });
+      this.#work(drop);
     }
-    changeType(type) { this.#usable(); if (!supported(type)) fail('NotSupportedError'); this.#reader.reset(); send({ k: 'reset', s: this.#s.id, b: frame + '.' + this.#id }); }
+    changeType(type) { this.#usable(); if (!supported(type)) fail('NotSupportedError'); if (this.#real) this.#real.changeType(type); this.#reader.reset(); send({ k: 'reset', s: this.#s.id, b: frame + '.' + this.#id }); }
   }
   handlers(Buffer.prototype, ['updatestart', 'update', 'updateend', 'error', 'abort', 'bufferedchange']);
 
@@ -259,13 +284,43 @@
   const sources = new Map();
 
   class Source extends EventTarget {
-    // mode: null until the user answered, 'task', or 'page' (a real one behind it).
+    // mode: null until the user answered, 'task', 'page' (a real one behind it), or 'watch' (the same, and what the page
+    // gives it is kept, for a task to take over from the middle).
     id = frame + ':' + (++count);
-    mode = taken ? 'task' : refused === location.href ? 'page' : null;
+    mode = taken ? 'task' : refused === location.href ? 'page' : WHEN === 'fullscreen' ? 'watch' : null;
+    deaf = false; // nobody will ask for it any more
     buffers = []; element = null; size = [0, 0];
     fed = 0; apart = 300; // when media came last, and how far apart it usually comes (ms)
     #state = 'closed'; #duration = NaN; #real = null; #live = null;
     isLive = false; first = null; end = null; own = []; #grew = 0; // see `missing`
+    lo = 0; hi = Infinity; #ranged = false; #pace = null;
+    // Which part of it is wanted, once its length is known. What the user wrote is for the video, not for an ad before it.
+    settle(at) {
+      const d = this.#duration, again = range && range.used;
+      if (this.#ranged || Number.isNaN(d)) return;
+      this.#ranged = true;
+      let from = null, to = null;
+      if (range && !range.used && d >= 60) { ({ from = null, to = null } = range); range.used = true; }
+      // Without an end, and nobody says how far back it goes: from here on.
+      const rolls = d === Infinity && !this.#live;
+      // Not the first long one here: the page's player began anew, and what was before is there.
+      this.lo = from !== null ? from : rolls || (again && d > LONG) ? at : d > LONG ? Math.max(0, at - BACK) : 0;
+      if (to !== null && to > this.lo) this.hi = to;
+      if (this.#live && d === Infinity) this.lo = Math.max(this.lo, this.#live[0]);
+      if (d > 86400 && Number.isFinite(d)) this.isLive = true; // no video is that long (YouTube's broadcasts say so)
+      if (this.isLive || d === Infinity) { if (this.first === null || this.lo < this.first) this.first = this.lo; }
+    }
+    // Some sites give a broadcast an end that never comes (YouTube: an hour from now).
+    #paced(from, to) {
+      const now = performance.now(), p = this.#pace;
+      if (this.isLive || !Number.isFinite(this.#duration) || this.#duration - to < 60) { this.#pace = null; return; }
+      if (!p || from > p.last + 1 || to < p.last - 30) { this.#pace = { now, to, last: to }; return; }
+      p.last = Math.max(p.last, to);
+      if (now - p.now < PACE) return;
+      const speed = (p.last - p.to) / ((now - p.now) / 1000);
+      if (speed > 0.6 && speed < 1.5) { this.isLive = true; this.first = this.lo; }
+      this.#pace = null;
+    }
 
     static isTypeSupported(type) { return supported(type); }
     static get canConstructInDedicatedWorker() { return false; } // a worker's could not be seen from here
@@ -273,25 +328,26 @@
     get behind() {
       if (this.#real) return this.#real;
       this.#real = new Real();
-      for (const name of ['sourceopen', 'sourceended', 'sourceclose', 'startstreaming', 'endstreaming']) this.#real.addEventListener(name, () => this.dispatchEvent(new Event(name)));
+      for (const name of ['sourceopen', 'sourceended', 'sourceclose', 'startstreaming', 'endstreaming']) this.#real.addEventListener(name, () => { if (this.through) this.dispatchEvent(new Event(name)); });
       return this.#real;
     }
-    get readyState() { return this.mode === 'page' ? this.behind.readyState : this.#state; }
-    get streaming() { return this.mode === 'page' ? this.behind.streaming : this.#state === 'open'; }
+    get through() { return this.mode === 'page' || this.mode === 'watch'; }
+    get readyState() { return this.through ? this.behind.readyState : this.#state; }
+    get streaming() { return this.through ? this.behind.streaming : this.#state === 'open'; }
     get sourceBuffers() { return this.mode === 'page' ? this.behind.sourceBuffers : listOf(this.buffers); }
     get activeSourceBuffers() { return this.mode === 'page' ? this.behind.activeSourceBuffers : listOf(this.buffers); }
-    get duration() { return this.mode === 'page' ? this.behind.duration : this.#duration; }
+    get duration() { return this.through ? this.behind.duration : this.#duration; }
     set duration(d) {
-      if (this.mode === 'page') { this.behind.duration = d; return; }
+      if (this.through) { this.behind.duration = d; return; }
       if (this.#state !== 'open' || this.buffers.some((b) => b.updating)) fail('InvalidStateError');
       // Some players give a live one a length that grows with it.
-      if (Number.isFinite(this.#duration) && +d > this.#duration + 0.5 && Number.isFinite(+d) && ++this.#grew > 2) this.isLive = true;
+      if (Number.isFinite(this.#duration) && +d > this.#duration + 0.5 && Number.isFinite(+d) && ++this.#grew > 2) { this.isLive = true; if (this.#ranged) this.first = this.lo; }
       this.#length(+d);
     }
     #length(d) {
       if (d === this.#duration) return;
       this.#duration = d;
-      if (this.element) this.element.fire('durationchange');
+      if (this.element && !this.through) this.element.fire('durationchange');
     }
     // What it ever got, of all tracks.
     get got() { return this.buffers.length ? this.buffers.map((x) => x.had).reduce(both) : []; }
@@ -303,17 +359,20 @@
       const got = this.got, d = this.#duration, none = { missing: [], gone: this.own };
       if (!got.length || (!this.isLive && !Number.isFinite(d))) return none;
       const last = got[got.length - 1][1];
-      const whole = this.isLive ? [this.first, Math.max(last, this.window && this.end === null ? this.window[1] : 0)] : [0, this.end === null ? d : Math.min(d, this.end)];
+      const whole = this.isLive ? [this.first, Math.max(last, this.window && this.end === null ? this.window[1] : 0)] : [this.lo, this.end === null ? d : Math.min(d, this.end)];
+      whole[1] = Math.min(whole[1], this.hi);
       if (!(whole[1] > whole[0])) return none;
       const open = [...got, ...this.own].reduce((list, [a, b]) => cut(list, a, b), [whole]).filter(([a, b]) => b - a > 0.5);
       if (!this.isLive) return { missing: open, gone: this.own };
-      const back = this.window ? this.window[0] : last;
+      // Nobody says how far back it goes, only that it has a length: worth a try.
+      const back = this.window ? this.window[0] : Number.isFinite(d) ? -Infinity : last;
       return { missing: cut(open, -Infinity, back).filter(([a, b]) => b - a > 0.5), gone: [...this.own, ...cut(open, back, Infinity)] };
     }
     came(from, to) {
       if (this.first === null) this.first = from;
       if (this.end !== null && to > this.end + JOIN) this.end = null;
       if (this.#duration === Infinity && (this.#live || to - this.first > 30)) this.isLive = true;
+      if (this.mode === 'task') { this.settle(this.element ? this.element.time : from); this.#paced(from, to); }
       if (this.element) this.element.came(from, to);
     }
     get spans() {
@@ -326,6 +385,11 @@
     addSourceBuffer(type) {
       if (this.mode === 'page') return this.behind.addSourceBuffer(type);
       if (!supported(type)) fail('NotSupportedError');
+      if (this.mode === 'watch') {
+        const b = new Buffer(this, type, this.behind.addSourceBuffer(type));
+        this.buffers.push(b);
+        return b;
+      }
       if (this.#state !== 'open') fail('InvalidStateError');
       const b = new Buffer(this, type);
       this.buffers.push(b);
@@ -334,10 +398,11 @@
     removeSourceBuffer(b) {
       if (this.mode === 'page') return this.behind.removeSourceBuffer(b);
       if (!this.buffers.includes(b)) fail('NotFoundError');
+      if (b.real) this.behind.removeSourceBuffer(b.real);
       this.buffers = this.buffers.filter((x) => x !== b);
     }
     endOfStream(error) {
-      if (this.mode === 'page') return error === undefined ? this.behind.endOfStream() : this.behind.endOfStream(error);
+      if (this.through) return error === undefined ? this.behind.endOfStream() : this.behind.endOfStream(error);
       if (this.#state !== 'open' || this.buffers.some((b) => b.updating)) fail('InvalidStateError');
       this.#state = 'ended';
       soon(() => this.dispatchEvent(new Event('sourceended')));
@@ -351,19 +416,32 @@
       }
       this.step();
     }
-    setLiveSeekableRange(a, b) { if (this.mode === 'page') this.behind.setLiveSeekableRange(a, b); else this.#live = [a, b]; }
-    clearLiveSeekableRange() { if (this.mode === 'page') this.behind.clearLiveSeekableRange(); else this.#live = null; }
+    setLiveSeekableRange(a, b) { if (this.through) this.behind.setLiveSeekableRange(a, b); this.#live = [a, b]; }
+    clearLiveSeekableRange() { if (this.through) this.behind.clearLiveSeekableRange(); this.#live = null; }
     // Some players name a live range for any video: only one without an end is live.
     get live() { return this.#duration === Infinity ? this.#live || [0, 0] : null; }
 
+    // The user said yes while it plays: the real one goes, with what it had; the page notices nothing.
+    takeOver(e, shadow) {
+      const busy = this.buffers.find((b) => b.updating);
+      if (busy) { busy.addEventListener('updateend', () => soon(() => this.takeOver(e, shadow)), { once: true }); return; }
+      const real = this.behind, state = real.readyState, isNew = state === 'closed' && !this.buffers.length, time = e.currentTime, ready = e.readyState;
+      this.buffers.forEach((b) => b.detach());
+      this.#duration = real.duration;
+      this.#state = state === 'closed' && !isNew ? 'open' : state;
+      this.mode = 'task';
+      this.settle(time);
+      shadow.resume(e, time, ready);
+      if (isNew) this.open();
+    }
     reopen() { if (this.#state === 'ended') { this.#state = 'open'; soon(() => this.dispatchEvent(new Event('sourceopen'))); } }
     feed() {
       const now = performance.now(), gap = now - this.fed;
       if (gap < 10000 && gap > 20) this.apart += (gap - this.apart) * 0.2;
       this.fed = now;
     }
-    reaches(t) { if (Number.isNaN(this.#duration) || t > this.#duration) this.#length(t); }
-    described(b) { b.ready = true; if (Number.isNaN(this.#duration)) this.#length(Infinity); this.step(); }
+    reaches(t) { if (!this.through && (Number.isNaN(this.#duration) || t > this.#duration)) this.#length(t); }
+    described(b) { b.ready = true; if (!this.through && Number.isNaN(this.#duration)) this.#length(Infinity); this.step(); }
     get complete() { return this.buffers.length > 0 && this.buffers.every((b) => b.ready); }
     step() { if (this.element) this.element.step(); }
     open() {
@@ -372,7 +450,7 @@
       soon(() => { this.dispatchEvent(new Event('sourceopen')); if (managed) this.dispatchEvent(new Event('startstreaming')); });
     }
     close() {
-      if (this.mode === 'page' || this.#state === 'closed') return;
+      if (this.through || this.#state === 'closed') return;
       this.#state = 'closed';
       this.buffers = [];
       soon(() => this.dispatchEvent(new Event('sourceclose')));
@@ -400,11 +478,19 @@
   const play = media.play, pause = media.pause, load = media.load;
   const setAttribute = Element.prototype.setAttribute, removeAttribute = Element.prototype.removeAttribute;
 
+  // What the page lets the system's controls do: its player goes where it is told there even when it puts the element back
+  // by itself. By how much, not where to: its own clock may be another one.
+  const acts = {}, session = window.MediaSession && MediaSession.prototype;
+  if (session) {
+    const act = session.setActionHandler;
+    session.setActionHandler = function (name, f) { acts[name] = f; return act.apply(this, arguments); };
+  }
+
   class Shadow {
     time = 0; paused = true; ended = false; seeking = false; rate = 1; state = 0; waits = []; most = 0; last = 0; told = 0;
     // What the app needs first, [from, to] each; where the page was sent, until something came there; how often it brought
     // nothing for a place; and whether it was sent anywhere yet. `lacks`: it was asked for all, and parts are still missing.
-    wants = []; aim = null; tries = new Map(); went = false; hungry = 0; lacks = null;
+    wants = []; early = 0; refused = 0; aim = null; tries = new Map(); went = false; hungry = 0; lacks = null;
     constructor(e, source, url) {
       this.e = new WeakRef(e); this.source = source; this.url = url;
       source.element = this;
@@ -441,12 +527,42 @@
       if (this.state > 1) this.state = 1;
       this.fire('seeking'); this.fire('timeupdate'); soon(() => this.step());
     }
+    insist(t) {
+      const by = t - this.time, name = by < 0 ? 'seekbackward' : 'seekforward';
+      if (!acts[name]) return this.seek(t);
+      try { acts[name]({ action: name, seekOffset: Math.abs(by) }); } catch (_) { this.seek(t); }
+    }
+    // The page's player goes somewhere by itself. Right after it was sent to a place: the earliest it can give.
+    moved(t) {
+      const aim = this.aim;
+      if (aim && +t > aim.at + 1 && +t < aim.to && performance.now() - aim.since < 5000) aim.earliest = +t;
+      else if (aim && Math.abs(+t - aim.at) > 1 && !aim.earliest) { aim.off = performance.now(); aim.back = true; }
+      this.seek(t);
+    }
     // Starts over once the user said yes.
     begin() {
       this.fire('loadstart');
       this.source.open();
       this.paused = true;
       this.play().catch(() => {});
+    }
+    // Goes on in place of the real one, from where it was.
+    resume(e, time, ready) {
+      this.real = false;
+      const paused = e.paused;
+      // At once to where the part begins, while the page can still give it; then on from there.
+      const got = this.source.got;
+      this.early = got.length && got[0][0] > this.source.lo + 1 ? got[0][0] : 0;
+      Object.assign(this, { time, state: ready, loaded: ready > 1, paused, ended: false, seeking: false, rate: 1 });
+      srcObject.set.call(e, null); removeAttribute.call(e, 'src'); load.call(e);
+      // It was stopped for the question. The page has to know that it goes on: paused, YouTube loads nothing of a broadcast.
+      if (paused) {
+        this.play().catch(() => {});
+        try { if (acts.play) acts.play({ action: 'play' }); } catch (_) {}
+      }
+      this.run();
+      this.tell('playing');
+      this.step();
     }
     run() {
       if (this.timer) return;
@@ -497,7 +613,11 @@
     // follows, what was left out. A place that brought nothing comes again after the others, three times in all; first
     // it goes further on in the same part.
     next(front) {
+      // A broadcast nobody may look back in: not once more, or the page's player begins anew.
+      if (this.refused && this.source.isLive) { this.source.own.push([this.source.lo, this.refused]); this.refused = 0; }
       const s = this.source, { missing } = s.parts(), at = [], back = s.window ? s.window[0] : -Infinity;
+      if (this.early && missing.length && missing[0][0] < this.early) at.push([Math.max(missing[0][0], front < this.early && front > missing[0][0] ? front : 0), missing[0][1]]);
+      else this.early = 0;
       for (const [a, b] of missing) if (a - back < 30) at.push([a, b]);
       for (const [x, y] of this.wants) for (const [a, b] of missing) if (Math.min(b, y) - Math.max(a, x) > JOIN) at.push([Math.max(a, x), b]);
       for (const [a, b] of missing) if (b > front + JOIN) at.push([Math.max(a, front), b]);
@@ -506,22 +626,30 @@
       for (let round = 0; round < 3; round++) for (const part of at) if ((this.tries.get(Math.round(part[0])) || 0) <= round) return part;
       return null;
     }
-    fails(at) { const key = Math.round(at); this.tries.set(key, (this.tries.get(key) || 0) + 1); }
+    fails(at) { if (this.early && at < this.early) this.early = 0; const key = Math.round(at); this.tries.set(key, (this.tries.get(key) || 0) + 1); }
     go(part, now) { this.aim = { at: part[0], to: part[1], since: now, passed: false }; this.went = true; this.seek(part[0]); }
 
     // Sends the page to what comes next, unless it gets there by itself; true: the clock waits.
     turn(front, now, over) {
       const s = this.source;
       if (!s.got.length) { if (over && this.time >= s.duration - 0.05) this.finish(s.duration); return false; }
-      const patience = Math.max(PATIENCE, 4 * s.apart);
+      // Of a broadcast what is new does not wait for long.
+      const patience = Math.max(s.isLive || this.early ? PATIENCE * 0.4 : PATIENCE, 4 * s.apart);
       let part = null;
       if (this.aim) {
         const { at, to, since, passed } = this.aim;
         if (!s.parts().missing.some(([a, b]) => a <= at + JOIN && b > at + JOIN)) { this.tries.delete(Math.round(at)); this.aim = null; }
         // What follows came, or nothing did: the film has a small hole of its own there, or not all of its tracks.
         else if ((passed || now - since >= patience) && (to - at < 2 || s.buffers.some((b) => b.covers(at, to)))) { s.own.push([at, to]); this.aim = null; }
-        else if (now - since < patience) return true;
-        else { this.fails(at); this.aim = null; if (part = this.next(front)) { this.go(part, now); return true; } }
+        else if (now - since < patience) {
+          // Some players put it back where they were (YouTube): once more.
+          if (this.aim.off && !this.aim.earliest && now - this.aim.off > 300) { this.aim.off = 0; this.insist(at); }
+          return true;
+        }
+        else if (s.isLive && !s.live) { s.own.push([s.lo, to]); this.aim = null; this.seek(s.got[s.got.length - 1][1] - 1); return true; }
+        else {
+          if (this.aim.back && this.early) this.refused = to;
+          this.fails(at); this.aim = null; if (part = this.next(front)) { this.go(part, now); return true; } }
       }
       part = this.next(front);
       if (part) {
@@ -534,6 +662,7 @@
         if (part = this.next(front)) { this.go(part, now); return true; }
       }
       const { missing } = s.parts();
+      if (!missing.length && Number.isFinite(s.hi) && s.got.some(([, b]) => b >= s.hi - 0.5)) { this.finish(s.hi, true); return true; }
       if (missing.length) {
         // The page is kept as it is, for another try. A short one, an ad mostly, does not hold up what follows it.
         this.lacks = missing;
@@ -548,6 +677,11 @@
     }
     came(from, to) {
       const aim = this.aim;
+      if (aim && aim.earliest && to > aim.earliest && from < aim.earliest + 15) {
+        this.source.own.push([aim.at, Math.max(aim.at, Math.min(from, aim.to))]);
+        this.aim = null;
+        return;
+      }
       if (aim && performance.now() - aim.since > 500 && to > aim.to + JOIN && from < aim.to + 15) aim.passed = true;
       // The page got it after all.
       if (this.lacks && !this.ended && this.lacks.some(([a, b]) => from < b && to > a)) this.again();
@@ -570,10 +704,11 @@
       this.tell('playing');
       this.run();
     }
-    finish(d) {
+    // `early`: the wanted part is over, the page's video is not.
+    finish(d, early = false) {
       this.aim = null; this.seeking = false;
       this.time = d; this.ended = true; this.paused = true; this.stop();
-      this.fire('timeupdate'); this.fire('pause'); this.fire('ended'); this.tell('ended');
+      this.fire('timeupdate'); this.fire('pause'); if (!early) this.fire('ended'); this.tell(early ? 'enough' : 'ended');
     }
     // A hole in the media ahead: real players skip small ones, pages the others.
     jump() {
@@ -584,19 +719,33 @@
     tell(name) {
       const d = this.source.duration;
       // h: how much of it there is, w: how far one can look back, l: what does not come any more, m: what is missing in the end.
-      send({ k: 'state', s: this.source.id, n: name, t: this.time, d: Number.isFinite(d) ? d : 0, h: this.source.got.reduce((n, [a, b]) => n + b - a, 0),
-        live: this.source.isLive, w: this.source.window, l: this.source.parts().gone, m: this.lacks || [], paused: this.paused || !!this.lacks, ended: this.ended });
+      send({ k: 'state', s: this.source.id, n: name, t: this.time, d: Number.isFinite(d) ? d : 0, h: this.source.got.reduce((n, [a, b]) => n + Math.max(0, Math.min(b, this.source.hi) - Math.max(a, this.source.lo)), 0),
+        r: [this.source.lo, Math.min(this.source.hi, Number.isFinite(d) ? d : 0)], live: this.source.isLive, w: this.source.window, l: this.source.parts().gone, m: this.lacks || [], paused: this.paused || !!this.lacks, ended: this.ended });
     }
+    // Watched to its end, and nobody asked for it.
+    forget() { this.source.deaf = true; send({ k: 'gone', s: this.source.id }); this.source.element = null; sources.delete(this.source.id); }
     end() { this.stop(); if (this.source.mode === 'task') send({ k: 'gone', s: this.source.id }); this.source.element = null; this.source.close(); sources.delete(this.source.id); this.waits.splice(0).forEach((w) => w.no(new DOMException('load', 'AbortError'))); }
   }
 
+  // What the element says of itself while ours stands for it is not the page's business.
+  const OWN = ['abort', 'emptied', 'loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'durationchange', 'timeupdate', 'play', 'playing',
+    'pause', 'waiting', 'stalled', 'suspend', 'progress', 'seeking', 'seeked', 'ended', 'error', 'resize', 'ratechange'];
+  const hush = (ev) => { if (ev.isTrusted && faked(ev.target)) ev.stopImmediatePropagation(); };
+
+  // The element the user is being asked about, and its media source.
+  let question = null;
   const bind = (e, source, url) => {
     const old = shadows.get(e);
     if (old && old.source === source) return;
-    if (old) old.end();
+    if (old) { if (old.real) { if (old.source.mode === 'watch') old.forget(); } else old.end(); }
     const s = new Shadow(e, source, url);
     shadows.set(e, s);
-    if (source.mode === 'page') return reveal(e, s);
+    for (const n of OWN) e.addEventListener(n, hush, true);
+    if (source.through) {
+      // The page went on to another one before the answer came (from an ad to the video): it is about this one now.
+      if (question && question.e === e && source.mode === 'watch') { s.asking = true; send({ k: 'instead', s: source.id, was: question.id }); question.id = source.id; }
+      return reveal(e, s);
+    }
     if (src.get.call(e) || srcObject.get.call(e)) { srcObject.set.call(e, null); removeAttribute.call(e, 'src'); load.call(e); }
     if (source.mode === 'task') return s.begin();
     send({ k: 'ask', s: source.id, title: document.title });
@@ -604,14 +753,14 @@
   // "Cancel": the real media source takes over, the element plays it as the page asks.
   const reveal = (e, s) => {
     const wanted = !s.paused, waits = s.waits.splice(0);
-    s.source.mode = 'page';
+    if (s.source.mode !== 'watch') s.source.mode = 'page';
     s.real = true;
     try { srcObject.set.call(e, s.source.behind); } catch (_) { src.set.call(e, makeURL.call(URL, s.source.behind)); }
     if (!wanted) return;
     const done = play.call(e);
     done.then(() => waits.forEach((w) => w.ok()), (error) => waits.forEach((w) => w.no(error)));
   };
-  const unbind = (e) => { const s = shadows.get(e); if (s) { shadows.delete(e); if (!s.real) s.end(); } };
+  const unbind = (e) => { const s = shadows.get(e); if (s) { shadows.delete(e); if (!s.real) s.end(); else if (s.source.mode === 'watch') s.forget(); } };
   // The element's shadow, when it is not a real one's.
   const faked = (e) => { const s = shadows.get(e); return s && !s.real ? s : null; };
 
@@ -631,7 +780,7 @@
       get() { const s = faked(this); return s ? get.call(this, s) : d.get.call(this); },
       ...(d.set ? { set(v) { const s = set && faked(this); if (s) set.call(this, s, v); else d.set.call(this, v); } } : {}) });
   };
-  replace(media, 'currentTime', (s) => s.time, (s, v) => s.seek(v));
+  replace(media, 'currentTime', (s) => s.time, (s, v) => s.moved(v));
   replace(media, 'duration', (s) => s.source.duration);
   replace(media, 'paused', (s) => s.paused);
   replace(media, 'ended', (s) => s.ended);
@@ -654,10 +803,33 @@
   media.play = function () { const s = faked(this); return s ? s.play() : play.apply(this, arguments); };
   media.pause = function () { const s = faked(this); return s ? s.pause() : pause.apply(this, arguments); };
   if (media.fastSeek) { const seek = media.fastSeek; media.fastSeek = function (t) { const s = faked(this); return s ? s.seek(t) : seek.apply(this, arguments); }; }
+  const fullscreen = video.webkitEnterFullscreen;
   for (const key of ['webkitEnterFullscreen', 'webkitEnterFullScreen']) {
     const enter = video[key];
-    if (enter) video[key] = function () { return faked(this) ? undefined : enter.apply(this, arguments); };
+    if (enter) video[key] = function () { return faked(this) || ask(this) ? undefined : enter.apply(this, arguments); };
   }
+  const goFull = own(video, 'webkitEnterFullscreen') && fullscreen, leaveFull = video.webkitExitFullscreen;
+  // Before a watched video goes full screen: the app asks, for its window would lie behind the system's player.
+  // True: it waits for the answer.
+  const ask = (e) => {
+    const s = shadows.get(e);
+    if (!s || s.source.mode !== 'watch' || s.source.deaf || refused === location.href || !s.source.buffers.length) return false;
+    if (!s.asking) { s.asking = true; question = { e, id: s.source.id, played: !e.paused }; pause.call(e); send({ k: 'ask', s: s.source.id, title: document.title, d: finite(e.duration), t: e.currentTime }); }
+    return true;
+  };
+  // "Cancel": as if nobody had asked.
+  const goOn = (e, played) => {
+    if (played) play.call(e).catch(() => {});
+    if (goFull) try { goFull.call(e); } catch (_) {}
+  };
+  const finite = (d) => (Number.isFinite(d) ? d : 0);
+  // By the system's own button nothing can be asked before: out again first.
+  window.addEventListener('webkitbeginfullscreen', (ev) => {
+    const e = ev.target, s = shadows.get(e);
+    if (!ev.isTrusted || !s || s.source.mode !== 'watch' || s.source.deaf || refused === location.href || !leaveFull) return;
+    const out = setInterval(() => leaveFull.call(e), 300);
+    e.addEventListener('webkitendfullscreen', () => { clearInterval(out); play.call(e).catch(() => {}); ask(e); }, { once: true });
+  }, true);
 
   // The ways to give an element its media.
   Object.defineProperty(media, 'src', { ...src,
@@ -714,10 +886,27 @@
   const shown = () => [...sources.values()].map((s) => s.element).filter((s) => s && s.source.mode === 'task');
   Object.defineProperty(window, NAME, { value: Object.freeze({
     // The app calls these; its calls count as the user's, so that a refused video may play.
-    answer(id, record) {
-      const asked = sources.get(id);
-      if (!asked) return;
+    // `options`: {from, to} in seconds, as the user wrote them; what is left out is for the script to say.
+    answer(id, record, options) {
+      if (record && options) range = options;
+      const e = question && question.e, asked = sources.get(e ? question.id : id), played = !!e && question.played;
+      question = null;
+      if (!asked && !e) return;
       if (record) { taken = true; inSight(); } else refused = location.href;
+      if (!asked) { if (!record) goOn(e, played); return; } // what comes next is the task's
+      if (asked.mode === 'watch') {
+        const s = asked.element, e = s && s.e.deref();
+        if (s) s.asking = false;
+        // Only the one that was asked about: the others stop.
+        for (const other of sources.values()) if (other.mode === 'watch' && (other !== asked || !record)) {
+          other.deaf = true;
+          const x = record && other.element && other.element.e.deref();
+          if (x) pause.call(x);
+        }
+        if (!e) return;
+        if (record) asked.takeOver(e, s); else goOn(e, played);
+        return;
+      }
       for (const s of [...sources.values()]) {
         if (s.mode || !s.element) continue;
         const e = s.element.e.deref();

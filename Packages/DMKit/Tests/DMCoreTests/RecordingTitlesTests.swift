@@ -22,6 +22,17 @@ final class RecordingTitlesTests: XCTestCase {
         XCTAssertEqual(titles.page(is: "Two", at: a), "Two", "the same page: a short video whose title came late")
     }
 
+    /// A playlist: each has its own name. The ad between them, on the page of the video after it, has none.
+    func testEachVideoOfAPlaylist() {
+        var titles = RecordingTitles(page: a, title: "One")
+        _ = titles.plays("1", length: 19, ended: true, at: a)
+        XCTAssertEqual(titles.others, [:])
+        _ = titles.page(is: "Two", at: b)
+        _ = titles.plays("ad", length: 6, ended: true, at: b)
+        _ = titles.plays("2", length: 300, ended: false, at: b)
+        XCTAssertEqual(titles.others, ["1": "One"])
+    }
+
     func testTheAdHasNoSay() {
         var titles = RecordingTitles(page: a)
         _ = titles.plays("ad", length: 8, ended: false, at: a)

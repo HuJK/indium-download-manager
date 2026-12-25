@@ -22,16 +22,22 @@ final class RecordingSession {
     @ObservationIgnored private weak var engine: RecordingEngine?
     @ObservationIgnored private var lastReport = Date.distantPast
     @ObservationIgnored private var ending: Task<Void, Never>?
+    /// So long after a video the page may begin the next one (s).
+    private let next: Double
     @ObservationIgnored private var titles: RecordingTitles
 
-    init(taskID: UUID, recorder: MediaSourceRecorder, page: any RecordablePage, engine: RecordingEngine) {
+    init(taskID: UUID, recorder: MediaSourceRecorder, page: any RecordablePage, engine: RecordingEngine, next: Double) {
+        self.next = next
         self.taskID = taskID
         self.recorder = recorder
         self.page = page
         self.engine = engine
-        titles = RecordingTitles(page: page.pageURL)
+        titles = RecordingTitles(page: page.pageURL, title: page.title)
         page.titled[ObjectIdentifier(self)] = { [weak self] in self?.titled($0) }
     }
+
+    /// By media source: the names of the videos that are not the one the task is called after.
+    var otherTitles: [String: String] { titles.others }
 
     private func titled(_ title: String) {
         if let title = titles.page(is: title, at: page.pageURL) { engine?.titled(taskID, title) }
@@ -54,7 +60,7 @@ final class RecordingSession {
             ending = nil
             if !missing.isEmpty { missing = [] }
         }
-        if event == "ended" { ended() } else if event == "missing" { lacks() }
+        if event == "ended" { ended() } else if event == "enough" { ended(waiting: false) } else if event == "missing" { lacks() }
     }
 
     /// Whether something did not come. Of an ad the page has left behind, nobody can ask for it again.
@@ -72,17 +78,17 @@ final class RecordingSession {
     }
 
     /// Played to the end: the recording is done, unless the page goes on (an ad before the video).
-    private func ended() {
+    private func ended(waiting: Bool = true) {
         ending?.cancel()
         ending = Task { [weak self] in
             var waited = 0.0
-            repeat {
-                try? await Task.sleep(for: .seconds(4))
-                waited += 4
+            while waiting {
                 guard let self, !Task.isCancelled else { return }
                 // Something else is loaded but not playing yet: it gets a minute.
-                if !recorder.hasMore || waited >= 60 { break }
-            } while true
+                if waited >= next, next == 0 || !recorder.hasMore || waited >= max(60, next) { break }
+                try? await Task.sleep(for: .seconds(0.5))
+                waited += 0.5
+            }
             guard let self, !Task.isCancelled, !lacks() else { return }
             engine?.finish(taskID)
         }
@@ -158,12 +164,12 @@ final class RecordingEngine: ForegroundOnlyEngine {
         guard let (recorder, page) = handle.take() else { return set(message.taskID, .failed, L("The page is gone; recording didn't start")) }
         store.update(message.taskID) { $0.engineState = Self.state(folder: recorder.folder.lastPathComponent, films: [:]) }
         set(message.taskID, .downloading)
-        let session = RecordingSession(taskID: message.taskID, recorder: recorder, page: page, engine: self)
+        let session = RecordingSession(taskID: message.taskID, recorder: recorder, page: page, engine: self, next: RecordingRange(message.descriptor.options).next)
         sessions[message.taskID] = session
         page.handOver()
         session.park()
         page.webView?.configuration.preferences.inactiveSchedulingPolicy = .none // not slowed down out of sight
-        recorder.accept(session)
+        recorder.accept(session, RecordingRange(message.descriptor.options))
     }
 
     /// Names the user did not choose follow the page's.
@@ -202,22 +208,32 @@ final class RecordingEngine: ForegroundOnlyEngine {
                 store.update(task.id) { $0.entries.append(entry) }
             }
         }
-        name(task.id)
         let own = store.task(task.id)?.entries.compactMap { entry in films[entry.id].map { (entry.id, $0.url.lastPathComponent) } } ?? []
-        let state = Self.state(folder: session.recorder.folder.lastPathComponent, films: Dictionary(uniqueKeysWithValues: own))
+        var titles: [UUID: String] = [:]
+        for (source, title) in session.otherTitles {
+            guard let file = session.recorder.sources[source]?.file, let entry = films.first(where: { $0.value === file })?.key else { continue }
+            titles[entry] = title
+        }
+        let state = Self.state(folder: session.recorder.folder.lastPathComponent, films: Dictionary(uniqueKeysWithValues: own), titles: titles)
         if store.task(task.id)?.engineState != state { store.update(task.id) { $0.engineState = state } }
+        name(task.id)
     }
 
-    /// The longest film is the video and has the task's name; an ad before it does not.
+    /// The longest film is the video and has the task's name; an ad before it is numbered, other videos have their own.
     private func name(_ taskID: UUID) {
         guard let task = store.task(taskID) else { return }
         let base = FileNames.stem(task.finalName), known = task.entries.compactMap { entry in films[entry.id].map { (entry.id, $0.contents) } }
         guard !known.isEmpty else { return }
         let longest = known.max { $0.1.seconds < $1.1.seconds }!.0
-        var number = 1, names: [UUID: String] = [:]
+        let titles = titles(task)
+        var number = 1, names: [UUID: String] = [:], used: Set<String> = [base]
         for (id, contents) in known {
-            if id != longest { number += 1 }
-            names[id] = (id == longest ? base : "\(base) (\(number))") + (contents.hasVideo ? ".mp4" : ".m4a")
+            var name = id == longest ? base : titles[id].map { FileNames.stem(MediaSourceHandle.file($0)) } ?? base
+            if id != longest, !used.insert(name).inserted {
+                number += 1
+                name += " (\(number))"
+            }
+            names[id] = name + (contents.hasVideo ? ".mp4" : ".m4a")
         }
         guard task.entries.contains(where: { names[$0.id] != nil && names[$0.id] != $0.name }) else { return }
         store.update(taskID) { task in
@@ -424,12 +440,16 @@ final class RecordingEngine: ForegroundOnlyEngine {
     private func folder(_ task: DownloadTask) -> URL? { Self.folderName(task).map { root.appendingPathComponent($0, isDirectory: true) } }
 
     /// Where the recording is, and which film is which file of the task: the app may be ended before they are in place.
-    private static func state(folder: String, films: [UUID: String]) -> JSONValue {
-        .object(["folder": .string(folder), "films": .object(Dictionary(uniqueKeysWithValues: films.map { ($0.key.uuidString, .string($0.value)) }))])
+    /// By entry: its film's file in the folder, and its own title where it has one.
+    private static func state(folder: String, films: [UUID: String], titles: [UUID: String] = [:]) -> JSONValue {
+        func named(_ names: [UUID: String]) -> JSONValue { .object(Dictionary(uniqueKeysWithValues: names.map { ($0.key.uuidString, .string($0.value)) })) }
+        return .object(["folder": .string(folder), "films": named(films), "titles": named(titles)])
     }
 
-    private func films(_ task: DownloadTask) -> [UUID: String] {
-        guard case .object(let state)? = task.engineState, case .object(let films)? = state["films"] else { return [:] }
+    private func films(_ task: DownloadTask) -> [UUID: String] { names("films", task) }
+    private func titles(_ task: DownloadTask) -> [UUID: String] { names("titles", task) }
+    private func names(_ key: String, _ task: DownloadTask) -> [UUID: String] {
+        guard case .object(let state)? = task.engineState, case .object(let films)? = state[key] else { return [:] }
         return Dictionary(uniqueKeysWithValues: films.compactMap { id, name in
             guard let id = UUID(uuidString: id), case .string(let name) = name else { return nil }
             return (id, name)

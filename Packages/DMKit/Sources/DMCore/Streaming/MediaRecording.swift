@@ -65,6 +65,7 @@ public final class RecordedFile: @unchecked Sendable {
     /// What the page feeds is nothing for an MP4.
     private var problem: Failure?
     private var stopped = false
+    private var kept = ""
 
     /// `onFailure` hears once that the disk refused (full, usually); nothing is written after that.
     public init(_ url: URL, onFailure: @escaping @Sendable (any Error) -> Void = { _ in }) {
@@ -95,6 +96,17 @@ public final class RecordedFile: @unchecked Sendable {
                 try handle.write(contentsOf: Self.number(length))
             }
             try handle.seekToEnd()
+        }
+    }
+
+    /// Only this part is wanted (seconds; `to` nil: to the end): the finished file has no more than that.
+    public func keep(from: Double, to: Double?) {
+        write { file in
+            let text = "\(from) \(to ?? .infinity)"
+            guard text != file.kept, from > 0 || to != nil else { return }
+            try FileManager.default.createDirectory(at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: Self.note(file.url), options: .atomic)
+            file.kept = text
         }
     }
 

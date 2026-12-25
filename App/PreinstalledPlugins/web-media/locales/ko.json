@@ -34,6 +34,9 @@
     "Switching this reloads the page.": "변경하면 페이지가 다시 로드됩니다.",
     "Added": "추가됨",
     "Download": "다운로드",
-    "Something went wrong: ": "문제가 발생했습니다: "
+    "Something went wrong: ": "문제가 발생했습니다: ",
+    "Off": "끔",
+    "In Full Screen": "전체 화면일 때",
+    "Always": "항상"
   }
 }

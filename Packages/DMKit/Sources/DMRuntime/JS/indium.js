@@ -40,8 +40,8 @@
 //         "removed"); only while the runtime is running, progress is not reported,
 //       sniff { ref, media: "hls" | "dash" | "video" | "audio", url, response, tab } (permissions.web.sniff):
 //         tasks.create({ files: [{ ref }] }) downloads it with the page's headers and the plugin's cookies.
-//       mediaSource { ref, title, url, tab } (web.sniff "mse", and record("mse", true)): a page wants to play through
-//         a media source and waits. tasks.create({ files: [{ ref }] }) moves the page into a task that records it.
+//       mediaSource { ref, title, url, tab, duration, currentTime } (web.sniff "mse", and record("mse", true | "fullscreen")):
+//         a page wants to play through a media source, or a video that does goes full screen, and waits. tasks.create({ files: [{ ref }] }) moves the page into a task that records it.
 //         There is one of the page: ownership is moved, never copied. Once the user agreed and the task is made,
 //         the task owns it (tabTransferred): the user no longer sees it, and it lives until the task ends
 //         (tabClosed, by "task"). The tab object goes on working (navigate, evaluate, its events and messages;
@@ -50,7 +50,7 @@
 //         always did.
 //     indium.browser (operation.browser declared): tabs(), open({ url, active }), present(),
 //       setBadge(button, text), openPanel(button), closePanel(), record("mse", on) (web.sniff "mse": `mediaSource`
-//       events, off until turned on). A tab: { id, url, title, loading, active, task }
+//       events; true, "fullscreen" or false, kept by the app; null: never set). A tab: { id, url, title, loading, active, task }
 //       plus navigate(url), reload(), back(), forward(), stop(), activate(), close(), state(), requests() (sniffed),
 //       evaluate(fn | body, arg) (a function is called with arg; a string is a function body that sees `arg`;
 //       runs in the plugin's script world).
@@ -293,8 +293,8 @@
     setBadge: (button, text) => browserCall('setBadge', { button: String(button), text: text == null ? '' : String(text) }),
     openPanel: (button) => browserCall('openPanel', { button: String(button) }),
     closePanel: () => browserCall('closePanel'),
-    // MSE recording on or off for this browser; without `on` it only tells which.
-    record: (kind, on) => browserCall('record', { kind: String(kind), on: typeof on === 'boolean' ? on : null }),
+    // When MSE recording asks in this browser (true, "fullscreen" or false); without `on` it only tells which.
+    record: (kind, on) => browserCall('record', { kind: String(kind), on: typeof on === 'boolean' || typeof on === 'string' ? on : null }),
     // The next navigation goes to the background session (plan section 10): once, within `timeout` seconds.
     backgroundRoute: (opts) => browserCall('backgroundRoute', {
       on: !(opts === false || (opts && opts.on === false)),

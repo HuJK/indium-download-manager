@@ -30,8 +30,10 @@ final class RichBrowser {
     var badges: [String: String] = [:]
     /// The toolbar panel that is open (the user's tap or `indium.browser.openPanel`).
     var panel: PluginToolbarItem?
-    /// MSE recording is on (`indium.browser.record`): a page that plays through a media source is asked about.
-    private(set) var recordsMedia = false
+    /// MSE recording (`indium.browser.record`), as it was left the last time.
+    private(set) var recordsMedia = RecordsMedia.off
+    /// Somebody has said so, if only that it is off.
+    @ObservationIgnored private(set) var choseRecording = false
     @ObservationIgnored private(set) lazy var mediaSources = MediaSourceHook(model: model) { [weak self] webView in
         self?.tab(of: webView)
     }
@@ -108,9 +110,11 @@ final class RichBrowser {
 
     /// MSE recording on or off. It has to be there before the page's own scripts, so the page on screen loads
     /// again; other tabs have it from their next load on.
-    func setRecordsMedia(_ on: Bool) {
-        guard on != recordsMedia else { return }
-        recordsMedia = on
+    func setRecordsMedia(_ when: RecordsMedia) {
+        let isNew = when != recordsMedia
+        (recordsMedia, choseRecording) = (when, true)
+        save()
+        guard isNew else { return }
         refreshAttachedScripts()
         active?.webView?.reload()
     }
@@ -121,7 +125,7 @@ final class RichBrowser {
     func record(_ tab: BrowserTab, on: Bool, added: [WKUserScript], in webView: WKWebView) {
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
-        addUserScripts(to: controller, recordsMedia: on)
+        addUserScripts(to: controller, recordsMedia: on ? .always : .off)
         added.forEach(controller.addUserScript)
     }
 
@@ -157,13 +161,14 @@ final class RichBrowser {
     }
 
     /// The plugin's own scripts, `host.post`, then the script plugins that are on (plan section 14).
-    private func addUserScripts(to controller: WKUserContentController, recordsMedia: Bool? = nil) {
-        if recordsMedia ?? self.recordsMedia {
+    private func addUserScripts(to controller: WKUserContentController, recordsMedia: RecordsMedia? = nil) {
+        let when = recordsMedia ?? self.recordsMedia
+        if when != .off {
             if let controller = controller as? BrowserContentController, !controller.hearsMediaSources {
                 controller.hearsMediaSources = true
                 mediaSources.listen(on: controller)
             }
-            controller.addUserScript(mediaSources.script)
+            controller.addUserScript(mediaSources.script(when))
         }
         // Before the plug-in's own scripts, which use it from their first line.
         if hasOperationLogic {
@@ -357,6 +362,7 @@ final class RichBrowser {
         struct Tab: Codable { var url: String; var title: String }
         var tabs: [Tab]
         var active: Int?
+        var record: RecordsMedia?
     }
 
     private var savedFile: URL? { model?.plugins.stateFile("browser.json", for: plugin.id) }
@@ -366,7 +372,7 @@ final class RichBrowser {
         let saved = Saved(tabs: tabs.compactMap { tab in
             (tab.url ?? tab.restoreURL).flatMap { $0.scheme == "about" && $0.absoluteString != "about:blank" ? nil : $0 }
                 .map { Saved.Tab(url: $0.absoluteString, title: tab.title) }
-        }, active: tabs.firstIndex { $0.id == activeID })
+        }, active: tabs.firstIndex { $0.id == activeID }, record: choseRecording ? recordsMedia : nil)
         try? FileManager.default.createDirectory(at: savedFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(saved).write(to: savedFile, options: .atomic)
     }
@@ -375,6 +381,7 @@ final class RichBrowser {
     private func restore() {
         guard !isSingle, let savedFile, let data = try? Data(contentsOf: savedFile),
               let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+        if let record = saved.record { (recordsMedia, choseRecording) = (record, true) }
         tabs = saved.tabs.compactMap { s in
             URL(string: s.url).map { BrowserTab(browser: self, restoring: $0, title: s.title) }
         }

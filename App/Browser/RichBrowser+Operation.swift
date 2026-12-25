@@ -178,6 +178,7 @@ extension RichBrowser {
         await host.dispatch(plugin, "mediaSource", .object([
             "ref": .string(ref), "kind": .string("mediaSource"), "title": .string(handle.title), "tab": info(tab),
             "url": tab.pageURL.map { .string($0.absoluteString) } ?? .null,
+            "duration": handle.duration.map { .number($0) } ?? .null, "currentTime": handle.position.map { .number($0) } ?? .null,
         ]))
         if requestRefs.removeValue(forKey: ref) != nil { handle.release() }
     }
@@ -261,8 +262,12 @@ extension RichBrowser {
         case "record":
             guard args["kind"]?.stringValue == "mse" else { throw JSHostError.typeError("indium.browser.record: \"mse\" is the only kind") }
             guard web.sniffs("mse") else { throw JSHostError.typeError("this plugin did not declare web.sniff \"mse\"") }
-            if let on = args["on"]?.boolValue { setRecordsMedia(on) }
-            return .bool(recordsMedia)
+            if let on = args["on"]?.boolValue { setRecordsMedia(on ? .always : .off) } else if let when = args["on"]?.stringValue {
+                guard let when = RecordsMedia(rawValue: when) else { throw JSHostError.typeError("indium.browser.record: true, false or \"fullscreen\"") }
+                setRecordsMedia(when)
+            }
+            guard choseRecording else { return .null }
+            return recordsMedia == .fullscreen ? .string("fullscreen") : .bool(recordsMedia == .always)
         case "present":
             guard model?.runningPlugin?.id == plugin.id else { throw JSHostError("MessageError", "the plugin's screen is not open") }
             panel = nil

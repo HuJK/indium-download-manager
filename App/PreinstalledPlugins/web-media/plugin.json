@@ -1,7 +1,7 @@
 {
   "id": "web-media",
   "name": "Web Media",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "minAppVersion": "0.4",
   "author": "Indium",
   "icon": "icon.png",

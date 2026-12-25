@@ -39,8 +39,8 @@ final class MediaSourceHook: NSObject, WKScriptMessageHandler {
     /// Once for a controller; the script goes with the other user scripts.
     func listen(on controller: WKUserContentController) { controller.add(self, contentWorld: .page, name: name) }
 
-    var script: WKUserScript {
-        WKUserScript(source: MediaSourceScript.source(name: name), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    func script(_ when: RecordsMedia) -> WKUserScript {
+        WKUserScript(source: MediaSourceScript.source(name: name, when: when), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -164,21 +164,31 @@ final class MediaSourceRecorder {
             source.file.reset(buffer: buffer)
         case "ask":
             _ = self.source(id, frame)
-            Task { await ask(id, title: body["title"] as? String) }
+            Task { await ask(id, title: body["title"] as? String, duration: body["d"] as? Double, position: body["t"] as? Double) }
         case "state":
             let name = body["n"] as? String
             if sources[id] == nil { _ = source(id, frame) }
             let length = body["d"] as? Double ?? 0, isLive = body["live"] as? Bool ?? false
             sources[id]?.ended = body["ended"] as? Bool ?? false
-            if !isLive { sources[id]?.file.lasts(length) }
+            let part = (body["r"] as? [Double]).flatMap { $0.count == 2 && $0[0] < $0[1] ? $0[0]..<$0[1] : nil }, whole = part ?? 0..<length
+            if !isLive { sources[id]?.file.lasts(whole.upperBound) }
+            // To its end: nothing to cut there, whatever the page says of its length.
+            if let part { sources[id]?.file.keep(from: part.lowerBound, to: part.upperBound < length ? part.upperBound : nil) }
             sources[id]?.missing = Self.parts(body["m"])
             // Of a broadcast nobody can look back in there is only what is recorded.
-            let span = isLive ? (body["w"] as? [Double]).flatMap { $0.count == 2 && $0[0] < $0[1] ? $0[0]..<$0[1] : nil } : length > 0 ? 0..<length : nil
+            let span = isLive ? (body["w"] as? [Double]).flatMap { $0.count == 2 && $0[0] < $0[1] ? $0[0]..<$0[1] : nil } : length > 0 ? whole : nil
             sources[id]?.film = span.map { FilmTimes(span: $0, isLive: isLive, lost: Self.parts(body["l"])) }
-            task?.player(id, has: body["h"] as? Double ?? 0, of: length, playing: !(body["paused"] as? Bool ?? true), event: name ?? "")
+            task?.player(id, has: body["h"] as? Double ?? 0, of: isLive ? 0 : whole.upperBound - whole.lowerBound, playing: !(body["paused"] as? Bool ?? true), event: name ?? "")
         case "gone":
             sources[id]?.ended = true
             sources[id]?.isGone = true
+            // Only watched, and the page is through with it.
+            if task == nil, !waiting.contains(id), let source = sources.removeValue(forKey: id) { Self.remove(source.file) }
+        case "instead":
+            guard task == nil, let was = body["was"] as? String, let i = waiting.firstIndex(of: was) else { return }
+            _ = source(id, frame)
+            waiting[i] = id
+            if let source = sources.removeValue(forKey: was) { Self.remove(source.file) }
         case "locked":
             task?.locked()
         default:
@@ -204,13 +214,13 @@ final class MediaSourceRecorder {
 
     /// The page made a media source and gave it to a player, which waits. The plugin's interface makes a
     /// create-task request of it, or leaves it alone; without a task the page gets a real one.
-    private func ask(_ id: String, title: String?) async {
+    private func ask(_ id: String, title: String?, duration: Double?, position: Double?) async {
         guard task == nil else { return answer(id, record: true) }
         // One question for a page: the answer is for all its media sources (an ad's, and the video's).
         waiting.append(id)
         guard waiting.count == 1 else { return }
         guard let page, page.mayMove, isInForeground() else { return refuse() }
-        let handle = MediaSourceHandle(self, page: page, title: title)
+        let handle = MediaSourceHandle(self, page: page, title: title, duration: duration.flatMap { $0 > 0 ? $0 : nil }, position: position)
         offered = handle
         await page.offer(handle)
     }
@@ -219,25 +229,33 @@ final class MediaSourceRecorder {
     func refuse() {
         for id in waiting {
             guard let source = sources.removeValue(forKey: id) else { continue }
-            Task.detached {
-                await source.file.close()
-                try? FileManager.default.removeItem(at: source.file.url)
-            }
+            Self.remove(source.file)
             answer(id, record: false, in: source.frame)
         }
         waiting = []
     }
 
-    /// The task has the page now.
-    func accept(_ session: RecordingSession) {
+    private static func remove(_ file: RecordedFile) {
+        Task.detached {
+            await file.close()
+            try? FileManager.default.removeItem(at: file.url)
+        }
+    }
+
+    /// The task has the page now. What was only watched besides stays behind.
+    func accept(_ session: RecordingSession, _ range: RecordingRange) {
         task = session
-        for id in waiting { answer(id, record: true) }
+        for (id, source) in sources where !waiting.contains(id) {
+            sources[id] = nil
+            Self.remove(source.file)
+        }
+        for id in waiting { answer(id, record: true, options: range.script) }
         waiting = []
     }
 
-    private func answer(_ id: String, record: Bool, in frame: WKFrameInfo? = nil) {
+    private func answer(_ id: String, record: Bool, options: String = "null", in frame: WKFrameInfo? = nil) {
         guard let frame = frame ?? sources[id]?.frame, Self.isPlain(id) else { return }
-        call("answer('\(id)', \(record))", in: frame)
+        call("answer('\(id)', \(record), \(options))", in: frame)
     }
 
     private static func isPlain(_ id: String) -> Bool { id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == ":") } }
@@ -276,10 +294,13 @@ final class MediaSourceHandle: TaskHandle {
     /// later is better.
     let title: String
     private(set) var names: TaskNames?
+    /// How long the video is and where it was, in seconds; nil: it has not begun, so nobody knows.
+    let duration: Double?, position: Double?
     @ObservationIgnored private var recorder: MediaSourceRecorder?
     @ObservationIgnored private let page: any RecordablePage
 
-    init(_ recorder: MediaSourceRecorder, page: any RecordablePage, title: String?) {
+    init(_ recorder: MediaSourceRecorder, page: any RecordablePage, title: String?, duration: Double? = nil, position: Double? = nil) {
+        (self.duration, self.position) = (duration, position)
         self.recorder = recorder
         self.page = page
         self.title = [page.title, title, page.pageURL?.host].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }

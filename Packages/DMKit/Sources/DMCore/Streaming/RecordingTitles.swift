@@ -18,9 +18,19 @@ public struct RecordingTitles: Sendable {
     private var latest: String?
     private var page: URL?
     private var told: String?
+    private let first: String?
 
-    /// `page`: where the page was when the recording was asked for.
-    public init(page: URL?) { self.page = page }
+    /// `page`, `title`: where the page was when the recording was asked for, and what it was called.
+    public init(page: URL?, title: String? = nil) { (self.page, first) = (page, title) }
+
+    /// The titles of the other videos (a playlist's), by media source. An ad has none: it plays on the video's page.
+    public var others: [String: String] {
+        guard let best = videos.max(by: { $0.value.length < $1.value.length }) else { return [:] }
+        return videos.compactMapValues { video in
+            guard let title = video.title ?? first, video.page != best.value.page, title != best.value.title ?? first else { return nil }
+            return title
+        }
+    }
 
     /// The page got another title. Returns the recording's when that changed.
     public mutating func page(is title: String, at url: URL?) -> String? {

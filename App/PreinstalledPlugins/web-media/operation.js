@@ -79,11 +79,16 @@ indium.on('download', async (e) => {
 indium.on('openApp', () => indium.settings.openApps);
 
 // MSE recording: some pages put their video together themselves, so there is no list to find. When this is on, the app sends
-// `mediaSource` as a page is about to play, and the video waits. Making a task moves the page into it to be recorded; without one
+// `mediaSource`: as a page is about to play, or when a video goes full screen. Making a task moves the page into it to be recorded; without one
 // (the user cancelled) it plays as usual. Older versions of the app don't have this: null.
-async function recording(on) {
-  return indium.browser.record ? indium.browser.record('mse', on) : null;
+const modes = { off: false, fullscreen: 'fullscreen', always: true };
+async function recording(mode) {
+  const now = await indium.browser.record('mse', modes[mode]);
+  // Nobody has chosen yet.
+  if (now === null) return recording('fullscreen');
+  return Object.keys(modes).find((m) => modes[m] === now);
 }
+recording().catch(() => {}); // before the first page plays anything
 
 indium.on('mediaSource', async (e) => {
   await indium.tasks.create(named({ ref: e.ref, media: 'mse', url: e.url || '' }, e.title));
@@ -102,7 +107,7 @@ indium.operation.onRequest(async (req) => {
     return { title: tab.title || tab.url, items, mse };
   }
   if (req.path === '/api/mse') {
-    return { mse: await recording(new URLSearchParams(req.query || '').get('on') === '1') };
+    return { mse: await recording(new URLSearchParams(req.query || '').get('mode')) };
   }
   if (req.path === '/api/add') {
     const ref = new URLSearchParams(req.query || '').get('ref');

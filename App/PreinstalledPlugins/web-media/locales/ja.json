@@ -34,6 +34,9 @@
     "Switching this reloads the page.": "切り替えると、ページが再読み込みされます。",
     "Added": "追加済み",
     "Download": "ダウンロード",
-    "Something went wrong: ": "問題が起きました: "
+    "Something went wrong: ": "問題が起きました: ",
+    "Off": "オフ",
+    "In Full Screen": "フルスクリーン時",
+    "Always": "常に"
   }
 }

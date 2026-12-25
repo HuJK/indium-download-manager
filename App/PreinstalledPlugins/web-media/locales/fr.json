@@ -34,6 +34,9 @@
     "Switching this reloads the page.": "Changer ce réglage recharge la page.",
     "Added": "Ajouté",
     "Download": "Télécharger",
-    "Something went wrong: ": "Un problème est survenu : "
+    "Something went wrong: ": "Un problème est survenu : ",
+    "Off": "Désactivé",
+    "In Full Screen": "En plein écran",
+    "Always": "Toujours"
   }
 }

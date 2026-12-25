@@ -8,8 +8,8 @@ Indium 的預裝插件：一個瀏覽器，播放影片時找出 HLS（`.m3u8`�
 - 面板（`ui/media.html`）：列出目前分頁的媒體，播放清單排前面；「下載」用代號呼叫 `indium.tasks.create`，打開新建任務視窗；app 換成當時的請求
   （cookie、User-Agent、Referer 都留在 app），照網址選引擎：`.m3u8`／`.mpd` 給 `builtin/hls`，其他給 `builtin/http`。
 - 任務名稱和檔名預設用網頁標題，副檔名看網址或伺服器說的類型；都可以在新建任務視窗改。
-- MSE 錄製（面板最下面的開關，`web.sniff` 的 `mse`、`indium.browser.record`）：網頁自己拼分段播放、找不到清單時用。打開後網頁一要播，
-  app 送 `mediaSource` 事件，插件用代號呼叫 `indium.tasks.create`；使用者取消就照原本的方式播。只支援 MP4 分段，不能續傳。舊版 app 沒有這個功能，面板不顯示開關。
+- MSE 錄製（面板最下面，`web.sniff` 的 `mse`、`indium.browser.record`）：網頁自己拼分段播放、找不到清單時用。可以選關閉、全螢幕時（預設）、一播就問。
+  影片進全螢幕，或網頁一要播，app 送 `mediaSource` 事件，插件用代號呼叫 `indium.tasks.create`；使用者取消就照原本的方式播。只支援 MP4 分段，不能續傳。
 - 網頁上的下載（附件連結、表單）：`operation.js` 判斷哪些回應是下載，規則在設定頁，和「網頁下載」一樣。先打開新建任務視窗，取消就交回網頁。
 - 不支援：直播、DRM（SAMPLE-AES 等）；這些在任務上會顯示原因。
 

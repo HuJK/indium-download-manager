@@ -34,6 +34,9 @@
     "Switching this reloads the page.": "切换时会重新载入此网页。",
     "Added": "已添加",
     "Download": "下载",
-    "Something went wrong: ": "出错了："
+    "Something went wrong: ": "出错了：",
+    "Off": "关闭",
+    "In Full Screen": "全屏时",
+    "Always": "一播就问"
   }
 }

@@ -5,7 +5,7 @@ extension RecordedFile {
     /// buffer would have played is what counts: a later segment replaces what it overlaps (the page loaded the same part
     /// again, or switched quality), and parts nobody loaded (the page jumped ahead) are closed up.
     public static func finish(_ url: URL) throws -> Contents {
-        let tracks = closeGaps(try RecordedTrack.read(url)).filter { !$0.frames.isEmpty }.sorted { $0.isVideo && !$1.isVideo }
+        let tracks = closeGaps(cut(try RecordedTrack.read(url), to: kept(url))).filter { !$0.frames.isEmpty }.sorted { $0.isVideo && !$1.isVideo }
         guard !tracks.isEmpty else { throw Failure.nothing }
         let file = try FileHandle(forUpdating: url)
         defer { try? file.close() }
@@ -20,6 +20,30 @@ extension RecordedFile {
         try file.seek(toOffset: mediaAt)
         try file.write(contentsOf: media)
         return Contents(bytes: Int64(end) + Int64(index.count), seconds: tracks.map { $0.seconds($0.end) }.max() ?? 0, hasVideo: tracks[0].isVideo)
+    }
+
+    /// Beside the file, until it is finished: the part that is wanted, for the app may be ended meanwhile.
+    static func note(_ url: URL) -> URL { url.appendingPathExtension("part") }
+
+    private static func kept(_ url: URL) -> Range<Double> {
+        let parts = (try? String(contentsOf: note(url), encoding: .utf8))?.split(separator: " ").compactMap { Double($0) } ?? []
+        return parts.count == 2 && parts[0] < parts[1] ? parts[0]..<parts[1] : 0..<Double.infinity
+    }
+
+    /// Only that part, from the last picture before it that needs no other. Nothing of it here: all that is.
+    static func cut(_ tracks: [RecordedTrack], to part: Range<Double>) -> [RecordedTrack] {
+        guard part != 0..<Double.infinity else { return tracks }
+        var from = part.lowerBound
+        if let video = tracks.first(where: \.isVideo) {
+            from = video.frames.filter(\.sync).map { video.seconds($0.pts) }.filter { $0 <= from + 0.01 }.max() ?? from
+        }
+        let out = tracks.map { track in
+            var track = track
+            let clock = Double(track.timescale)
+            track.frames.removeAll { let at = Double($0.pts) / clock; return at < from - 0.001 || at >= part.upperBound }
+            return track
+        }
+        return out.contains { !$0.frames.isEmpty } ? out : tracks
     }
 
     /// A hole all tracks have, longer than this (seconds), is closed up.

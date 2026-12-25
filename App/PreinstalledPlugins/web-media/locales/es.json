@@ -34,6 +34,9 @@
     "Switching this reloads the page.": "Al cambiar esta opción, la página se recarga.",
     "Added": "Añadido",
     "Download": "Descargar",
-    "Something went wrong: ": "Algo salió mal: "
+    "Something went wrong: ": "Algo salió mal: ",
+    "Off": "Desactivada",
+    "In Full Screen": "En pantalla completa",
+    "Always": "Siempre"
   }
 }

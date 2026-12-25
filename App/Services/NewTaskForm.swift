@@ -126,6 +126,11 @@ final class NewTaskForm {
             known = offer.name ?? held.flatMap { $0.knowsName ? $0.name : nil }
         case .file: break
         case .plan(let plan):
+            // What the window shows is what the engine gets, also where the user changed nothing.
+            var plan = plan
+            if let handle = plan.handle as? MediaSourceHandle {
+                for field in RecordingRange.fields(handle) where plan.offer.options[field.name] == nil { plan.offer.options[field.name] = field.value }
+            }
             let line = Line("plan", plan.offer)
             line.plan = plan
             line.state = .ready
@@ -178,7 +183,10 @@ final class NewTaskForm {
     // MARK: The engine's own fields
 
     var fields: [PluginField] { fields(of: lead) }
-    private func fields(of engine: EngineRef?) -> [PluginField] { engine.flatMap { model.plugins.plugin($0.id) }?.manifest.fields(.newTask) ?? [] }
+    private func fields(of engine: EngineRef?) -> [PluginField] {
+        if engine?.id == EngineRef.webMSE.id { return RecordingRange.fields(lines.lazy.compactMap { $0.plan?.handle as? MediaSourceHandle }.first) }
+        return engine.flatMap { model.plugins.plugin($0.id) }?.manifest.fields(.newTask) ?? []
+    }
 
     var fieldValues: [String: JSONValue] { givenPlan?.offer.options ?? given.merging(values) { $1 } }
 

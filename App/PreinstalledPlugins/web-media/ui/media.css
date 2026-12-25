@@ -17,3 +17,4 @@ li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bott
 #mse[hidden] { display: none; }
 #mse .name, #mse .meta { display: block; white-space: normal; }
 #empty, #error { color: var(--muted); }
+#mse select { font: inherit; flex: none; }

@@ -34,6 +34,9 @@
     "Switching this reloads the page.": "При переключении страница перезагружается.",
     "Added": "Добавлено",
     "Download": "Загрузить",
-    "Something went wrong: ": "Что-то пошло не так: "
+    "Something went wrong: ": "Что-то пошло не так: ",
+    "Off": "Выкл.",
+    "In Full Screen": "В полноэкранном режиме",
+    "Always": "Всегда"
   }
 }

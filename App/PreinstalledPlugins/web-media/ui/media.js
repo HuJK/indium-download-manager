@@ -6,7 +6,7 @@ async function translate() {
   texts = found.texts;
   document.documentElement.lang = found.language;
   document.title = t(document.title);
-  for (const e of document.querySelectorAll('h1, #refresh, #empty, .name, .meta')) e.textContent = t(e.textContent);
+  for (const e of document.querySelectorAll('h1, #refresh, #empty, .name, .meta, option')) e.textContent = t(e.textContent);
 }
 
 const list = document.getElementById('list');
@@ -68,24 +68,24 @@ function show(e) {
 }
 
 const mse = document.getElementById('mse');
-const mseSwitch = mse.querySelector('input');
+const mseMode = mse.querySelector('select');
 let switching = false;
 
 function showRecording(on) {
-  mse.hidden = typeof on !== 'boolean';
-  if (!switching) mseSwitch.checked = on === true;
+  mse.hidden = !on;
+  if (!switching && on) mseMode.value = on;
 }
 
-mseSwitch.onchange = async () => {
+mseMode.onchange = async () => {
   switching = true;
   try {
-    const result = await api('mse?on=' + (mseSwitch.checked ? 1 : 0));
+    const result = await api('mse?mode=' + mseMode.value);
     switching = false;
     showRecording(result.mse);
   } catch (e) {
     switching = false;
-    mseSwitch.checked = !mseSwitch.checked;
     show(e);
+    refresh();
   }
 };
 
