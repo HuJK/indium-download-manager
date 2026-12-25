@@ -1,7 +1,7 @@
 {
   "id": "web-media",
   "name": "Web Media",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "minAppVersion": "0.4",
   "author": "Indium",
   "icon": "icon.png",
@@ -31,7 +31,7 @@
         "downloads": { "page": "event", "user": "event" },
         "linkMenu": ["download"],
         "openApps": "event",
-        "sniff": ["hls", "dash", "video", "audio", "mse"]
+        "sniff": ["hls", "dash", "video", "audio", "mse", "fullscreen"]
       },
       "tasks": true,
       "engines": ["builtin/http", "builtin/hls", "builtin/webobj", "builtin/webmse"]

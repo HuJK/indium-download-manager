@@ -422,6 +422,29 @@ final class OperationLogicHostTests: XCTestCase {
         XCTAssertTrue(kept.isEmpty)
     }
 
+    /// Whoever kept the request hears what became of it, once the window is through: a task, none, or an error.
+    func testTheKeeperOfARequestHearsWhetherThereIsATask() async throws {
+        let plugin = try install("answered", tasks: true, browser: true, script: """
+        indium.on('fullscreen', async (e) => { await indium.tasks.create({ files: [{ ref: e.ref }] }); });
+        """)
+        let host = host()
+        var heard: [Bool] = [], outcome: JSHostValue? = .object(["id": .string("1"), "managed": .bool(false)])
+        host.takeRequest = { _, _ in
+            var request = PluginRequestRef(request: TaskRequest(url: URL(string: "https://example.com/film.m3u8")!))
+            request.answered = { heard.append($0) }
+            return request
+        }
+        host.create = { _ in
+            guard let outcome else { throw JSHostError("MessageError", "in the background") }
+            return outcome
+        }
+        for next in [outcome, .null, nil] {
+            outcome = next
+            _ = await host.dispatch(plugin, "fullscreen", .object(["ref": .string("f_1")]))
+        }
+        XCTAssertEqual(heard, [true, false, false])
+    }
+
     /// `{ ref }` of something only the app has (a page's media source): one task takes it, else it goes back.
     func testARefMayCarryAHandle() async throws {
         let plugin = try install("page", tasks: true, browser: true, script: """

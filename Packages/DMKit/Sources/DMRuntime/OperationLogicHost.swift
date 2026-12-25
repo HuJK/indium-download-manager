@@ -90,6 +90,8 @@ public struct PluginRequestRef: Sendable {
     public var handle: (any TaskHandle)?
     /// The request does without the handle, too.
     public var reissue: Bool
+    /// Hears whether a task was made of it, once it is known.
+    public var answered: (@MainActor @Sendable (Bool) -> Void)?
 
     public init(request: TaskRequest, name: String? = nil, size: Int64? = nil, engine: String? = nil, handle: (any TaskHandle)? = nil,
                 reissue: Bool = true) {
@@ -420,14 +422,18 @@ public final class OperationLogicHost {
             let folder = args["folder"]?.boolValue ?? (files.count > 1)
             guard folder || files.count == 1 else { throw JSHostError.typeError("tasks.create: a task that is not a folder has one file") }
             // What no engine took by the end goes back; dropped, when there is a task that did without.
-            var given: [any TaskHandle] = [], one: (any TaskHandle)?, made = false
-            defer { given.forEach { made ? $0.discard() : $0.release() } }
+            var given: [any TaskHandle] = [], one: (any TaskHandle)?, made = false, waiting: [@MainActor (Bool) -> Void] = []
+            defer {
+                given.forEach { made ? $0.discard() : $0.release() }
+                waiting.forEach { $0(made) }
+            }
             // `{ ref }` files: the request the app kept (headers and cookies the plugin never sees).
             for i in files.indices {
                 guard let ref = files[i].request.ref else { continue }
                 guard let found = try running[plugin.id]?.seat?.take(ref) ?? takeRequest?(plugin, ref) else {
                     throw JSHostError("MessageError", "request \(ref) is gone (answered already) or cannot be made again")
                 }
+                if let answered = found.answered { waiting.append(answered) }
                 if let handle = found.handle {
                     given.append(handle)
                     if files.count == 1, !folder, engine == nil || engine == handle.engine.id {

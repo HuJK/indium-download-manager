@@ -30,10 +30,11 @@ final class RichBrowser {
     var badges: [String: String] = [:]
     /// The toolbar panel that is open (the user's tap or `indium.browser.openPanel`).
     var panel: PluginToolbarItem?
-    /// MSE recording (`indium.browser.record`), as it was left the last time.
-    private(set) var recordsMedia = RecordsMedia.off
-    /// Somebody has said so, if only that it is off.
-    @ObservationIgnored private(set) var choseRecording = false
+    /// MSE recording (`indium.browser.record`), as it was left the last time; nil: nobody has said.
+    private(set) var recordsMedia: Bool?
+    /// The plug-in hears of a video before it goes full screen (`indium.browser.detect`); nil: nobody has said.
+    private(set) var detectsFullscreen: Bool?
+    @ObservationIgnored private(set) lazy var videos = FullscreenHook(self)
     @ObservationIgnored private(set) lazy var mediaSources = MediaSourceHook(model: model) { [weak self] webView in
         self?.tab(of: webView)
     }
@@ -108,11 +109,14 @@ final class RichBrowser {
         return config
     }
 
-    /// MSE recording on or off. It has to be there before the page's own scripts, so the page on screen loads
-    /// again; other tabs have it from their next load on.
-    func setRecordsMedia(_ when: RecordsMedia) {
-        let isNew = when != recordsMedia
-        (recordsMedia, choseRecording) = (when, true)
+    /// MSE recording, or the detection of full screen, on or off. It has to be there before the page's own scripts, so the
+    /// page on screen loads again; other tabs have it from their next load on.
+    func setRecordsMedia(_ on: Bool) { set(\.recordsMedia, on) }
+    func setDetectsFullscreen(_ on: Bool) { set(\.detectsFullscreen, on) }
+
+    private func set(_ key: ReferenceWritableKeyPath<RichBrowser, Bool?>, _ on: Bool) {
+        let isNew = on != (self[keyPath: key] ?? false)
+        self[keyPath: key] = on
         save()
         guard isNew else { return }
         refreshAttachedScripts()
@@ -125,7 +129,7 @@ final class RichBrowser {
     func record(_ tab: BrowserTab, on: Bool, added: [WKUserScript], in webView: WKWebView) {
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
-        addUserScripts(to: controller, recordsMedia: on ? .always : .off)
+        addUserScripts(to: controller, recordsMedia: on)
         added.forEach(controller.addUserScript)
     }
 
@@ -161,14 +165,21 @@ final class RichBrowser {
     }
 
     /// The plugin's own scripts, `host.post`, then the script plugins that are on (plan section 14).
-    private func addUserScripts(to controller: WKUserContentController, recordsMedia: RecordsMedia? = nil) {
-        let when = recordsMedia ?? self.recordsMedia
-        if when != .off {
+    private func addUserScripts(to controller: WKUserContentController, recordsMedia: Bool? = nil) {
+        let asks = recordsMedia ?? self.recordsMedia ?? false, detects = recordsMedia == nil && detectsFullscreen == true
+        if asks || detects {
             if let controller = controller as? BrowserContentController, !controller.hearsMediaSources {
                 controller.hearsMediaSources = true
                 mediaSources.listen(on: controller)
             }
-            controller.addUserScript(mediaSources.script(when))
+            controller.addUserScript(mediaSources.script(asks: asks, keeps: detects))
+        }
+        if web.sniffs("fullscreen") {
+            if let controller = controller as? BrowserContentController, !controller.hearsVideos {
+                controller.hearsVideos = true
+                videos.listen(on: controller)
+            }
+            controller.addUserScript(videos.script(asks: detects, media: mediaSources.name))
         }
         // Before the plug-in's own scripts, which use it from their first line.
         if hasOperationLogic {
@@ -362,7 +373,8 @@ final class RichBrowser {
         struct Tab: Codable { var url: String; var title: String }
         var tabs: [Tab]
         var active: Int?
-        var record: RecordsMedia?
+        var mse: Bool?
+        var fullscreen: Bool?
     }
 
     private var savedFile: URL? { model?.plugins.stateFile("browser.json", for: plugin.id) }
@@ -372,7 +384,7 @@ final class RichBrowser {
         let saved = Saved(tabs: tabs.compactMap { tab in
             (tab.url ?? tab.restoreURL).flatMap { $0.scheme == "about" && $0.absoluteString != "about:blank" ? nil : $0 }
                 .map { Saved.Tab(url: $0.absoluteString, title: tab.title) }
-        }, active: tabs.firstIndex { $0.id == activeID }, record: choseRecording ? recordsMedia : nil)
+        }, active: tabs.firstIndex { $0.id == activeID }, mse: recordsMedia, fullscreen: detectsFullscreen)
         try? FileManager.default.createDirectory(at: savedFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(saved).write(to: savedFile, options: .atomic)
     }
@@ -381,7 +393,7 @@ final class RichBrowser {
     private func restore() {
         guard !isSingle, let savedFile, let data = try? Data(contentsOf: savedFile),
               let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
-        if let record = saved.record { (recordsMedia, choseRecording) = (record, true) }
+        (recordsMedia, detectsFullscreen) = (saved.mse, saved.fullscreen)
         tabs = saved.tabs.compactMap { s in
             URL(string: s.url).map { BrowserTab(browser: self, restoring: $0, title: s.title) }
         }
@@ -479,6 +491,8 @@ final class RichBrowser {
     /// A download only the page can make (blob:, data:, a form's POST): WebKit saves it. Returns
     /// whether to let it; nil: it is for the page to show (only for a `response`, which may be no file at all).
     func pageOnlyDownload(_ url: URL?, source: WebDownloadSource, method: String, response: PageResponse? = nil, from tab: BrowserTab) async -> Bool? {
+        // A task waits for it already.
+        if pageDownloads.contains(where: { $0.tab == tab.id && $0.url == url }) { return true }
         guard let model else { return false }
         let handling = handling(source)
         if handling == .off {
@@ -592,6 +606,7 @@ final class BrowserContentController: WKUserContentController {
     var channels: Set<String> = []
     /// `MediaSourceHook` is there (added once, like the channels).
     var hearsMediaSources = false
+    var hearsVideos = false
 }
 
 /// An alert waiting for the user: download or not.
@@ -663,6 +678,9 @@ final class BrowserTab: NSObject, Identifiable {
     @ObservationIgnored weak var program: TabPage?
     /// When the page on screen began to load: what was found since is its own.
     @ObservationIgnored private(set) var pageSince = Date.distantPast
+    /// Where this page's requests were sent on to.
+    @ObservationIgnored private(set) var redirects: [URL: URL] = [:]
+    func sentOn(_ url: URL, to other: URL) { if redirects.count < 300 { redirects[url] = other } }
 
     init(browser: RichBrowser, webView: WKWebView) {
         self.browser = browser
@@ -704,7 +722,10 @@ final class BrowserTab: NSObject, Identifiable {
     func tearDown() { tearDown(keepsRecording: isHandedOver) }
 
     private func tearDown(keepsRecording: Bool) {
-        if let webView { browser?.mediaSources.closed(webView, keep: keepsRecording) }
+        if let webView {
+            browser?.mediaSources.closed(webView, keep: keepsRecording)
+            browser?.videos.pageChanged(webView)
+        }
         observations = []
         webView?.stopLoading()
         webView?.navigationDelegate = nil
@@ -901,7 +922,9 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         let since = navigationStarted ?? Date()
         browser?.model?.userscripts.pageChanged(webView, since: since)
         pageSince = since
+        redirects = [:]
         browser?.mediaSources.pageChanged(webView)
+        browser?.videos.pageChanged(webView)
         navigationStarted = nil
         browser?.navigated(self, "committed")
     }

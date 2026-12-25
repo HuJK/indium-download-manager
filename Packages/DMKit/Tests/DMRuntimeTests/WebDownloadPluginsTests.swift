@@ -71,6 +71,32 @@ final class WebDownloadPluginsTests: XCTestCase {
         try await check(true, asked: true)
     }
 
+    /// Web Media asks about whatever goes full screen, named after the page; the detection is on until somebody turns it off.
+    func testWhatGoesFullScreenIsOffered() async throws {
+        let plugin = try XCTUnwrap(registry.plugin("official/web-media"))
+        let host = OperationLogicHost { plugin in
+            PluginScriptContext(plugin: plugin, settings: [:], storage: self.registry.storage(for: plugin.id), transport: StubTransport(), logger: self.logs.logger)
+        }
+        var detects: Bool?, made: [PluginTaskProposal] = []
+        host.browser = { _, action, args in
+            guard action == "detect" else { return .null }
+            if let on = args["on"]?.boolValue { detects = on }
+            return detects.map { .bool($0) } ?? .null
+        }
+        host.takeRequest = { _, ref in PluginRequestRef(request: TaskRequest(url: URL(string: "https://a.test/\(ref)")!)) }
+        host.create = { made.append($0); return .null }
+        for (ref, media, url, type) in [("1", "hls", "https://a.test/list?id=1", nil), ("2", "video", "https://a.test/film.webm", nil),
+                                        ("3", "video", nil, "video/mp4"), ("4", "mse", nil, nil)] as [(String, String, String?, String?)] {
+            _ = await host.dispatch(plugin, "fullscreen", .object([
+                "ref": .string(ref), "media": .string(media), "url": url.map { .string($0) } ?? .null, "title": .string("A film"),
+                "response": .object(type.map { ["type": .string($0)] } ?? [:])]))
+        }
+        XCTAssertEqual(detects, true)
+        XCTAssertEqual(made.map(\.name), Array(repeating: "A film", count: 4))
+        XCTAssertEqual(made.map { $0.files.first?.name }, ["A film.mp4", "A film.webm", "A film.mp4", "A film.mp4"])
+        host.stopAll()
+    }
+
     func testEachRuleCanBeTurnedOff() async throws {
         let off: [String: JSONValue] = ["attachments": .bool(false), "unshowable": .bool(false)]
         try await check(false, off, response: ["attachment": .bool(true), "canShow": .bool(false)])

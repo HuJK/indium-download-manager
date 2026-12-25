@@ -35,8 +35,7 @@
     "Added": "추가됨",
     "Download": "다운로드",
     "Something went wrong: ": "문제가 발생했습니다: ",
-    "Off": "끔",
-    "In Full Screen": "전체 화면일 때",
-    "Always": "항상"
+    "Ask to Download in Full Screen": "전체 화면일 때 다운로드 묻기",
+    "Playing": "재생 중"
   }
 }

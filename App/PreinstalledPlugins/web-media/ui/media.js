@@ -6,7 +6,7 @@ async function translate() {
   texts = found.texts;
   document.documentElement.lang = found.language;
   document.title = t(document.title);
-  for (const e of document.querySelectorAll('h1, #refresh, #empty, .name, .meta, option')) e.textContent = t(e.textContent);
+  for (const e of document.querySelectorAll('h1, #refresh, #empty, .switch span, .meta')) e.textContent = t(e.textContent);
 }
 
 const list = document.getElementById('list');
@@ -31,6 +31,7 @@ function size(bytes) {
 
 function row(item) {
   const li = document.createElement('li');
+  li.className = item.playing ? 'playing' : '';
   const kind = document.createElement('span');
   kind.className = 'kind';
   kind.textContent = item.media;
@@ -41,7 +42,7 @@ function row(item) {
   name.textContent = item.name;
   const meta = document.createElement('div');
   meta.className = 'meta';
-  meta.textContent = [new URL(item.url).host, item.type, size(item.size)].filter(Boolean).join(' \u00b7 ');
+  meta.textContent = [item.playing && t('Playing'), new URL(item.url).host, item.type, size(item.size)].filter(Boolean).join(' \u00b7 ');
   text.append(name, meta);
   const button = document.createElement('button');
   button.type = 'button';
@@ -67,32 +68,27 @@ function show(e) {
   error.hidden = false;
 }
 
-const mse = document.getElementById('mse');
-const mseMode = mse.querySelector('select');
+// The switches: `/api/fullscreen` and `/api/mse`.
+const switches = ['fullscreen', 'mse'].map((id) => document.getElementById(id));
 let switching = false;
 
-function showRecording(on) {
-  mse.hidden = !on;
-  if (!switching && on) mseMode.value = on;
+for (const box of switches) {
+  box.onchange = async () => {
+    switching = true;
+    try {
+      box.checked = (await api(`${box.id}?on=${box.checked ? 1 : 0}`)).on;
+    } catch (e) {
+      box.checked = !box.checked;
+      show(e);
+    }
+    switching = false;
+  };
 }
-
-mseMode.onchange = async () => {
-  switching = true;
-  try {
-    const result = await api('mse?mode=' + mseMode.value);
-    switching = false;
-    showRecording(result.mse);
-  } catch (e) {
-    switching = false;
-    show(e);
-    refresh();
-  }
-};
 
 async function refresh() {
   try {
-    const { title: page, items, mse } = await api('media');
-    showRecording(mse);
+    const { title: page, items, ...states } = await api('media');
+    if (!switching) for (const box of switches) box.checked = states[box.id];
     title.textContent = page || t('Media on This Page');
     list.replaceChildren(...items.map(row));
     empty.hidden = items.length > 0;

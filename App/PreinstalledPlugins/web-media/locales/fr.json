@@ -35,8 +35,7 @@
     "Added": "Ajouté",
     "Download": "Télécharger",
     "Something went wrong: ": "Un problème est survenu : ",
-    "Off": "Désactivé",
-    "In Full Screen": "En plein écran",
-    "Always": "Toujours"
+    "Ask to Download in Full Screen": "Proposer le téléchargement en plein écran",
+    "Playing": "En cours de lecture"
   }
 }

@@ -39,8 +39,8 @@ final class MediaSourceHook: NSObject, WKScriptMessageHandler {
     /// Once for a controller; the script goes with the other user scripts.
     func listen(on controller: WKUserContentController) { controller.add(self, contentWorld: .page, name: name) }
 
-    func script(_ when: RecordsMedia) -> WKUserScript {
-        WKUserScript(source: MediaSourceScript.source(name: name, when: when), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    func script(asks: Bool, keeps: Bool) -> WKUserScript {
+        WKUserScript(source: MediaSourceScript.source(name: name, asks: asks, keeps: keeps), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -53,6 +53,11 @@ final class MediaSourceHook: NSObject, WKScriptMessageHandler {
             }
             recorders[key]?.receive(kind, id, body, message.frameInfo)
         }
+    }
+
+    /// A media source that plays, for the user to be asked about (`FullscreenHook`).
+    func watched(_ id: String, in webView: WKWebView, title: String?, duration: Double?, position: Double?) -> MediaSourceHandle? {
+        recorders[ObjectIdentifier(webView)]?.watched(id, title: title, duration: duration, position: position)
     }
 
     /// Another page in the tab.
@@ -97,6 +102,8 @@ final class MediaSourceRecorder {
     private(set) var sources: [String: Source] = [:]
     /// The media sources that wait for the answer, and what stands for them.
     private var waiting: [String] = []
+    /// What waits plays already: without a task it only goes on.
+    private var playsMeanwhile = false
     private weak var offered: MediaSourceHandle?
     private var made = 0
     /// The task this page belongs to, once the user said yes.
@@ -122,7 +129,7 @@ final class MediaSourceRecorder {
     func drop() {
         let old = folder, files = sources.values.map(\.file)
         sources = [:]
-        waiting = []
+        (waiting, playsMeanwhile) = ([], false)
         // It stood for this page, not for the next one in the tab.
         offered?.pageLeft()
         folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -225,8 +232,17 @@ final class MediaSourceRecorder {
         await page.offer(handle)
     }
 
+    func watched(_ id: String, title: String?, duration: Double?, position: Double?) -> MediaSourceHandle? {
+        guard task == nil, waiting.isEmpty, sources[id] != nil, let page, page.mayMove, isInForeground() else { return nil }
+        (waiting, playsMeanwhile) = ([id], true)
+        let handle = MediaSourceHandle(self, page: page, title: title, duration: duration, position: position)
+        offered = handle
+        return handle
+    }
+
     /// "Cancel", or nobody wanted it: the page plays as it always did.
     func refuse() {
+        guard !playsMeanwhile else { return (waiting, playsMeanwhile) = ([], false) }
         for id in waiting {
             guard let source = sources.removeValue(forKey: id) else { continue }
             Self.remove(source.file)
@@ -250,7 +266,7 @@ final class MediaSourceRecorder {
             Self.remove(source.file)
         }
         for id in waiting { answer(id, record: true, options: range.script) }
-        waiting = []
+        (waiting, playsMeanwhile) = ([], false)
     }
 
     private func answer(_ id: String, record: Bool, options: String = "null", in frame: WKFrameInfo? = nil) {

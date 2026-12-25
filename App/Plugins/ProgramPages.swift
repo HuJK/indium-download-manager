@@ -161,7 +161,7 @@ private final class OpenedPage: RecordablePage {
             made.listen(on: page.page.webView.configuration.userContentController)
             hook = made
         }
-        page.extraScripts = on ? [hook!.script(.always)] : []
+        page.extraScripts = on ? [hook!.script(asks: true, keeps: false)] : []
     }
 
     // MARK: RecordablePage

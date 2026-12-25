@@ -29,12 +29,16 @@ final class MediaSourceScriptTests: XCTestCase {
         }
     }
 
-    private static let script: String = {
+    static func text(_ name: String) -> String {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
-        return try! String(contentsOf: root.appendingPathComponent("App/Browser/MediaSourceScript.js"), encoding: .utf8)
-            .replacingOccurrences(of: "__NAME__", with: "app").replacingOccurrences(of: "const PATIENCE = 10000", with: "const PATIENCE = 800")
-    }()
+        return try! String(contentsOf: root.appendingPathComponent("App/Browser/\(name).js"), encoding: .utf8)
+    }
+
+    private static let script = text("MediaSourceScript").replacingOccurrences(of: "__NAME__", with: "app")
+        .replacingOccurrences(of: "const PATIENCE = 10000", with: "const PATIENCE = 800")
+    private static let fullscreen = text("FullscreenScript").replacingOccurrences(of: "__NAME__", with: "full")
+        .replacingOccurrences(of: "__MEDIA__", with: "app").replacingOccurrences(of: "__ASKS__", with: "true")
 
     /// A longer film out of the same parts, two seconds each, that takes its time: loads what is under the playhead or after
     /// it. `off`: the parts it does not bring. `live`: where the broadcast begins and ends, and how far one can look back.
@@ -97,7 +101,7 @@ final class MediaSourceScriptTests: XCTestCase {
     }
 
     private var windows: [NSWindow] = []
-    private func open(start: Int = 0, _ player: String? = nil, when: String = "always") async throws -> (web: WKWebView, page: Page) {
+    private func open(start: Int = 0, _ player: String? = nil, plays: Bool = false) async throws -> (web: WKWebView, page: Page) {
         let page = Page()
         for (i, part) in try await MediaRecordingTests().media().low.enumerated() { page.files["\(i).bin"] = part }
         page.files["index.html"] = Data((player ?? Self.player(start: start)).utf8)
@@ -107,10 +111,14 @@ final class MediaSourceScriptTests: XCTestCase {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.setURLSchemeHandler(page, forURLScheme: "test")
         configuration.userContentController.add(page, contentWorld: .page, name: "app")
-        configuration.userContentController.addUserScript(WKUserScript(source: Self.script.replacingOccurrences(of: "__WHEN__", with: when), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        configuration.userContentController.add(page, contentWorld: .page, name: "full")
+        let script = Self.script.replacingOccurrences(of: "__ASKS__", with: "\(!plays)").replacingOccurrences(of: "__KEEPS__", with: "\(plays)")
+        for source in plays ? [script, Self.fullscreen] : [script] {
+            configuration.userContentController.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        }
         let web = WKWebView(frame: .init(x: 0, y: 0, width: 400, height: 300), configuration: configuration)
         // A real media source opens only in a window. This one is never shown.
-        if when != "always" {
+        if plays {
             let window = NSWindow(contentRect: web.frame, styleMask: [], backing: .buffered, defer: true)
             window.isReleasedWhenClosed = false
             window.contentView = web
@@ -173,12 +181,12 @@ final class MediaSourceScriptTests: XCTestCase {
 
     /// A page that goes full screen once the first half of the video is there.
     private static let watched = player(start: 0)
-        .replacingOccurrences(of: "if (v.currentTime > 5 && has(0))", with: "if (!window.full && v.buffered.length && v.buffered.end(0) > 5) { window.full = true; v.webkitEnterFullscreen(); }\n            if (v.currentTime > 5 && has(0))")
+        .replacingOccurrences(of: "if (v.currentTime > 5 && has(0))", with: "if (!window.went && v.buffered.length && v.buffered.end(0) > 5) { window.went = true; v.webkitEnterFullscreen(); }\n            if (v.currentTime > 5 && has(0))")
 
     /// Nothing is asked while the page only plays. When it goes full screen the task takes over from the middle: what the
     /// real media source had is kept, and the page's player goes on as if nothing had happened.
     func testTakesOverFromTheMiddle() async throws {
-        let (web, page) = try await open(Self.watched, when: "fullscreen")
+        let (web, page) = try await open(Self.watched, plays: true)
         let ask = try XCTUnwrap(page.messages.first { $0["k"] as? String == "ask" }), id = try XCTUnwrap(ask["s"] as? String)
         XCTAssertEqual(ask["d"] as? Double ?? 0, 12, accuracy: 0.1)
         XCTAssertTrue(page.messages.contains { $0["k"] as? String == "data" }, "kept while it was watched")
@@ -199,7 +207,7 @@ final class MediaSourceScriptTests: XCTestCase {
         let player = Self.watched.replacingOccurrences(of: "v.disableRemotePlayback = true; v.src", with: "function begin() { const ms = new MS(); let sb; v.disableRemotePlayback = true; v.src")
             .replacingOccurrences(of: "if (window.sb) return;", with: "if (sb) return;").replacingOccurrences(of: "window.sb = ", with: "sb = window.sb = ")
             .replacingOccurrences(of: "</script>", with: "} begin(); </script>")
-        let (web, page) = try await open(player, when: "fullscreen")
+        let (web, page) = try await open(player, plays: true)
         let old = try XCTUnwrap(page.messages.first { $0["k"] as? String == "ask" }?["s"] as? String)
         let changed = expectation(description: "changed"), ended = expectation(description: "ended")
         page.heard = { if $0["k"] as? String == "instead", $0["was"] as? String == old { changed.fulfill(); page.heard = nil } }
@@ -244,22 +252,27 @@ final class MediaSourceScriptTests: XCTestCase {
         XCTAssertEqual((last["m"] as? [Any])?.count, 0)
     }
 
-    /// Refused: the page goes on with the real one, and nothing more of it is kept or asked.
-    func testWatchedAndRefused() async throws {
+    /// "No", and later yes: the page goes on with the real one meanwhile, and all of it is there in the end.
+    func testWatchedRefusedAndTaken() async throws {
         // Without its sound it may begin by itself.
-        let (web, page) = try await open(Self.watched.replacingOccurrences(of: "v.play()", with: "v.muted = true; v.play()"), when: "fullscreen")
-        let id = try XCTUnwrap(page.messages.first { $0["k"] as? String == "ask" }?["s"] as? String)
+        let (web, page) = try await open(Self.watched.replacingOccurrences(of: "v.play()", with: "v.muted = true; v.play()"), plays: true)
+        let first = try XCTUnwrap(page.messages.first { $0["k"] as? String == "ask" }?["q"] as? String)
         let waits = try await web.evaluateJavaScript("v.paused") as? Bool
         XCTAssertEqual(waits, true, "stopped while the user reads")
-        _ = try await web.evaluateJavaScript("app.answer('\(id)', false); 0")
-        let goesOn = try await web.evaluateJavaScript("v.paused") as? Bool
-        XCTAssertEqual(goesOn, false)
-        let count = page.messages.count
-        _ = try await web.evaluateJavaScript("try { v.webkitEnterFullscreen(); } catch (_) {} sb.addEventListener('updateend', () => { window.more = true; }); 0")
+        _ = try await web.evaluateJavaScript("full.answer('\(first)', false); 0")
+        let state = try await web.evaluateJavaScript("[v.paused, ms.readyState].join()") as? String
+        XCTAssertEqual(state, "false,open")
         try await Task.sleep(for: .seconds(1))
-        XCTAssertEqual(page.messages.dropFirst(count).filter { ["data", "ask"].contains($0["k"] as? String) }.count, 0)
-        let state = try await web.evaluateJavaScript("ms.readyState") as? String
-        XCTAssertNotEqual(state, "closed")
+        let asked = expectation(description: "asked again"), ended = expectation(description: "ended")
+        page.heard = { if $0["k"] as? String == "ask" { asked.fulfill(); page.heard = nil } }
+        _ = try await web.evaluateJavaScript("v.webkitEnterFullscreen(); 0")
+        await fulfillment(of: [asked], timeout: 10)
+        let id = try XCTUnwrap(page.messages.last { $0["k"] as? String == "ask" }?["s"] as? String)
+        page.heard = { if $0["k"] as? String == "state", $0["ended"] as? Bool == true { ended.fulfill(); page.heard = nil } }
+        _ = try await web.evaluateJavaScript("app.answer('\(id)', true); 0")
+        await fulfillment(of: [ended], timeout: 30)
+        let numbers = try await pictures(page)
+        XCTAssertEqual(numbers, Array(0..<300))
     }
 
     /// The page goes on where the user left off last time: the beginning is loaded too.

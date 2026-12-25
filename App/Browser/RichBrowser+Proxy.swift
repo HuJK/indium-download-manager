@@ -163,10 +163,22 @@ extension RichBrowser {
     /// media the plugin asked for; taken over when it is a download (plan section 10), which the plugin
     /// says. It waits here meanwhile, its body held by the proxy, until the user answered, too.
     func proxied(_ request: WebProxyRequest, status: Int, fields: [WebProxyHead.Field]) async -> WebProxyDecision {
-        guard let url = URL(string: request.url), (200..<300).contains(status) else { return .pass }
+        guard let url = URL(string: request.url), (200..<400).contains(status) else { return .pass }
         var headers: [String: String] = [:]
         for field in fields where headers[field.name.lowercased()] == nil { headers[field.name.lowercased()] = field.value }
         let tab = tab(for: request)
+        guard status < 300 else {
+            // Not changed since the last time: found again, as what it was then.
+            if status == 304, let tab {
+                if let last = sniffed[tab.id]?.last(where: { $0.url == url }) {
+                    note(last.media, url, request: request, headers: headers.merging(["content-type": last.type, "content-length": last.size.map(String.init)].compactMapValues { $0 }) { $1 }, tab: tab)
+                } else {
+                    sniff(url, request: request, headers: headers, tab: tab)
+                }
+            }
+            if web.sniffs("fullscreen"), let tab, let to = headers["location"].flatMap({ URL(string: $0, relativeTo: url)?.absoluteURL }) { tab.sentOn(url, to: to) }
+            return .pass
+        }
         if !(web.sniff ?? []).isEmpty, let tab { sniff(url, request: request, headers: headers, tab: tab) }
         // Pages fetch files for themselves (a PDF viewer): only navigations.
         guard request.navigation, status != 204, status != 206, let tab else { return .pass }
@@ -206,6 +218,7 @@ extension RichBrowser {
     static func reusableHeaders(_ fields: [WebProxyHead.Field]) -> [String: String] {
         let dropped: Set<String> = ["cookie", "authorization", "proxy-authorization", "proxy-connection", "host",
                                     "content-length", "connection", "keep-alive", "te", "upgrade", "range", "if-range",
+                                    "if-modified-since", "if-none-match", "if-unmodified-since", "if-match",
                                     "accept-encoding", "transfer-encoding", "expect"]
         var headers: [String: String] = [:]
         for field in fields where !dropped.contains(field.name.lowercased()) && !field.name.lowercased().hasPrefix("sec-") {
@@ -357,6 +370,28 @@ extension RichBrowser {
 
     /// What was found on the page a tab shows now. What earlier pages had keeps its code until the tab closes.
     func sniffedHere(_ tab: BrowserTab) -> [SniffedRequest] { (sniffed[tab.id] ?? []).filter { $0.at >= tab.pageSince } }
+
+    /// What was found of an address a player on the page has: the server may have sent it on to another one.
+    func found(_ url: URL, in tab: BrowserTab) -> SniffedRequest? {
+        let here = sniffedHere(tab)
+        var url = url, seen: Set<URL> = []
+        while seen.insert(url).inserted {
+            if let item = here.last(where: { $0.url == url }) { return item }
+            guard let next = tab.redirects[url] else { break }
+            url = next
+        }
+        return nil
+    }
+
+    /// The request for a video on the page: as it was found, or else as the page would ask for it.
+    func request(for url: URL, found: SniffedRequest?, in tab: BrowserTab) -> PluginRequestRef {
+        if let found, let request = sniffedRequest(found.ref) { return request }
+        var headers: [String: String] = [:]
+        if let page = tab.pageURL { headers["Referer"] = page.absoluteString }
+        if let userAgent { headers["User-Agent"] = userAgent }
+        return PluginRequestRef(request: TaskRequest(url: url, headers: headers, cookies: TaskRequest.jar), name: FileNames.name(from: url),
+                                engine: ["hls", "dash"].contains(Self.media(url, type: nil) ?? "") ? EngineRef.hls.id : nil)
+    }
 
     /// A sniffed request by its code: it can be proposed again and again until its tab closes.
     func sniffedRequest(_ ref: String) -> PluginRequestRef? {

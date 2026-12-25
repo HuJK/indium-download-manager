@@ -11,10 +11,9 @@
 <header><h1 id="title">Media on This Page</h1><button id="refresh" type="button">Refresh</button></header>
 <p id="empty" hidden>Nothing found yet. Play it first.</p>
 <ul id="list"></ul>
-<label id="mse" hidden>
-  <span class="text"><span class="name">MSE Recording</span><span class="meta">Switching this reloads the page.</span></span>
-  <select><option value="off">Off</option><option value="fullscreen">In Full Screen</option><option value="always">Always</option></select>
-</label>
+<label class="switch"><span>Ask to Download in Full Screen</span><input id="fullscreen" type="checkbox" switch></label>
+<label class="switch"><span>MSE Recording</span><input id="mse" type="checkbox" switch></label>
+<p id="note" class="meta">Switching this reloads the page.</p>
 <p id="error" role="alert" hidden></p>
 <script src="media.js"></script>
 </body>

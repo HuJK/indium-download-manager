@@ -35,8 +35,7 @@
     "Added": "Добавлено",
     "Download": "Загрузить",
     "Something went wrong: ": "Что-то пошло не так: ",
-    "Off": "Выкл.",
-    "In Full Screen": "В полноэкранном режиме",
-    "Always": "Всегда"
+    "Ask to Download in Full Screen": "Предлагать загрузку в полноэкранном режиме",
+    "Playing": "Воспроизводится"
   }
 }

@@ -6,7 +6,9 @@
 // of it, and WebKit has no video to pause behind other apps. What somebody watches in the app comes first: the
 // element jumps there, and back for what was left out. It is over when nothing is missing.
 (() => {
-  const NAME = '__NAME__', WHEN = '__WHEN__'; // 'fullscreen': the page plays, and is asked about when a video goes full screen
+  // ASKS: about every media source, before it plays. KEEPS: what the page plays is kept meanwhile, for a video that goes
+  // full screen (FullscreenScript.js).
+  const NAME = '__NAME__', ASKS = __ASKS__, KEEPS = __KEEPS__;
   const port = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[NAME];
   const Real = window.ManagedMediaSource || window.MediaSource;
   if (!port || !Real || Object.prototype.hasOwnProperty.call(window, NAME)) return;
@@ -287,7 +289,7 @@
     // mode: null until the user answered, 'task', 'page' (a real one behind it), or 'watch' (the same, and what the page
     // gives it is kept, for a task to take over from the middle).
     id = frame + ':' + (++count);
-    mode = taken ? 'task' : refused === location.href ? 'page' : WHEN === 'fullscreen' ? 'watch' : null;
+    mode = taken ? 'task' : ASKS && refused !== location.href ? null : KEEPS ? 'watch' : 'page';
     deaf = false; // nobody will ask for it any more
     buffers = []; element = null; size = [0, 0];
     fed = 0; apart = 300; // when media came last, and how far apart it usually comes (ms)
@@ -743,7 +745,7 @@
     for (const n of OWN) e.addEventListener(n, hush, true);
     if (source.through) {
       // The page went on to another one before the answer came (from an ad to the video): it is about this one now.
-      if (question && question.e === e && source.mode === 'watch') { s.asking = true; send({ k: 'instead', s: source.id, was: question.id }); question.id = source.id; }
+      if (question && question.e === e && source.mode === 'watch') { send({ k: 'instead', s: source.id, was: question.id }); question.id = source.id; }
       return reveal(e, s);
     }
     if (src.get.call(e) || srcObject.get.call(e)) { srcObject.set.call(e, null); removeAttribute.call(e, 'src'); load.call(e); }
@@ -753,7 +755,7 @@
   // "Cancel": the real media source takes over, the element plays it as the page asks.
   const reveal = (e, s) => {
     const wanted = !s.paused, waits = s.waits.splice(0);
-    if (s.source.mode !== 'watch') s.source.mode = 'page';
+    if (s.source.mode !== 'watch') s.source.mode = KEEPS ? 'watch' : 'page';
     s.real = true;
     try { srcObject.set.call(e, s.source.behind); } catch (_) { src.set.call(e, makeURL.call(URL, s.source.behind)); }
     if (!wanted) return;
@@ -803,34 +805,10 @@
   media.play = function () { const s = faked(this); return s ? s.play() : play.apply(this, arguments); };
   media.pause = function () { const s = faked(this); return s ? s.pause() : pause.apply(this, arguments); };
   if (media.fastSeek) { const seek = media.fastSeek; media.fastSeek = function (t) { const s = faked(this); return s ? s.seek(t) : seek.apply(this, arguments); }; }
-  const fullscreen = video.webkitEnterFullscreen;
   for (const key of ['webkitEnterFullscreen', 'webkitEnterFullScreen']) {
     const enter = video[key];
-    if (enter) video[key] = function () { return faked(this) || ask(this) ? undefined : enter.apply(this, arguments); };
+    if (enter) video[key] = function () { return faked(this) ? undefined : enter.apply(this, arguments); };
   }
-  const goFull = own(video, 'webkitEnterFullscreen') && fullscreen, leaveFull = video.webkitExitFullscreen;
-  // Before a watched video goes full screen: the app asks, for its window would lie behind the system's player.
-  // True: it waits for the answer.
-  const ask = (e) => {
-    const s = shadows.get(e);
-    if (!s || s.source.mode !== 'watch' || s.source.deaf || refused === location.href || !s.source.buffers.length) return false;
-    if (!s.asking) { s.asking = true; question = { e, id: s.source.id, played: !e.paused }; pause.call(e); send({ k: 'ask', s: s.source.id, title: document.title, d: finite(e.duration), t: e.currentTime }); }
-    return true;
-  };
-  // "Cancel": as if nobody had asked.
-  const goOn = (e, played) => {
-    if (played) play.call(e).catch(() => {});
-    if (goFull) try { goFull.call(e); } catch (_) {}
-  };
-  const finite = (d) => (Number.isFinite(d) ? d : 0);
-  // By the system's own button nothing can be asked before: out again first.
-  window.addEventListener('webkitbeginfullscreen', (ev) => {
-    const e = ev.target, s = shadows.get(e);
-    if (!ev.isTrusted || !s || s.source.mode !== 'watch' || s.source.deaf || refused === location.href || !leaveFull) return;
-    const out = setInterval(() => leaveFull.call(e), 300);
-    e.addEventListener('webkitendfullscreen', () => { clearInterval(out); play.call(e).catch(() => {}); ask(e); }, { once: true });
-  }, true);
-
   // The ways to give an element its media.
   Object.defineProperty(media, 'src', { ...src,
     get() { const s = shadows.get(this); return s && s.url ? s.url : src.get.call(this); },
@@ -889,22 +867,21 @@
     // `options`: {from, to} in seconds, as the user wrote them; what is left out is for the script to say.
     answer(id, record, options) {
       if (record && options) range = options;
-      const e = question && question.e, asked = sources.get(e ? question.id : id), played = !!e && question.played;
+      const about = question, asked = sources.get(about ? about.id : id);
       question = null;
-      if (!asked && !e) return;
+      if (!asked && !about) return;
       if (record) { taken = true; inSight(); } else refused = location.href;
-      if (!asked) { if (!record) goOn(e, played); return; } // what comes next is the task's
+      if (!asked) return; // what comes next is the task's
       if (asked.mode === 'watch') {
         const s = asked.element, e = s && s.e.deref();
-        if (s) s.asking = false;
+        if (!record) return;
         // Only the one that was asked about: the others stop.
-        for (const other of sources.values()) if (other.mode === 'watch' && (other !== asked || !record)) {
+        for (const other of sources.values()) if (other.mode === 'watch' && other !== asked) {
           other.deaf = true;
-          const x = record && other.element && other.element.e.deref();
+          const x = other.element && other.element.e.deref();
           if (x) pause.call(x);
         }
-        if (!e) return;
-        if (record) asked.takeOver(e, s); else goOn(e, played);
+        if (e) asked.takeOver(e, s);
         return;
       }
       for (const s of [...sources.values()]) {
@@ -914,6 +891,16 @@
         if (record) { s.mode = 'task'; s.element.begin(); } else reveal(e, s.element);
       }
     },
+    // For FullscreenScript.js: the media source on an element that is being asked about; null: it has one that cannot be
+    // taken over; undefined: it plays something else.
+    watched(e) {
+      const s = shadows.get(e);
+      if (!s) return undefined;
+      if (s.source.mode !== 'watch' || s.source.deaf || !s.source.buffers.length) return null;
+      question = { e, id: s.source.id };
+      return s.source.id;
+    },
+    left() { question = null; },
     play() { shown().forEach((s) => { if (s.paused && !s.ended && s.held) { s.held = false; s.play().catch(() => {}); } }); },
     pause() { shown().forEach((s) => { if (!s.paused) { s.held = true; s.pause(); } }); },
     want(id, list) { const s = sources.get(id); if (s && s.mode === 'task' && s.element) s.element.want(list); },

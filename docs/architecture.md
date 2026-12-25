@@ -531,13 +531,26 @@ URLSession 引擎的細節：
   - Indium SE 不列出這個插件（`PluginRegistry(excludedBuiltins:)`）。內建插件沒有「啟用」開關。
   - LSD、UPnP 不列出：iOS 上要多播的 entitlement，app 沒有。
 
+### 全螢幕偵測（`FullscreenHook`、`FullscreenScript.js`；2026-12-25）
+使用者定的：偵測打開時，哪個影片觸發全螢幕，就拿哪個影片建立任務，不管來源是 MSE、HLS 還是檔案；不替使用者判斷長短或是不是廣告；每次都問。
+
+- 網頁裡的腳本（網頁自己的 world、所有 frame，宣告 `web.sniff` 有 `fullscreen` 才注入）包住 `webkitEnterFullscreen`、`webkitSetPresentationMode`：先暫停、先問，
+  還沒進全螢幕，因為 app 的視窗蓋不過系統的播放器。用系統播放器自己的按鈕進去的（`webkitbeginfullscreen`），等有畫面後退出來再問；
+  還沒有畫面就退出，WebKit 會弄丟影片。沒有建立任務就照樣進全螢幕，這一次不再問。
+- 影片來源（`source()`）：有 MSE 物件就問 `MediaSourceScript.js` 拿它（`watched`）；有網址就是 `currentSrc`；攝影機（`MediaStream`）和 DRM（`mediaKeys`、`webkitKeys`）不問。
+- 交給引擎：網址先對照代理找到的請求（`RichBrowser.found`，會跟著伺服器的轉址走），用同一個請求（標頭、cookie）；對不到就用網頁會送的標頭重做一個。
+  `blob:` 是網頁自己的檔案，任務建立後由網頁觸發下載（`builtin/webobj`）。MSE 由 `builtin/webmse` 中途接手。
+- app 送 `fullscreen` 事件，要不要建立任務由插件決定。結果由 `PluginRequestRef.answered` 回報：有任務影片就停在原地，沒有就進全螢幕。
+- 同一支腳本也回報正在播放的網址，`Tab.requests()` 的 `playing` 用它；面板把這些排在最上面。
+- 偵測不到的：網站把播放器放大到整頁的假全螢幕。
+
 ### MSE 錄製（`RecordingEngine`，`builtin/webmse`；2026-12-23）
 
-給自己拼分段播放、代理又認不出清單的網站。使用者定的：「這一頁的媒體」面板有三個值（`RecordsMedia`，記在瀏覽器的 `browser.json`）：
-關閉；全螢幕時（`fullscreen`，影片進全螢幕才問）；一播就問（`always`，網頁一創建 MSE 物件就先問）。
+給自己拼分段播放、代理又認不出清單的網站。面板的「MSE 錄製」打開時，網頁一創建 MSE 物件就先問；「全螢幕時詢問下載」（見「全螢幕偵測」）打開時，
+照常播放，影片進全螢幕才問。
 取消照原本的方式播，建立的話這個網頁原樣移進任務。
 
-- 照「插件的四區」走：app 送 `mediaSource` 事件給 UI 邏輯（`ref`、`title`、`url`、`tab`、`duration`、`currentTime`），介面用 `tasks.create` 帶著代號建立任務，
+- 照「插件的四區」走：app 送 `mediaSource` 事件給 UI 邏輯（`ref`、`title`、`url`、`tab`；全螢幕偵測送的是 `fullscreen`），介面用 `tasks.create` 帶著代號建立任務，
   使用者同意後 `RecordingEngine` 拿到 `MediaSourceHandle`（網頁和它的 MSE 物件）。沒有插件接手就照原本的方式播。一個網頁一次只問一次，廣告和正片一起算。
 - 名稱：請求帶的是當時的標題；網站的標題常常晚一點才換（YouTube 開始播時還是「YouTube」），視窗開著時沒動過的欄位跟著換，
   開始之後由引擎補（`RecordingTitles`）：每支影片記住它播放時的標題，任務用最長那支的，所以廣告、播完自動換下一支都不影響。
@@ -545,8 +558,8 @@ URLSession 引擎的細節：
 - 網頁裡的腳本 `App/Browser/MediaSourceScript.js`（網頁自己的 world、文件開始時、所有 frame，開關開著才注入）把
   `ManagedMediaSource`／`MediaSource` 換成我們的物件。使用者回答前它不發 `sourceopen`，所以什麼都不會播。
   - **取消**：物件背後接上真的，之後全部轉過去；同一個網址不再問。
-  - **旁觀**（`watch`，2026-12-25；「全螢幕時」用）：一開始背後就是真的 MSE，照常播放，餵進去的資料同時交給 app。影片要進全螢幕時才問，問的時候先暫停、還沒進去
-    （我們的視窗蓋不過系統的全螢幕播放器）；用系統播放器自己的按鈕進去的，先退出來再問。取消就進全螢幕。
+  - **旁觀**（`watch`，2026-12-25；全螢幕偵測打開時用，`KEEPS`）：一開始背後就是真的 MSE，照常播放，餵進去的資料同時交給 app。影片要進全螢幕時才問（`FullscreenScript.js`）。
+    取消後繼續旁觀，下次進全螢幕再問，還是整部都在。
   - **中途接手**（`takeOver`）：同意後拆掉真的 MSE，用已經有的資料從同一個位置接下去，網頁不用重新載入，也不知道換過。要讓網頁知道影片「又開始播了」，
     不然 YouTube 的直播什麼都不抓。只錄被問的那個 `<video>`，其他的停下來。等回答時網頁換了 MSE（廣告到正片），問的就改成新的那個（`instead`）。
   - **建立任務**：資料不進真的 MSE。我們的 `SourceBuffer` 只讀 `moov`、`moof` 裡的時間來回答 `buffered`，位元組原樣交給 app。
@@ -1264,7 +1277,7 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
     （資料夾任務或指定別的引擎時才重新請求）；使用者取消就交回網頁。
 - 分頁物件還有 `requests()`：分頁**目前這一頁**嗅探到的媒體（和 `sniff` 事件同樣的物件；2026-12-23 起換頁後只算新的那一頁），
   代號到分頁關掉前都能用。換頁時送 `navigation`，`state` 是 `committed`。
-- `indium.browser.record("mse", 值)`（`false`、`true`、`"fullscreen"`；宣告 `web.sniff` 有 `mse` 才行；不給值只問現在是哪個，沒設定過是 `null`）：見「MSE 錄製」。
+- `indium.browser.record("mse", 開關)`、`indium.browser.detect("fullscreen", 開關)`（`web.sniff` 要有 `mse`、`fullscreen`；不給開關只問現在是不是開著，沒設定過是 `null`；瀏覽器記在 `browser.json`）：見「MSE 錄製」。
 
 ### 本機代理：接手下載和嗅探（`DMSniff`，DMApple；`WebProxyService`、`RichBrowser+Proxy.swift`，App）
 

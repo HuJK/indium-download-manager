@@ -32,6 +32,7 @@ function describe(r) {
     name,
     type: (r.response && r.response.type) || null,
     size: (r.response && r.response.size) || null,
+    playing: r.playing === true,
     task: added.get(r.ref) || null,
   };
 }
@@ -44,7 +45,7 @@ const types = { 'video/quicktime': 'mov', 'video/x-matroska': 'mkv', 'video/mp2t
 
 function ending(r) {
   if (['hls', 'dash', 'mse'].includes(r.media)) return 'mp4';
-  const last = r.url.split(/[?#]/)[0].split('.').pop().toLowerCase();
+  const last = (r.url || '').split(/[?#]/)[0].split('.').pop().toLowerCase();
   if (endings.includes(last)) return last;
   const type = ((r.response && r.response.type) || '').split(';')[0].trim().toLowerCase();
   const kind = types[type] || type.split('/').pop().replace(/^x-/, '');
@@ -78,37 +79,43 @@ indium.on('download', async (e) => {
 // A link another app takes: the user's setting says whether it opens there.
 indium.on('openApp', () => indium.settings.openApps);
 
-// MSE recording: some pages put their video together themselves, so there is no list to find. When this is on, the app sends
-// `mediaSource`: as a page is about to play, or when a video goes full screen. Making a task moves the page into it to be recorded; without one
-// (the user cancelled) it plays as usual. Older versions of the app don't have this: null.
-const modes = { off: false, fullscreen: 'fullscreen', always: true };
-async function recording(mode) {
-  const now = await indium.browser.record('mse', modes[mode]);
-  // Nobody has chosen yet.
-  if (now === null) return recording('fullscreen');
-  return Object.keys(modes).find((m) => modes[m] === now);
+// A video that goes full screen is the one the user wants: the app asks before it does. Without a task (the user cancelled) it
+// goes on into full screen. On until somebody turns it off.
+async function watching(on) {
+  const now = await indium.browser.detect('fullscreen', on);
+  return now === null ? indium.browser.detect('fullscreen', true) : now;
 }
-recording().catch(() => {}); // before the first page plays anything
+watching().catch(() => {}); // before the first page plays anything
+
+indium.on('fullscreen', async (e) => {
+  await indium.tasks.create(named(e, e.title));
+});
+
+// MSE recording: some pages put their video together themselves, so there is no list to find. When this is on, the app sends
+// `mediaSource` as a page is about to play. Making a task moves the page into it to be recorded; without one it plays as usual.
+const recording = async (on) => (await indium.browser.record('mse', on)) === true;
 
 indium.on('mediaSource', async (e) => {
   await indium.tasks.create(named({ ref: e.ref, media: 'mse', url: e.url || '' }, e.title));
 });
 
+// The switches of the panel: `on` is '1', '0' or missing (only tell).
+const asked = (req) => ({ 1: true, 0: false })[new URLSearchParams(req.query || '').get('on')];
+
 indium.operation.onRequest(async (req) => {
   if (req.path === '/api/texts') return { language: indium.language, texts: indium.texts };
   if (req.path === '/api/media') {
     const tab = await activeTab();
-    const mse = await recording();
-    if (!tab) return { title: null, items: [], mse };
+    const switches = { mse: await recording(), fullscreen: await watching() };
+    if (!tab) return { title: null, items: [], ...switches };
     const items = (await tab.requests()).map(describe);
-    // Playlists (HLS, DASH) first: usually the video the user wants.
+    // What plays now first, then playlists (HLS, DASH): usually the video the user wants.
     const order = { hls: 0, dash: 1, video: 2, audio: 3 };
-    items.sort((a, b) => (order[a.media] ?? 9) - (order[b.media] ?? 9));
-    return { title: tab.title || tab.url, items, mse };
+    items.sort((a, b) => b.playing - a.playing || (order[a.media] ?? 9) - (order[b.media] ?? 9));
+    return { title: tab.title || tab.url, items, ...switches };
   }
-  if (req.path === '/api/mse') {
-    return { mse: await recording(new URLSearchParams(req.query || '').get('mode')) };
-  }
+  if (req.path === '/api/mse') return { on: await recording(asked(req)) };
+  if (req.path === '/api/fullscreen') return { on: await watching(asked(req)) };
   if (req.path === '/api/add') {
     const ref = new URLSearchParams(req.query || '').get('ref');
     if (!ref) return { status: 400, body: { error: 'ref is missing' } };

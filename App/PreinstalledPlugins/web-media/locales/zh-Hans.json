@@ -35,8 +35,7 @@
     "Added": "已添加",
     "Download": "下载",
     "Something went wrong: ": "出错了：",
-    "Off": "关闭",
-    "In Full Screen": "全屏时",
-    "Always": "一播就问"
+    "Ask to Download in Full Screen": "全屏时询问下载",
+    "Playing": "正在播放"
   }
 }

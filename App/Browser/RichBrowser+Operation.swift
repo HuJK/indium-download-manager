@@ -178,9 +178,45 @@ extension RichBrowser {
         await host.dispatch(plugin, "mediaSource", .object([
             "ref": .string(ref), "kind": .string("mediaSource"), "title": .string(handle.title), "tab": info(tab),
             "url": tab.pageURL.map { .string($0.absoluteString) } ?? .null,
-            "duration": handle.duration.map { .number($0) } ?? .null, "currentTime": handle.position.map { .number($0) } ?? .null,
         ]))
         if requestRefs.removeValue(forKey: ref) != nil { handle.release() }
+    }
+
+    /// `fullscreen`: a video is about to go full screen, and waits. The operation logic makes a task with its code, or does
+    /// not. Whether there is one.
+    func offer(_ request: PluginRequestRef, media: String, url: URL? = nil, type: String? = nil, size: Int64? = nil, title: String?,
+               duration: Double?, position: Double?, from tab: BrowserTab) async -> Bool {
+        guard hasOperationLogic, let model, model.isInForeground, let host = model.pluginService.operationHost else {
+            request.handle?.release()
+            return false
+        }
+        let ref = "f_" + UUID().uuidString.prefix(8).lowercased(), plugin = plugin
+        var response: [String: JSHostValue] = [:]
+        if let type { response["type"] = .string(type) }
+        if let size { response["size"] = .number(Double(size)) }
+        let title = [title, tab.title].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+        let payload: JSHostValue = .object([
+            "ref": .string(ref), "kind": .string("fullscreen"), "media": .string(media), "url": url.map { .string($0.absoluteString) } ?? .null,
+            "title": .string(title ?? ""), "duration": duration.map { .number($0) } ?? .null, "currentTime": position.map { .number($0) } ?? .null,
+            "response": .object(response), "tab": info(tab),
+        ])
+        return await withCheckedContinuation { answer in
+            var waiting: CheckedContinuation<Bool, Never>? = answer
+            func finish(_ isMade: Bool) {
+                waiting?.resume(returning: isMade)
+                waiting = nil
+            }
+            var request = request
+            request.answered = { finish($0) }
+            requestRefs[ref] = request
+            Task { @MainActor in
+                await host.dispatch(plugin, "fullscreen", payload)
+                // Nobody wanted it. Taken, the task's window answers.
+                guard let left = requestRefs.removeValue(forKey: ref) else { return }
+                left.handle?.release()
+                finish(false)
+            }
+        }
     }
 
     /// For `tasks.create({ files: [{ ref }] })`: a download event's request, once, or a sniffed request
@@ -254,7 +290,13 @@ extension RichBrowser {
             return .array((tabs + taskTabs).map(info))
         case "requests":
             // `tab.requests()`: what the proxy found on the tab's page, newest last.
-            return .array(sniffedHere(try tab()).map(\.value))
+            let tab = try tab(), playing = tab.webView.map { videos.playing(in: $0) } ?? []
+            let now = Set(playing.compactMap { found($0, in: tab)?.ref })
+            return .array(sniffedHere(tab).map { item in
+                guard case .object(var value) = item.value else { return item.value }
+                value["playing"] = .bool(now.contains(item.ref))
+                return .object(value)
+            })
         case "open":
             guard !isSingle else { throw JSHostError("MessageError", "this plugin's screen is one website: it has no tabs to open") }
             let url = try args["url"].flatMap { $0.isNull ? nil : $0 }.map { try webURL($0) }
@@ -262,12 +304,13 @@ extension RichBrowser {
         case "record":
             guard args["kind"]?.stringValue == "mse" else { throw JSHostError.typeError("indium.browser.record: \"mse\" is the only kind") }
             guard web.sniffs("mse") else { throw JSHostError.typeError("this plugin did not declare web.sniff \"mse\"") }
-            if let on = args["on"]?.boolValue { setRecordsMedia(on ? .always : .off) } else if let when = args["on"]?.stringValue {
-                guard let when = RecordsMedia(rawValue: when) else { throw JSHostError.typeError("indium.browser.record: true, false or \"fullscreen\"") }
-                setRecordsMedia(when)
-            }
-            guard choseRecording else { return .null }
-            return recordsMedia == .fullscreen ? .string("fullscreen") : .bool(recordsMedia == .always)
+            if let on = args["on"]?.boolValue { setRecordsMedia(on) }
+            return recordsMedia.map { .bool($0) } ?? .null
+        case "detect":
+            guard args["kind"]?.stringValue == "fullscreen" else { throw JSHostError.typeError("indium.browser.detect: \"fullscreen\" is the only kind") }
+            guard web.sniffs("fullscreen") else { throw JSHostError.typeError("this plugin did not declare web.sniff \"fullscreen\"") }
+            if let on = args["on"]?.boolValue { setDetectsFullscreen(on) }
+            return detectsFullscreen.map { .bool($0) } ?? .null
         case "present":
             guard model?.runningPlugin?.id == plugin.id else { throw JSHostError("MessageError", "the plugin's screen is not open") }
             panel = nil

@@ -35,8 +35,7 @@
     "Added": "追加済み",
     "Download": "ダウンロード",
     "Something went wrong: ": "問題が起きました: ",
-    "Off": "オフ",
-    "In Full Screen": "フルスクリーン時",
-    "Always": "常に"
+    "Ask to Download in Full Screen": "フルスクリーン時にダウンロードを確認",
+    "Playing": "再生中"
   }
 }
