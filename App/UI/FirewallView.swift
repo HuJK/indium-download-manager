@@ -18,6 +18,7 @@ struct FirewallView: View {
     @Binding var rules: FirewallRules
     @State private var packet: FirewallRules.Packet?
     @State private var name: FirewallRules.Name?
+    @State private var deletion: Deletion?
 
     private var fixed: [FirewallRules.Packet] { if case .app = owner { BuildFlavor.current.fixedFirewallRules } else { [] } }
     private var declared: FirewallRules { if case .plugin(let rules, _, _) = owner { rules } else { FirewallRules() } }
@@ -30,7 +31,9 @@ struct FirewallView: View {
                 ForEach(rules.packets) { rule in
                     Button { packet = rule } label: { PacketRow(rule: rule) }.tint(.primary)
                 }
-                .onDelete { rules.packets.remove(atOffsets: $0) }
+                .onDelete { places in
+                    ask(places.map { rules.packets[$0].endpoints.map(\.description) }) { rules.packets.remove(atOffsets: places) }
+                }
                 .onMove { rules.packets.move(fromOffsets: $0, toOffset: $1) }
                 ForEach(declared.packets) { rule in LockedRow(label: L("Declared by the plug-in")) { PacketRow(rule: rule) } }
                 Button("Add L3 Rule") { packet = FirewallRules.Packet(endpoints: []) }
@@ -43,7 +46,7 @@ struct FirewallView: View {
                 ForEach(rules.names) { rule in
                     Button { name = rule } label: { NameRow(rule: rule) }.tint(.primary)
                 }
-                .onDelete { rules.names.remove(atOffsets: $0) }
+                .onDelete { places in ask(places.map { rules.names[$0].hosts.map(\.description) }) { rules.names.remove(atOffsets: places) } }
                 .onMove { rules.names.move(fromOffsets: $0, toOffset: $1) }
                 ForEach(declared.names) { rule in LockedRow(label: L("Declared by the plug-in")) { NameRow(rule: rule) } }
                 Button("Add L4 Rule") { name = FirewallRules.Name(hosts: []) }
@@ -68,12 +71,17 @@ struct FirewallView: View {
         .navigationTitle("Firewall||settings")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if !rules.isEmpty { EditButton() } }
+        .asks($deletion)
         .sheet(item: $packet) { rule in
             PacketEditor(rule: rule) { rules.packets.put($0) }
         }
         .sheet(item: $name) { rule in
             NameEditor(rule: rule) { rules.names.put($0) }
         }
+    }
+
+    private func ask(_ rules: [[String]], delete: @escaping @MainActor () -> Void) {
+        deletion = Deletion(title: L("Delete \"\(rules.joined().joined(separator: ", "))\"?"), button: L("Delete"), action: delete)
     }
 }
 

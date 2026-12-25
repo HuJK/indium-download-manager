@@ -31,6 +31,12 @@ extension AppModel {
         for (task, files) in Dictionary(grouping: files, by: \.task) { coordinator.deleteFiles(Set(files.map(\.entry.id)), of: task) }
     }
 
+    /// The task has nothing else, and goes with it.
+    func isAll(_ item: TaskFiles.Item, of owner: UUID) -> Bool {
+        let all = files(of: owner)?.all(in: "").compactMap(\.file).count ?? 0
+        return (item.file.map { _ in 1 } ?? files(of: owner)?.all(in: item.path).compactMap(\.file).count ?? 0) == all
+    }
+
     func canChange(_ item: TaskFiles.Item, in owner: UUID) -> Bool {
         let files = item.file.map { [$0] } ?? files(of: owner)?.all(in: item.path).compactMap(\.file) ?? []
         return files.allSatisfy { coordinator.canChange($0.entry.id, of: $0.task) }
@@ -67,13 +73,28 @@ struct FileListSection: View {
     @State private var renaming: TaskFiles.Item?
     @State private var newName = ""
     @State private var details: TaskFiles.Item?
+    @State private var deletion: Deletion?
 
     var body: some View {
         let items = model.files(of: owner)?.items(in: folder) ?? []
         Section {
             ForEach(items) { item in
+                let url = model.place(of: item, in: owner), changes = model.canChange(item, in: owner)
                 row(item)
-                    .contextMenu { menu(item) }
+                    .swipeActions(edge: .leading) { if let url { FileActions(url: url) } }
+                    // Not `role: .destructive`: the row would go before the user confirmed.
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        if changes {
+                            deleteButton(item).tint(.red)
+                            renameButton(item).tint(.orange)
+                        }
+                    }
+                    .contextMenu {
+                        if let url { FileActions(url: url) }
+                        renameButton(item).disabled(!changes)
+                        Button { details = item } label: { Label("Details", systemImage: "info.circle") }
+                        deleteButton(item, role: .destructive).disabled(!changes)
+                    }
             }
             .onMove { model.move($0, to: $1, in: folder, of: owner) }
         } header: {
@@ -93,6 +114,7 @@ struct FileListSection: View {
             Button("Cancel", role: .cancel) {}
             Button("Rename") { model.rename(item, to: newName, in: owner) }
         }
+        .asks($deletion)
         .sheet(item: $details) { FileDetailView(item: $0, owner: owner).environment(model) }
     }
 
@@ -121,23 +143,18 @@ struct FileListSection: View {
         }
     }
 
-    @ViewBuilder
-    private func menu(_ item: TaskFiles.Item) -> some View {
-        if let url = model.place(of: item, in: owner) {
-            ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
-            Button { model.showInFiles(url) } label: { Label("Show in Files", systemImage: "folder") }
-        }
-        let changes = model.canChange(item, in: owner)
+    private func renameButton(_ item: TaskFiles.Item) -> some View {
         Button {
             newName = item.name
             renaming = item
         } label: { Label("Rename", systemImage: "pencil") }
-            .disabled(!changes)
-        Button { details = item } label: { Label("Details", systemImage: "info.circle") }
-        Button(role: .destructive) { model.delete(item, in: owner) } label: { Label("Delete", systemImage: "trash") }
-            .disabled(!changes)
     }
 
+    private func deleteButton(_ item: TaskFiles.Item, role: ButtonRole? = nil) -> some View {
+        Button(role: role) {
+            deletion = Deletion(title: L("Delete \"\(item.name)\"?"), button: model.isAll(item, of: owner) ? L("Remove Task and Files") : L("Delete")) { model.delete(item, in: owner) }
+        } label: { Label("Delete", systemImage: "trash") }
+    }
 }
 
 private struct FileRow: View {

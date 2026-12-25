@@ -12,6 +12,7 @@ enum DownloadRoute: Hashable {
 struct DownloadsView: View {
     @Environment(AppModel.self) private var model
     @State private var picksFile = false
+    @State private var deletion: Deletion?
 
     var body: some View {
         @Bindable var model = model
@@ -23,10 +24,11 @@ struct DownloadsView: View {
                     List {
                         ForEach(model.store.tasks) { task in
                             NavigationLink(value: DownloadRoute.task(task.id)) { TaskRow(task: task) }
-                                .taskActions(task)
+                                .modifier(TaskActions(task: task, deletion: $deletion))
                         }
                     }
                     .listStyle(.plain)
+                    .asks($deletion)
                 }
             }
             .navigationTitle("Downloads")
@@ -74,32 +76,37 @@ private struct DownloadsWindowButton: View {
     }
 }
 
-/// Swipe actions and the long-press menu of a task row.
+/// Swipe actions and the long-press menu of a task row: what deletes comes from the trailing edge, the rest from the leading one.
 private struct TaskActions: ViewModifier {
     @Environment(AppModel.self) private var model
     let task: DownloadTask
+    @Binding var deletion: Deletion?
 
     func body(content: Content) -> some View {
+        let url = task.openURL(in: model.layout)
         content
-            .swipeActions(edge: .trailing) {
-                Button(role: .destructive) { model.delete(task.id, deleteFiles: false) } label: {
-                    Label("Remove", systemImage: "minus.circle")
-                }
+            .swipeActions(edge: .leading) {
                 pauseResumeButton
+                if let url { FileActions(url: url) }
+            }
+            // Not `role: .destructive`: the row would go before the user confirmed.
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                removeButton(withFiles: true).tint(.red)
+                removeButton(withFiles: false, label: L("Remove Task")).tint(.orange)
             }
             .contextMenu {
                 pauseResumeButton
-                if let url = task.openURL(in: model.layout) {
-                    ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
-                    Button { model.showInFiles(url) } label: { Label("Show in Files", systemImage: "folder") }
-                }
-                Button(role: .destructive) { model.delete(task.id, deleteFiles: false) } label: {
-                    Label("Remove Task (Keep Files)", systemImage: "minus.circle")
-                }
-                Button(role: .destructive) { model.delete(task.id, deleteFiles: true) } label: {
-                    Label("Remove Task and Files", systemImage: "trash")
-                }
+                if let url { FileActions(url: url) }
+                removeButton(withFiles: false, role: .destructive)
+                removeButton(withFiles: true, role: .destructive)
             }
+    }
+
+    private func removeButton(withFiles: Bool, label: String? = nil, role: ButtonRole? = nil) -> some View {
+        let title = withFiles ? L("Remove Task and Files") : L("Remove Task (Keep Files)")
+        return Button(role: role) {
+            deletion = Deletion(title: L("Remove \"\(task.title)\"?"), button: title) { model.delete(task.id, deleteFiles: withFiles) }
+        } label: { Label(label ?? title, systemImage: withFiles ? "trash" : "minus.circle") }
     }
 
     @ViewBuilder
@@ -115,10 +122,6 @@ private struct TaskActions: ViewModifier {
                 .tint(.green)
         }
     }
-}
-
-extension View {
-    func taskActions(_ task: DownloadTask) -> some View { modifier(TaskActions(task: task)) }
 }
 
 extension DownloadTask {
