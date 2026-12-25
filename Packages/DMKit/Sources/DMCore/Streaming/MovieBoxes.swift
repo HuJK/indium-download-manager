@@ -57,6 +57,9 @@ struct Init: Equatable {
     var width: UInt32
     var height: UInt32
     var entries: [Data]
+    /// `edts`: how much earlier than its own clock says it is shown, in ticks of it. For pictures that is usually the time
+    /// decoding needs ahead, for sound what the encoder put before it.
+    var edit: Int64 = 0
     /// Where `entries` are in the recorded track; empty: as they are here.
     var descriptions: [Int] = []
     // `trex`: what fragments leave out.
@@ -65,10 +68,53 @@ struct Init: Equatable {
     var size: UInt32 = 0
     var flags: UInt32 = 0
 
+    /// The first part that is shown, and the empty ones before it.
+    private static func edit(_ moov: Bytes, _ elst: Range<Int>, clock: Double, scale: Double) -> Int64 {
+        let isWide = moov.u8(elst.lowerBound) == 1, row = isWide ? 20 : 12
+        var empty = 0.0, at = elst.lowerBound + 8
+        for _ in 0..<min(moov.u32(elst.lowerBound + 4), 16) where at + row <= elst.upperBound {
+            let time = isWide ? Int64(bitPattern: moov.u64(at + 8)) : Int64(Int32(bitPattern: moov.u32(at + 4)))
+            if time >= 0 { return time - Int64((empty * scale).rounded()) }
+            if clock > 0 { empty += Double(isWide ? moov.u64(at) : UInt64(moov.u32(at))) / clock }
+            at += row
+        }
+        return 0
+    }
+
+    /// The same track in the same quality: a film's head says the same of both. Numbers and clocks are the segment's own, and
+    /// so are the bit rates one names that was made into an MP4 by itself.
+    func isLike(_ other: Init) -> Bool {
+        key == other.key && language == other.language && matrix == other.matrix && width == other.width && height == other.height
+            && entries.map(Self.withoutRates) == other.entries.map(Self.withoutRates)
+    }
+
+    /// `esds`: its decoder configuration has the highest and the average rate.
+    private static func withoutRates(_ entry: Data) -> Data {
+        guard let esds = entry.range(of: Data("esds".utf8)) else { return entry }
+        let bytes = Bytes(entry)
+        var at = esds.upperBound - entry.startIndex + 4
+        /// Past a descriptor's tag and length.
+        func enter(_ tag: UInt8) -> Bool {
+            guard bytes.u8(at) == tag else { return false }
+            at += 1
+            while bytes.u8(at) & 0x80 != 0 { at += 1 }
+            at += 1
+            return true
+        }
+        guard enter(3) else { return entry }
+        let flags = bytes.u8(at + 2)
+        at += 3
+        if flags & 0x80 != 0 { at += 2 }
+        if flags & 0x40 != 0 { at += 1 + Int(bytes.u8(at)) }
+        if flags & 0x20 != 0 { at += 2 }
+        guard enter(4), at + 13 <= bytes.count else { return entry }
+        return bytes.slice(0..<at + 5) + Data(count: 8) + bytes.slice(at + 13..<bytes.count)
+    }
+
     /// - Parameter moov: the whole box.
     static func read(_ moov: Bytes) throws -> [UInt32: Init] {
         var out: [UInt32: Init] = [:], counts: [String: Int] = [:]
-        let top = 8..<moov.count
+        let top = 8..<moov.count, clock = Double(moov.find(["mvhd"], in: top).map { moov.u32($0.lowerBound + (moov.u8($0.lowerBound) == 1 ? 20 : 12)) } ?? 0)
         for trak in moov.boxes(top) where trak.name == "trak" {
             guard let tkhd = moov.find(["tkhd"], in: trak.body), let mdhd = moov.find(["mdia", "mdhd"], in: trak.body),
                   let hdlr = moov.find(["mdia", "hdlr"], in: trak.body),
@@ -87,6 +133,7 @@ struct Init: Equatable {
             out[id] = Init(key: handler + String(n), id: id, isVideo: handler == "vide", timescale: Int64(scale),
                            language: moov.u16(mdhd.lowerBound + (wideMedia ? 32 : 20)), matrix: moov.slice(rest + 16..<rest + 52),
                            width: moov.u32(rest + 52), height: moov.u32(rest + 56), entries: entries.map { moov.slice($0.box) })
+            if let elst = moov.find(["edts", "elst"], in: trak.body) { out[id]!.edit = edit(moov, elst, clock: clock, scale: Double(scale)) }
         }
         for mvex in moov.boxes(top) where mvex.name == "mvex" {
             for trex in moov.boxes(mvex.body) where trex.name == "trex" {

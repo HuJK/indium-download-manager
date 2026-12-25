@@ -92,6 +92,21 @@ extension MediaCore {
         try await run(job)
     }
 
+    /// The picture and every sound of a segment as a fragmented MP4, without encoding them again. Every frame keeps its time,
+    /// and the next segment has the same head, but for the sound's bit rate.
+    public func fragment(_ input: URL, to output: URL) async throws {
+        let (folder, names) = MediaNames.names([input, output])
+        let found = try await streams(names[0], in: folder, log: nil).streams, sounds = found.filter { $0.codec_type == "audio" }
+        var job = MediaJob(["-copyts", "-i", names[0], "-map", "0:v:0?", "-map", "0:a?", "-c", "copy"], in: folder)
+        // Apple's players know HEVC in an MP4 by this name only.
+        if found.first(where: { $0.codec_type == "video" })?.codec_name == "hevc" { job.arguments += ["-tag:v", "hvc1"] }
+        for (index, sound) in sounds.enumerated() where sound.codec_name == "aac" { job.arguments += ["-bsf:a:\(index)", "aac_adtstoasc"] }
+        // The head comes after the first frames: only they say what an ADTS sound is.
+        job.arguments += ["-map_metadata", "-1", "-avoid_negative_ts", "disabled", "-use_editlist", "0", "-write_btrt", "0",
+                          "-movflags", "delay_moov+default_base_moof+frag_keyframe+frag_discont", "-f", "mp4", names[1]]
+        try await run(job)
+    }
+
     fileprivate func streams(_ name: String, in folder: URL, log: (@Sendable (String, Bool) -> Void)?) async throws -> MediaStreams {
         try JSONDecoder().decode(MediaStreams.self, from: await run(MediaJob(["-v", "error", "-show_streams", "-show_format", "-of", "json", name], tool: .ffprobe, in: folder, log: log)))
     }

@@ -17,6 +17,8 @@ public struct TransferJob: Codable, Hashable, Sendable, Identifiable {
     /// Headers added only while this process sends the request (the login cookie of a `cookies: "jar"`
     /// request); never written to the ledger.
     public var runtimeHeaders: [String: String] = [:]
+    /// As the order says (`TransferOrder`); not written to the ledger either.
+    public var isUrgent = false
 
     public init(id: UUID = UUID(), taskID: UUID, request: TaskRequest, file: String, destination: URL) {
         self.id = id

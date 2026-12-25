@@ -100,6 +100,8 @@ public final class BackgroundTransferService: NSObject, TransferService, @unchec
             task = session.downloadTask(with: request)
         }
         task.taskDescription = job.id.uuidString
+        // The system has few connections to one server, and does not begin with whoever came first.
+        if job.isUrgent { task.priority = URLSessionTask.highPriority }
         task.resume()
     }
 

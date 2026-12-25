@@ -202,7 +202,7 @@ Task 可以建立子任務，呼叫約定和 UI 邏輯「創建任務」相同�
 | 引擎 | 背景 | 用途 |
 |---|---|---|
 | `builtin/http` | 可以 | 一般的 HTTP(S) 請求（可以指定 method 和內容），cookie、UA、Referer 明確寫在 header 裡。內建瀏覽器攔到的 GET 下載、本機代理接手的下載（GET、POST）都是它的任務。iOS 上是背景 URLSession，其他平台是 libcurl |
-| `builtin/hls` | 可以（清單和分段由背景 URLSession 抓） | HLS（`.m3u8`）和 DASH（`.mpd`）：下載清單和分段、解密、合併成一個 MP4（見下面「HLS／DASH」） |
+| `builtin/hls` | 可以（清單和分段由背景 URLSession 抓） | HLS（`.m3u8`）和 DASH（`.mpd`）：下載清單和分段、解密，邊抓邊寫進一個 MP4（見下面「HLS／DASH」） |
 | `builtin/webmse` | 不行 | MSE 錄製：網頁移進任務，播放器抓的內容邊播邊存（見下面「MSE 錄製」） |
 | `builtin/webobj` | 不行 | 網頁上的 `blob:`、`data:` 下載，和沒走本機代理的插件的 POST 表單下載（使用 WKDownload） |
 | `builtin/libtorrent` | 不行 | BitTorrent：磁力連結、.torrent 檔。只有完整版 |
@@ -365,7 +365,7 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
 ### 檔案清單和媒體播放器（使用者 2026-12-24 定；`App/UI/FileList.swift`、`App/Player`）
 
 - **詳細頁**的順序是名稱（標題）、檔案、詳細資訊；分享在右上角。用同一個清單（`FileListSection`，內容由 DMCore 的 `TaskFiles` 算）。
-  - 點資料夾進去，點檔案分享，長按有分享、在「檔案」中顯示、重新命名、詳細資訊、刪除。排序鈕打開後可以拖動。
+  - 點資料夾進去，點檔案分享，長按有分享、在「檔案」中顯示、重新命名、詳細資訊、刪除；右滑和左滑也有（`FileActions`）。刪除先問（`Deletion`、`asks`）。排序鈕打開後可以拖動。
   - 使用者排的順序存在 `DownloadTask.fileOrder`，引擎看不到。
   - 重新命名、刪除（`TaskCoordinator.renameFile`、`renameFolder`、`deleteFiles`）：下載完的直接動磁碟；引擎手上的先問引擎（`rename`、`leaveOut`）。
     BT 做種中也可以：libtorrent 自己改名，刪掉的檔案設成不下載（`DownloadTask.leftOut`），重新檢查以後其他的繼續做種。
@@ -405,7 +405,8 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
 | libcurl | 可以，要的部分寫進同一個檔案，不抓兩次（伺服器不支援 `Range` 或不說大小時同上） | 正在播的先下載，其他的讓位；照 `ranges` 換位置抓，最後補齊 |
 | 插件的引擎 | 有回報 `ready` 才可以 | 收到 `priority` 事件，自己決定；不理也可以 |
 | MSE 錄製 | 可以 | 照 `times` 讓網頁跳過去，最後補齊 |
-| HLS／DASH、ed2k | 下載完才能播 | 不理 |
+| HLS／DASH | 可以 | 照 `times` 先抓那幾段，再照順序補齊 |
+| ed2k | 下載完才能播 | 不理 |
 
 - 播放器開著時 `BackgroundPermitProvider.isActive` 也是真的（正在播或用子母畫面），只能前景執行的引擎不停。
 
@@ -608,17 +609,32 @@ URLSession 引擎的細節：
   - HLS 媒體清單：分段、`#EXT-X-KEY`（只支援 `AES-128`；同一把金鑰只抓一次；沒寫 IV 時用分段序號）、
     `#EXT-X-MAP`（fMP4 的初始化區段）、`#EXT-X-BYTERANGE`（用 `Range` 取）。
   - DASH：第一個 Period。`SegmentTemplate`（`$Number$`、`$Time$`、`$RepresentationID$`、`$Bandwidth$`、格式寬度、
-    `SegmentTimeline` 含 `r`）、`SegmentList`、只有 `BaseURL` 的單一檔案；`BaseURL` 從 MPD 一路繼承下來。選最高畫質的影像和一個音訊。
+    `SegmentTimeline` 含 `r`）、`SegmentList`、單一檔案；`BaseURL` 從 MPD 一路繼承下來。選最高畫質的影像和一個音訊。
+    單一檔案寫了 `SegmentBase` 的 `indexRange` 時，先抓開頭的索引（`sidx`，`SegmentIndex`），再照索引用 `Range` 一段一段抓；沒有索引就整個檔案當一段。
+  - 每一段記下在影片裡的位置和長度（HLS 的 `#EXTINF`，DASH 的時間表；都沒寫就平均分），加起來就是總長度。
   - 不做的，任務失敗並說明：直播（HLS 沒有 `#EXT-X-ENDLIST`、DASH `type="dynamic"`）、`AES-128` 以外的加密（SAMPLE-AES、DRM）。
-- 下載：每個清單、金鑰、分段都是一筆背景傳輸（`TransferService`），放在任務工作資料夾的 `stream-parts/`。同時最多 4 個，金鑰先抓。
-  一個檔案失敗重試 3 次，還是不行時任務失敗：「下載失敗（檔名）：原因」，已經下載的留著，繼續時接著做。
-- 進度存在任務的 `engineState`（`StreamEngine.Plan`：階段、清單、軌、已完成的檔案和大小），重開 app 從這裡接著做；完成後清掉。
-- 合併（背景執行緒）：每一軌照順序接起來，需要時解密。MPEG-TS 的軌重新封裝成 MP4，影像和音訊分開的合成一個檔，都由媒體核心做，不重新編碼；
-  單一 fMP4 軌直接放好。完成後刪掉 `stream-parts/`。
+- 下載：每個清單、金鑰、分段都是一筆背景傳輸（`TransferService`），放在任務工作資料夾的 `stream-parts/`。同時最多 4 個。順序：每一軌的第一段、
+  播放器正在等的地方（`priority` 的 `times`；照時間，影像和聲音交錯）、其他照影片的順序；分段要用的金鑰和初始化區段排在它前面。一個檔案失敗重試 3 次，還是不行時任務失敗：「下載失敗（檔名）：原因」，已經下載的留著，繼續時接著做。
+- **邊抓邊寫**（2026-12-25）：分段一到就寫進成品，然後刪掉，所以可以邊下邊播，最後也不用再合併。成品和 MSE 錄製共用 `RecordedFile`：
+  下載中是只會變長的 fMP4，不管先抓到哪一段都接在後面；全部到齊後在原檔補上索引，變成普通的 MP4。
+  - 一次寫一段（背景執行緒）：需要時解密；是 fMP4 就直接用，不是的（MPEG-TS、AAC）由媒體核心轉成 fMP4（`MediaCore.fragment`），不重新編碼，每一格留著原本的時間。
+    分段前面被塞了別的東西（例如圖片的開頭）時，從 TS 的第一個封包開始讀。
+  - 時間：清單說大約在哪裡，分段自己的時鐘說確切在哪裡。每個不連續區段（`#EXT-X-DISCONTINUITY`）和每一軌記一個差值，影像和聲音盡量共用同一個；影片從畫面的第一段開始算 0。
+    每一段都從 0 起算的（單純的 AAC）接在前一段後面。
+  - fMP4 標頭裡的 edit list（`edts`）說每一軌從哪裡開始播，照著移；影像和聲音靠它對齊。網頁的 MSE 不看這個。
+  - 每一軌的第一段都到了才開檔，因為檔頭要寫出所有的軌。
+  - 有人在等的分段標成優先（`TransferOrder.isUrgent`，系統的傳輸優先權）；播放一部影片時，其他 HLS／DASH 任務只留一條連線。
+    系統對一台伺服器最多同時連 4 條，而且不照順序開始，不這樣做的話播放器等的那段會被擠掉。
+  - 讀不了的分段重抓，3 次都不行就少這一段（`FilmTimes.lost`）；一段都沒寫進去過才算失敗。
+  - app 在背景被暫停時分段照抓，回到 app 才寫進去。
+- 進度存在任務的 `engineState`（`StreamEngine.Plan`：階段、清單、軌、已抓到和已寫進去的分段、時間的差值），重開 app 從這裡接著做；完成後清掉。
+  繼續時 `RecordedFile.goOn` 把檔案剪到最後完整的地方再接著寫，軌的編號和時鐘不變。寫進去了、還沒記下來 app 就被關掉的分段會重抓，但不會寫兩次。
 - 檔名：描述檔的名稱去掉 `.m3u8`／`.mpd` 加上 `.mp4`；名稱太一般（`index`、`playlist`、`master` 等）時用網站名稱。
-- 進度文字：「讀取播放清單」、「分段 x/y」、「合併中」；大小在收到 3 個分段後估算。
-- 刪除任務：停掉傳輸，刪掉工作資料夾和任務記錄（選了刪檔案時也刪成品）。
-- 解密、轉檔、合併由平台提供（`StreamMediaTools`）：iOS 是 `AppleStreamTools`（CommonCrypto 的 AES-128-CBC，加上媒體核心）。沒有工具的平台只做不用解密、不用轉檔的（例如單軌 fMP4、DASH 單一檔案）。
+- 進度文字：「讀取播放清單」、「分段 x/y」；大小在收到 3 個分段後照時間估算。
+- 刪除任務：停掉傳輸，刪掉工作資料夾、還沒完成的影片和任務記錄（選了刪檔案時也刪成品）。
+- 解密和轉檔由平台提供（`StreamMediaTools`）：iOS 是 `AppleStreamTools`（CommonCrypto 的 AES-128-CBC，加上媒體核心）。沒有工具的平台只做不用解密、不用轉檔的（例如單軌 fMP4、DASH 單一檔案）。
+- 驗證（2026-12-25，邊下邊播）：模擬器上四分鐘的影片做成 TS 的 HLS、影音分開的 fMP4 HLS、有索引的 DASH。下載中播放、拖到還沒抓的地方、中途強制關掉 app 再開，
+  成品的 7200 格畫面和來源逐格相同，時間沒有偏移。
 - 驗證（2026-12-20）：DMCore 的 `StreamTests`（清單解析，引擎用假的工具跑加密 TS、主清單加獨立音軌、DASH、失敗、直播）；
   DMApple 的 `StreamToolsTests`（ffmpeg 做的加密 H.264＋AAC 和 HEVC＋AAC 片段，輸出用 AVFoundation 讀、每一幀都能解碼）；
   模擬器上從嗅探到的 `.m3u8` 下載成 MP4（ffprobe：H.264 160x120 75 幀、AAC 立體聲、3.04 秒，`ffmpeg -f null` 解碼沒有錯誤）。
@@ -1131,7 +1147,7 @@ indium.operation.onRequest(async (req) => ({ … }));   // 頁面（runtime.page
 - **誰在用**：
   - 引擎區和守護進程的 `indium.ffmpeg`、`indium.ffprobe`；wasm 的 `ffmpeg`、`ffmpegStop`、`ffprobe`（`MediaCall`、`WasmMedia`）。守護進程的 `indium.task(id).ffmpeg` 另外套那個任務的規則。
   - Gopeed 的 `runtime.ffmpeg.merge`、`convert`（`MediaWorkspace`）。
-  - HLS、DASH 的 TS 轉 MP4 和影音合併（`AppleStreamTools`）。原本自己寫的 TS 解析和 AVFoundation 合併拿掉了。
+  - HLS、DASH 的 TS 轉 fMP4（`AppleStreamTools`、`MediaCore.fragment`）。原本自己寫的 TS 解析和 AVFoundation 合併拿掉了。
 - **背景**：只在前景跑。JS 的執行環境結束時一起停。
 - 還沒做：WebCodecs（等有插件要用）、Linux 的 virtio-media、軟體解碼 AV1（要另外放 dav1d）。
 

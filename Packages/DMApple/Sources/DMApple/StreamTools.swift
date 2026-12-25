@@ -3,8 +3,7 @@ import DMCore
 import DMRuntime
 import Foundation
 
-/// The platform half of `builtin/hls` (plan section 11): CommonCrypto for AES-128, the media core for TS to MP4 and
-/// for joining video and audio.
+/// The platform half of `builtin/hls` (plan section 11): CommonCrypto for AES-128, the media core for TS to MP4.
 public struct AppleStreamTools: StreamMediaTools {
     private let media: any MediaCore
     public init(media: any MediaCore) { self.media = media }
@@ -30,14 +29,7 @@ public struct AppleStreamTools: StreamMediaTools {
         return out
     }
 
-    public func remuxTransportStream(_ input: URL, to output: URL) async throws {
-        // Timed metadata and the like have no place in an MP4.
-        try await media.join([MediaInput(input, ["v:0?", "a?"])], to: output, format: "mp4")
-    }
-
-    public func merge(video: URL, audio: URL, to output: URL) async throws {
-        try await media.join([MediaInput(video, ["v:0"]), MediaInput(audio, ["a:0"])], to: output, format: "mp4")
-    }
+    public func fragment(_ input: URL, to output: URL) async throws { try await media.fragment(input, to: output) }
 }
 
 enum StreamToolError: Error, LocalizedError {

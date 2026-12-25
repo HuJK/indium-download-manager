@@ -842,8 +842,9 @@ extension TaskCoordinator {
         // Web-page request references arrive with the local proxy (plan section 10, stage 6).
         case .ref(let ref): throw EngineContractError.requestReferenceUnavailable(ref)
         }
-        let job = TransferJob(taskID: taskID, request: request, file: path,
+        var job = TransferJob(taskID: taskID, request: request, file: path,
                               destination: folder(for: task).appendingPathComponent(path))
+        job.isUrgent = order.isUrgent
         guard request.usesCookieJar else {
             transfers.start(job)
             return job.id
@@ -851,7 +852,7 @@ extension TaskCoordinator {
         // A `cookies: "jar"` request gets the login cookie now (plan section 9); without login data
         // (the plugin may not use it) it goes without.
         let jar = task.loginPlugin.flatMap { cookieJar?($0) }
-        Task { @MainActor [weak self] in
+        Task { @MainActor [weak self, job] in
             var job = job
             if let cookie = await jar?.cookieHeader(for: request.url) { job.runtimeHeaders["Cookie"] = cookie }
             guard let self, self.store.task(taskID) != nil else { return }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// One media source of a page (MSE), kept as the MP4 it becomes. While the page feeds it, the file is a fragmented MP4
+/// The MP4 a film becomes that comes in segments: a page's media source (MSE), a stream (HLS, DASH). While it is fed, the file is a fragmented MP4
 /// that only grows, so it can be played already; in the end it gets its index and is an ordinary MP4, with every byte
 /// where it was: whoever plays it reads on. Nothing is encoded again, and what was recorded survives the app's end.
 public final class RecordedFile: @unchecked Sendable {
@@ -12,12 +12,15 @@ public final class RecordedFile: @unchecked Sendable {
         public var end: Double?
         /// `mode === "sequence"`: the media follows what came before, whatever its own times say.
         public var sequence: Bool
+        /// What its head says about when a track begins counts (`edts`).
+        public var edits: Bool
 
-        public init(offset: Double = 0, start: Double = 0, end: Double? = nil, sequence: Bool = false) {
+        public init(offset: Double = 0, start: Double = 0, end: Double? = nil, sequence: Bool = false, edits: Bool = false) {
             self.offset = offset
             self.start = start
             self.end = end
             self.sequence = sequence
+            self.edits = edits
         }
     }
 
@@ -81,8 +84,72 @@ public final class RecordedFile: @unchecked Sendable {
 
     public var contents: Contents { lock.withLock { known } }
 
-    /// A source buffer the page added.
-    public func open(buffer: Int, type: String) { queue.async { self.feeds[buffer] = self.feeds[buffer] ?? Feed(type: type) } }
+    /// A source buffer the page added. `takes`: only its picture (true) or its sound (false).
+    public func open(buffer: Int, type: String, takes isVideo: Bool? = nil) {
+        queue.async { self.feeds[buffer] = self.feeds[buffer] ?? Feed(type: type, isVideo: isVideo) }
+    }
+
+    /// After its buffers are open, before anything else: goes on with the file as it was left, also when the app was ended
+    /// over it. What came whole of it stays, its tracks keep their numbers and clocks, and none of it is written twice.
+    public func goOn() async throws {
+        try await onQueue { file in
+            guard file.file == nil, FileManager.default.fileExists(atPath: file.url.path) else { return }
+            let handle = try FileHandle(forUpdating: file.url), length = try handle.seekToEnd()
+            var at = UInt64(Self.beginning.count), whole = at, pieces: UInt32 = 0, inits: [Init] = []
+            while at + 8 <= length {
+                try handle.seek(toOffset: at)
+                let head = Bytes(try handle.read(upToCount: 8) ?? Data()), size = UInt64(head.u32(0)), name = head.name(4)
+                guard size >= 8, size <= length - at else { break }
+                if name == "moov" {
+                    try handle.seek(toOffset: at)
+                    let moov = Bytes(try handle.read(upToCount: Int(size)) ?? Data())
+                    // Not the index of a file that was finished.
+                    if moov.find(["mvex"], in: 8..<moov.count) != nil { inits = try Init.read(moov).values.sorted { $0.id < $1.id } }
+                }
+                at += size
+                if name == "moof" { pieces += 1 } else { whole = at }
+            }
+            guard !inits.isEmpty else { return try handle.close() }
+            try handle.truncate(atOffset: whole)
+            try handle.seekToEnd()
+            let had = try RecordedTrack.read(file.url)
+            (file.file, file.pieces) = (handle, pieces)
+            file.tracks = inits.map { info in
+                let buffer = file.feeds.keys.sorted().first { file.feeds[$0]!.isVideo.map { $0 == info.isVideo } ?? true } ?? 0
+                return WrittenTrack(buffer: buffer, info: info, goesOn: had.first { $0.key == info.key })
+            }
+            file.described = file.tracks.map(\.info)
+            file.lock.withLock { file.known = Contents(bytes: Int64(whole), seconds: file.tracks.map(\.seconds).max() ?? 0, hasVideo: inits.contains(where: \.isVideo)) }
+        }
+    }
+
+    /// A segment that is here whole, in one file or several (what it needs to be read, then itself). It is in the film
+    /// after this. `offset`: from the segment's clock to the film's.
+    public func add(_ segment: [URL], buffer: Int, offset: Double) async throws {
+        try await onQueue { file in
+            guard file.feeds[buffer] != nil else { return }
+            // A beginning before 0 is kept: it is moved in the end.
+            let placement = Placement(offset: offset, start: -3600, edits: true)
+            for part in segment {
+                let handle = try FileHandle(forReadingFrom: part)
+                defer { try? handle.close() }
+                while let data = try handle.read(upToCount: 1 << 22), !data.isEmpty {
+                    file.feeds[buffer]!.take(data, placement)
+                    try file.read(buffer)
+                }
+            }
+            try file.giveUp(buffer)
+        }
+    }
+
+    private func onQueue(_ work: @escaping @Sendable (RecordedFile) throws -> Void) async throws {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            queue.async { [self] in
+                guard !stopped else { return done.resume(throwing: CancellationError()) }
+                done.resume(with: Result { try work(self) })
+            }
+        }
+    }
 
     /// How long it becomes, as the page says; whoever plays it on the way can show that.
     public func lasts(_ seconds: Double) {
@@ -188,14 +255,14 @@ public final class RecordedFile: @unchecked Sendable {
             }
             switch name {
             case "moov":
-                let found = try Init.read(Bytes(bytes))
+                let only = feeds[buffer]!.isVideo, all = try Init.read(Bytes(bytes)), found = all.filter { only == nil || $0.value.isVideo == only }
                 // What waits was made with the words before.
-                if tracks.contains(where: { track in track.buffer == buffer && found.values.contains { $0.key == track.info.key && $0 != track.info } }) { try flush() }
-                feeds[buffer]!.tracks = found
+                if tracks.contains(where: { track in track.buffer == buffer && found.values.contains { $0.key == track.info.key && !$0.isLike(track.info) } }) { try flush() }
+                (feeds[buffer]!.tracks, feeds[buffer]!.all) = (found, all)
                 for info in found.values.sorted(by: { $0.key < $1.key }) { describe(info, buffer) }
                 if !held.isEmpty { try flushIfComplete() }
             case "moof":
-                let fragments = try Fragment.read(Bytes(bytes), at: at, inits: feeds[buffer]!.tracks)
+                let known = feeds[buffer]!.tracks, fragments = try Fragment.read(Bytes(bytes), at: at, inits: feeds[buffer]!.all).filter { known[$0.track.id] != nil }
                 feeds[buffer]!.wait(for: fragments, at: at)
             default: break
             }
@@ -203,7 +270,9 @@ public final class RecordedFile: @unchecked Sendable {
     }
 
     private func describe(_ info: Init, _ buffer: Int) {
-        if let i = tracks.firstIndex(where: { $0.buffer == buffer && $0.info.key == info.key }) { tracks[i].info = info } else {
+        if let i = tracks.firstIndex(where: { $0.buffer == buffer && $0.info.key == info.key }) {
+            if !tracks[i].info.isLike(info) { tracks[i].info = info }
+        } else {
             tracks.append(WrittenTrack(buffer: buffer, info: info))
         }
     }
@@ -327,6 +396,8 @@ public final class RecordedFile: @unchecked Sendable {
 private struct Feed {
     let type: String
     var tracks: [UInt32: Init] = [:]
+    /// With those that are not taken.
+    var all: [UInt32: Init] = [:]
     /// Of a `moof`: its frames are taken once the last of them came.
     var waiting: [Fragment]?
     private(set) var needed: UInt64 = 0
@@ -340,7 +411,10 @@ private struct Feed {
     private var at: UInt64 = 0
     private var placements: [(from: UInt64, placement: RecordedFile.Placement)] = []
 
-    init(type: String) { self.type = type }
+    /// Only its picture, or only its sound; nil: both.
+    let isVideo: Bool?
+
+    init(type: String, isVideo: Bool?) { (self.type, self.isVideo) = (type, isVideo) }
 
     private var start: UInt64 { received - UInt64(pending.count) }
 
@@ -411,6 +485,16 @@ private struct WrittenTrack {
     /// What came of each quality.
     private var had: [(info: Init, parts: Parts<Int64>)] = []
 
+    /// Of a file that is gone on with: what it had before.
+    private var before = Parts<Int64>()
+
+    init(buffer: Int, info: Init, goesOn track: RecordedTrack?) {
+        (self.buffer, self.info, timescale) = (buffer, info, info.timescale)
+        guard let track else { return }
+        (end, length) = (track.end, track.length)
+        track.spans().forEach { before.add($0) }
+    }
+
     init(buffer: Int, info: Init) {
         self.buffer = buffer
         self.info = info
@@ -425,6 +509,7 @@ private struct WrittenTrack {
         let own = had.firstIndex { $0.info == info } ?? had.count
         if own == had.count { had.append((info, Parts())) }
         let slack = max(1, timescale / 50)
+        guard before.missing(in: part).contains(where: { $0.upperBound - $0.lowerBound > slack }) else { return false }
         guard had[own].parts.missing(in: part).contains(where: { $0.upperBound - $0.lowerBound > slack }) else { return false }
         had[own].parts.add(part)
         return true
@@ -437,7 +522,7 @@ private struct WrittenTrack {
         let scale = Double(timescale) / Double(fragment.track.timescale)
         let exact = timescale % fragment.track.timescale == 0 ? timescale / fragment.track.timescale : nil
         func ticks(_ value: Int64) -> Int64 { exact.map { value * $0 } ?? Int64((Double(value) * scale).rounded()) }
-        var shift = Int64((placement.offset * Double(timescale)).rounded())
+        var shift = Int64((placement.offset * Double(timescale)).rounded()) - (placement.edits ? ticks(fragment.track.edit) : 0)
         if placement.sequence, let first = fragment.samples.map({ $0.dts + $0.cts }).min() { shift = (end ?? shift) - ticks(first) }
         let from = Int64((placement.start * Double(timescale)).rounded())
         let to = placement.end.map { $0 * Double(timescale) }.flatMap { $0 < Double(Int64.max / 4) ? Int64($0.rounded()) : nil }

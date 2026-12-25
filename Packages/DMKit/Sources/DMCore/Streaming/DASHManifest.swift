@@ -6,7 +6,7 @@ import FoundationXML
 /// A DASH manifest (MPD), as far as a downloader needs it: the first period's video and audio
 /// representations and the URLs of their segments. Covers `SegmentTemplate` (with `$Number$` or a
 /// `SegmentTimeline` and `$Time$`), `SegmentList`, and a single file per representation
-/// (`SegmentBase` / `BaseURL` only). Live manifests (`type="dynamic"`) are refused.
+/// (`SegmentBase`, whose index says where its segments are, or `BaseURL` only). Live manifests (`type="dynamic"`) are refused.
 public struct DASHManifest: Hashable, Sendable {
     public var duration: Double?
     public var representations: [DASHRepresentation]
@@ -133,8 +133,9 @@ public struct DASHManifest: Hashable, Sendable {
         private var setLanguage: String?
         private var rep: (id: String, bandwidth: Int, width: Int?, height: Int?, codecs: String?, mime: String?, base: URL)?
         private var repTemplate: Template?
-        private var repList: (initialization: String?, media: [String])?
-        private var repSingle = false
+        private var repList: (initialization: String?, media: [String], seconds: Double?)?
+        /// Where a single file's index ends.
+        private var repIndex: Int64?
 
         init(base: URL) {
             self.base = base
@@ -168,7 +169,7 @@ public struct DASHManifest: Hashable, Sendable {
                        Int(a["height"] ?? ""), a["codecs"], a["mimeType"] ?? setMime, setBase)
                 repTemplate = setTemplate
                 repList = nil
-                repSingle = false
+                repIndex = nil
             case "SegmentTemplate" where inFirstPeriod:
                 var t = (rep != nil ? repTemplate : setTemplate) ?? Template()
                 if let v = a["initialization"] { t.initialization = v }
@@ -184,13 +185,14 @@ public struct DASHManifest: Hashable, Sendable {
             case "SegmentTimeline" where inFirstPeriod:
                 if rep != nil { repTemplate?.timeline = [] } else { setTemplate?.timeline = [] }
             case "SegmentList" where inFirstPeriod && rep != nil:
-                repList = (nil, [])
+                let scale = Double(a["timescale"] ?? "") ?? 1
+                repList = (nil, [], a["duration"].flatMap(Double.init).map { $0 / max(scale, 1) })
             case "Initialization" where inFirstPeriod && rep != nil:
                 if repList != nil { repList?.initialization = a["sourceURL"] }
             case "SegmentURL" where inFirstPeriod && rep != nil:
                 if let media = a["media"] { repList?.media.append(media) }
             case "SegmentBase" where inFirstPeriod && rep != nil:
-                repSingle = true
+                repIndex = a["indexRange"].flatMap { $0.split(separator: "-").last }.flatMap { Int64($0) }
             default:
                 break
             }
@@ -229,10 +231,11 @@ public struct DASHManifest: Hashable, Sendable {
                 ?? (r.height != nil ? .video : r.codecs.map { $0.hasPrefix("mp4a") || $0.hasPrefix("opus") || $0.hasPrefix("ac-3") || $0.hasPrefix("ec-3") ? .audio : .video })
             guard let kind else { return }
             var initialization: URL?
-            var segments: [URL] = []
+            var segments: [URL] = [], starts: [Double] = [], end: Double?
             if let list = repList {
                 initialization = list.initialization.flatMap { URL(string: $0, relativeTo: r.base)?.absoluteURL }
                 segments = list.media.compactMap { URL(string: $0, relativeTo: r.base)?.absoluteURL }
+                if let seconds = list.seconds { starts = segments.indices.map { Double($0) * seconds } }
             } else if let t = repTemplate, let media = t.media {
                 initialization = t.initialization.flatMap {
                     URL(string: DASHManifest.fill($0, id: r.id, bandwidth: r.bandwidth, number: nil, time: nil), relativeTo: r.base)?.absoluteURL
@@ -250,16 +253,23 @@ public struct DASHManifest: Hashable, Sendable {
                         }
                         for _ in 0...max(0, repeats) {
                             let path = DASHManifest.fill(media, id: r.id, bandwidth: r.bandwidth, number: number, time: time)
-                            if let url = URL(string: path, relativeTo: r.base)?.absoluteURL { segments.append(url) }
+                            if let url = URL(string: path, relativeTo: r.base)?.absoluteURL {
+                                segments.append(url)
+                                starts.append(Double(time - t.presentationOffset) / Double(t.timescale))
+                            }
                             time += s.d
                             number += 1
+                            end = Double(time - t.presentationOffset) / Double(t.timescale)
                         }
                     }
                 } else if let d = t.duration, d > 0, let total = duration {
                     let count = Int((total * Double(t.timescale) / Double(d)).rounded(.up))
                     for i in 0..<count {
                         let path = DASHManifest.fill(media, id: r.id, bandwidth: r.bandwidth, number: t.startNumber + i, time: nil)
-                        if let url = URL(string: path, relativeTo: r.base)?.absoluteURL { segments.append(url) }
+                        if let url = URL(string: path, relativeTo: r.base)?.absoluteURL {
+                            segments.append(url)
+                            starts.append(Double(i) * Double(d) / Double(t.timescale))
+                        }
                     }
                 }
             } else {
@@ -267,9 +277,13 @@ public struct DASHManifest: Hashable, Sendable {
                 segments = [r.base]
             }
             guard !segments.isEmpty else { return }
+            let total = max(end ?? 0, duration ?? 0, (starts.last ?? 0) + 0.001)
+            // Nobody says how long they are: as long as each other.
+            if starts.count != segments.count { starts = segments.indices.map { Double($0) * total / Double(segments.count) } }
             representations.append(DASHRepresentation(id: r.id, kind: kind, bandwidth: r.bandwidth, width: r.width,
                                                       height: r.height, codecs: r.codecs, language: setLanguage,
-                                                      initialization: initialization, segments: segments))
+                                                      initialization: initialization, segments: segments, starts: starts, seconds: end ?? total,
+                                                      indexEnd: repIndex))
         }
 
         static func kind(contentType: String?, mime: String?) -> DASHRepresentation.Kind? {
@@ -292,4 +306,9 @@ public struct DASHRepresentation: Hashable, Sendable {
     public var language: String?
     public var initialization: URL?
     public var segments: [URL]
+    /// When each segment begins, and how long all of it is, in seconds.
+    public var starts: [Double] = []
+    public var seconds = 0.0
+    /// It is one file that comes in pieces: where the index of them ends (its last byte).
+    public var indexEnd: Int64?
 }

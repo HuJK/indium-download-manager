@@ -21,16 +21,25 @@ final class StreamToolsTests: XCTestCase {
         if ProcessInfo.processInfo.environment["KEEP_STREAM_TEST"] == nil { try? FileManager.default.removeItem(at: root) } else { print("kept \(root.path)") }
     }
 
-    private func joined(_ folder: String, count: Int, key: Data?) throws -> URL {
-        let tools = AppleStreamTools(media: FFmpeg())
-        var all = Data()
+    /// Segments in one film, as the engine does it.
+    private func film(_ folder: String, count: Int, key: Data? = nil) async throws -> URL {
+        let tools = AppleStreamTools(media: FFmpeg()), out = root.appendingPathComponent("\(folder).mp4"), film = RecordedFile(out)
+        film.open(buffer: 0, type: "video/mp4")
+        var from: Double?
         for i in 0..<count {
             let data = try Data(contentsOf: Self.fixtures.appendingPathComponent("\(folder)/seg\(i).ts"))
-            all += try key.map { try tools.decryptAES128CBC(data, key: $0, iv: Data(count: 16)) } ?? data
+            let ts = root.appendingPathComponent("\(folder)\(i).ts"), mp4 = root.appendingPathComponent("\(folder)\(i).mp4")
+            try (try key.map { try tools.decryptAES128CBC(data, key: $0, iv: Data(count: 16)) } ?? data).write(to: ts)
+            try await tools.fragment(ts, to: mp4)
+            let span = try XCTUnwrap(MovieSegment.read([mp4]).span)
+            from = from ?? span.lowerBound
+            XCTAssertEqual(span.lowerBound - from!, Double(i), accuracy: 0.1, "every segment keeps its time")
+            try await film.add([mp4], buffer: 0, offset: -from!)
         }
-        let ts = root.appendingPathComponent("\(folder).ts")
-        try all.write(to: ts)
-        return ts
+        let heads = try Data(contentsOf: out).ranges(of: Data("mvex".utf8)).count
+        XCTAssertEqual(heads, 1, "nothing in a segment's head is about that segment alone")
+        try await film.finish()
+        return out
     }
 
     private func assertPlayable(_ url: URL, video: CMVideoCodecType, seconds: Double,
@@ -59,17 +68,11 @@ final class StreamToolsTests: XCTestCase {
 
     func testAnEncryptedH264StreamBecomesAnMP4() async throws {
         let key = try Data(contentsOf: Self.fixtures.appendingPathComponent("aes/key.bin"))
-        let ts = try joined("aes", count: 3, key: key)
-        let mp4 = root.appendingPathComponent("aes.mp4")
-        try await AppleStreamTools(media: FFmpeg()).remuxTransportStream(ts, to: mp4)
-        try await assertPlayable(mp4, video: kCMVideoCodecType_H264, seconds: 3)
+        try await assertPlayable(try await film("aes", count: 3, key: key), video: kCMVideoCodecType_H264, seconds: 3)
     }
 
     func testAnHEVCStreamBecomesAnMP4() async throws {
-        let ts = try joined("hevc", count: 2, key: nil)
-        let mp4 = root.appendingPathComponent("hevc.mp4")
-        try await AppleStreamTools(media: FFmpeg()).remuxTransportStream(ts, to: mp4)
-        try await assertPlayable(mp4, video: kCMVideoCodecType_HEVC, seconds: 2)
+        try await assertPlayable(try await film("hevc", count: 2), video: kCMVideoCodecType_HEVC, seconds: 2)
     }
 
     func testAWrongKeyIsAnError() throws {
@@ -85,7 +88,7 @@ final class StreamToolsTests: XCTestCase {
         let junk = root.appendingPathComponent("junk.ts")
         try Data(repeating: 1, count: 4000).write(to: junk)
         do {
-            try await AppleStreamTools(media: FFmpeg()).remuxTransportStream(junk, to: root.appendingPathComponent("j.mp4"))
+            try await AppleStreamTools(media: FFmpeg()).fragment(junk, to: root.appendingPathComponent("j.mp4"))
             XCTFail("should throw")
         } catch {}
     }

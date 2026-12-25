@@ -20,7 +20,7 @@ final class FragmentedMP4Tests: XCTestCase {
         try writeWithMoovDuration(Self.media.appendingPathComponent("audio.m4s"), to: audio, seconds: 2)
 
         let output = root.appendingPathComponent("out.mp4")
-        try await AppleStreamTools(media: FFmpeg()).merge(video: video, audio: audio, to: output)
+        try await FFmpeg().join([MediaInput(video, ["v:0"]), MediaInput(audio, ["a:0"])], to: output, format: "mp4")
         let asset = AVURLAsset(url: output)
         let seconds = try await asset.load(.duration).seconds
         XCTAssertEqual(seconds, 2, accuracy: 0.2)

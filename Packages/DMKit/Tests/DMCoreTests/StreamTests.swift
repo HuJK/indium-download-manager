@@ -113,6 +113,8 @@ final class DASHManifestTests: XCTestCase {
         XCTAssertEqual(manifest.choose(height: 720).video?.id, "v720")
         XCTAssertEqual(audio?.language, "en")
         XCTAssertEqual(audio?.segments.map(\.lastPathComponent), ["0.m4s", "96000.m4s", "192000.m4s", "288000.m4s"])
+        XCTAssertEqual(audio?.starts, [0, 2, 4, 6])
+        XCTAssertEqual(audio?.seconds, 7)
     }
 
     func testASegmentListAndASingleFile() throws {
@@ -133,6 +135,8 @@ final class DASHManifestTests: XCTestCase {
         XCTAssertEqual(manifest.videos.first?.segments.map(\.lastPathComponent), ["s1.m4s", "s2.m4s"])
         XCTAssertEqual(manifest.videos.first?.initialization?.lastPathComponent, "i.mp4")
         XCTAssertEqual(manifest.audios.first?.segments.map(\.absoluteString), ["https://audio.test/track.m4a"])
+        XCTAssertEqual(manifest.videos.first?.starts, [0, 30], "nobody says how long they are")
+        XCTAssertEqual(manifest.audios.first?.indexEnd, 100)
     }
 
     func testLiveManifestsAreRefused() {
@@ -149,18 +153,78 @@ final class DASHManifestTests: XCTestCase {
     }
 }
 
-/// Media tools that need no platform: XOR stands in for AES so the test can check which key and
-/// IV reach each segment; "remuxing" and "merging" write markers around the input.
+/// A made-up track with one frame a second, whose bytes say which one it is.
+struct Clip {
+    var isVideo = true
+    var scale: Int64 = 90_000
+    /// Seconds its head takes away, and seconds of nothing before that.
+    var edit = 0.0
+    var empty = 0.0
+
+    var head: Data {
+        Box("ftyp") { $0.text("isom"); $0.u32(0) }.data + Box("moov") { moov in
+            moov.movieHeader(length: 0, tracks: 1)
+            let look = TrackLook(isVideo: isVideo, timescale: scale, language: 0x55c4, matrix: Data(), width: isVideo ? 64 << 16 : 0, height: isVideo ? 48 << 16 : 0)
+            moov.track(1, look, length: 0, shown: 0, edits: { edts in
+                edts.box("elst") {
+                    $0.u32(0); $0.u32(2)
+                    $0.u32(UInt32(empty * 1000)); $0.u32(.max); $0.u32(0x1_0000)
+                    $0.u32(0); $0.u32(UInt32(edit * Double(scale))); $0.u32(0x1_0000)
+                }
+            }) { stbl in
+                stbl.box("stsd") { $0.u32(0); $0.u32(1); $0.box(isVideo ? "avc1" : "mp4a") { $0.append(Data(count: 28)) } }
+            }
+            moov.box("mvex") { $0.box("trex") { $0.u32(0); $0.u32(1); $0.u32(1); $0.u32(0); $0.u32(0); $0.u32(0) } }
+        }.data
+    }
+
+    /// `frames`: their bytes; the first one is at `at` seconds on the segment's own clock.
+    func segment(_ frames: [String], at: Double) -> Data {
+        func moof(_ size: Int) -> Data {
+            Box("moof") { moof in
+                moof.box("mfhd") { $0.u32(0); $0.u32(1) }
+                moof.box("traf") { traf in
+                    traf.box("tfhd") { $0.u32(0x2_0000); $0.u32(1) }
+                    traf.box("tfdt") { $0.u32(0x100_0000); $0.u64(UInt64(at * Double(scale))) }
+                    traf.box("trun") { out in
+                        out.u32(0x701); out.u32(UInt32(frames.count)); out.u32(UInt32(size + 8))
+                        frames.forEach { out.u32(UInt32(scale)); out.u32(UInt32($0.utf8.count)); out.u32(0x200_0000) }
+                    }
+                }
+            }.data
+        }
+        return moof(moof(0).count) + Box("mdat") { out in frames.forEach { out.text($0) } }.data
+    }
+
+    /// `v3@7.0`: every frame of a film, and when it is shown.
+    static func frames(_ film: URL) throws -> [String] {
+        let data = try Data(contentsOf: film)
+        return try RecordedTrack.read(film).flatMap { track in
+            track.frames.map { String(decoding: data[Int($0.at)..<(Int($0.at) + $0.size)], as: UTF8.self) + String(format: "@%.1f", track.seconds($0.pts)) }
+        }
+    }
+}
+
+/// Media tools that need no platform: XOR stands in for AES so the test can check which key and IV reach each segment;
+/// a "transport stream" is `TS <seconds> <frame> <frame> ...`.
 struct FakeMediaTools: StreamMediaTools {
     func decryptAES128CBC(_ data: Data, key: Data, iv: Data) throws -> Data {
         Data(data.enumerated().map { $0.element ^ key[$0.offset % 16] ^ iv[$0.offset % 16] })
     }
-    func remuxTransportStream(_ input: URL, to output: URL) async throws {
-        try (Data("MP4[".utf8) + Data(contentsOf: input) + Data("]".utf8)).write(to: output)
+    func fragment(_ input: URL, to output: URL) async throws {
+        let words = String(decoding: try Data(contentsOf: input), as: UTF8.self).split(separator: " ").map(String.init)
+        guard words.count > 2, words[0] == "TS", let at = Double(words[1]) else { throw MediaError("no transport stream") }
+        let clip = Clip()
+        try (clip.head + clip.segment(Array(words[2...]), at: at)).write(to: output)
     }
-    func merge(video: URL, audio: URL, to output: URL) async throws {
-        try (Data("V[".utf8) + Data(contentsOf: video) + Data("]A[".utf8) + Data(contentsOf: audio) + Data("]".utf8)).write(to: output)
-    }
+}
+
+/// Holds a server's answers back.
+private final class Gate: @unchecked Sendable {
+    private let lock = NSCondition()
+    private var isOpen = false
+    func open() { lock.withLock { isOpen = true; lock.broadcast() } }
+    func wait() { lock.withLock { while !isOpen, lock.wait(until: Date().addingTimeInterval(10)) {} } }
 }
 
 @MainActor
@@ -191,9 +255,10 @@ final class StreamEngineTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func serve(_ files: [String: Data]) throws {
+    private func serve(_ files: [String: Data], _ first: @escaping @Sendable (TestHTTPServer.Request) -> Void = { _ in }) throws {
         let table = files
         server = try TestHTTPServer { request in
+            first(request)
             guard let body = table[request.path] else { return .init(status: 404) }
             if let range = request.headers.first(where: { $0.key.lowercased() == "range" })?.value,
                let spec = range.split(separator: "=").last {
@@ -225,12 +290,29 @@ final class StreamEngineTests: XCTestCase {
         return store.task(id)
     }
 
-    private func output(_ task: DownloadTask?) throws -> Data {
+    private func output(_ task: DownloadTask?) throws -> [String] {
         let entry = try XCTUnwrap(task?.entries.first)
         XCTAssertEqual(entry.state, .completed, entry.error ?? "")
         let path = try XCTUnwrap(entry.savedPath)
-        return try Data(contentsOf: layout.downloadsRoot.appendingPathComponent(path))
+        return try Clip.frames(layout.downloadsRoot.appendingPathComponent(path))
     }
+
+    private func wait(_ what: String, _ isTrue: () throws -> Bool) async throws {
+        for _ in 0..<500 {
+            if try isTrue() { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("it never came: \(what)")
+    }
+
+    /// `count` segments of two seconds, `s0.ts` and so on, on a clock that begins at 10.
+    private func playlist(_ count: Int, _ folder: String) -> [String: Data] {
+        var files = ["/\(folder)/p.m3u8": Data(("#EXTM3U\n#EXT-X-TARGETDURATION:2\n" + (0..<count).map { "#EXTINF:2,\ns\($0).ts\n" }.joined() + "#EXT-X-ENDLIST\n").utf8)]
+        for i in 0..<count { files["/\(folder)/s\(i).ts"] = Data("TS \(10 + 2 * i) f\(2 * i) f\(2 * i + 1)".utf8) }
+        return files
+    }
+
+    private var asked: [String] { server.requests.map(\.path).filter { !$0.hasSuffix(".m3u8") }.map { ($0 as NSString).lastPathComponent } }
 
     /// A stream as another task's subtask: its segments are the app's background downloads as always, and the
     /// joined file goes to that task's folder.
@@ -238,7 +320,7 @@ final class StreamEngineTests: XCTestCase {
         let asker = ContractEngine(EngineRef(id: "m/p", displayName: "P", backgroundCapable: false), store: store)
         coordinator.register(asker)
         try serve(["/v/show.m3u8": Data("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\na.ts\n#EXTINF:2,\nb.ts\n#EXT-X-ENDLIST\n".utf8),
-                   "/v/a.ts": Data("<a>".utf8), "/v/b.ts": Data("<b>".utf8)])
+                   "/v/a.ts": Data("TS 0 a a".utf8), "/v/b.ts": Data("TS 2 b b".utf8)])
         let task = DownloadTask(title: "p", kind: .file, engine: asker.ref, entries: [TaskEntry(name: "p", request: TaskRequest(url: URL(string: "https://a.test/")!))])
         coordinator.add(task)
         let request = TaskRequest(url: URL(string: server.baseURL + "/v/show.m3u8")!)
@@ -247,11 +329,10 @@ final class StreamEngineTests: XCTestCase {
         let done = try XCTUnwrap(asker.children.last)
         XCTAssertEqual(done.kind, .finished, done.subtask.error ?? "")
         XCTAssertEqual(done.subtask.files.map(\.path), ["show.mp4"])
-        let made = try Data(contentsOf: coordinator.folder(for: task).appendingPathComponent("show.mp4"))
-        XCTAssertTrue(String(decoding: made, as: UTF8.self).contains("<a><b>"))
+        XCTAssertEqual(try Clip.frames(coordinator.folder(for: task).appendingPathComponent("show.mp4")), ["a@0.0", "a@1.0", "b@2.0", "b@3.0"])
     }
 
-    func testAnEncryptedTransportStreamIsDecryptedJoinedAndRemuxed() async throws {
+    func testAnEncryptedTransportStreamIsDecryptedAndJoined() async throws {
         let key = Data((0..<16).map { UInt8($0 * 3 + 1) })
         let fake = FakeMediaTools()
         func encrypt(_ text: String, sequence: Int) -> Data {
@@ -273,13 +354,13 @@ final class StreamEngineTests: XCTestCase {
             #EXT-X-ENDLIST
             """.utf8),
             "/keys/1": key,
-            "/live/a.ts": encrypt("<seg A>", sequence: 5),
-            "/live/b.ts": encrypt("<seg B>", sequence: 6),
-            "/live/c.ts": encrypt("<seg C>", sequence: 7),
+            "/live/a.ts": encrypt("TS 0 A A", sequence: 5),
+            "/live/b.ts": encrypt("TS 2 B B", sequence: 6),
+            "/live/c.ts": encrypt("TS 4 C C", sequence: 7),
         ])
         let id = add("/live/show.m3u8")
         let task = await finish(id)
-        XCTAssertEqual(String(decoding: try output(task), as: UTF8.self), "MP4[<seg A><seg B><seg C>]")
+        XCTAssertEqual(try output(task), ["A@0.0", "A@1.0", "B@2.0", "B@3.0", "C@4.0", "C@5.0"])
         XCTAssertEqual(task?.entries.first?.name, "show.mp4")
         XCTAssertNil(task?.engineState)
         // The key was fetched once.
@@ -287,6 +368,7 @@ final class StreamEngineTests: XCTestCase {
     }
 
     func testAMasterPlaylistWithSeparateAudioIsMerged() async throws {
+        let video = Clip(), audio = Clip(isVideo: false, scale: 48_000)
         try serve([
             "/m/master.m3u8": Data("""
             #EXTM3U
@@ -298,12 +380,13 @@ final class StreamEngineTests: XCTestCase {
             """.utf8),
             "/m/high.m3u8": Data("#EXTM3U\n#EXT-X-MAP:URI=\"vinit.mp4\"\n#EXTINF:1,\nv1.m4s\n#EXTINF:1,\nv2.m4s\n#EXT-X-ENDLIST\n".utf8),
             "/m/audio.m3u8": Data("#EXTM3U\n#EXT-X-MAP:URI=\"ainit.mp4\"\n#EXTINF:1,\na1.m4s\n#EXT-X-ENDLIST\n".utf8),
-            "/m/vinit.mp4": Data("VI".utf8), "/m/v1.m4s": Data("v1".utf8), "/m/v2.m4s": Data("v2".utf8),
-            "/m/ainit.mp4": Data("AI".utf8), "/m/a1.m4s": Data("a1".utf8),
+            "/m/vinit.mp4": video.head, "/m/v1.m4s": video.segment(["v1"], at: 5), "/m/v2.m4s": video.segment(["v2"], at: 6),
+            "/m/ainit.mp4": audio.head, "/m/a1.m4s": audio.segment(["a1"], at: 5.5),
         ])
         let id = add("/m/master.m3u8", name: "My film.m3u8")
         let task = await finish(id)
-        XCTAssertEqual(String(decoding: try output(task), as: UTF8.self), "V[VIv1v2]A[AIa1]")
+        // One clock: the sound begins half a second after the picture, as it does there.
+        XCTAssertEqual(try output(task).sorted(), ["a1@0.5", "v1@0.0", "v2@1.0"])
         XCTAssertEqual(task?.entries.first?.name, "My film.mp4")
         XCTAssertFalse(server.requests.contains { $0.path == "/m/low.m3u8" })
     }
@@ -316,11 +399,11 @@ final class StreamEngineTests: XCTestCase {
             <SegmentTemplate timescale="1" duration="1" startNumber="0" initialization="init.mp4" media="s$Number$.m4s"/>
             <Representation id="v" bandwidth="1"/></AdaptationSet></Period></MPD>
             """.utf8),
-            "/d/init.mp4": Data("I".utf8), "/d/s0.m4s": Data("0".utf8), "/d/s1.m4s": Data("1".utf8), "/d/s2.m4s": Data("2".utf8),
+            "/d/init.mp4": Clip().head, "/d/s0.m4s": Clip().segment(["0"], at: 0), "/d/s1.m4s": Clip().segment(["1"], at: 1), "/d/s2.m4s": Clip().segment(["2"], at: 2),
         ])
         for (chosen, saved) in [(nil, "x.mp4"), ("My film", "My film.mp4"), ("Vol. 2", "Vol. 2.mp4"), ("a.mp4", "a.mp4")] {
             let task = await finish(add("/d/x.mpd", chosen: chosen))
-            XCTAssertEqual(String(decoding: try output(task), as: UTF8.self), "I012")
+            XCTAssertEqual(try output(task), ["0@0.0", "1@1.0", "2@2.0"])
             XCTAssertEqual(task?.entries.first?.savedPath, saved)
         }
     }
@@ -328,7 +411,7 @@ final class StreamEngineTests: XCTestCase {
     func testAMissingSegmentFailsAfterItsTriesAndKeepsWhatArrived() async throws {
         try serve([
             "/f/p.m3u8": Data("#EXTM3U\n#EXTINF:1,\nok.ts\n#EXTINF:1,\ngone.ts\n#EXT-X-ENDLIST\n".utf8),
-            "/f/ok.ts": Data("ok".utf8),
+            "/f/ok.ts": Data("TS 0 ok".utf8),
         ])
         let task = await finish(add("/f/p.m3u8"))
         XCTAssertEqual(task?.entries.first?.state, .failed)
@@ -342,15 +425,211 @@ final class StreamEngineTests: XCTestCase {
     func testDeletingATaskTakesItsRecordAndParts() async throws {
         try serve([
             "/g/p.m3u8": Data("#EXTM3U\n#EXTINF:1,\nok.ts\n#EXTINF:1,\ngone.ts\n#EXT-X-ENDLIST\n".utf8),
-            "/g/ok.ts": Data("ok".utf8),
+            "/g/ok.ts": Data("TS 0 ok".utf8),
         ])
         let id = add("/g/p.m3u8")
         let task = await finish(id)
         let folder = coordinator.folder(for: try XCTUnwrap(task)).appendingPathComponent(StreamEngine.work)
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        let film = folder.deletingLastPathComponent().appendingPathComponent("p.mp4")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: film.path))
         coordinator.delete(id, deleteFiles: true)
         XCTAssertNil(store.task(id))
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: film.path))
+    }
+
+    // MARK: Played on the way
+
+    func testAFilmCanBeReadWhileItComes() async throws {
+        let gate = Gate()
+        try serve(playlist(6, "w")) { if $0.path.hasSuffix("s3.ts") { gate.wait() } }
+        engine.concurrency = 1
+        let id = add("/w/p.m3u8"), entry = try XCTUnwrap(store.task(id)?.entries.first?.id)
+        try await wait("the first segments") { (self.engine.readable(id, entry, from: 0)?.bytes ?? 0) > 0 && self.asked.last == "s3.ts" }
+        XCTAssertTrue(coordinator.playsUnfinished(entry, in: id))
+        XCTAssertEqual(engine.film(id, entry), FilmTimes(span: 0..<12), "all of it is known from the playlist")
+        XCTAssertNil(store.task(id)?.entries.first?.knownBytes)
+        try await wait("three segments") { try Clip.frames(try XCTUnwrap(self.engine.readable(id, entry, from: 0)).file).count == 6 }
+        gate.open()
+        let task = await finish(id)
+        XCTAssertEqual(try output(task), (0..<12).map { "f\($0)@\($0).0" })
+        XCTAssertNil(engine.readable(id, entry, from: 0))
+    }
+
+    func testWhatIsWatchedComesFirst() async throws {
+        let gate = Gate()
+        try serve(playlist(10, "o")) { if $0.path.hasSuffix("s1.ts") { gate.wait() } }
+        engine.concurrency = 1
+        let id = add("/o/p.m3u8"), entry = try XCTUnwrap(store.task(id)?.entries.first?.id)
+        try await wait("the second segment") { self.asked.last == "s1.ts" }
+        engine.priority(id, [WantedFile(entry: entry, path: "p.mp4", rank: 1, times: [13..<16.5, 5..<6])])
+        gate.open()
+        let task = await finish(id)
+        XCTAssertEqual(asked, [0, 1, 6, 7, 8, 2, 3, 4, 5, 9].map { "s\($0).ts" })
+        XCTAssertEqual(try output(task), (0..<20).map { "f\($0)@\($0).0" })
+    }
+
+    func testPictureAndSoundOfWhatIsWatchedComeTogether() async throws {
+        let video = Clip(), audio = Clip(isVideo: false, scale: 48_000), gate = Gate()
+        func list(_ name: String) -> Data { Data(("#EXTM3U\n#EXT-X-MAP:URI=\"\(name).mp4\"\n" + (0..<8).map { "#EXTINF:2,\n\(name)\($0).m4s\n" }.joined() + "#EXT-X-ENDLIST\n").utf8) }
+        var files = ["/t/m.m3u8": Data("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"a.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"a\"\nv.m3u8\n".utf8),
+                     "/t/v.m3u8": list("v"), "/t/a.m3u8": list("a"), "/t/v.mp4": video.head, "/t/a.mp4": audio.head]
+        for i in 0..<8 {
+            files["/t/v\(i).m4s"] = video.segment(["v\(2 * i)", "v\(2 * i + 1)"], at: Double(2 * i))
+            files["/t/a\(i).m4s"] = audio.segment(["a\(2 * i)", "a\(2 * i + 1)"], at: Double(2 * i))
+        }
+        try serve(files) { if $0.path.hasSuffix("v1.m4s") { gate.wait() } }
+        engine.concurrency = 1
+        let id = add("/t/m.m3u8", name: "m.m3u8"), entry = try XCTUnwrap(store.task(id)?.entries.first?.id)
+        try await wait("the second segment") { self.asked.last == "v1.m4s" }
+        engine.priority(id, [WantedFile(entry: entry, path: "m.mp4", rank: 1, times: [9..<13])])
+        gate.open()
+        let task = await finish(id)
+        XCTAssertEqual(asked.prefix(11).suffix(7), ["v1.m4s", "v4.m4s", "a4.m4s", "v5.m4s", "a5.m4s", "v6.m4s", "a6.m4s"])
+        XCTAssertEqual(Set(try output(task)), Set((0..<16).flatMap { ["v\($0)@\($0).0", "a\($0)@\($0).0"] }))
+    }
+
+    func testOtherFilmsYieldToTheOneThatIsWatched() async throws {
+        let gate = Gate()
+        try serve(playlist(14, "x").merging(playlist(14, "y")) { $1 }) { request in
+            guard !request.path.hasSuffix(".m3u8") else { return }
+            gate.wait()
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        engine.concurrency = 3
+        let one = add("/x/p.m3u8", name: "x.m3u8"), other = add("/y/p.m3u8", name: "y.m3u8")
+        try await wait("both") { self.asked.count == 6 }
+        let entry = try XCTUnwrap(store.task(one)?.entries.first?.id)
+        engine.priority(one, [WantedFile(entry: entry, path: "x.mp4", rank: 1, times: [8..<12])])
+        gate.open()
+        for (id, name) in [(one, "x"), (other, "y")] {
+            let task = await finish(id)
+            XCTAssertEqual(try output(task).count, 28, name)
+        }
+        let order = server.requests.map(\.path).filter { $0.hasSuffix(".ts") }.dropFirst(6)
+        let last = try XCTUnwrap(order.lastIndex { $0.hasPrefix("/x/") })
+        XCTAssertLessThan(order[..<last].filter { $0.hasPrefix("/y/") }.count, 7, "\(order)")
+    }
+
+    /// A film that is gone on with keeps its head: the player would take another one for another quality.
+    func testAFilmThatIsGoneOnWithKeepsItsHead() async throws {
+        let tracks = [Clip(scale: 15_360), Clip(isVideo: false, scale: 48_000)], url = root.appendingPathComponent("film.mp4")
+        func put(_ seconds: Range<Int>) async throws {
+            let film = RecordedFile(url)
+            film.open(buffer: 0, type: "video/mp4", takes: true)
+            film.open(buffer: 1, type: "audio/mp4", takes: false)
+            try await film.goOn()
+            for second in seconds {
+                for (buffer, clip) in tracks.enumerated() {
+                    let segment = root.appendingPathComponent("segment")
+                    try (clip.head + clip.segment(["\(buffer)\(second)"], at: Double(second))).write(to: segment)
+                    try await film.add([segment], buffer: buffer, offset: 0)
+                }
+            }
+            await film.close()
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try await put(0..<2)
+        let before = try Data(contentsOf: url).count
+        // Cut off in the middle of a piece; and the last one is given once more.
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data([0, 0, 1, 0]) + Data("moof".utf8) + Data(count: 20))
+        try handle.close()
+        try await put(1..<4)
+        XCTAssertEqual(try Clip.frames(url), ["00@0.0", "01@1.0", "02@2.0", "03@3.0", "10@0.0", "11@1.0", "12@2.0", "13@3.0"])
+        let data = try Data(contentsOf: url)
+        XCTAssertEqual(data.ranges(of: Data("mvex".utf8)).count, 1)
+        XCTAssertEqual(data[before + 4..<before + 8], Data("moof".utf8))
+    }
+
+    func testAPausedFilmGoesOnWhereItWas() async throws {
+        let gate = Gate()
+        try serve(playlist(6, "r")) { if $0.path.hasSuffix("s4.ts") { gate.wait() } }
+        engine.concurrency = 1
+        let id = add("/r/p.m3u8"), entry = try XCTUnwrap(store.task(id)?.entries.first?.id)
+        try await wait("four segments") { self.asked.last == "s4.ts" && (try? Clip.frames(self.engine.readable(id, entry, from: 0)!.file).count) == 8 }
+        coordinator.pause(id)
+        XCTAssertEqual(store.task(id)?.state, .paused)
+        XCTAssertNotNil(engine.readable(id, entry, from: 0), "what is there can be watched")
+        gate.open()
+
+        // As after the app was ended: a new engine, which only knows what was saved, and that late.
+        store.update(id) { task in
+            var plan = try! StreamEngine.decode(task.engineState!)
+            plan.written.remove("stream-parts/media/000003")
+            task.engineState = StreamEngine.encode(plan)
+        }
+        engine = StreamEngine(store: store, tools: FakeMediaTools())
+        engine.coordinator = coordinator
+        coordinator.register(engine)
+        coordinator.resume(id)
+        let task = await finish(id)
+        XCTAssertEqual(try output(task), (0..<12).map { "f\($0)@\($0).0" })
+        XCTAssertEqual(asked.filter { $0 == "s0.ts" }.count, 1)
+        XCTAssertEqual(asked.filter { $0 == "s3.ts" }.count, 2)
+    }
+
+    /// Picture and sound have times that only their heads bring together.
+    func testWhatTheHeadsSayAboutTheTimesCounts() async throws {
+        let video = Clip(edit: 2), audio = Clip(isVideo: false, scale: 48_000, edit: 1, empty: 0.5)
+        try serve([
+            "/e/m.m3u8": Data("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"a.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"a\"\nv.m3u8\n".utf8),
+            "/e/v.m3u8": Data("#EXTM3U\n#EXT-X-MAP:URI=\"v.mp4\"\n#EXTINF:1,\nv1.m4s\n#EXTINF:1,\nv2.m4s\n#EXT-X-ENDLIST\n".utf8),
+            "/e/a.m3u8": Data("#EXTM3U\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:1,\na1.m4s\n#EXT-X-ENDLIST\n".utf8),
+            "/e/v.mp4": video.head, "/e/v1.m4s": video.segment(["v1"], at: 2), "/e/v2.m4s": video.segment(["v2"], at: 3),
+            "/e/a.mp4": audio.head, "/e/a1.m4s": audio.segment(["a1"], at: 1),
+        ])
+        let task = await finish(add("/e/m.m3u8"))
+        XCTAssertEqual(try output(task).sorted(), ["a1@0.5", "v1@0.0", "v2@1.0"])
+    }
+
+    /// Advertising in between has a clock of its own, and the film goes on with its own after it.
+    func testDiscontinuitiesHaveTheirOwnClocks() async throws {
+        try serve([
+            "/c/p.m3u8": Data("#EXTM3U\n#EXTINF:2,\na.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\nad.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:2,\nb.ts\n#EXTINF:1,\nc.ts\n#EXT-X-ENDLIST\n".utf8),
+            "/c/a.ts": Data("TS 100 a1 a2".utf8), "/c/ad.ts": Data("TS 0 ad".utf8), "/c/b.ts": Data("TS 102 b1 b2".utf8), "/c/c.ts": Data("TS 104 c1".utf8),
+        ])
+        let task = await finish(add("/c/p.m3u8"))
+        XCTAssertEqual(try output(task), ["a1@0.0", "a2@1.0", "ad@2.0", "b1@3.0", "b2@4.0", "c1@5.0"])
+    }
+
+    /// One bad segment does not cost the film; it is tried again first.
+    func testTheFilmGoesWithoutASegmentThatIsNoMedia() async throws {
+        var files = playlist(4, "n")
+        files["/n/s2.ts"] = Data("<html>Sorry</html>".utf8)
+        try serve(files)
+        let id = add("/n/p.m3u8"), task = await finish(id)
+        XCTAssertEqual(try output(task), ["f0@0.0", "f1@1.0", "f2@2.0", "f3@3.0", "f6@6.0", "f7@7.0"])
+        XCTAssertEqual(asked.filter { $0 == "s2.ts" }.count, engine.attempts)
+
+        files["/n/s0.ts"] = files["/n/s2.ts"]
+        for i in 0..<4 { files["/n/s\(i).ts"] = files["/n/s2.ts"] }
+        server.stop()
+        try serve(files)
+        let none = await finish(add("/n/p.m3u8"))
+        XCTAssertEqual(none?.entries.first?.state, .failed)
+        XCTAssertTrue(none?.entries.first?.error?.contains("no transport stream") == true, none?.entries.first?.error ?? "")
+    }
+
+    /// DASH with one file per track: the index in it says where the pieces are.
+    func testASingleFileComesInPieces() async throws {
+        let clip = Clip(), pieces = [clip.segment(["p0", "p1"], at: 0), clip.segment(["p2"], at: 2), clip.segment(["p3", "p4"], at: 3)]
+        let index = Box("sidx") { out in
+            out.u32(0); out.u32(1); out.u32(1000); out.u32(0); out.u32(0); out.u16(0); out.u16(3)
+            for (piece, seconds) in zip(pieces, [2, 1, 2]) { out.u32(UInt32(piece.count)); out.u32(UInt32(seconds * 1000)); out.u32(0x9000_0000) }
+        }.data
+        let start = clip.head + index
+        XCTAssertEqual(SegmentIndex(start)?.pieces.map(\.at), [0, 2, 3])
+        XCTAssertNil(SegmentIndex(clip.head))
+        try serve(["/s/x.mpd": Data("""
+            <MPD type="static" mediaPresentationDuration="PT5S"><Period><AdaptationSet mimeType="video/mp4"><Representation id="v" bandwidth="1">
+            <BaseURL>film.mp4</BaseURL><SegmentBase indexRange="\(clip.head.count)-\(start.count - 1)"/></Representation></AdaptationSet></Period></MPD>
+            """.utf8), "/s/film.mp4": pieces.reduce(start, +)])
+        let task = await finish(add("/s/x.mpd"))
+        XCTAssertEqual(try output(task), (0..<5).map { "p\($0)@\($0).0" })
+        XCTAssertEqual(server.requests.filter { $0.path == "/s/film.mp4" }.compactMap { $0.headers["range"] }.count, 4)
     }
 
     func testLiveStreamsAreRefused() async throws {

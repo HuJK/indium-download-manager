@@ -112,6 +112,8 @@ struct RecordedTrack: Sendable {
         var description: Int
     }
 
+    /// `vide0`, `soun0`, ... (`Init.key`).
+    var key = ""
     /// Its size is the largest of the qualities played.
     var look: TrackLook
     /// Sample descriptions (`avc1`, `mp4a`... boxes), one per quality.
@@ -121,6 +123,8 @@ struct RecordedTrack: Sendable {
     var isVideo: Bool { look.isVideo }
     var timescale: Int64 { look.timescale }
     func seconds(_ ticks: Int64) -> Double { Double(ticks) / Double(timescale) }
+    /// All it has, holes left out.
+    var length: Int64 { frames.reduce(0) { $0 + $1.duration } }
     var end: Int64 { frames.map { $0.pts + $0.duration }.max() ?? 0 }
 
     /// What is shown, as spans without holes (a tiny one from rounding does not count).
@@ -195,7 +199,7 @@ extension RecordedTrack {
                     current = found
                     for (id, info) in found.sorted(by: { $0.key < $1.key }) {
                         if tracks[info.key] == nil {
-                            tracks[info.key] = RecordedTrack(look: TrackLook(isVideo: info.isVideo, timescale: info.timescale, language: info.language,
+                            tracks[info.key] = RecordedTrack(key: info.key, look: TrackLook(isVideo: info.isVideo, timescale: info.timescale, language: info.language,
                                                                              matrix: info.matrix, width: info.width, height: info.height))
                             order.append(info.key)
                         }

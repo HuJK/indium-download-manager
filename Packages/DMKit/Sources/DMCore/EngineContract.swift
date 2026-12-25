@@ -177,10 +177,13 @@ public struct TransferOrder: Hashable, Sendable {
     public var request: DescriptorRequest
     /// Path inside the task folder, "/"-separated.
     public var file: String
+    /// Somebody waits for it: it goes before the others, as far as the system does.
+    public var isUrgent: Bool
 
-    public init(request: DescriptorRequest, file: String) {
+    public init(request: DescriptorRequest, file: String, isUrgent: Bool = false) {
         self.request = request
         self.file = file
+        self.isUrgent = isUrgent
     }
 }
 
