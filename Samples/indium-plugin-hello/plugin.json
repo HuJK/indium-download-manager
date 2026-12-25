@@ -2,7 +2,9 @@
   "id": "hello",
   "name": "Sample Plug-in",
   "version": "0.2.0",
+  "minAppVersion": "0.4",
   "author": "Indium",
+  "icon": "icon.png",
   "language": "en",
   "summary": "Shows how a plug-in is made",
   "type": "task",
@@ -10,7 +12,7 @@
     "env": "js",
     "entry": "operation.js",
     "pages": [ { "id": "main", "title": "Sample Plug-in", "entry": "index.html" } ],
-    "permissions": { "network": ["httpbin.org", "*.githubusercontent.com"], "tasks": true }
+    "permissions": { "network": ["httpbin.org"], "tasks": true }
   },
   "settings": [
     { "name": "folder", "title": "Folder name", "type": "string", "value": "Indium sample" }

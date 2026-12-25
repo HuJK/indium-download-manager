@@ -1,6 +1,6 @@
 #!/usr/bin/env swift
-// Draws the icons of the preinstalled plug-ins (App/PreinstalledPlugins/*/icon.png), in the app icon's manner: one colour,
-// white shapes. Run it from the repository's top: swift scripts/draw-plugin-icons.swift
+// Draws the icons of the preinstalled plug-ins (App/PreinstalledPlugins/*/icon.png) and of the sample, in the app
+// icon's manner: one colour, white shapes. Run it from the repository's top: swift scripts/draw-plugin-icons.swift
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -53,4 +53,15 @@ icon(0xE0365F, "App/PreinstalledPlugins/web-media/icon.png") { context in
     context.addLine(to: CGPoint(x: 146, y: 140))
     context.closePath()
     context.drawPath(using: .fillStroke)
+}
+
+icon(0x7A4FE0, "Samples/indium-plugin-hello/icon.png") { context in
+    for (tip, back) in [(68, 90), (172, 150)] as [(CGFloat, CGFloat)] {
+        context.move(to: CGPoint(x: back, y: 116))
+        context.addLine(to: CGPoint(x: tip, y: 140))
+        context.addLine(to: CGPoint(x: back, y: 164))
+    }
+    context.move(to: CGPoint(x: 125, y: 112))
+    context.addLine(to: CGPoint(x: 115, y: 168))
+    context.strokePath()
 }

@@ -365,7 +365,7 @@ python3 -I scripts/check-ascii.py
   - App 內含 OpenSSL：送審時的加密出口問題要照實回答。OpenSSL 和 CA 清單都要定期更新（`scripts/build-libtorrent.sh`、`scripts/update-ca-bundle.sh`）。
 - **上傳**：還沒做。
 - **插件目錄**：
-  - 官方插件目錄 2026-12-22 上線，目前有預裝的兩個插件：「網頁下載」和「網頁媒體」。原始碼就在這個 repo 的 `App/PreinstalledPlugins`。
+  - 官方插件目錄 2026-12-22 上線，目前有預裝的兩個插件「網頁下載」和「網頁媒體」（原始碼在 `App/PreinstalledPlugins`），以及「範例插件」（`Samples/indium-plugin-hello`）。
   - 安裝連結用的是 `indium://`；規劃中的通用連結（`https://indium-app.github.io/install/…`）要等插件目錄的網站上線。
   - 被撤銷或下架的插件只是不能再裝，已安裝的照常執行並提醒。撤銷清單在打開「插件管理」或「插件」分頁時更新，App 啟動時不主動拉。
   - 詳見 [docs/market.md](docs/market.md) 的「用戶端檢查」。

@@ -649,7 +649,7 @@ URLSession 引擎的細節：
   - 裝過的 id 記在 `PluginState/preinstalled.json`，所以使用者移除的不會再出現。
   - 更新 app 時，附的版本比裝著的新才換；設定、停用、防火牆都留著。
   - 圖示用 `scripts/draw-plugin-icons.swift` 畫。
-  - 內建插件（`builtin/`）只剩 BitTorrent 和 ed2k 兩份設定，不能停用和移除。範例插件（`Samples/indium-plugin-hello`）不放進 app。
+  - 內建插件（`builtin/`）只剩 BitTorrent 和 ed2k 兩份設定，不能停用和移除。範例插件（`Samples/indium-plugin-hello`）不放進 app，從官方插件目錄安裝。
 - **圖示**：`plugin.json` 的 `icon`。裝好的從插件資料夾讀（`PluginIcon`），還沒裝的從插件目錄抓（`OfferIcon`、`MarketService.icon`），
   照清單裡的雜湊檢查，存在 `Library/Caches/Market/icons`。作者的圖先看尺寸、縮成要顯示的大小才解開（`PluginPicture`）。
 - 插件可以停用（插件設定頁的「啟用」）：引擎拿掉，也不再問它連結和檔案。

@@ -6,7 +6,7 @@
 - `operation.js` 是操作邏輯（`indium.operation.onRequest`）：只有它能連網、建立任務。
 - `plugin.json` 宣告一個設定欄位和網路權限；`locales/` 是其他語言的文字。
 
-完整版可以用「插件 → 管理」右上角的資料夾按鈕直接安裝；`Samples/dev-server/serve.sh` 也會把它放進開發用插件目錄。
+官方插件目錄裡有。改過的可以在完整版用「插件 → 管理」右上角的資料夾按鈕安裝；`Samples/dev-server/serve.sh` 也會把它放進開發用插件目錄。
 
 ## 授權
 
