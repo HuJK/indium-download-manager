@@ -59013,6 +59013,136 @@
           }
         }
       }
+    },
+    "For Debugging" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zur Fehlersuche"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para depuración"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pour le débogage"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Per il debug"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバッグ用"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "디버깅용"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para depuração"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для отладки"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调试用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "除錯用"
+          }
+        }
+      }
+    },
+    "This is the player the engine downloads the video with. You can close this screen at any time; the download goes on.\n\nTake care that the web page inside does not change to another one, for example through a link or its previous page: the player would be gone and the download broken.\n\nIf the video has stopped and does not go on by itself, press Play here and the download goes on. Please also report what happened." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit diesem Player lädt die Engine das Video. Du kannst diesen Bildschirm jederzeit schließen, der Download läuft weiter.\n\nAchte darauf, dass die Webseite darin nicht zu einer anderen wechselt, etwa über einen Link oder zu ihrer vorherigen Seite: Dann ist der Player weg und der Download beschädigt.\n\nIst das Video stehen geblieben und läuft nicht von selbst weiter, drücke hier auf Wiedergabe, dann geht der Download weiter. Bitte melde auch, was passiert ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este es el reproductor con el que el motor descarga el vídeo. Puedes cerrar esta pantalla cuando quieras; la descarga continúa.\n\nTen cuidado de que la página web que contiene no cambie a otra, por ejemplo con un enlace o al volver a su página anterior: el reproductor desaparecería y la descarga se estropearía.\n\nSi el vídeo se ha parado y no sigue por sí mismo, pulsa Reproducir aquí y la descarga continuará. Informa también de lo que ha pasado."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "C’est le lecteur avec lequel le moteur télécharge la vidéo. Vous pouvez fermer cet écran à tout moment, le téléchargement continue.\n\nVeillez à ce que la page web affichée ici ne passe pas à une autre, par exemple par un lien ou en revenant à sa page précédente : le lecteur disparaîtrait et le téléchargement serait cassé.\n\nSi la vidéo s’est arrêtée et ne reprend pas d’elle-même, appuyez ici sur Lecture et le téléchargement continue. Signalez aussi ce qui s’est passé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo è il lettore con cui il motore scarica il video. Puoi chiudere questa schermata in qualsiasi momento; il download continua.\n\nFai attenzione che la pagina web al suo interno non passi a un’altra, per esempio con un link o tornando alla sua pagina precedente: il lettore sparirebbe e il download si rovinerebbe.\n\nSe il video si è fermato e non riprende da solo, premi Riproduci qui e il download continua. Segnala anche che cosa è successo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エンジンが動画のダウンロードに使っているプレーヤーです。この画面はいつ閉じてもかまいません。ダウンロードは続きます。\n\n中の Web ページが別のページに移らないようにご注意ください。リンクを開いたり、Web ページの前のページに戻ったりすると、プレーヤーがなくなり、ダウンロードが壊れます。\n\n動画が止まったまま自動で再開しないときは、ここで再生を押すとダウンロードが続きます。そのときの状況も報告してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "엔진이 동영상을 다운로드할 때 쓰는 플레이어입니다. 이 화면은 언제든지 닫아도 되며, 다운로드는 계속됩니다.\n\n안에 있는 웹 페이지가 다른 페이지로 바뀌지 않게 주의하세요. 링크를 열거나 웹 페이지의 이전 페이지로 돌아가면 플레이어가 사라져 다운로드가 망가집니다.\n\n동영상이 멈춘 채 저절로 이어지지 않으면 여기서 재생을 누르세요. 다운로드가 이어집니다. 어떤 상황이었는지도 알려 주세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este é o player com que o mecanismo baixa o vídeo. Você pode fechar esta tela a qualquer momento; o download continua.\n\nCuidado para que a página da web aqui dentro não mude para outra, por exemplo por um link ou ao voltar à página anterior dela: o player sumiria e o download se perderia.\n\nSe o vídeo parou e não continua sozinho, toque em Reproduzir aqui e o download continua. Relate também o que aconteceu."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Это проигрыватель, с помощью которого движок загружает видео. Этот экран можно закрыть в любой момент, загрузка продолжится.\n\nСледите, чтобы веб-страница внутри не сменилась другой, например по ссылке или при возврате на её предыдущую страницу: проигрыватель исчезнет, и загрузка сломается.\n\nЕсли видео остановилось и не продолжается само, нажмите здесь «Воспроизвести», и загрузка продолжится. Сообщите также, что произошло."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这是引擎用来抓视频的播放器。这个画面随时可以关掉，下载会继续。\n\n请小心别让里面的网页换到别的页面，例如点链接或回到网页的上一页：播放器会消失，下载任务就坏了。\n\n如果视频停住、没有自动继续，可以在这里按播放，下载就会接着进行。也请反馈当时的情况。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這是引擎用來抓影片的播放器。這個畫面隨時可以關掉，下載會繼續。\n\n請小心別讓裡面的網頁換到別頁，例如點連結或回到網頁的上一頁：播放器會消失，下載任務就壞了。\n\n如果影片停住、沒有自動繼續，可以在這裡按播放，下載就會接著跑。也請回報當時的情況。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

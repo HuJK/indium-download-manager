@@ -169,6 +169,7 @@ final class RecordingEngine: ForegroundOnlyEngine {
         page.handOver()
         session.park()
         page.webView?.configuration.preferences.inactiveSchedulingPolicy = .none // not slowed down out of sight
+        page.webView?.allowsBackForwardNavigationGestures = false // a swipe from the edge would take the video away
         recorder.accept(session, RecordingRange(message.descriptor.options))
     }
 

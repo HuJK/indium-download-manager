@@ -4,7 +4,8 @@
 // A task: the media never reaches a real media source or the screen. Ours take it, tell the app, and
 // the video element pretends to play it, as fast as the page brings more; so the page downloads all
 // of it, and WebKit has no video to pause behind other apps. What somebody watches in the app comes first: the
-// element jumps there, and back for what was left out. It is over when nothing is missing.
+// element jumps there, and back for what was left out. When the page stops, it goes on after a second. It is over when
+// nothing is missing.
 (() => {
   // ASKS: about every media source, before it plays. KEEPS: what the page plays is kept meanwhile, for a video that goes
   // full screen (FullscreenScript.js).
@@ -482,17 +483,34 @@
 
   // What the page lets the system's controls do: its player goes where it is told there even when it puts the element back
   // by itself. By how much, not where to: its own clock may be another one.
-  const acts = {}, session = window.MediaSession && MediaSession.prototype;
-  if (session) {
+  // A task's page makes no sound, so it is not among what the system's controls are for: as soon as something else is heard,
+  // the app's own player for one, WebKit would have the page pause itself.
+  const acts = {}, session = window.MediaSession && MediaSession.prototype, said = session && own(session, 'playbackState');
+  let silence = () => {};
+  if (session && said && said.set) {
     const act = session.setActionHandler;
-    session.setActionHandler = function (name, f) { acts[name] = f; return act.apply(this, arguments); };
+    let state = 'none';
+    session.setActionHandler = function (name, f) { act.call(this, name, taken ? null : f); acts[name] = f; };
+    Object.defineProperty(session, 'playbackState', { ...said,
+      get() { return taken ? state : said.get.call(this); },
+      set(v) { if (!taken) said.set.call(this, v); else if (['none', 'paused', 'playing'].includes(String(v))) state = String(v); } });
+    silence = () => {
+      const system = navigator.mediaSession;
+      state = said.get.call(system);
+      for (const name of Object.keys(acts)) act.call(system, name, null);
+      said.set.call(system, 'none');
+    };
   }
+
+  // What stops goes on (`wake`), whoever stopped it: the one that played last, unless the task itself is paused.
+  let latest = null, halted = false;
 
   class Shadow {
     time = 0; paused = true; ended = false; seeking = false; rate = 1; state = 0; waits = []; most = 0; last = 0; told = 0;
     // What the app needs first, [from, to] each; where the page was sent, until something came there; how often it brought
     // nothing for a place; and whether it was sent anywhere yet. `lacks`: it was asked for all, and parts are still missing.
     wants = []; early = 0; refused = 0; aim = null; tries = new Map(); went = false; hungry = 0; lacks = null;
+    since = 0; woken = 0;
     constructor(e, source, url) {
       this.e = new WeakRef(e); this.source = source; this.url = url;
       source.element = this;
@@ -509,6 +527,7 @@
       return new Promise((ok, no) => {
         this.waits.push({ ok, no });
         if (this.source.mode !== 'task') { this.paused = false; return; }
+        latest = this;
         if (this.ended) this.seek(0);
         if (this.paused) { this.paused = false; this.fire('play'); }
         if (this.state >= 3) { this.fire('playing'); this.settle(); } else this.fire('waiting');
@@ -520,7 +539,21 @@
       this.paused = true;
       this.waits.splice(0).forEach((w) => w.no(new DOMException('paused', 'AbortError')));
       if (this.source.mode !== 'task') return;
+      this.since = performance.now();
       this.fire('timeupdate'); this.fire('pause'); this.tell('pause');
+    }
+    // It goes on after a second; when it is stopped again before anything came, after two, and so on. Not while the page
+    // plays something else, an ad for one.
+    wake(now) {
+      if (halted || this.ended || latest !== this || now - this.since < Math.min(1000 * 2 ** this.woken, 30000)) return;
+      if (shown().some((s) => !s.paused) || [...document.querySelectorAll('video')].some((e) => !faked(e) && !e.paused && !e.muted)) return;
+      this.since = now; this.woken++;
+      this.start();
+    }
+    // The page has to know that it goes on, not only the element.
+    start() {
+      this.play().catch(() => {});
+      try { if (acts.play) acts.play({ action: 'play' }); } catch (_) {}
     }
     seek(t) {
       const d = this.source.duration;
@@ -557,11 +590,8 @@
       this.early = got.length && got[0][0] > this.source.lo + 1 ? got[0][0] : 0;
       Object.assign(this, { time, state: ready, loaded: ready > 1, paused, ended: false, seeking: false, rate: 1 });
       srcObject.set.call(e, null); removeAttribute.call(e, 'src'); load.call(e);
-      // It was stopped for the question. The page has to know that it goes on: paused, YouTube loads nothing of a broadcast.
-      if (paused) {
-        this.play().catch(() => {});
-        try { if (acts.play) acts.play({ action: 'play' }); } catch (_) {}
-      }
+      latest = this;
+      if (paused) this.start(); // it was stopped for the question
       this.run();
       this.tell('playing');
       this.step();
@@ -581,6 +611,7 @@
       if (this.source.mode !== 'task') return;
       const s = this.source, now = performance.now(), passed = Math.min(5, (now - this.last) / 1000);
       this.last = now;
+      if (this.paused && !this.lacks) this.wake(now);
       if (this.state === 0 && s.complete) { this.state = 1; this.fire('loadedmetadata'); if (s.size[0]) this.fire('resize'); }
       if (this.state === 0) return;
       let ahead = this.ahead();
@@ -679,6 +710,7 @@
     }
     came(from, to) {
       const aim = this.aim;
+      if (!this.paused) this.woken = 0;
       if (aim && aim.earliest && to > aim.earliest && from < aim.earliest + 15) {
         this.source.own.push([aim.at, Math.max(aim.at, Math.min(from, aim.to))]);
         this.aim = null;
@@ -870,7 +902,7 @@
       const about = question, asked = sources.get(about ? about.id : id);
       question = null;
       if (!asked && !about) return;
-      if (record) { taken = true; inSight(); } else refused = location.href;
+      if (record) { if (!taken) silence(); taken = true; inSight(); } else refused = location.href;
       if (!asked) return; // what comes next is the task's
       if (asked.mode === 'watch') {
         const s = asked.element, e = s && s.e.deref();
@@ -901,8 +933,8 @@
       return s.source.id;
     },
     left() { question = null; },
-    play() { shown().forEach((s) => { if (s.paused && !s.ended && s.held) { s.held = false; s.play().catch(() => {}); } }); },
-    pause() { shown().forEach((s) => { if (!s.paused) { s.held = true; s.pause(); } }); },
+    play() { halted = false; shown().forEach((s) => { if (s.paused && !s.ended && s.held) { s.held = false; s.play().catch(() => {}); } }); },
+    pause() { halted = true; shown().forEach((s) => { if (!s.paused) { s.held = true; s.pause(); } }); },
     want(id, list) { const s = sources.get(id); if (s && s.mode === 'task' && s.element) s.element.want(list); },
     again() { shown().forEach((s) => { if (s.lacks) s.again(); }); },
   }) });

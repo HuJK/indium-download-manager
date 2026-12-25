@@ -407,6 +407,94 @@ final class MediaSourceScriptTests: XCTestCase {
 
     /// "Cancel": the app hears nothing of it, and is not asked again on this page. (That the real media source
     /// then plays needs a page on screen: checked in the simulator.)
+    /// What a site does for the system's controls (YouTube, for one): they may pause it, and it says that it plays.
+    private static func withControls(_ player: String) -> String {
+        player.replacingOccurrences(of: "v.play().catch(() => {});", with: """
+        const calls = [], system = navigator.mediaSession;
+        system.setActionHandler('pause', () => { calls.push('pause'); v.pause(); });
+        system.setActionHandler('play', () => { calls.push('play'); v.play(); });
+        for (const n of ['play', 'playing']) v.addEventListener(n, () => { system.playbackState = 'playing'; });
+        v.addEventListener('pause', () => { system.playbackState = 'paused'; });
+        v.play().catch(() => {});
+        """)
+    }
+
+    /// Another sound begins, the app's own player for one. WebKit then has the page's controls pause it: a recording
+    /// makes no sound and goes on. (`setAllMediaPlaybackSuspended` is the same to WebKit as an interrupted audio session.)
+    func testAnotherSoundDoesNotStopIt() async throws {
+        var interrupted = false
+        let (web, _, _, page) = try await watch(Self.withControls(Self.slowPlayer(parts: 15))) { web, event, body in
+            if !interrupted, (body["h"] as? Double ?? 0) > 6 {
+                interrupted = true
+                web.setAllMediaPlaybackSuspended(true)
+            }
+            return body["ended"] as? Bool == true
+        }
+        XCTAssertTrue(interrupted)
+        XCTAssertFalse(page.messages.contains { $0["n"] as? String == "pause" }, "it was paused")
+        let calls = try await web.evaluateJavaScript("calls.join()") as? String
+        XCTAssertEqual(calls, "")
+    }
+
+    /// Paused in the page, whoever did it, twice: it stops, and goes on by itself. The page's player is told, not only its
+    /// element: this one loads nothing while it is paused.
+    func testGoesOnAfterAPause() async throws {
+        let player = Self.withControls(Self.slowPlayer(parts: 15)).replacingOccurrences(of: "await wait(100);", with: "await wait(100); if (v.paused) continue;")
+        var stops = 0
+        let (web, came, last, _) = try await watch(player) { web, _, body in
+            if stops < 2, (body["h"] as? Double ?? 0) > Double(6 + stops * 8) {
+                stops += 1
+                web.evaluateJavaScript("v.pause()") { _, _ in }
+            }
+            return body["ended"] as? Bool == true
+        }
+        XCTAssertEqual(stops, 2)
+        XCTAssertEqual(Set(came), Set(0..<15))
+        XCTAssertEqual((last["m"] as? [Any])?.count, 0)
+        let calls = try await web.evaluateJavaScript("calls.join()") as? String
+        XCTAssertEqual(calls, "play,play")
+    }
+
+    /// Runs `code` once some of it is there, and says after three seconds whether the video stands still.
+    private func isStill(after code: String, then: String? = nil) async throws -> (still: Bool, web: WKWebView) {
+        var done = false
+        let (web, _, _, _) = try await watch(Self.slowPlayer(parts: 30)) { web, _, body in
+            guard !done, (body["h"] as? Double ?? 0) > 6 else { return done }
+            done = true
+            return true
+        }
+        _ = try await web.evaluateJavaScript(code + "; 0")
+        try await Task.sleep(for: .seconds(1.5))
+        if let then { _ = try await web.evaluateJavaScript(then + "; 0") }
+        let before = try await web.evaluateJavaScript("v.currentTime") as? Double
+        try await Task.sleep(for: .seconds(2.5))
+        let after = try await web.evaluateJavaScript("v.currentTime") as? Double
+        return (before == after, web)
+    }
+
+    /// The user paused the task, before or after the page did.
+    func testStaysPausedForTheUser() async throws {
+        let (still, web) = try await isStill(after: "app.pause()")
+        XCTAssertTrue(still)
+        _ = try await web.evaluateJavaScript("app.play(); 0")
+        let paused = try await web.evaluateJavaScript("v.paused") as? Bool
+        XCTAssertEqual(paused, false, "the task goes on, and so does the video")
+    }
+
+    func testStaysPausedWhenThePageWasFirst() async throws {
+        let (still, _) = try await isStill(after: "v.pause(); app.pause()")
+        XCTAssertTrue(still)
+    }
+
+    /// The page has gone on to another video: the one before stays as it is, also when the other one stops.
+    func testLeavesTheOneBeforeAlone() async throws {
+        let other = "v.pause(); window.w = document.createElement('video'); w.disableRemotePlayback = true; w.src = URL.createObjectURL(new MS()); w.play().catch(() => {})"
+        let (still, web) = try await isStill(after: other, then: "w.pause()")
+        XCTAssertTrue(still)
+        let state = try await web.evaluateJavaScript("[v.paused, w.paused].join()") as? String
+        XCTAssertEqual(state, "true,false")
+    }
+
     func testRefused() async throws {
         let (web, page) = try await open()
         let id = try XCTUnwrap(page.messages.first { $0["k"] as? String == "ask" }?["s"] as? String)
