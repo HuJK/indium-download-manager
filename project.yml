@@ -115,7 +115,7 @@ targets:
     info:
       path: Widgets/Info-Store.plist
       properties: &widgetinfo
-        CFBundleDisplayName: Indium
+        CFBundleDisplayName: $(APP_DISPLAY_NAME)
         CFBundleDevelopmentRegion: en
         CFBundleLocalizations: [en, zh-Hant, zh-Hans, ja, ko, es, fr, de, it, pt-BR, ru]
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -125,6 +125,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.hujk.indium.widgets
+        APP_DISPLAY_NAME: Indium SE
 
   IndiumWidgets-Full:
     templates: [IndiumWidgets]
@@ -134,6 +135,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.hujk.indium.full.widgets
+        APP_DISPLAY_NAME: Indium
 
   Indium-Store:
     templates: [IndiumApp]
@@ -182,7 +184,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.hujk.indium
-        APP_DISPLAY_NAME: Indium
+        APP_DISPLAY_NAME: Indium SE
         DM_BUILD_FLAVOR: store
       configs:
         Debug:

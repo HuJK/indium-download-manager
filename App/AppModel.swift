@@ -551,7 +551,7 @@ final class AppModel {
         }
         if url.scheme?.lowercased() == "indium", url.host == "source" {
             #if STORE_BUILD
-            showBanner(L("The App Store edition can't add sources"))
+            showBanner(L("Indium SE can't add sources"))
             #else
             selectedTab = .settings
             runningPlugin = nil

@@ -6,8 +6,8 @@
 - **插件**：插件只能從有審核的插件目錄安裝。
 - **內建瀏覽器**：在網頁上登入後直接下載，cookie 和 UA 會一起交給下載器。
 
-> 名稱 2026-12-20 定案，同一天改進程式碼：兩個版本叫「App Store 版」和「完整版」（原本叫市場版、側載版），
-> 主畫面都顯示「Indium」，Bundle ID 是 `org.hujk.indium` 和 `org.hujk.indium.full`，
+> 有兩個版本：App Store 上的「Indium SE」，和「完整版」。
+> 主畫面顯示「Indium SE」和「Indium」，Bundle ID 是 `org.hujk.indium` 和 `org.hujk.indium.full`，
 > 網址 scheme 是 `indium://`。
 > 內建的官方插件目錄在 `https://indium-app.github.io/`，分 `store.json` 和 `full.json` 兩份清單，後者只有完整版有。
 
@@ -16,9 +16,9 @@
 - **多語言**：App 有英文、繁體中文、簡體中文、日文、韓文、西班牙文、法文、德文、義大利文、葡萄牙文（巴西）和俄文，跟著系統的語言，也可以在 iOS 的「設定 → Indium → 語言」單獨改。插件可以附任意語言的翻譯。
 - **改名成 Indium**：見上面。改了 Bundle ID，所以模擬器或手機上會是另一個 app，舊版的任務和插件不會帶過來。
 - **授權**：整個專案改用 GPLv3，加上允許經由 App Store 發佈的附加許可。設定的「開放原始碼授權」第一項是本 app。
-- **App Store 版不含 BitTorrent**：BT 只在完整版。兩個版本是兩個 target，App Store 版的執行檔不連結 libtorrent；
-  在 App Store 版貼磁力連結或 .torrent 網址，會提示改用完整版。
-- **完整版**：預計試著上歐盟的 AltStore PAL。比 App Store 版多了可以自己管理的更新源、官方的延伸清單（`full.json`）、BitTorrent、ed2k、從資料夾安裝插件。
+- **Indium SE 不含 BitTorrent**：BT 只在完整版。兩個版本是兩個 target，Indium SE 的執行檔不連結 libtorrent；
+  在 Indium SE 貼磁力連結或 .torrent 網址，會提示改用完整版。
+- **完整版**：預計試著上歐盟的 AltStore PAL。比 Indium SE 多了可以自己管理的更新源、官方的延伸清單（`full.json`）、BitTorrent、ed2k、從資料夾安裝插件。
 - **資料夾任務**：一個連結解析出多個檔案時是一個任務，點進去看裡面的檔案，每個檔案各自選引擎。
   可以全部暫停、全部繼續、移除（保留檔案，或連檔案一起刪）。同一個連結解析兩次，會放在不同的資料夾。
 - **下載路徑**：可以選子資料夾當分類，每個引擎記住上次的選擇；現有任務的資料夾不能選，免得刪除那個任務時一起刪掉。
@@ -54,7 +54,7 @@
 - **一次建立是一個任務**：一個相簿、一堆合併的網址都是一列。每個任務同時下載的檔案有上限（設定 → 下載，預設 16）；有幾個檔案失敗時，重試只抓失敗的。
 - **插件下架**：清單裡的每個插件可以設 `minimumVersion`，比它舊的版本不能再裝，設成 `inf` 就是下架。已經裝好的照常能用，App 會提醒並列出目錄寫的原因（`revocationReason`）。
   app 會記住每次拉到的清單，打開「插件管理」時重新拉，打開「插件」分頁時幾小時重新拉一次。上架過的插件不能從清單刪掉（範本的 CI 會擋）。
-- **上限和解鎖**（只有 App Store 版）：免費時同時下載 3 個、還沒下載完的任務最多 3 個；App 內購買三檔，一次付費永久解鎖（初階：下載數:5 任務數:10；進階：下載數:10 任務數:不限；無限：兩個都不限）。
+- **上限和解鎖**（只有 Indium SE）：免費時同時下載 3 個、還沒下載完的任務最多 3 個；App 內購買三檔，一次付費永久解鎖（初階：下載數:5 任務數:10；進階：下載數:10 任務數:不限；無限：兩個都不限）。
   完整版完全免費，沒有上限。
 - **插件的瀏覽器和登入**：插件可以宣告一個有分頁的瀏覽器（預裝的「網頁下載」和「網頁媒體」）；登入視窗用插件自己的網站資料，
   解析時需要登入會自動打開，登入完自動重試。
@@ -71,7 +71,7 @@
 - **Linux 環境**：守護進程型插件可以是一個 Linux 程式，在自己的容器裡跑（ish-arm64 的分支；Alpine 3.22.8，加上插件的 `overlay.zip`）。
   程式經過宣告的本機通訊埠和 App 溝通，介面也可以由它自己回。範例「多連線下載（Linux 示範）」（`Samples/indium-plugin-linux-fetch`，Go）。
 - **防火牆**：L3 比對解析後的 IP 和埠（連出去、連進來），L4 比對網域。App、每個插件、每個任務各有一份，格式一樣，每一份都放行才連得出去；BT 和 ed2k 也算。
-  App Store 版固定擋 5353 和 49152。細節和管不到的地方見 [docs/architecture.md](docs/architecture.md) 的「防火牆」。
+  Indium SE 固定擋 5353 和 49152。細節和管不到的地方見 [docs/architecture.md](docs/architecture.md) 的「防火牆」。
 - **插件從哪裡來**：插件目錄裡標明每個插件是從原始碼編譯、作者自己編譯（未核對原始碼），還是未公開原始碼。
   每一版都有作者簽章；App 記住第一次安裝時的作者，不是同一位作者簽的更新不會裝。
   怎麼上架見 [market-template/CONTRIBUTING.md](market-template/CONTRIBUTING.md)。
@@ -146,7 +146,7 @@
   - 支援下架和撤銷（`minimumVersion`，附原因）。
   - 另附插件目錄範本 repo 和打包工具 `market-tool`。
 - **兩種版本**：
-  - App Store 版：只能用官方插件目錄的 `store.json`，不能從檔案安裝插件。
+  - Indium SE：只能用官方插件目錄的 `store.json`，不能從檔案安裝插件。
   - 完整版：「設定 → 更新源」一行一個，預裝 Indium 官方商店、Indium 官方商店（延伸）、未簽名插件（從資料夾或 `.user.js` 安裝）。
     三個地位相同，都可以刪除、停用、加回；別人的更新源貼上網址就能新增。刪除更新源，從它安裝的插件會變成「已下架」。
 
@@ -196,7 +196,7 @@ open Indium.xcodeproj
 | Scheme（target） | 版本類型 | 編譯條件 |
 |---|---|---|
 | `Indium-Full` | 完整版，含 BitTorrent 和 ed2k | `FULL_BUILD`、`HAS_BITTORRENT`、`HAS_ED2K` |
-| `Indium-Store` | App Store 版，兩個都不含 | `STORE_BUILD` |
+| `Indium-Store` | Indium SE（App Store），兩個都不含 | `STORE_BUILD` |
 
 在命令列建置：
 
@@ -271,7 +271,7 @@ BitTorrent 引擎的測試在本機開兩個 libtorrent session 互傳，不需�
 cd Packages/TorrentKit && swift test
 ```
 
-App Store 版的購買用 Apple 的本機測試商店測，在模擬器上跑：
+Indium SE 的購買用 Apple 的本機測試商店測，在模擬器上跑：
 
 ```bash
 xcodebuild test -project Indium.xcodeproj -scheme Indium-Store -destination 'platform=iOS Simulator,name=iPhone Air' CODE_SIGN_IDENTITY=-

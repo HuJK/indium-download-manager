@@ -19,7 +19,7 @@
 - 名稱、版本、摘要、權限從插件包裡的 `plugin.json` 讀，登錄檔不重複寫。
 - 一個站台可以有好幾份清單，每份用自己的金鑰簽章，例如官方市場的 `store.json` 和 `full.json`（見「官方市場與自訂市場」）。
 - 插件包以 sha256 驗證，可以放在不受信任的鏡像（GitHub 在中國大陸不穩定）。
-- 所有市場使用同一格式。App Store 版內建官方市場；完整版有一份更新源清單，貼上網址就能新增別人的市場，任何人都能複製範本自架市場。
+- 所有市場使用同一格式。Indium SE 內建官方市場；完整版有一份更新源清單，貼上網址就能新增別人的市場，任何人都能複製範本自架市場。
 
 ## 發佈站台結構
 
@@ -286,7 +286,7 @@ Gopeed 沒有權限模型，`port.permissions` 由審查者從程式碼整理。
 
 ## 信任模型
 
-**唯一的信任根是市場公鑰。** App Store 版把官方市場的公鑰編進 App；完整版的使用者自行輸入市場 ID、名稱、index 網址與公鑰，並與市場公布的指紋比對。
+**唯一的信任根是市場公鑰。** Indium SE 把官方市場的公鑰編進 App；完整版的使用者自行輸入市場 ID、名稱、index 網址與公鑰，並與市場公布的指紋比對。
 
 | 角色 | 信任程度 |
 |---|---|
@@ -363,11 +363,11 @@ App 端的責任（不在 DMMarket 內），以及 v0.3 做到哪裡：
 ## 官方市場與自訂市場
 
 - 官方市場在 `https://indium-app.github.io/`，分兩份清單，金鑰不同：
-  - `store.json`（市場 ID `official`，完整版的更新源裡叫「Indium 官方商店」）：App Store 版和完整版都有。
+  - `store.json`（市場 ID `official`，完整版的更新源裡叫「Indium 官方商店」）：Indium SE 和完整版都有。
   - `full.json`（市場 ID `official-full`，更新源裡叫「Indium 官方商店（延伸）」）：比較難上架 App Store 的插件，只有完整版有。
   - 兩把正式公鑰在 `App/Services/MarketService.swift` 的 `OfficialMarket`（2026-12-22 產生）；私鑰是 `indium-app/indium-app-website` 的 `signing` 環境裡的 secret。
 - **更新源**（`SourceList`、`UpdateSource`，DMMarket；使用者 2026-12-22 定）：一行一個，像 SideStore。
-  - App Store 版固定只有 `store.json`，沒有設定頁，畫面上也不顯示更新源的名稱。
+  - Indium SE 固定只有 `store.json`，沒有設定頁，畫面上也不顯示更新源的名稱。
   - 完整版預裝三條：`store.json`、`full.json`、「未簽名插件」（`local`，沒有網址和公鑰：從資料夾或 `.user.js` 安裝的）。
     地位相同，都可以刪除、停用、啟用、加回。清單存在 `markets.json`；預設三條的網址和公鑰永遠用 App 裡的，換版本就會跟著換。
   - 新增別人的：貼一行網址（`SourceAddress`）。可以是清單（`…/index.json`），也可以是網站首頁。公鑰寫在網址後面（`#key=<base64>`），

@@ -319,7 +319,7 @@ private struct MarketFocusView: View {
                     Text("To install this, first add the source in Settings -> Sources (you'll be asked to confirm its public key), then open the link again.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Label("The App Store edition can't install this plug-in", systemImage: "questionmark.circle").font(.subheadline.weight(.medium))
+                    Label("Indium SE can't install this plug-in", systemImage: "questionmark.circle").font(.subheadline.weight(.medium))
                 }
             }
         case .off(let source):

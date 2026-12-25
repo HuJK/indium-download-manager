@@ -12,9 +12,12 @@ enum BuildFlavor: String {
     static let current = BuildFlavor.full
     #endif
 
+    /// The name under the icon ("Indium SE" or "Indium", project.yml). The Files app names the app's folder after it.
+    static let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Indium"
+
     var displayName: String {
         switch self {
-        case .store: return L("App Store Edition")
+        case .store: return Self.appName
         case .full: return L("Full Edition")
         }
     }
@@ -31,7 +34,7 @@ enum BuildFlavor: String {
         #endif
     }
 
-    static let bitTorrentUnavailable = UserFacingError(L("The App Store edition doesn't support BitTorrent. Use the full edition"))
+    static let bitTorrentUnavailable = UserFacingError(L("Indium SE doesn't support BitTorrent. Use the full edition"))
 
     /// ed2k (njMule's engine) is linked into the full build only (user decision 2026-12-23).
     static var hasEd2k: Bool {
@@ -42,7 +45,7 @@ enum BuildFlavor: String {
         #endif
     }
 
-    static let ed2kUnavailable = UserFacingError(L("The App Store edition doesn't support ed2k. Use the full edition"))
+    static let ed2kUnavailable = UserFacingError(L("Indium SE doesn't support ed2k. Use the full edition"))
 
     /// Why this build cannot take a link; nil: nothing speaks against it.
     static func refusal(of url: URL) -> UserFacingError? {

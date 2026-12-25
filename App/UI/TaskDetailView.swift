@@ -139,7 +139,7 @@ private struct TaskFolderRow: View {
             DocumentsFolderPicker(root: model.layout.downloadsRoot, owned: model.store.ownedFolders, selection: Binding(
                 get: { model.store.task(task.id)?.directory }, set: move))
         } label: {
-            LabeledContent("Save In", value: task.directory.map { "Indium \u{203A} " + $0.replacingOccurrences(of: "/", with: " \u{203A} ") } ?? "Indium")
+            LabeledContent("Save In", value: task.directory.map { BuildFlavor.appName + " \u{203A} " + $0.replacingOccurrences(of: "/", with: " \u{203A} ") } ?? BuildFlavor.appName)
         }
     }
 

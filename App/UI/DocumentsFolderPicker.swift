@@ -26,7 +26,7 @@ struct DocumentsFolderPicker: View {
                     selection = path.isEmpty ? nil : path
                     dismiss()
                 } label: {
-                    Label(path.isEmpty ? "At the top level of Indium" : "Save Here", systemImage: "checkmark.circle")
+                    Label(path.isEmpty ? "At the top level of \(BuildFlavor.appName)" : "Save Here", systemImage: "checkmark.circle")
                 }
             }
             Section {
@@ -68,7 +68,7 @@ struct DocumentsFolderPicker: View {
                 if let failure { Text(failure).foregroundStyle(.red) }
             }
         }
-        .navigationTitle(path.isEmpty ? "Indium" : (path as NSString).lastPathComponent)
+        .navigationTitle(path.isEmpty ? BuildFlavor.appName : (path as NSString).lastPathComponent)
         .onAppear {
             // Where it was put last, if that is still there.
             if let selection, owned.owner(of: selection) == nil,

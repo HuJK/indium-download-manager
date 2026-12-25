@@ -229,7 +229,7 @@ libtorrent、ed2k、libcurl 和插件的引擎在 App 進背景時會停下來�
 - App 進背景、回前景時，通知每個 `ForegroundOnlyEngine`。每次都通知，包括啟動後的第一次「回前景」：
   libtorrent 靠它接著做重開前中斷的項目；插件的引擎則在註冊時由 `restartRunning` 接回。
 - 進度由內建引擎直接寫進 `TaskStore`，或由引擎經過契約回報（下面），`TaskStore` 就是列表讀的進度快取。
-- **排隊**：同時下載的任務數有上限（設定 → 下載 → 同時下載數，預設 5，可以選「不限」；App Store 版還要看解鎖到哪裡，見「兩種版本」）。超過的任務記下排隊的時間
+- **排隊**：同時下載的任務數有上限（設定 → 下載 → 同時下載數，預設 5，可以選「不限」；Indium SE 還要看解鎖到哪裡，見「兩種版本」）。超過的任務記下排隊的時間
   （`DownloadTask.queuedAt`），顯示「排隊中」，不交給引擎。前面的任務完成、暫停、失敗、變成做種中或被移除時，
   照排隊的先後開始下一個。佔名額的是已經開始、還在「排隊中」或「下載中」的任務；做種中、需要前景、需要處理的都不算。
   - 暫停排隊中的任務不用經過引擎：直接變成「已暫停」。繼續一個任務也要排隊。
@@ -528,7 +528,7 @@ URLSession 引擎的細節：
     引擎在加入 session 時和 `update(.options)` 時套用（`TorrentTaskOptions`）。tracker 只會加，不會移除。
   - 做種：任務選了就照任務的，否則照設定。全域關掉做種時，做種中的任務停止做種。使用者按「開始做種」的任務
     不受設定和分享率上限影響，直到再停止。停止做種後馬上再開始，也會把還沒離開 session 的種子留下來。
-  - App Store 版不列出這個插件（`PluginRegistry(excludedBuiltins:)`）。內建插件沒有「啟用」開關。
+  - Indium SE 不列出這個插件（`PluginRegistry(excludedBuiltins:)`）。內建插件沒有「啟用」開關。
   - LSD、UPnP 不列出：iOS 上要多播的 entitlement，app 沒有。
 
 ### MSE 錄製（`RecordingEngine`，`builtin/webmse`；2026-12-23）
@@ -728,12 +728,12 @@ URLSession 引擎的細節：
 ### 新建任務視窗（`NewTaskView`、`NewTask.swift`，App）
 
 - 兩個按鈕（使用者 2026-12-24 定）：「新增下載」打開文字框；「打開檔案」打開檔案選擇器，選好之後同一個視窗裡是那個檔案（一次一個任務）。
-  有開著的引擎宣告了副檔名（`AppModel.fileEndings`）才有「打開檔案」，所以 App Store 版一開始沒有。
+  有開著的引擎宣告了副檔名（`AppModel.fileEndings`）才有「打開檔案」，所以 Indium SE 一開始沒有。
 - 文字框一行一個連結；一行裡有好幾個連結時拆開（`LinkText.lines`）。不是連結的行標紅，「下載」按不下去。`PasteButton` 把剪貼簿接在後面。
 - 表單是 `NewTaskForm`：每一行各自問引擎（`TaskCoordinator.workOut`），結果是 `EnginePlan`。「引擎」選「自動」就照順序問，選一個就只問它；清單只列吃得下每一行的。
 - 引擎回了檔案清單的，列出來勾選（`FileChoiceRows`）。清單還沒出來時有開關「清單出來後讓我選」（預設開），「下載」可以先按（`NewTask(unlisted:)`）。
 - 兩行以上、同一個引擎、而且它收 `url[]`：開關「合併成一個任務」（預設開），資料夾名稱預設是共同的網域，沒有就用日期（`EnginePlan.folderName`）。
-- App Store 版的任務上限數合併之後的任務（`NewTaskForm.Unit`），不數行。
+- Indium SE 的任務上限數合併之後的任務（`NewTaskForm.Unit`），不數行。
 - 「下載」一次建立；失敗的行留在視窗，附上錯誤，成功的行拿掉。
 - 打開方式：下載列表的按鈕、`indium://add?url=…`（可以有多個 `url=`，一個一行）、從別的 App 打開的 `magnet:`、`ed2k:` 和檔案。
   都只填進視窗，由使用者按下載。iOS 要在編譯時就寫好能打開的副檔名，所以從別的 App 打開檔案只有完整版的 `.torrent`、`.emulecollection`。
@@ -926,7 +926,7 @@ URLSession 引擎的細節：
     寫 `none` 就不檢查。新版的 `@version` 比較大才下載。權限沒變就直接更新；多要了（新的 `@grant`、執行的網站、`@connect`、
     `@require`，或改到網頁的 world）時，設定頁顯示「看新版 x 要的權限」，使用者看過按「更新」才換。
     名稱或命名空間變了要重新安裝。結果寫在設定頁。
-  - App Store 版沒有側載，只走市場（規則 2.5.2）。
+  - Indium SE 沒有側載，只走市場（規則 2.5.2）。
 - 實測（2026-12-21，iPhone Air 模擬器，完整版）：CSP 很嚴的測試頁上，網頁 world 的腳本讀得到網頁變數、`GM_addStyle` 有效；
   獨立 world 的腳本讀不到網頁變數；`@exclude` 的頁面不跑也不列在選單；取消勾選、停用插件後不再跑；勾選在重開 app 後還在。
 - 實測第二輪（同一天，`GM_*`）：
@@ -1392,7 +1392,7 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
 
 | 層 | 規則從哪來 | 沒有規則符合時 | 誰執行 |
 |---|---|---|---|
-| app | 設定 → 防火牆設定；App Store 版另有一條固定的 | 放行 | app |
+| app | 設定 → 防火牆設定；Indium SE 另有一條固定的 | 放行 | app |
 | 插件 | 插件在 `plugin.json` 的 `firewall` 宣告的，加上使用者在它的設定頁改的 | 拒絕 | app |
 | 任務 | `firewall` 參數：子任務自動帶入父插件的規則；使用者新建的在彈窗裡填，預設不限制 | 看參數 | 一個任務一個沙盒的由 app；daemon 類由它自己 |
 
@@ -1413,7 +1413,7 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
   Outbound 的埠是對方的，Inbound 的埠是自己監聽的那一個。寫法：`0.0.0.0/0:5353`、`[::/0]:5353`、`192.168.1.0/24`、`*:6881-6889`；
   `*` 是所有 IPv4 和 IPv6。IPv4 對應的 IPv6 位址（`::ffff:1.2.3.4`）當成 IPv4。
 - **L4**：網域（`example.com`、`*.example.com`、`*`）、DROP 或 ALLOW。位址不是網域，只看 L3。
-- **App Store 版固定的一條**（`FirewallRules.Packet.appStore`）：Outbound、5353 和 49152、所有位址，DROP。永遠排第一，不能改也不能刪。
+- **Indium SE 固定的一條**（`FirewallRules.Packet.appStore`）：Outbound、5353 和 49152、所有位址，DROP。永遠排第一，不能改也不能刪。
   完整版沒有固定的規則，預設是空的。`::/0` 是補上的，只寫 `0.0.0.0/0` 時走 IPv6 就能繞過。
 
 L3 的表在 C（`CFirewall`），整個行程一份：Linux 環境和 libtorrent 是預先編好的函式庫，從 C 的函式指標直接問同一份。
@@ -1545,7 +1545,7 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 
 ## 兩種版本
 
-| | App Store 版（`STORE_BUILD`） | 完整版（`FULL_BUILD`） |
+| | Indium SE（`STORE_BUILD`） | 完整版（`FULL_BUILD`） |
 |---|---|---|
 | 發佈管道 | App Store | 歐盟的 AltStore PAL（預計），其他地區用 AltStore、SideStore 等 |
 | 更新源 | 固定 `store.json`，沒有設定頁 | 設定 → 更新源：預裝官方兩份清單和「未簽名插件」，都可以刪除、停用、新增 |
@@ -1553,13 +1553,13 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 | BitTorrent | 沒有：不連結 TorrentKit，沒有註冊 `magnet:` 和 `.torrent` | 有（`HAS_BITTORRENT`） |
 | 防火牆 | 固定擋 5353 和 49152，可以再加規則 | 預設沒有規則 |
 | 上限（使用者 2026-12-24 定） | 免費時下載數 3、任務數 3；App 內購買三檔，一次付費永久解鎖 | 沒有上限，完全免費 |
-| 主畫面上的名稱 | Indium | Indium |
+| 主畫面上的名稱 | Indium SE | Indium |
 | Bundle ID | `org.hujk.indium` | `org.hujk.indium.full` |
 
 - 兩種版本是 `project.yml` 裡的兩個 target（`Indium-Store`、`Indium-Full`），用同一份原始碼，各有自己的 Info.plist。
-  分成兩個 target 而不是兩個 build configuration，是為了讓 App Store 版的執行檔完全不連結 libtorrent。
+  分成兩個 target 而不是兩個 build configuration，是為了讓 Indium SE 的執行檔完全不連結 libtorrent。
   2026-12-20 以前完整版叫「側載版」（`Indium-Sideload`、`SIDELOAD_BUILD`、`org.hujk.indium.sideload`）。
-- **上限和解鎖**（App Store 版）：`Allowance`（DMCore）是同時下載數和任務數，沒有值就是不限；`AppModel.allowance` 在 App Store 版看
+- **上限和解鎖**（Indium SE）：`Allowance`（DMCore）是同時下載數和任務數，沒有值就是不限；`AppModel.allowance` 在 Indium SE 看
   `Purchases.owned`（買過的階數加起來是哪一檔），在完整版固定是不限。
   - 免費 3／3，`org.hujk.indium.unlock.tier1` 是 5／10，`tier2` 是 10／不限，`tier3` 是不限／不限（初階、進階、無限）。
     升級只付差價，用另外三個項目 `tier1to2`、`tier1to3`、`tier2to3`；有哪一檔照買過的階數加起來算。都是非消耗性項目。
@@ -1572,9 +1572,10 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
     回到前景時再查一次還沒完成的交易和已購清單（`catchUp`），以免漏掉通知。
     退款的通知到的當下，`Transaction.currentEntitlements` 還會列出那一筆，所以重算時要排除它。
   - 本機測試：`StoreKit/Indium.storekit` 和 `IndiumStoreTests`。測試商店會漏掉緊接在購買後（約 10 毫秒內）的退款或核准通知，測試裡要隔一下。
-- `BuildFlavor`（`.store`、`.full`）在設定頁的「版本類型」顯示「App Store 版」或「完整版」。
+- `BuildFlavor`（`.store`、`.full`）在設定頁的「版本類型」顯示「Indium SE」或「完整版」。
+  主畫面的名稱在 `project.yml` 的 `APP_DISPLAY_NAME`，程式用 `BuildFlavor.appName` 讀；「檔案」app 的資料夾也叫這個名字，所以顯示的路徑跟著它。
 - 只有完整版才有的功能用 `#if !STORE_BUILD`（BT 用 `#if HAS_BITTORRENT`）包起來，不只是把介面藏起來。
-  BT 的進入點（`addMagnet`、`addTorrentFile`）在 App Store 版也存在，只回「App Store 版不支援 BitTorrent」，
+  BT 的進入點（`addMagnet`、`addTorrentFile`）在 Indium SE 也存在，只回「Indium SE 不支援 BitTorrent」，
   解析結果裡同時有種子和一般檔案時，略過種子、照樣加入其他檔案。
 - 網址 scheme 是 `indium://`。
 - `indium://install?list=<清單網址>&id=<插件 id>`（市場網頁的「在 Indium 安裝」）：「插件」分頁打開「插件管理」，

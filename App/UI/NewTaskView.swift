@@ -235,7 +235,7 @@ struct NewTaskView: View {
                     get: { form.directory },
                     set: { form.directory = $0; pickedDirectory = true; form.folderError = nil }))
             } label: {
-                LabeledContent("Save In", value: form.directory.map { "Indium \u{203A} " + $0.replacingOccurrences(of: "/", with: " \u{203A} ") } ?? "Indium")
+                LabeledContent("Save In", value: form.directory.map { BuildFlavor.appName + " \u{203A} " + $0.replacingOccurrences(of: "/", with: " \u{203A} ") } ?? BuildFlavor.appName)
             }
             NavigationLink {
                 FirewallView(owner: .task, rules: $form.firewall)
@@ -250,7 +250,7 @@ struct NewTaskView: View {
             } else if one != nil {
                 let shown = TaskPlacement(name: form.fileName.isEmpty ? name : form.fileName).cleanName ?? name
                 let path = (form.directory.map { $0.replacingOccurrences(of: "/", with: " \u{203A} ") + " \u{203A} " } ?? "") + shown
-                Text(L("Saved to: Files app > On My \(UIDevice.current.model) > Indium > \(path)"))
+                Text(L("Saved to: Files app > On My \(UIDevice.current.model) > \(BuildFlavor.appName) > \(path)"))
             }
         }
     }

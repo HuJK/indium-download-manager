@@ -8105,71 +8105,6 @@
         }
       }
     },
-    "App Store Edition" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store-Version"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Edición App Store"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Édition App Store"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Edizione App Store"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store版"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 버전"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Edição da App Store"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Версия для App Store"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 版"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 版"
-          }
-        }
-      }
-    },
     "Argument list too long" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8377,67 +8312,67 @@
         }
       }
     },
-    "At the top level of Indium" : {
+    "At the top level of %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Auf der obersten Ebene von Indium"
+            "value" : "Auf der obersten Ebene von %@"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "En el nivel superior de Indium"
+            "value" : "En el nivel superior de %@"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "À la racine d’Indium"
+            "value" : "À la racine d’%@"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Al livello principale di Indium"
+            "value" : "Al livello principale di %@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Indiumの一番上の階層"
+            "value" : "%@の一番上の階層"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Indium 최상위 폴더"
+            "value" : "%@ 최상위 폴더"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Na pasta principal do Indium"
+            "value" : "Na pasta principal do %@"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "В корневой папке Indium"
+            "value" : "В корневой папке %@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储到 Indium 根目录"
+            "value" : "存储到 %@ 根目录"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存在 Indium 最上層"
+            "value" : "存在 %@ 最上層"
           }
         }
       }
@@ -21435,6 +21370,290 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Indium 官方商店（延伸）"
+          }
+        }
+      }
+    },
+    "Indium SE can't add sources" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In Indium SE können keine Quellen hinzugefügt werden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE can’t add sources"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE no permite añadir fuentes"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE ne permet pas d’ajouter de sources"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE non consente di aggiungere fonti"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SEでは配布元を追加できません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE에서는 업데이트 소스를 추가할 수 없습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Indium SE não permite adicionar fontes"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В Indium SE нельзя добавлять источники"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE 不能添加更新源"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE 不能新增更新源"
+          }
+        }
+      }
+    },
+    "Indium SE can't install this plug-in" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE kann dieses Plug-in nicht installieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE can’t install this plug-in"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE no puede instalar este plugin"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE ne peut pas installer ce module"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE non può installare questo plugin"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SEではこのプラグインをインストールできません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE에서는 이 플러그인을 설치할 수 없습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Indium SE não pode instalar este plug-in"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В Indium SE нельзя установить этот плагин"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE 不能安装这个插件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE 不能安裝這個插件"
+          }
+        }
+      }
+    },
+    "Indium SE doesn't support BitTorrent. Use the full edition" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE unterstützt BitTorrent nicht. Verwende die Vollversion"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE doesn’t support BitTorrent. Use the full edition"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE no es compatible con BitTorrent. Usa la edición completa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE ne prend pas en charge BitTorrent. Utilisez l’édition complète"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE non supporta BitTorrent. Usa l’edizione completa"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SEはBitTorrentに対応していません。完全版をお使いください"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE는 BitTorrent를 지원하지 않습니다. 전체 버전을 사용하십시오"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Indium SE não é compatível com BitTorrent. Use a edição completa"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE не поддерживает BitTorrent. Используйте полную версию"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE 不支持 BitTorrent，请使用完整版"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE 不支援 BitTorrent，請用完整版"
+          }
+        }
+      }
+    },
+    "Indium SE doesn't support ed2k. Use the full edition" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE unterstützt ed2k nicht. Verwende die Vollversion"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE doesn’t support ed2k. Use the full edition"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE no es compatible con ed2k. Usa la edición completa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE ne prend pas en charge ed2k. Utilisez l’édition complète"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE non supporta ed2k. Usa l’edizione completa"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SEはed2kに対応していません。完全版をお使いください"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE는 ed2k를 지원하지 않습니다. 전체 버전을 사용하십시오"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Indium SE não é compatível com ed2k. Use a edição completa"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE не поддерживает ed2k. Используйте полную версию"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE 不支持 ed2k，请使用完整版"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indium SE 不支援 ed2k，請用完整版"
           }
         }
       }
@@ -36072,73 +36291,73 @@
         }
       }
     },
-    "Saved to: Files app > On My %@ > Indium > %@" : {
+    "Saved to: Files app > On My %@ > %@ > %@" : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Speicherort: App „Dateien“ › Auf meinem %@ › Indium › %@"
+            "value" : "Speicherort: App „Dateien“ › Auf meinem %@ › %@ › %@"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Saved to: Files app › On My %@ › Indium › %@"
+            "value" : "Saved to: Files app › On My %@ › %@ › %@"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se guarda en: app Archivos › En mi %@ › Indium › %@"
+            "value" : "Se guarda en: app Archivos › En mi %@ › %@ › %@"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Emplacement : app Fichiers › Sur mon %@ › Indium › %@"
+            "value" : "Emplacement : app Fichiers › Sur mon %@ › %@ › %@"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Posizione: app File › Su %@ › Indium › %@"
+            "value" : "Posizione: app File › Su %@ › %@ › %@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "保存先: 「ファイル」アプリ › この%@内 › Indium › %@"
+            "value" : "保存先: 「ファイル」アプリ › この%@内 › %@ › %@"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "저장 위치: 파일 앱 › 나의 %@ › Indium › %@"
+            "value" : "저장 위치: 파일 앱 › 나의 %@ › %@ › %@"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Salvo em: app Arquivos › No Meu %@ › Indium › %@"
+            "value" : "Salvo em: app Arquivos › No Meu %@ › %@ › %@"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Место сохранения: приложение «Файлы» › На %@ › Indium › %@"
+            "value" : "Место сохранения: приложение «Файлы» › На %@ › %@ › %@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "存储到：“文件”App › 我的 %@ › Indium › %@"
+            "value" : "存储到：“文件”App › 我的 %@ › %@ › %@"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "下載路徑：檔案 App › 我的 %@ › Indium › %@"
+            "value" : "下載路徑：檔案 App › 我的 %@ › %@ › %@"
           }
         }
       }
@@ -41561,290 +41780,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "App Store 目前沒有這些項目"
-          }
-        }
-      }
-    },
-    "The App Store edition can't add sources" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "In der App Store-Version können keine Quellen hinzugefügt werden"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The App Store edition can’t add sources"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La edición App Store no permite añadir fuentes"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’édition App Store ne permet pas d’ajouter de sources"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’edizione App Store non consente di aggiungere fonti"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store版では配布元を追加できません"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 버전에서는 업데이트 소스를 추가할 수 없습니다"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A edição da App Store não permite adicionar fontes"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "В версии для App Store нельзя добавлять источники"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 版不能添加更新源"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 版不能新增更新源"
-          }
-        }
-      }
-    },
-    "The App Store edition can't install this plug-in" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die App Store-Version kann dieses Plug-in nicht installieren"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The App Store edition can’t install this plug-in"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La edición App Store no puede instalar este plugin"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’édition App Store ne peut pas installer ce module"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’edizione App Store non può installare questo plugin"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store版ではこのプラグインをインストールできません"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 버전에서는 이 플러그인을 설치할 수 없습니다"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A edição da App Store não pode instalar este plug-in"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "В версии для App Store нельзя установить этот плагин"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 版不能安装这个插件"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 版不能安裝這個插件"
-          }
-        }
-      }
-    },
-    "The App Store edition doesn't support BitTorrent. Use the full edition" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die App Store-Version unterstützt BitTorrent nicht. Verwende die Vollversion"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The App Store edition doesn’t support BitTorrent. Use the full edition"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La edición App Store no es compatible con BitTorrent. Usa la edición completa"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’édition App Store ne prend pas en charge BitTorrent. Utilisez l’édition complète"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’edizione App Store non supporta BitTorrent. Usa l’edizione completa"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store版はBitTorrentに対応していません。完全版をお使いください"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 버전은 BitTorrent를 지원하지 않습니다. 전체 버전을 사용하십시오"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A edição da App Store não é compatível com BitTorrent. Use a edição completa"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Версия для App Store не поддерживает BitTorrent. Используйте полную версию"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 版不支持 BitTorrent，请使用完整版"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 版不支援 BitTorrent，請用完整版"
-          }
-        }
-      }
-    },
-    "The App Store edition doesn't support ed2k. Use the full edition" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die App Store-Version unterstützt ed2k nicht. Verwende die Vollversion"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The App Store edition doesn’t support ed2k. Use the full edition"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La edición App Store no es compatible con ed2k. Usa la edición completa"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’édition App Store ne prend pas en charge ed2k. Utilisez l’édition complète"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’edizione App Store non supporta ed2k. Usa l’edizione completa"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store版はed2kに対応していません。完全版をお使いください"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 버전은 ed2k를 지원하지 않습니다. 전체 버전을 사용하십시오"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A edição da App Store não é compatível com ed2k. Use a edição completa"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Версия для App Store не поддерживает ed2k. Используйте полную версию"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 版不支持 ed2k，请使用完整版"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store 版不支援 ed2k，請用完整版"
           }
         }
       }
