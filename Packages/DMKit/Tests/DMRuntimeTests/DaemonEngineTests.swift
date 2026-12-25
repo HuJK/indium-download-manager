@@ -82,7 +82,7 @@ final class DaemonEngineTests: XCTestCase {
             if let plugin = registry?.plugin(id) { operations.settingsChanged(plugin, change) }
             engines[id]?.settingsChanged(change)
         }
-        func save(_ plugin: InstalledPlugin, _ values: [String: JSONValue]) { registry.saveSettings(values, for: plugin.id) }
+        func save(_ plugin: InstalledPlugin, _ values: [String: JSONValue]) { try! registry.saveSettings(values, for: plugin.id) }
         func said() -> [String] { logs.entries.map(\.1).filter { $0.contains(" heard ") }.sorted() }
 
         // A task plugin: two pieces of code apart from each other, and each is told.
@@ -448,7 +448,7 @@ final class DaemonEngineTests: XCTestCase {
         }
 
         let plugin = try registry.install(from: sample, namespace: "local")
-        registry.setSetting("gateway", value: .string("https://gw.example.test/"), for: plugin.id)
+        try! registry.setSetting("gateway", value: .string("https://gw.example.test/"), for: plugin.id)
         let data = root.appendingPathComponent("ipfs-data")
         let engine = PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: data) { self.context(plugin) }
         engine.idleTimeout = 0.2

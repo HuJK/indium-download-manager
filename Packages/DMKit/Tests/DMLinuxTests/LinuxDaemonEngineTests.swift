@@ -25,7 +25,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
         private let lock = NSLock()
         private var lines: [String] = []
         var all: [String] { lock.withLock { lines } }
-        var logger: PluginLogger { { [self] level, line in lock.withLock { lines.append("\(level.rawValue): \(line)") } } }
+        var logger: PluginLogger { PluginLogger { [self] line in lock.withLock { lines.append("\(line.level.rawValue): \(line.text)") } } }
     }
 
     override func setUp() async throws {

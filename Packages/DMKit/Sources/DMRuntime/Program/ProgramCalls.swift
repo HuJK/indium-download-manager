@@ -82,7 +82,13 @@ package final class ProgramCalls: @unchecked Sendable {
         media.stopAll()
     }
 
-    package func settingsChanged(_ change: SettingsChange) { lock.withLock { settings = change.settings } }
+    @MainActor
+    package func settingsChanged(_ change: SettingsChange) {
+        lock.withLock { settings = change.settings }
+        program?.settingsChanged(change.settings)
+    }
+
+    package var currentSettings: [String: JSONValue] { lock.withLock { settings } }
 
     /// The program's rules, and those of a task it names.
     package func policy(for task: UUID?) throws -> NetworkPolicy { try Self.policy(context, places, task ?? self.task) }
@@ -93,12 +99,20 @@ package final class ProgramCalls: @unchecked Sendable {
         return context.policy.current.adding(rules)
     }
 
+    /// What cannot be written is not in the storage: the program is to know.
+    package static func saving(_ work: () throws -> Void) throws {
+        do { try work() } catch {
+            throw JSHostError((error as? CocoaError)?.code == .fileWriteOutOfSpace ? "QuotaExceededError" : "InvalidStateError",
+                              "it could not be stored: \(error.localizedDescription)")
+        }
+    }
+
     // MARK: At once
 
     package func now(_ method: String, _ params: JSHostValue) throws -> JSHostValue {
         switch method {
         case "log.write":
-            context.logger(params["level"]?.stringValue.flatMap(PluginLogLevel.init(rawValue:)) ?? .info, params["message"]?.stringValue ?? "")
+            context.logger.plugin(params["level"]?.stringValue.flatMap(PluginLogLevel.init(rawValue:)) ?? .info, params["message"]?.stringValue ?? "")
         case "context.settings": return .object(lock.withLock { settings }.compactMapValues { JSHostValue(json: $0) })
         case "context.languages": return .array(context.plugin.languages.map { .string($0) })
         case "context.language": return context.plugin.manifest.textLanguage.map { .string($0) } ?? .null
@@ -108,8 +122,8 @@ package final class ProgramCalls: @unchecked Sendable {
             let key = params["key"]?.stringValue ?? ""
             switch method {
             case "storage.get": return context.storage.get(key).map { .string($0) } ?? .null
-            case "storage.set": context.storage.set(key, params["value"]?.stringValue ?? "")
-            case "storage.remove": context.storage.remove(key)
+            case "storage.set": try Self.saving { try context.storage.set(key, params["value"]?.stringValue ?? "") }
+            case "storage.remove": try Self.saving { try context.storage.remove(key) }
             default: return .array(context.storage.keys().map { .string($0) })
             }
         case let method where ProgramCrypto.methods.contains(method):

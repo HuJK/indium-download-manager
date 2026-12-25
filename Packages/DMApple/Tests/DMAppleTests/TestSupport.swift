@@ -16,7 +16,7 @@ final class LogCollector: @unchecked Sendable {
     private var storage: [(PluginLogLevel, String)] = []
 
     var logger: PluginLogger {
-        { [self] level, message in lock.withLock { storage.append((level, message)) } }
+        PluginLogger { [self] line in lock.withLock { storage.append((line.level, line.text)) } }
     }
 
     var entries: [(PluginLogLevel, String)] { lock.withLock { storage } }

@@ -192,9 +192,8 @@ final class PluginService {
 
     private func logger(_ plugin: InstalledPlugin) -> PluginLogger {
         let id = plugin.id
-        return { [weak registry] level, message in
-            NSLog("[\(id)] \(level.rawValue): \(message)")
-            let line = "\(level.rawValue): \(message)"
+        return PluginLogger { [weak registry] line in
+            NSLog("[\(id)] \(line.level.rawValue): \(line.text)")
             Task { @MainActor in registry?.log(id, line) }
         }
     }

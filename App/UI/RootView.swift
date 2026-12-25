@@ -18,6 +18,7 @@ struct RootView: View {
                 .tag(AppTab.settings)
         }
         .banner(offset: 64)
+        .crashNotice()
         // While a plugin's screen is up, it shows the window itself (a sheet can't go under it).
         .newTaskSheet(active: model.runningPlugin == nil)
         .fullScreenCover(item: $model.runningPlugin) { plugin in

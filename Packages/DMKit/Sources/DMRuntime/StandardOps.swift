@@ -10,7 +10,7 @@ extension JSEngine {
         let logger = configuration.logger
         syncOps["log"] = { args in
             let level = args["level"]?.stringValue.flatMap(PluginLogLevel.init(rawValue:)) ?? .info
-            logger(level, args["message"]?.stringValue ?? "")
+            logger.plugin(level, args["message"]?.stringValue ?? "")
             return .null
         }
 

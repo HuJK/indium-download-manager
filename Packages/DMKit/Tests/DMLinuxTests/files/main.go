@@ -11,6 +11,9 @@
 //	files abilities <path>           /sys/fs/indium of the file system it is on
 //	files greet <port> <name>        listens on a vsock port (vsock_linux.go)
 //	files names <dir> <name>...      what making a file of each name says
+//	files cut <path>                 maps a file, cuts it, and waits with it mapped until it is killed
+//	files beyond <path>              reads what was cut off a file it has mapped (Linux ends the program there)
+//	files pipes <dir>                what named pipes do (pipes.go)
 //	files hashes                     hashes of many lengths, each from another place in memory
 package main
 
@@ -57,6 +60,14 @@ func main() {
 			}
 			fmt.Printf("%s;", text)
 		}
+	case "cut":
+		cut(os.Args[2])
+	case "beyond":
+		beyond(os.Args[2])
+	case "pipes":
+		pipes(os.Args[2])
+	case "pipe-end":
+		pipeEnd(os.Args[2], os.Args[3])
 	case "hashes":
 		data := make([]byte, 4096)
 		for i := range data {
@@ -140,6 +151,13 @@ type run struct {
 	pick *rand.Rand
 	open map[int]*file
 	next int
+	held []*held
+}
+
+// A file that stays mapped while other things happen to it.
+type held struct {
+	fd int
+	m  []byte
 }
 
 var names = []string{"a", "b", "c", "d", "e", "f0", "f1", "f100", "f2048", "f2049", "f4096", "f5000", "f65535", "f65536", "f65537", "f300000", "s1", "s2", "s3", "s4",
@@ -214,7 +232,7 @@ func (r *run) one() (string, string) {
 		return fmt.Sprintf("list %q", p), list(p)
 	case n < 64:
 		return fmt.Sprintf("stat %q", p), look(p)
-	case n < 75:
+	case n < 73:
 		flags := []int{syscall.O_RDONLY, syscall.O_RDWR, syscall.O_RDWR | syscall.O_CREAT, syscall.O_WRONLY | syscall.O_CREAT | syscall.O_TRUNC,
 			syscall.O_RDWR | syscall.O_CREAT | syscall.O_EXCL, syscall.O_RDWR | syscall.O_CREAT | syscall.O_APPEND, syscall.O_RDONLY | syscall.O_NOFOLLOW}[r.pick.Intn(7)]
 		fd, err := syscall.Open(p, flags, uint32([]int{0644, 0600, 0444}[r.pick.Intn(3)]))
@@ -227,6 +245,8 @@ func (r *run) one() (string, string) {
 			}
 		}
 		return fmt.Sprintf("open %q %x", p, flags), code(err)
+	case n < 82 && len(r.held) > 0:
+		return r.withHeld(r.pick.Intn(len(r.held)), size, seed)
 	default:
 		if len(r.open) == 0 {
 			return "nothing", "open"
@@ -237,7 +257,66 @@ func (r *run) one() (string, string) {
 		}
 		sort.Ints(keys)
 		k := keys[r.pick.Intn(len(keys))]
+		if r.pick.Intn(8) == 0 {
+			return fmt.Sprintf("hold #%d", k), r.hold(r.open[k])
+		}
 		return r.with(k, r.open[k], size, seed)
+	}
+}
+
+func (r *run) hold(f *file) string {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(f.fd, &st); err != nil || st.Size == 0 || st.Mode&syscall.S_IFMT != syscall.S_IFREG || f.flags&syscall.O_ACCMODE != syscall.O_RDWR || len(r.held) == 6 {
+		return "not this one"
+	}
+	m, err := syscall.Mmap(f.fd, 0, int(st.Size), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	if err != nil {
+		return code(err)
+	}
+	// A container takes a mapping that may be written to for a write: the time of the file is that of now.
+	m[0]++
+	fd, _ := syscall.Dup(f.fd)
+	r.held = append(r.held, &held{fd, m})
+	return fmt.Sprint(len(m))
+}
+
+// Something with a file that is mapped: what is seen there is always what is in the file.
+func (r *run) withHeld(i int, size int, seed byte) (string, string) {
+	h := r.held[i]
+	var st syscall.Stat_t
+	syscall.Fstat(h.fd, &st)
+	there := min(int(st.Size), len(h.m))
+	look := func() string {
+		syscall.Fstat(h.fd, &st)
+		there := min(int(st.Size), len(h.m))
+		page := min((there+4095)/4096*4096, len(h.m))
+		file := make([]byte, st.Size)
+		n, _ := syscall.Pread(h.fd, file, 0)
+		return fmt.Sprint(st.Size, " ", n, " ", sum(file), " ", sum(h.m[:there]), " ", sum(h.m[there:page]))
+	}
+	at := r.pick.Intn(100000)
+	switch r.pick.Intn(6) {
+	case 0:
+		return fmt.Sprintf("look at map %d", i), look()
+	case 1:
+		if there == 0 {
+			return fmt.Sprintf("write in map %d", i), "nothing there"
+		}
+		h.m[at%there] = seed
+		return fmt.Sprintf("write in map %d", i), look()
+	case 2:
+		n, err := syscall.Pwrite(h.fd, content(size, seed), int64(at))
+		return fmt.Sprintf("write %d at %d with map %d", size, at, i), fmt.Sprint(n, " ", code(err), " ", look())
+	case 3, 4:
+		err := syscall.Ftruncate(h.fd, int64(at))
+		return fmt.Sprintf("cut to %d with map %d", at, i), code(err) + " " + look()
+	default:
+		text := look()
+		syscall.Munmap(h.m)
+		after := about(h.fd)
+		syscall.Close(h.fd)
+		r.held = append(r.held[:i], r.held[i+1:]...)
+		return fmt.Sprintf("drop map %d", i), text + " " + after
 	}
 }
 

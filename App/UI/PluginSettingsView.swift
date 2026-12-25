@@ -9,6 +9,8 @@ struct PluginSettingsView: View {
     let plugin: InstalledPlugin
     /// What the user changed and has not saved: "Save" keeps it, and tells the plugin (architecture, the plugin's areas).
     @State private var draft: [String: JSONValue] = [:]
+    /// Why that could not be saved.
+    @State private var failure: String?
     @State private var login: LoginRequest?
     @State private var removing: InstalledPlugin?
     @State private var folders: [PickedFolders.Folder] = []
@@ -21,6 +23,7 @@ struct PluginSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let failure { Section { Text(failure).foregroundStyle(.red) } }
                 if let warning = model.markets.revocationMessage(plugin) {
                     Section {
                         Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
@@ -131,7 +134,7 @@ struct PluginSettingsView: View {
                     }
                 }
                 Section {
-                    NavigationLink("Log") { PluginLogView(plugin: plugin) }
+                    NavigationLink("Log") { LogView(lines: model.plugins.logLines(plugin.id)) { model.plugins.clearLog(plugin.id) } }
                     LabeledContent("Version", value: plugin.manifest.version)
                     if let author = plugin.builtin ? L("Built-in") : plugin.manifest.author { LabeledContent("Author", value: author) }
                     if let homepage = plugin.manifest.homepage, let url = URL(string: homepage) {
@@ -154,8 +157,10 @@ struct PluginSettingsView: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") {
-                            model.plugins.saveSettings(draft, for: plugin.id)
-                            dismiss()
+                            do {
+                                try model.plugins.saveSettings(draft, for: plugin.id)
+                                dismiss()
+                            } catch { failure = error.localizedDescription }
                         }
                     }
                 }
@@ -354,33 +359,6 @@ private struct PermissionsSection: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-            }
-        }
-    }
-}
-
-/// The plugin's recent log lines (its own logger output and engine errors).
-private struct PluginLogView: View {
-    @Environment(AppModel.self) private var model
-    let plugin: InstalledPlugin
-
-    var body: some View {
-        let lines = model.plugins.logLines(plugin.id)
-        List {
-            if lines.isEmpty {
-                Text("No Log Entries").foregroundStyle(.secondary)
-            }
-            ForEach(Array(lines.enumerated().reversed()), id: \.offset) { _, line in
-                Text(line).font(.caption.monospaced()).textSelection(.enabled)
-            }
-        }
-        .navigationTitle("Log")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Clear") { model.plugins.clearLog(plugin.id) }.disabled(lines.isEmpty)
-            }
-            ToolbarItem(placement: .secondaryAction) {
-                ShareLink(item: lines.joined(separator: "\n"))
             }
         }
     }

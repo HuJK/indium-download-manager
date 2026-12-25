@@ -15,6 +15,8 @@ extern "C" {
 /// Called on the instance's own thread, `ask_bytes` also on others; they must come back soon, and may call `indium_wasm_answer`.
 typedef struct {
     void *context;
+    /// The first thing on the instance's thread.
+    void (*began)(void *context);
     /// The program asks. The answer comes with `indium_wasm_answer`.
     void (*ask)(void *context, uint64_t id, const char *method, const uint8_t *params, size_t length);
     /// Nobody waits for that answer any more.

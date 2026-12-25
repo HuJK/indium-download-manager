@@ -41,7 +41,7 @@ package final class HandleFiles: @unchecked Sendable {
     /// Where a file or a folder is now.
     package func place(_ id: String, writing: Bool = false) throws -> (item: Item, folder: URL) {
         guard let item = self[id] else { throw JSHostError("InvalidStateError", "it is gone") }
-        guard let folder = item.folder() else { throw JSHostError("InvalidStateError", "the disk of this folder is not connected") }
+        guard let folder = item.folder() else { throw JSHostError("InvalidStateError", "this folder is not there: its disk is not connected, or it was deleted") }
         if writing, !item.writable { throw Self.readOnly }
         return (item, folder)
     }

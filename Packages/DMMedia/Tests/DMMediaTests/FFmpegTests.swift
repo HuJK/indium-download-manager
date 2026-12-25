@@ -41,6 +41,16 @@ final class FFmpegTests: XCTestCase {
         XCTAssertGreaterThan(seen.all.last?.bytes ?? 0, 10_000)
     }
 
+    /// Should it end the app, it is known for whom it worked.
+    func testItIsKnownForWhomItWorks() async throws {
+        let seen = Seen<[RunLabel]>(), mine = RunLabel("ffmpeg", plugin: "market/mine")
+        try await RunLabel.$current.withValue(mine) {
+            _ = try await core.run(MediaJob(["-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=1", "a.mkv"], in: root, log: { _, _ in seen.add(CrashRecorder.running) }))
+        }
+        XCTAssertTrue(seen.all.first?.contains(mine) == true, "\(seen.all)")
+        XCTAssertFalse(CrashRecorder.running.contains(mine))
+    }
+
     /// What Gopeed's `convert` can make.
     func testEveryCodecAndContainerThereIs() async throws {
         try await make("a.mp4", "-c:v", "h264_videotoolbox", "-c:a", "aac")

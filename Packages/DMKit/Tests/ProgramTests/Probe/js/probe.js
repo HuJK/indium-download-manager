@@ -51,7 +51,7 @@ const scenarios = {
     indium.storage.set('k', 'v');
     const answer = { before, now: indium.storage.get('k'), keys: indium.storage.keys().filter((k) => k === 'k') };
     indium.storage.remove('k');
-    return Object.assign(answer, { after: indium.storage.get('k') });
+    return Object.assign(answer, { after: indium.storage.get('k'), full: await refusal(async () => indium.storage.set('full', 'v')) });
   },
 
   crypto: async () => {

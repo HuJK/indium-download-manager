@@ -363,7 +363,7 @@ python3 -I scripts/check-ascii.py
   - 映像檔只有 Alpine 3.22.8；白名單寫在 App 裡，還沒放進插件目錄索引。
   - 實機上沒有多播的 entitlement，iOS 本身會擋多播，防火牆放行 5353 也送不出去。
   - 容器沒有記憶體、CPU 上限。容器看不到別的容器的程式，也不能掛載資料夾；但所有容器在同一個行程裡，模擬器本身的漏洞仍可能突破隔離。
-  - 用的 ish-arm64 分支（GPLv3）公開在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/3f987ffc4ea83410900a3bf4a5e366bfe14ea307) 的 `indium/platform-linux`，改了分支要一起更新這個連結。
+  - 用的 ish-arm64 分支（GPLv3）公開在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/2b25e580bc20a8dcd11b5fbee51add57521df050) 的 `indium/platform-linux`，改了分支要一起更新這個連結。
 - **ed2k**：只能在前景下載；只收檔案連結，不收伺服器連結和搜尋。
 - **BitTorrent**：
   - 只能在前景下載和做種。
@@ -397,8 +397,8 @@ Packages/Ed2kKit/    ed2k 引擎（njMule 的 Rust 引擎 + C bridge）
 Packages/DMCurl/     libcurl 實作的 HTTP 用戶端
 Packages/DMMedia/    媒體核心：FFmpeg 的 ffmpeg 和 ffprobe
 Packages/NativeGate/ 自己開檔、自己連線的函式庫要過的關卡
-scripts/             編第三方函式庫的腳本、check-localization.py、update-ca-bundle.sh
-Linux/               Linux 環境的橋接層（C）和 build.sh（編 ish-arm64 分支，產生 xcframework）
+scripts/             編第三方函式庫的腳本、check-localization.py、trace-crash.py（閃退紀錄查函式）、update-ca-bundle.sh
+Linux/               Linux 環境裡只有 Indium 用的部分（C：橋接層、容器的檔案系統、影片裝置）和 build.sh（編 ish-arm64 分支，產生 xcframework）
 Wasm/                程式和 App 之間的函式（wit/indium.wit）、WASM 的執行核心（host，Rust）和 build.sh（產生 xcframework）
 Vendor/              編好的 xcframework 和下載快取（不進 git）
 Packages/DMKit/      跨平台的 core（macOS、Linux 都能測試）
@@ -453,7 +453,7 @@ Experiments/         規劃用的小實驗，不屬於 App
 - FFmpeg 9.1 用 LGPL 2.1 的組合，做成獨立的動態 framework，和 libvpx（BSD）、Opus（BSD）、LAME（LGPL 2）一起；改了哪些地方、怎麼編，都在 `Packages/DMMedia/Bridge` 和 `scripts/build-ffmpeg.sh`。
 - libcurl 是 curl-impersonate（MIT）改過的 curl，加上 BoringSSL（Apache License 2.0）、nghttp2（MIT）、Brotli（MIT）、Zstandard（BSD）。
 - ed2k 引擎是 njMule（GPL 第 3 版或更新的版本），只有完整版有；改動在 `Packages/Ed2kKit/patch`。
-- Linux 環境用 iSH 的 ish-arm64 分支（GPLv3，另附 `LICENSE.IOS` 允許經由 App Store 發佈）；分支的原始碼在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/3f987ffc4ea83410900a3bf4a5e366bfe14ea307)，repo 裡的 `Packages/DMKit/Binaries` 就是從那個 commit 編出來的（`Linux/build.sh`，用 `ISH_SRC` 指定位置）。
+- Linux 環境用 iSH 的 ish-arm64 分支（GPLv3，另附 `LICENSE.IOS` 允許經由 App Store 發佈）；分支的原始碼在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/2b25e580bc20a8dcd11b5fbee51add57521df050)，repo 裡的 `Packages/DMKit/Binaries` 就是從那個 commit 編出來的（`Linux/build.sh`，用 `ISH_SRC` 指定位置）。
 - WASM 環境用 Wasmtime（Apache License 2.0 加 LLVM 例外）、rustls、Tokio 和它們用到的 Rust 函式庫（MIT、Apache License 2.0、BSD、ISC 等），
   版本固定在 `Wasm/host/Cargo.lock`，授權文字由 `Wasm/licenses.py` 收集。
 - Gopeed 擴充的程式碼不在本 repo 裡。相容層是依照 Gopeed 公開的 API 自己實作的，沒有使用 Gopeed 的程式碼（Gopeed 採 GPLv3）。

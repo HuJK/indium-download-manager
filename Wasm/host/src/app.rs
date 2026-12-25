@@ -12,6 +12,8 @@ use tokio::sync::oneshot;
 #[derive(Clone, Copy)]
 pub struct Callbacks {
     pub context: *mut c_void,
+    /// The first thing on the instance's thread.
+    pub began: extern "C" fn(*mut c_void),
     /// A question whose answer comes with `indium_wasm_answer`.
     pub ask: extern "C" fn(*mut c_void, id: u64, method: *const c_char, params: *const u8, length: usize),
     /// Nobody waits for the answer to this one any more.
@@ -137,6 +139,10 @@ impl App {
 
     pub fn log(&self, level: &str, message: &str) {
         _ = self.ask_now("log.write", &json!({ "level": level, "message": message }));
+    }
+
+    pub fn began(&self) {
+        (self.callbacks.began)(self.callbacks.context);
     }
 
     pub fn ended(&self, error: Option<String>) {

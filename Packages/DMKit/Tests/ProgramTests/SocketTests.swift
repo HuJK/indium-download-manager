@@ -30,7 +30,7 @@ final class SocketTests: XCTestCase {
         let installed = InstalledPlugin(id: "local/s", namespace: "local", manifest: manifest, directory: plugin, builtin: false)
         let store = TaskStore(fileURL: root.appendingPathComponent("tasks.json"))
         let context = PluginScriptContext(plugin: installed, settings: [:], storage: MemoryKeyValueStore(),
-                                          logger: { _, _ in }, sockets: HostSockets())
+                                          logger: .none, sockets: HostSockets())
         let engine = PluginDaemonEngine(plugin: installed, ref: installed.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { context }
         engine.requestTimeout = timeout
         defer { engine.shutDown() }

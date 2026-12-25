@@ -195,11 +195,22 @@ final class AppModel {
     @ObservationIgnored let userscriptInstaller = UserscriptInstaller()
     #endif
 
+    /// How the app ended the last time, and what that changed.
+    @ObservationIgnored let lastRun: RunWatch
+    var crashNotice: CrashNotice?
+    /// What the app has to say that belongs to no plug-in.
+    let log: LogFile
+    @ObservationIgnored let systemReports = SystemReports()
+
     private init() {
         // Before anything connects: downloads and torrents from last time start again below.
         Firewall.shared.apply(Self.savedFirewall(), fixed: BuildFlavor.current.fixedFirewallRules)
         let layout = StorageLayout.standard()
         self.layout = layout
+        let place = layout.supportRoot.appendingPathComponent("Log", isDirectory: true)
+        log = LogFile(place.appendingPathComponent("log.jsonl"))
+        lastRun = RunWatch(folder: place, about: "Indium \(BuildFlavor.appVersion) \(BuildFlavor.current), iOS \(UIDevice.current.systemVersion)")
+        do { try lastRun.begin() } catch { NSLog("[crash] nothing can be written down: \(error)") }
         let store = TaskStore(fileURL: layout.tasksFile)
         self.store = store
         let wanted = UserDefaults.standard.object(forKey: Self.maxConcurrentKey) as? Int ?? Self.defaultMaxConcurrent
@@ -232,6 +243,8 @@ final class AppModel {
             // These only declare their engine's settings: no engine, no plugin.
             excludedBuiltins: Set((BuildFlavor.hasBitTorrent ? [] : ["libtorrent"]) + (BuildFlavor.hasEd2k ? [] : ["ed2k"])))
         self.plugins = plugins
+        let settled = Self.settle(lastRun, plugins, store, log)
+        crashNotice = settled.notice
         certificates = CertificateStore { plugins.stateFile("certificates.json", for: $0) }
         let blobs = GopeedBlobRegistry(directory: FileManager.default.temporaryDirectory
             .appendingPathComponent("PluginBlobs", isDirectory: true))
@@ -254,7 +267,7 @@ final class AppModel {
             NSLog("[torrent] cannot start libtorrent: \(error)")
             torrentEngine = nil
         }
-        torrentEngine?.restore()
+        torrentEngine?.restore(without: settled.held)
         #endif
         #if HAS_ED2K
         Self.applyEd2kFirewall(plugins)
@@ -275,6 +288,7 @@ final class AppModel {
         coordinator.register(webObjectEngine)
         coordinator.register(streamEngine)
         #if HAS_ED2K
+        ed2kEngine.onBroken = { [plugins] why in plugins.log(EngineRef.ed2k.id, LogLine(by: .app, level: .error, why)) }
         coordinator.register(ed2kEngine)
         ed2kEngine.restore()
         coordinator.restartRunning(engine: EngineRef.ed2k.id, ownOnly: true)
@@ -374,6 +388,7 @@ final class AppModel {
         permits.runsAnyway = { [downloadsWindow, player] in downloadsWindow.isOpen || player.keepsRunning }
         downloadsWindow.begin(self)
         player.model = self
+        watchRun()
     }
 
     // MARK: Tasks
@@ -383,6 +398,7 @@ final class AppModel {
     /// Engines that only run in the foreground stop when the app leaves it and pick up when it returns.
     func scenePhaseChanged(active: Bool) {
         isInForeground = active
+        lastRun.onScreen(active)
         measureRates(showsDownloads)
         let suspended = active && suspension.enteredForeground()
         if !active { suspension.enteredBackground() }

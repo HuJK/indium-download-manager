@@ -98,9 +98,9 @@ public final class PluginRegistry {
     /// The namespaces of the user's update sources (nil: not checked). A plugin whose source was removed
     /// is delisted: it keeps running, but nothing installs or updates it (user decision 2026-12-22).
     public private(set) var sources: Set<String>?
-    /// Recent log lines per plugin (`gopeed.logger`, engine errors), newest last.
-    public private(set) var logs: [String: [String]] = [:]
-    public static let logLimit = 300
+    /// What was logged of a plugin since the app began, and what there was before, newest last.
+    public private(set) var logs: [String: [LogLine]] = [:]
+    @ObservationIgnored private var logFiles: [String: LogFile] = [:]
 
     /// What the user reads, best first. iOS starts the app again when it changes.
     @ObservationIgnored public let languages: [String]
@@ -236,34 +236,25 @@ public final class PluginRegistry {
 
     // MARK: Logs
 
-    public func log(_ id: String, _ line: String) {
-        let stamp = Self.logTime.string(from: Date())
-        var lines = logs[id] ?? readLog(id)
-        lines.append("\(stamp) \(line)")
-        if lines.count > Self.logLimit { lines.removeFirst(lines.count - Self.logLimit) }
-        logs[id] = lines
-        let file = stateDir(id).appendingPathComponent("log.txt")
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? lines.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+    public func log(_ id: String, _ line: LogLine) {
+        let file = logFile(id)
+        file.add(line)
+        logs[id] = file.lines
     }
 
-    public func logLines(_ id: String) -> [String] { logs[id] ?? readLog(id) }
+    public func logLines(_ id: String) -> [LogLine] { logs[id] ?? logFile(id).lines }
 
     public func clearLog(_ id: String) {
+        logFile(id).clear()
         logs[id] = []
-        try? FileManager.default.removeItem(at: stateDir(id).appendingPathComponent("log.txt"))
     }
 
-    private func readLog(_ id: String) -> [String] {
-        guard let text = try? String(contentsOf: stateDir(id).appendingPathComponent("log.txt"), encoding: .utf8) else { return [] }
-        return text.split(separator: "\n").map(String.init)
+    private func logFile(_ id: String) -> LogFile {
+        if let file = logFiles[id] { return file }
+        let file = LogFile(stateDir(id).appendingPathComponent("log.jsonl"))
+        logFiles[id] = file
+        return file
     }
-
-    private static let logTime: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "MM-dd HH:mm:ss"
-        return f
-    }()
 
     private func scan(_ dir: URL, namespace: String, builtin: Bool) -> [InstalledPlugin] {
         let items = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
@@ -448,7 +439,7 @@ public final class PluginRegistry {
     private func secretKey(_ id: String, _ name: String) -> String { "plugin:\(id):\(name)" }
 
     /// Saves what the user changed on the settings page, together: whoever listens hears of it once.
-    public func saveSettings(_ values: [String: JSONValue], for id: String) {
+    public func saveSettings(_ values: [String: JSONValue], for id: String) throws {
         let before = settingValues(for: id)
         let secret = Set(plugin(id)?.manifest.settings?.filter { $0.kind == .secret }.map(\.name) ?? [])
         let file = stateDir(id).appendingPathComponent("settings.json")
@@ -461,15 +452,15 @@ public final class PluginRegistry {
             }
         }
         if values.keys.contains(where: { secrets == nil || !secret.contains($0) }) {
-            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? JSONEncoder().encode(saved).write(to: file, options: .atomic)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(saved).write(to: file, options: .atomic)
         }
         let after = settingValues(for: id)
         let changed = Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }.sorted()
         if !changed.isEmpty { onSettingChange?(id, SettingsChange(settings: after, changed: changed)) }
     }
 
-    public func setSetting(_ name: String, value: JSONValue, for id: String) { saveSettings([name: value], for: id) }
+    public func setSetting(_ name: String, value: JSONValue, for id: String) throws { try saveSettings([name: value], for: id) }
 
     // MARK: The plugin's firewall
 

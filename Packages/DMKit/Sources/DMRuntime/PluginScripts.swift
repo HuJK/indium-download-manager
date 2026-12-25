@@ -24,7 +24,7 @@ public struct PluginScriptContext: @unchecked Sendable {
     public var cookieSnapshots: CookieSnapshots?
 
     public init(plugin: InstalledPlugin, settings: [String: JSONValue], storage: KeyValueStore,
-                transport: any HTTPTransport = URLSessionTransport.shared, logger: @escaping PluginLogger,
+                transport: any HTTPTransport = URLSessionTransport.shared, logger: PluginLogger,
                 cookieJar: CookieJar? = nil, cookieSnapshots: CookieSnapshots? = nil, policy: LivePolicy? = nil, media: (any MediaCore)? = nil,
                 sockets: (any SocketCore)? = nil) {
         self.media = media
@@ -50,6 +50,7 @@ enum PluginScripts {
             logger: context.logger, name: "\(context.plugin.id).\(name)")
         configuration.cookieJar = area.permissions.cookies == .none ? nil : context.cookieJar
         configuration.connection = connection
+        configuration.label = RunLabel("js", plugin: context.plugin.id, task: calls.task)
         configuration.rulesOfTask = { [places = calls.places] in UUID(uuidString: $0).flatMap(places.rules) }
         let runtime = JSRuntimeHost(configuration: configuration)
         runtime.registerSyncOp("app.now") { try calls.now($0["method"]?.stringValue ?? "", $0["params"] ?? .null) }

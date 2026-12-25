@@ -49,8 +49,9 @@ public final class LinuxBackend: @unchecked Sendable {
 
     /// Runs a backend call on its queue.
     func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async { continuation.resume(with: Result { try work() }) }
+        let label = RunLabel.current
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try CrashRecorder.run(label, work) }) }
         }
     }
 
@@ -68,6 +69,8 @@ public final class LinuxBackend: @unchecked Sendable {
         _ = try Self.check(ilx_boot(temporary.path, { _, container, _, status in
             LinuxBackend.shared.exited(container, status)
         }, nil))
+        CrashRecorder.ask { ilx_current() }
+        ilx_on_failure { CrashRecorder.note(String(cString: $0!)) }
         lock.withLock { booted = true }
         #else
         throw LinuxError(19, L("This platform has no Linux environment"))
@@ -154,6 +157,7 @@ public final class LinuxBackend: @unchecked Sendable {
 
     func release(_ number: Int32) {
         setHandles(nil, for: number)
+        CrashRecorder.container(number, nil)
         lock.withLock {
             numbers.remove(number)
             policies[number] = nil
@@ -226,12 +230,12 @@ public final class LinuxBackend: @unchecked Sendable {
         #endif
     }
 
-    /// The files a store that is not in use holds, `limit` at most.
-    static func files(in store: URL, limit: Int) -> [String] {
+    /// The files a store that is not in use holds, `limit` at most. - isRoot: it is a root's, not a volume's
+    static func files(in store: URL, isRoot: Bool, limit: Int) -> [String] {
         final class Found { var paths: [String] = []; let limit: Int; init(_ limit: Int) { self.limit = limit } }
         let found = Found(limit)
         #if canImport(CIndiumLinux)
-        _ = ilx_store_list(store.path, { context, path in
+        _ = ilx_store_list(store.path, isRoot, { context, path in
             let found = Unmanaged<Found>.fromOpaque(context!).takeUnretainedValue()
             found.paths.append(String(cString: path!))
             return found.paths.count < found.limit
@@ -278,6 +282,17 @@ public final class LinuxBackend: @unchecked Sendable {
         }
     }
     #endif
+
+    // MARK: Settings
+
+    /// What `/indium/settings` of a root has: each value as text, nothing after it. nil: none of that name.
+    func setting(_ name: String, _ value: Data?, in root: String) throws {
+        #if canImport(CIndiumLinux)
+        let result = value.map { value in value.withUnsafeBytes { ilx_setting(root, name, $0.baseAddress ?? UnsafeRawPointer(bitPattern: 1), value.count) } }
+            ?? ilx_setting(root, name, nil, 0)
+        _ = try Self.check(result, name)
+        #endif
+    }
 
     // MARK: Handles
 
@@ -350,7 +365,7 @@ public final class LinuxBackend: @unchecked Sendable {
     }
 
     /// Starts the container's first process; its output goes to `output` (a pipe's write end).
-    func start(_ number: Int32, network: NetworkFlags, root: String, argv: [String], env: [String], output: Int32) throws -> Int32 {
+    func start(_ number: Int32, for label: RunLabel = RunLabel("linux"), network: NetworkFlags, root: String, argv: [String], env: [String], output: Int32) throws -> Int32 {
         #if canImport(CIndiumLinux)
         func cStrings(_ strings: [String]) -> [UnsafeMutablePointer<CChar>?] { strings.map { strdup($0) } + [nil] }
         let args = cStrings(argv), envp = cStrings(env)
@@ -358,6 +373,7 @@ public final class LinuxBackend: @unchecked Sendable {
             args.forEach { free($0) }
             envp.forEach { free($0) }
         }
+        CrashRecorder.container(number, label)
         let result = args.map { UnsafePointer($0) }.withUnsafeBufferPointer { a in
             envp.map { UnsafePointer($0) }.withUnsafeBufferPointer { e in
                 ilx_start(number, network.rawValue, root, "/", a.baseAddress, e.baseAddress, output, output)

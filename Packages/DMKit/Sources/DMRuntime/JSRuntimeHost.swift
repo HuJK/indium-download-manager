@@ -27,13 +27,15 @@ public struct JSRuntimeConfiguration: Sendable {
     public var logger: PluginLogger
     /// Used to name the runtime's thread.
     public var name: String
+    /// Whose work its thread does.
+    public var label: RunLabel?
     /// The plugin's login data for `fetch(url, { credentials: "jar" })` (plan section 9); nil when
     /// the plugin declared `cookies: none`.
     public var cookieJar: CookieJar?
 
     public init(memoryLimit: Int = 64 << 20, defaultTimeout: TimeInterval = 30,
                 network: NetworkPolicy = .denyAll, policy: LivePolicy? = nil, taskRules: [FirewallRules]? = nil, transport: any HTTPTransport = URLSessionTransport.shared,
-                maxResponseSize: Int = 64 << 20, logger: @escaping PluginLogger = { _, _ in },
+                maxResponseSize: Int = 64 << 20, logger: PluginLogger = .none,
                 name: String = "js") {
         self.memoryLimit = memoryLimit
         self.defaultTimeout = defaultTimeout
@@ -69,7 +71,7 @@ public final class JSRuntimeHost: @unchecked Sendable {
 
     public init(configuration: JSRuntimeConfiguration = JSRuntimeConfiguration()) {
         self.configuration = configuration
-        executor = JSExecutor(name: "DMRuntime.\(configuration.name)", stackSize: Self.threadStackSize)
+        executor = JSExecutor(name: "DMRuntime.\(configuration.name)", stackSize: Self.threadStackSize, label: configuration.label)
         let state = self.state, executor = self.executor
         executor.async { [weak self] in
             do {

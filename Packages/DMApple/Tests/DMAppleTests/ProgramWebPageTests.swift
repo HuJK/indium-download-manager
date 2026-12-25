@@ -158,7 +158,7 @@ final class ProgramWebPageTests: XCTestCase {
         desk.openPage = { [pages] in pages.open($0, profile: UUID(), store: .nonPersistent(), agentSuffix: nil) { .allowAll } }
         coordinator.onTaskChange = { desk.taskChanged($0) }
         let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) {
-            PluginScriptContext(plugin: plugin, settings: [:], storage: registry.storage(for: plugin.id), logger: { print("[program] \($0): \($1)") })
+            PluginScriptContext(plugin: plugin, settings: [:], storage: registry.storage(for: plugin.id), logger: PluginLogger { print("[program] \($0.level): \($0.text)") })
         }
         engine.coordinator = coordinator
         engine.desk = desk

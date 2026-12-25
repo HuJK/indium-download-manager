@@ -35,6 +35,14 @@
   </div>
 
   <div class="card">
+    <b>Your folder</b>
+    <small id="place"></small>
+    <button id="files">List Files</button>
+    <button id="write">Write a File</button>
+    <button id="another" class="secondary">Choose Another Folder</button>
+  </div>
+
+  <div class="card">
     <b>Permission check</b>
     <small>Asks the operation logic to connect to example.com, which isn't declared; it should be refused</small>
     <button id="denied" class="secondary">Test</button>
@@ -54,7 +62,11 @@
     for (const e of document.querySelectorAll('h1, p, b, small, button')) e.textContent = t(e.textContent);
   };
 
-  const log = (m) => { document.getElementById('log').textContent += m + '\n'; };
+  const log = (m) => {
+    const all = document.getElementById('log');
+    all.textContent += m + '\n';
+    all.scrollIntoView({ block: 'end', behavior: 'smooth' });
+  };
   const call = async (path) => {
     const r = await fetch('/api/' + path);
     const data = await r.json();
@@ -69,6 +81,18 @@
 
   document.getElementById('single').onclick = create('single');
   document.getElementById('folder').onclick = create('folder');
+  const list = (path) => run(async () => {
+    const { folder, disk, files } = await call(path);
+    if (folder === null) return log(t('Canceled'));
+    document.getElementById('place').textContent = `${folder} (${disk})`;
+    log(files.map((f) => f.folder ? f.name + '/' : `${f.name}  ${f.size.toLocaleString()} B`).join('\n') || t('No files'));
+  });
+  document.getElementById('files').onclick = list('files');
+  document.getElementById('another').onclick = list('files?again');
+  document.getElementById('write').onclick = run(async () => {
+    const { folder, name } = await call('write');
+    log(folder === null ? t('Canceled') : t('Written: ') + `${folder}/${name}`);
+  });
   document.getElementById('denied').onclick = run(async () => {
     await call('denied');
     log(t('Not refused (this shouldn\'t happen)'));

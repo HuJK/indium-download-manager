@@ -187,6 +187,8 @@ build() { # name, sdk, target triple, FFmpeg's flag for the oldest system, cmake
         $(for f in $exports; do printf -- '-Wl,-exported_symbol,_%s ' "$f"; done) -Wl,-dead_strip $extra -liconv
     local left; left="$(xcrun nm -u "$base/IndiumMedia" | awk '{print $1}' | grep -E "^_($BANNED)(\\\$[A-Z0-9]+)?$" || true)"
     [[ -z "$left" ]] || die "calls that do not go through the app in $name: $(echo $left)"
+    # The names of the functions, for scripts/trace-crash.py.
+    mkdir -p "$ROOT/Vendor/symbols/$name" && cp "$base/IndiumMedia" "$ROOT/Vendor/symbols/$name/"
     strip -x "$base/IndiumMedia"
     cp "$BRIDGE/indiummedia.h" "$base/Headers/"
     cp "$BRIDGE/module.modulemap" "$base/Modules/"

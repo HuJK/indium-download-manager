@@ -21,6 +21,9 @@ package protocol Program: AnyObject {
     func moved(_ task: UUID, to folder: URL)
     /// The user changed the plug-in's firewall.
     func firewallChanged(_ plugin: InstalledPlugin)
+    /// What the user set, now and whenever it changes: always before the program is told with `engine.settings`. For an environment
+    /// that shows it to its programs in a way of their own besides; the others leave this out.
+    func settingsChanged(_ settings: [String: JSONValue])
     /// Shows the folder of a handle at a path of the program's own, `/mnt/<id>`, for the file functions it has itself: the path.
     /// An environment that has a better way for it (Linux: mount(2)), or no files, leaves this out.
     func mount(_ id: String, _ folder: URL, writable: Bool) async throws -> String
@@ -35,6 +38,7 @@ extension Program {
         try await withCheckedThrowingContinuation { continuation in call(method, params, patience: patience) { continuation.resume(with: $0) } }
     }
     package func letGo(_ task: UUID) {}
+    package func settingsChanged(_ settings: [String: JSONValue]) {}
     package func mount(_ id: String, _ folder: URL, writable: Bool) async throws -> String {
         throw JSHostError("NotSupportedError", "there is nothing to mount it in here")
     }

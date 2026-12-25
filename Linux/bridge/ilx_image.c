@@ -253,6 +253,17 @@ struct tar {
     gzFile file;
 };
 
+static gzFile open_archive(const char *path) {
+#if defined(_WIN32)
+    wchar_t *wide = px_wide_path(path);
+    gzFile file = wide != NULL ? gzopen_w(wide, "rb") : NULL;
+    free(wide);
+    return file;
+#else
+    return gzopen(path, "rb");
+#endif
+}
+
 static bool tar_read(void *from, void *buf, size_t size) {
     struct tar *tar = from;
     for (char *p = buf; size > 0; ) {
@@ -384,7 +395,7 @@ static int tar_entry(struct image *image, struct tar *tar, const uint8_t *header
 }
 
 static int read_tar(struct image *image, const char *archive) {
-    struct tar tar = {.file = gzopen(archive, "rb")};
+    struct tar tar = {.file = open_archive(archive)};
     if (tar.file == NULL)
         return errno ? errno_map() : _ENOMEM;
     gzbuffer(tar.file, 1 << 17);

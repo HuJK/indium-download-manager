@@ -127,7 +127,7 @@ public enum UserscriptRules {
             let old = store.get(key)
             let new = changes[key]!
             guard old != new else { continue }
-            if let new { store.set(key, new) } else { store.remove(key) }
+            if let new { try store.set(key, new) } else { try store.remove(key) }
             changed.append(ValueChange(key: key, old: old, new: new))
         }
         return changed

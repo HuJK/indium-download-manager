@@ -70,6 +70,7 @@ struct SettingsView: View {
                     LabeledContent("Version", value: BuildFlavor.appVersion)
                     LabeledContent("Edition", value: BuildFlavor.current.displayName)
                     LabeledContent("Supported Runtimes", value: BuildFlavor.current.supportedEnvs.sorted().joined(separator: ", "))
+                    NavigationLink("Log") { AppLogView() }
                     NavigationLink("Open Source Licenses") { LicensesView() }
                 }
             }

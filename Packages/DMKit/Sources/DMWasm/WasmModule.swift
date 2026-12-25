@@ -1,4 +1,5 @@
 import CIndiumWasm
+import DMCore
 import DMRuntime
 import Foundation
 
@@ -47,7 +48,9 @@ actor WasmModules {
         if let module = known[key]?.module { return module }
         if let task = loading[key] { return try await task.value }
         let stamp = "\(Int((key.changed?.timeIntervalSince1970 ?? 0) * 1000))-\(key.size ?? 0)"
-        let task = Task.detached(priority: .userInitiated) { try WasmModule(file, cache: Self.cache(name, stamp)) }
+        let task = Task.detached(priority: .userInitiated) {
+            try CrashRecorder.run(RunLabel("wasm", plugin: name)) { try WasmModule(file, cache: Self.cache(name, stamp)) }
+        }
         loading[key] = task
         defer { loading[key] = nil }
         let module = try await task.value

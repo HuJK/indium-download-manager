@@ -43,7 +43,7 @@ final class PluginPipeline {
     /// Installs an extension folder as the app does, with these setting values, and registers its engine.
     func install(_ directory: URL, settings: [String: JSONValue] = [:]) throws -> InstalledPlugin {
         let plugin = try registry.install(from: directory, namespace: "local")
-        for (name, value) in settings { registry.setSetting(name, value: value, for: plugin.id) }
+        for (name, value) in settings { try! registry.setSetting(name, value: value, for: plugin.id) }
         coordinator.declare(.gopeed(registry.gopeedExtensions))
         return plugin
     }
@@ -56,7 +56,7 @@ final class PluginPipeline {
             directory: plugin.directory, manifest: manifest,
             settingOverrides: registry.settingValues(for: plugin.id).mapValues(\.any),
             storage: registry.storage(for: plugin.id), network: plugin.networkPolicy,
-            logger: { level, message in print("[\(plugin.id)] \(level.rawValue): \(message.prefix(600))") },
+            logger: PluginLogger { print("[\(plugin.id)] \($0.level.rawValue): \($0.text.prefix(600))") },
             hostVersion: "0.4.0", blobs: blobs, media: FFmpeg(), webViews: pages, webProfile: profile)
     }
 

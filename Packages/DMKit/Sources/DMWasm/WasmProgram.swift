@@ -156,6 +156,7 @@ final class WasmInstance: @unchecked Sendable {
     private let module: WasmModule
     private let options: JSHostValue
     private let calls: ProgramCalls
+    private let label: RunLabel
     /// Set before `start`.
     @MainActor var returned: @MainActor (UInt64, Result<JSHostValue, Error>) -> Void = { _, _ in }
     @MainActor var ended: @MainActor (String?) -> Void = { _ in }
@@ -169,6 +170,7 @@ final class WasmInstance: @unchecked Sendable {
         self.module = module
         self.options = options
         self.calls = calls
+        label = RunLabel("wasm", plugin: options["name"]?.stringValue, task: calls.task)
     }
 
     func start() -> Bool {
@@ -179,6 +181,7 @@ final class WasmInstance: @unchecked Sendable {
         let callbacks = indium_wasm_callbacks(
             // Its own until `ended`, after which nothing comes.
             context: Unmanaged.passRetained(self).toOpaque(),
+            began: { CrashRecorder.mark(instance($0).label) },
             ask: { instance($0).ask($1, String(cString: $2!), value($3, $4)) },
             cancel: { context, id in instance(context).lock.withLock { instance(context).asked.removeValue(forKey: id) }?.cancel() },
             ask_now: { instance($0).askNow(String(cString: $1!), value($2, $3), $4!) },

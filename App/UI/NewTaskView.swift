@@ -263,7 +263,8 @@ struct NewTaskView: View {
 
     private var fileSections: some View {
         ForEach(form.lines.filter { $0.files != nil }) { line in
-            if let plan = line.plan, let files = plan.answer.files {
+            // One file with nothing to say of it (what a plug-in makes by itself) needs no heading either.
+            if let plan = line.plan, let files = plan.answer.files, files.count != 1 || files[0].size != nil || hasOwnParameters(line, 0) {
                 let title = form.lines.count > 1 ? line.id : files.count == 1 ? L("Parameters for the Engine") : L("Files")
                 Section {
                     if files.count == 1 {

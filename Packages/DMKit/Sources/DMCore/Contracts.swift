@@ -112,17 +112,35 @@ public struct UserFacingError: Error, LocalizedError, Sendable {
 
 public enum PluginLogLevel: String, Codable, Sendable {
     case debug, info, warn, error
+    /// The app ended. Only the app says so.
+    case fatal
 }
 
-public typealias PluginLogger = @Sendable (PluginLogLevel, String) -> Void
+/// A plug-in's log, in which the app writes, too.
+public struct PluginLogger: Sendable {
+    private let write: @Sendable (LogLine) -> Void
 
-/// Per-plugin string key-value storage (Gopeed's `gopeed.storage`, our `host.storage`).
+    public init(_ write: @escaping @Sendable (LogLine) -> Void) { self.write = write }
+
+    public static let none = PluginLogger { _ in }
+
+    /// What the app has to say of the plug-in.
+    public func callAsFunction(_ level: PluginLogLevel, _ message: String) { write(LogLine(by: .app, level: level, message)) }
+
+    /// What the plug-in wrote.
+    public func plugin(_ level: PluginLogLevel, _ message: String) {
+        write(LogLine(by: .plugin, level: level == .fatal ? .error : level, message))
+    }
+}
+
+/// Per-plugin string key-value storage (Gopeed's `gopeed.storage`, our `host.storage`). A change that could not be written throws,
+/// and is not there.
 public protocol KeyValueStore: AnyObject, Sendable {
     func get(_ key: String) -> String?
-    func set(_ key: String, _ value: String)
-    func remove(_ key: String)
+    func set(_ key: String, _ value: String) throws
+    func remove(_ key: String) throws
     func keys() -> [String]
-    func clear()
+    func clear() throws
 }
 
 /// In-memory store, for tests and throwaway runs.
@@ -142,33 +160,39 @@ public final class MemoryKeyValueStore: KeyValueStore, @unchecked Sendable {
 /// File-backed store: one JSON object per plugin, written atomically on every change.
 public final class JSONFileKeyValueStore: KeyValueStore, @unchecked Sendable {
     private let fileURL: URL
-    private var values: [String: String]
+    /// nil: not read yet.
+    private var values: [String: String]?
     private let lock = NSLock()
 
-    public init(fileURL: URL) {
-        self.fileURL = fileURL
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
-            values = decoded
-        } else {
-            values = [:]
+    public init(fileURL: URL) { self.fileURL = fileURL }
+
+    public func get(_ key: String) -> String? { lock.withLock { try? read()[key] } }
+    public func set(_ key: String, _ value: String) throws { try mutate { $0[key] = value } }
+    public func remove(_ key: String) throws { try mutate { _ = $0.removeValue(forKey: key) } }
+    public func keys() -> [String] { lock.withLock { ((try? read()) ?? [:]).keys.sorted() } }
+    public func clear() throws { try mutate { $0.removeAll() } }
+
+    /// A file that is there and cannot be read now (the phone was not unlocked yet) is not an empty one, which would be written
+    /// over it: this throws, and it is tried again the next time.
+    private func read() throws -> [String: String] {
+        if let values { return values }
+        var found: [String: String] = [:]
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            let data = try Data(contentsOf: fileURL)
+            found = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
         }
+        values = found
+        return found
     }
 
-    public func get(_ key: String) -> String? { lock.withLock { values[key] } }
-    public func set(_ key: String, _ value: String) { mutate { $0[key] = value } }
-    public func remove(_ key: String) { mutate { _ = $0.removeValue(forKey: key) } }
-    public func keys() -> [String] { lock.withLock { values.keys.sorted() } }
-    public func clear() { mutate { $0.removeAll() } }
-
-    private func mutate(_ change: (inout [String: String]) -> Void) {
-        lock.withLock {
-            change(&values)
-            try? FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if let data = try? JSONEncoder().encode(values) {
-                try? data.write(to: fileURL, options: .atomic)
-            }
+    private func mutate(_ change: (inout [String: String]) -> Void) throws {
+        try lock.withLock {
+            var next = try read()
+            change(&next)
+            guard next != values else { return }
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(next).write(to: fileURL, options: .atomic)
+            values = next
         }
     }
 }

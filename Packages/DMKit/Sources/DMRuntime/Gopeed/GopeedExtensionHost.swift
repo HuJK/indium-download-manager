@@ -89,7 +89,7 @@ public final class GopeedExtensionHost: @unchecked Sendable {
     ///   - webViews: enables `gopeed.runtime.webview`; otherwise `isAvailable()` is false.
     ///   - webProfile: the website data store all of this extension's pages share.
     public init(directory: URL, manifest: GopeedManifest, settingOverrides: [String: Any] = [:],
-                storage: KeyValueStore, network: NetworkPolicy, logger: @escaping PluginLogger,
+                storage: KeyValueStore, network: NetworkPolicy, logger: PluginLogger,
                 hostVersion: String, transport: any HTTPTransport = URLSessionTransport.shared, blobs: GopeedBlobRegistry? = nil,
                 media: (any MediaCore)? = nil, webViews: (any PluginWebPageProvider)? = nil,
                 webProfile: UUID = UUID(), plugin: InstalledPlugin? = nil) {
@@ -266,15 +266,16 @@ public final class GopeedExtensionHost: @unchecked Sendable {
             defaultTimeout: timeout, network: network, transport: transport, logger: logger,
             name: "gopeed.\(manifest.identity)")
         configuration.connection = connection
+        configuration.label = plugin.map { RunLabel("js", plugin: $0.id) }
         let runtime = JSRuntimeHost(configuration: configuration)
         runtime.registerSyncOp("gopeed.storage") { [storage] args in
             let key = args["key"]?.stringValue ?? ""
             switch args["action"]?.stringValue {
             case "get": return storage.get(key).map { .string($0) } ?? .null
-            case "set": storage.set(key, args["value"]?.stringValue ?? "")
-            case "remove": storage.remove(key)
+            case "set": try ProgramCalls.saving { try storage.set(key, args["value"]?.stringValue ?? "") }
+            case "remove": try ProgramCalls.saving { try storage.remove(key) }
             case "keys": return .array(storage.keys().map { .string($0) })
-            case "clear": storage.clear()
+            case "clear": try ProgramCalls.saving { try storage.clear() }
             default: throw JSHostError.typeError("unknown storage action")
             }
             return .null

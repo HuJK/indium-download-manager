@@ -18,12 +18,18 @@
     "Folder task (two files)": "資料夾任務（兩個檔案）",
     "JSON and PNG from httpbin.org, in a folder named as in the settings": "httpbin.org 的 JSON 與 PNG，放進設定裡的資料夾名稱",
     "Download Folder": "下載資料夾",
+    "Your folder": "你的資料夾",
+    "List Files": "列出檔案",
+    "Write a File": "寫入檔案",
+    "Choose Another Folder": "選擇其他資料夾",
     "Permission check": "權限檢查",
     "Asks the operation logic to connect to example.com, which isn't declared; it should be refused": "請操作邏輯連到沒有宣告的 example.com，應該被拒絕",
     "Test": "測試",
     "Error: ": "錯誤：",
     "Task made: ": "已建立任務 ",
     "Canceled": "已取消",
+    "No files": "沒有檔案",
+    "Written: ": "已寫入 ",
     "Not refused (this shouldn't happen)": "沒有被拒絕（不應該發生）"
   }
 }

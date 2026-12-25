@@ -364,8 +364,9 @@ impl Handle {
         let mine = app.clone();
         // Its programs run on stacks of their own; this one is for the app's calls.
         std::thread::Builder::new().name(format!("wasm.{}", options.argument)).stack_size(2 << 20).spawn(move || {
+            mine.began();
             tick();
-            let result = run(&module, options, &mine, inbox);
+            let result = crate::caught::catch(|| run(&module, options, &mine, inbox)).unwrap_or_else(|why| Err(wasmtime::Error::msg(why)));
             RUNNING.fetch_sub(1, Ordering::Relaxed);
             let error = result.err().filter(|_| !mine.stopped.load(Ordering::Relaxed)).map(|e| format!("{}\n{e:?}", e.root_cause()));
             mine.ended(error);

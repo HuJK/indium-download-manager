@@ -460,10 +460,11 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     }
 
     /// Re-adds unfinished and seeding libtorrent tasks from the store. Call once after launch.
-    public func restore() {
+    /// - Parameter held: tasks that stay out of the session until the user resumes them: one of them may have ended the app.
+    public func restore(without held: Set<UUID> = []) {
         guard !isShutDown else { return }
         let ours = store.allTasks.filter { $0.engine.id == ref.id }
-        for task in ours where running[task.id] == nil && task.runsOnEngine && !task.isWaitingInQueue && task.state != .completed {
+        for task in ours where !held.contains(task.id) && running[task.id] == nil && task.runsOnEngine && !task.isWaitingInQueue && task.state != .completed {
             guard hasDisk(task) else {
                 endWithoutDisk(task)
                 continue

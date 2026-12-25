@@ -17,7 +17,8 @@ typedef struct {
     // Whether a file (its 16-byte hash) may be had from a peer: the task's own firewall. `family` 4 or 6 with
     // `address` in network order, or 0 with a `host` name.
     int (*allows)(const uint8_t *hash, int family, const uint8_t *address, const char *host, uint16_t port);
-    // `{ "event": "progress" | "completed" (file) | "failed" (reason) | "server" | "serverLost" | "log", "download": ... }`
+    // `{ "event": "progress" | "completed" (file) | "failed" (reason) | "server" | "serverLost" | "log", "download": ... }`,
+    // or `{ "event": "broken", "reason": ... }`: a mistake in the engine ended one of its tasks; it is to be stopped.
     void (*event)(const char *json);
 } edk_hooks;
 
@@ -32,7 +33,9 @@ char *edk_link(const char *link);
 char *edk_add(const char *link);
 void edk_pause(const uint8_t *hash);
 void edk_remove(const uint8_t *hash);
+// For tests: tells a download of a peer; makes such a mistake.
 int edk_add_source(const uint8_t *hash, const char *address);
+void edk_break(void);
 char *edk_status(void);
 void edk_free(char *value);
 

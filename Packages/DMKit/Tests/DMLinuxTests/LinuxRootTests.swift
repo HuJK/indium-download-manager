@@ -106,6 +106,58 @@ final class LinuxRootTests: XCTestCase {
         }
     }
 
+    /// What a real Linux said is in `files/pipes.txt` (`files/record.sh`).
+    func testNamedPipesAreAsOnLinux() async throws {
+        let base = root.appendingPathComponent("base")
+        try fm.createDirectory(at: base.appendingPathComponent("p"), withIntermediateDirectories: true)
+        try program(into: base)
+        let environment = try environment(pack(base, as: "base.tar.gz"))
+        let guest = try await environment.open(key: "pipes", image: "alpine:3.22.8", overlay: nil)
+        let said = try await say(["/bin/files", "pipes", "/p"], in: guest, environment.backend)
+        let expected = try String(contentsOf: Self.source.appendingPathComponent("pipes.txt"), encoding: .utf8)
+        for (line, wanted) in zip(said.split(separator: "\n"), expected.split(separator: "\n")) { XCTAssertEqual(line, wanted) }
+        XCTAssertEqual(said.count, expected.count)
+        // The host gets no such files: not every host has them.
+        let store = try fm.subpathsOfDirectory(atPath: root.path).filter { $0.contains("/data/") }
+        for path in store { XCTAssertEqual(try fm.attributesOfItem(atPath: root.appendingPathComponent(path).path)[.type] as? FileAttributeType, .typeRegular, path) }
+        let closed = await environment.close(root: guest)
+        XCTAssertTrue(closed)
+    }
+
+    /// A program reads what was cut off a file it has mapped: with a real Linux it ends, here at most it does. Nothing of that
+    /// may reach the app, also in a folder of the user's.
+    func testCuttingWhatIsMapped() async throws {
+        let base = root.appendingPathComponent("base"), folder = root.appendingPathComponent("user")
+        for new in [base.appendingPathComponent("p"), folder] { try fm.createDirectory(at: new, withIntermediateDirectories: true) }
+        try program(into: base)
+        let environment = try environment(pack(base, as: "base.tar.gz")), backend = environment.backend
+        var guest = try await environment.open(key: "cut", image: "alpine:3.22.8", overlay: nil)
+        try backend.mount(folder, in: guest, at: "/user")
+        for (path, owner) in [("/big", "0:0"), ("/user/big", "\(getuid()):\(getgid())")] {
+            let said = try await say(["/bin/files", "beyond", path], in: guest, backend)
+            XCTAssertEqual(said, "ok 0 0\nand goes on: 100644 \(owner) 100000 links 1 true\n", path)
+        }
+        XCTAssertEqual(try fm.attributesOfItem(atPath: folder.appendingPathComponent("big").path)[.size] as? Int, 100_000)
+
+        // The app is ended while a file is cut for the guest, but not yet on the host: what the store has then is copied.
+        let copy = root.appendingPathComponent("copy"), linux = root.appendingPathComponent("Linux")
+        let said = try await say(["/bin/files", "cut", "/p/late"], in: guest, backend) { number in
+            try await Task.sleep(for: .seconds(1))
+            try self.fm.copyItem(at: linux, to: copy)
+            _ = try await backend.run { backend.signal(number, 9) }
+        }
+        XCTAssertTrue(said.hasPrefix("100644 0:0 100004 links 1 "), said)
+        var closed = await environment.close(root: guest)
+        XCTAssertTrue(closed)
+        try fm.removeItem(at: linux)
+        try fm.moveItem(at: copy, to: linux)
+        guest = try await environment.open(key: "cut", image: "alpine:3.22.8", overlay: nil)
+        let after = try await say(["/bin/files", "state", "/p"], in: guest, backend)
+        XCTAssertTrue(after.contains("\"late\" " + said), after)
+        closed = await environment.close(root: guest)
+        XCTAssertTrue(closed)
+    }
+
     /// What was written stays, until the image or the overlay changes: then only the volumes do.
     func testAnUpdateLeavesTheVolumes() async throws {
         let base = root.appendingPathComponent("base")
@@ -173,7 +225,7 @@ final class LinuxRootTests: XCTestCase {
         let said = try await say(["/bin/files", "state", "/"], in: guest, backend)
         let closed = await environment.close(root: guest)
         XCTAssertTrue(closed)
-        let lines = said.split(separator: "\n").filter { !["\"dev", "\"proc", "\"sys", "\"etc", "\"tmp", "\"bin", "\"usr\"", "\".\""].contains(where: $0.hasPrefix) }
+        let lines = said.split(separator: "\n").filter { !["\"dev", "\"proc", "\"sys", "\"etc", "\"tmp", "\"bin", "\"indium", "\"usr\"", "\".\""].contains(where: $0.hasPrefix) }
         XCTAssertEqual(lines.map(String.init), [
             #""abs" 100644 0:0 2 links 1 0.0 8f434346648f6b96"#, #""f" 104755 7:8 2 links 1 0.0 8f434346648f6b96"#,
             #""g" 100644 0:0 2 links 1 0.0 8f434346648f6b96"#, #""l" 120777 0:0 4 links 1 0.0 /etc"#, #""lib" 120777 0:0 7 links 1 usr/lib"#,
@@ -214,7 +266,8 @@ final class LinuxRootTests: XCTestCase {
         said = try await say(["/bin/files", "abilities", "/tmp"], in: guest, backend)
         XCTAssertEqual(said, "case_sensitive=1 forbidden= max_file=0 max_name=255 mode=escape names=bytes normalized=0 permissions=1 reserved=0 sparse=1 type=indium\n")
         said = try await say(["/bin/files", "cat", "/proc/self/mounts"], in: guest, backend)
-        XCTAssertEqual(said, "layer / layer rw,escape 0 0\nlayer /sys layer ro 0 0\nproc /proc proc rw 0 0\nshared /indium/tasks/1 shared rw,direct 0 0\n;")
+        XCTAssertEqual(said.split(separator: "\n").sorted(), [";", "dbfs /sys dbfs ro 0 0", "devpts /dev/pts devpts rw 0 0", "overlay / overlay rw,escape 0 0", "proc /proc proc rw 0 0",
+                                                              "settings /indium/settings dbfs ro 0 0", "shared /indium/tasks/1 shared rw,direct 0 0"])
         let closed = await environment.close(root: guest)
         XCTAssertTrue(closed)
     }

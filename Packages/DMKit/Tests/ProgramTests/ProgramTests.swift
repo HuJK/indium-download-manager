@@ -203,7 +203,20 @@ final class ProgramTests: XCTestCase {
         try await offers()
         try await tasks(kind)
         try await events()
-        if kind.isDaemon { try await daemon() }
+        if kind == .linux { try await settingFiles() }
+        if kind.isDaemon {
+            try await daemon()
+            try await label(kind)
+        }
+    }
+
+    /// While it runs it is known whose threads its are, and not a moment longer.
+    private func label(_ kind: Kind) async throws {
+        let engine = try XCTUnwrap(engine as? PluginDaemonEngine), id = engine.ref.id
+        let mine = CrashRecorder.running.filter { $0.plugin == id }
+        XCTAssertEqual(Set(mine.map(\.engine)), [kind == .linux ? "linux" : kind == .scriptDaemon ? "js" : "wasm"])
+        engine.shutDown()
+        try await wait("no longer") { !CrashRecorder.running.contains { $0.plugin == id } }
     }
 
     private func offers() async throws {
@@ -319,7 +332,7 @@ final class ProgramTests: XCTestCase {
             XCTAssertEqual(try? String(contentsOf: place, encoding: .utf8), text, place.path)
         }
         let storage = try await result("storage")
-        XCTAssertEqual(storage, .object(["before": .null, "now": .string("v"), "keys": .array([.string("k")]), "after": .null]))
+        XCTAssertEqual(storage, .object(["before": .null, "now": .string("v"), "keys": .array([.string("k")]), "after": .null, "full": .string("QuotaExceededError")]))
         // As Node.js computes it.
         let crypto = try await result("crypto")
         XCTAssertEqual(crypto, .object([
@@ -537,6 +550,31 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    /// `/indium/settings`: what programs find that know nothing of Indium.
+    private func settingFiles() async throws {
+        // As the interface has them, but not what is secret.
+        var all: [String: JSONValue] = ["server": .string(server.baseURL), "word": .string("two"), "key": .string("secret"), "a/b": .string("no file's name"),
+                                        "depth": .number(3), "ratio": .number(1.5), "on": .bool(true), "none": .null, "text": .string("two lines\n of it\n"), "list": .array([.number(1), .string("x")])]
+        engine.settingsChanged(SettingsChange(settings: all, changed: []))
+        let id = add("setting-files")
+        try await wait("listening") { self.store.liveProgress[id]?.phase == "listening" }
+        all["word"] = .string("three")
+        all["text"] = nil
+        all["new"] = .string("")
+        engine.settingsChanged(SettingsChange(settings: all, changed: ["word", "text", "new"]))
+        let value = try await ending(id)
+        var files: [String: JSONValue] = ["server": .string(server.baseURL), "word": .string("two"), "depth": .string("3"), "ratio": .string("1.5"), "on": .string("true"),
+                                          "text": .string("two lines\n of it\n"), "list": .string(#"[1,"x"]"#)]
+        XCTAssertEqual(value.engineState?["before"], .object(files))
+        files["word"] = .string("three")
+        files["text"] = nil
+        files["new"] = .string("")
+        XCTAssertEqual(value.engineState?["after"], .object(files))
+        XCTAssertEqual(value.engineState?["refused"], .array([.bool(true), .bool(true), .bool(true)]))
+        XCTAssertEqual(value.engineState?["open"], .string("two"), "who has it open reads the old one")
+        XCTAssertEqual(value.engineState?["key"], .string("secret"), "the interface has all of them")
+    }
+
     private func setUp(_ kind: Kind) async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("program-\(UUID().uuidString)")
         layout = StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support"))
@@ -567,18 +605,18 @@ final class ProgramTests: XCTestCase {
         """
         try Data("""
         { "id": "probe", "name": "Probe", "version": "1", "type": "\(kind.isDaemon ? "daemon" : "task")", "language": "zh-Hant",
-          "settings": [{ "name": "server", "title": "Server", "type": "string" }, { "name": "word", "title": "Word", "type": "string", "value": "one" }],
+          "settings": [{ "name": "server", "title": "Server", "type": "string" }, { "name": "word", "title": "Word", "type": "string", "value": "one" }, { "name": "key", "title": "Key", "type": "secret" }],
           "\(kind.isDaemon ? "runtime" : "engine")": { \(environment.fields), \(area)\(kind.isDaemon ? #", "browser": { "toolbar": [{ "id": "go" }] }"# : "") } }
         """.utf8).write(to: folder.appendingPathComponent("plugin.json"))
         plugin = try registry.install(from: folder, namespace: "local")
-        registry.saveSettings(["server": .string(server.baseURL)], for: plugin.id)
+        try registry.saveSettings(["server": .string(server.baseURL)], for: plugin.id)
         plugin.languages = ["fr", "en"]
         var texts = PluginTexts(name: "Probe")
         texts.texts = ["Hi": "Hello"]
         plugin.manifest.locales = ["en": texts]
         plugin.manifest = plugin.manifest.localized(for: plugin.languages)
         let context: @MainActor () -> PluginScriptContext = { [unowned self] in
-            PluginScriptContext(plugin: plugin, settings: registry.settingValues(for: plugin.id), storage: registry.storage(for: plugin.id), logger: logs.logger,
+            PluginScriptContext(plugin: plugin, settings: registry.settingValues(for: plugin.id), storage: AlmostFull(registry.storage(for: plugin.id)), logger: logs.logger,
                                 cookieJar: jar, cookieSnapshots: CookieSnapshots(directory: registry.stateFile("jar", for: plugin.id)), media: media, sockets: HostSockets())
         }
         operations = OperationLogicHost(context: { _ in context() })
@@ -626,7 +664,7 @@ final class ProgramTests: XCTestCase {
         private let lock = NSLock()
         private var lines: [String] = []
         var all: [String] { lock.withLock { lines } }
-        var logger: PluginLogger { { [self] level, line in lock.withLock { lines.append("\(level.rawValue): \(line)") } } }
+        var logger: PluginLogger { PluginLogger { [self] line in lock.withLock { lines.append("\(line.level.rawValue): \(line.text)") } } }
     }
 
     @MainActor private final class User: ProgramPrompter {
@@ -682,4 +720,18 @@ final class ProgramTests: XCTestCase {
             return Data()
         }
     }
+}
+
+/// A plug-in's storage, on a disk that has no room for "full".
+private final class AlmostFull: KeyValueStore {
+    private let store: KeyValueStore
+    init(_ store: KeyValueStore) { self.store = store }
+    func get(_ key: String) -> String? { store.get(key) }
+    func set(_ key: String, _ value: String) throws {
+        if key == "full" { throw CocoaError(.fileWriteOutOfSpace) }
+        try store.set(key, value)
+    }
+    func remove(_ key: String) throws { try store.remove(key) }
+    func keys() -> [String] { store.keys() }
+    func clear() throws { try store.clear() }
 }

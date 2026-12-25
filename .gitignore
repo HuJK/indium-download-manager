@@ -8,6 +8,8 @@ xcuserdata/
 # SwiftPM
 .build/
 .build-*/
+# A link to the fork, made by Linux/build.sh
+Linux/subprojects/
 .swiftpm/
 Packages/DMKit/.build*/
 

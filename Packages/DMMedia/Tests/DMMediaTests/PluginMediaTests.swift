@@ -34,7 +34,7 @@ final class PluginMediaTests: XCTestCase {
     }
 
     private func context(_ plugin: InstalledPlugin) -> PluginScriptContext {
-        PluginScriptContext(plugin: plugin, settings: [:], storage: registry.storage(for: plugin.id), transport: URLSessionTransport.shared, logger: { _, _ in },
+        PluginScriptContext(plugin: plugin, settings: [:], storage: registry.storage(for: plugin.id), transport: URLSessionTransport.shared, logger: .none,
                             policy: registry.policy(of: plugin.id), media: FFmpeg())
     }
 

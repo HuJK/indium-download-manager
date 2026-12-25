@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -302,7 +303,7 @@ func scenario(name string, begin object) any {
 			}
 		}
 		must(ask("storage.remove", object{"key": "k"}))
-		return object{"before": before, "now": now, "keys": keys, "after": get()}
+		return object{"before": before, "now": now, "keys": keys, "after": get(), "full": nameOf(ask("storage.set", object{"key": "full", "value": "v"}))}
 	case "crypto":
 		sequence := func(n, from int) []byte {
 			b := make([]byte, n)
@@ -520,6 +521,33 @@ func scenario(name string, begin object) any {
 		head, body, _ := strings.Cut(string(all), "\r\n\r\n")
 		_, no := net.Dial("tcp", "10.9.9.9:80")
 		return object{"answer": strings.Split(head, " ")[1], "body": body, "refused": no != nil}
+	case "setting-files":
+		// What is there as files, now and once the user changed it.
+		look := func() object {
+			all := object{}
+			entries, err := os.ReadDir(os.Getenv("INDIUM_SETTINGS"))
+			check(err)
+			for _, e := range entries {
+				text, err := os.ReadFile(filepath.Join(os.Getenv("INDIUM_SETTINGS"), e.Name()))
+				check(err)
+				all[e.Name()] = string(text)
+			}
+			return all
+		}
+		word := filepath.Join(os.Getenv("INDIUM_SETTINGS"), "word")
+		old, err := os.Open(word)
+		check(err)
+		var refusals list
+		for _, err := range []error{os.WriteFile(word, []byte("mine"), 0o644), os.Remove(word), os.WriteFile(word+"2", nil, 0o644)} {
+			refusals = append(refusals, errors.Is(err, syscall.EROFS))
+		}
+		before, event := look(), next("", "settings")
+		listening()
+		<-event
+		// (The words are long: the one that is open is still the old one.)
+		text, err := io.ReadAll(old)
+		check(err)
+		return object{"before": before, "refused": refusals, "after": look(), "open": string(text), "key": setting("key")}
 	case "settings":
 		event := next("", "settings")
 		listening()

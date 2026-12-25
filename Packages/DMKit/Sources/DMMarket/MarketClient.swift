@@ -52,7 +52,7 @@ public final class MarketClient: @unchecked Sendable {
 
     /// Drops the rollback state, e.g. when the user removes a market.
     public func forgetMarket(id: String) {
-        stateStore.remove(Self.serialKey(id))
+        try? stateStore.remove(Self.serialKey(id))
     }
 
     private func fetchVerifiedIndex(indexURL: URL, publicKey: String) async throws -> MarketIndex {
@@ -72,7 +72,8 @@ public final class MarketClient: @unchecked Sendable {
             if let last = lastSeenSerial(marketID: marketID), serial < last {
                 throw MarketError.rollback(lastSeen: last, received: serial)
             }
-            stateStore.set(Self.serialKey(marketID), String(serial))
+            // (A list that is good is used, also when this cannot be written down.)
+            try? stateStore.set(Self.serialKey(marketID), String(serial))
         }
     }
 

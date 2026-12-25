@@ -48,7 +48,7 @@ final class JSEngine: @unchecked Sendable {
     private var unhandledRejections: [(promise: UInt, message: String)] = []
 
     init(memoryLimit: Int, maxStackSize: Int, sliceLimit: TimeInterval,
-         executor: JSExecutor, logger: @escaping PluginLogger) throws {
+         executor: JSExecutor, logger: PluginLogger) throws {
         guard let rt = qjs_runtime_new(memoryLimit, maxStackSize, jsEngineDispatch) else {
             throw JSRuntimeError.setupFailed("could not create a QuickJS runtime")
         }

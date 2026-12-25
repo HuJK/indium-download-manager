@@ -14,6 +14,7 @@ let cryptoExtras: Target.Dependency = .product(
 // implementations live in ../DMApple.
 // - DMCore:    task model, persistence, URL match patterns, network policy, plugin manifest,
 //              the transfer-engine port (DownloadEngine, HandOffSource)
+// - CCrash:    what was going on when native code ended the app, for the next launch
 // - CQuickJS:  vendored quickjs-ng (MIT) plus a small C shim for Swift
 // - DMRuntime: JS runtime (Web API prelude) and the Gopeed extension compatibility layer,
 //              the web port (PluginWebPageProvider) and the media port (MediaCore)
@@ -53,7 +54,9 @@ let package = Package(
     targets: [
         // The L3 firewall's rule table, asked from C by the Linux environment and libtorrent.
         .target(name: "CFirewall"),
-        .target(name: "DMCore", dependencies: ["CFirewall"]),
+        // What native code was doing when it ended the app.
+        .target(name: "CCrash"),
+        .target(name: "DMCore", dependencies: ["CFirewall", "CCrash"]),
         .target(
             name: "CQuickJS",
             path: "Sources/CQuickJS",
@@ -79,7 +82,9 @@ let package = Package(
         ]),
         .executableTarget(name: "market-tool", dependencies: ["DMMarket", "DMCore", crypto]),
         .target(name: "DMTestSupport", dependencies: ["DMCore"]),
-        .testTarget(name: "DMCoreTests", dependencies: ["DMCore", "DMTestSupport"]),
+        // Ends as native code ends the app, for CrashTests.
+        .executableTarget(name: "crash-probe", dependencies: ["DMCore"], path: "Tests/CrashProbe"),
+        .testTarget(name: "DMCoreTests", dependencies: ["DMCore", "DMTestSupport", "crash-probe"]),
         .testTarget(name: "DMRuntimeTests", dependencies: ["DMRuntime", "DMCore", "DMTestSupport", crypto], exclude: ["Fixtures"]),
         .testTarget(name: "DMMarketTests", dependencies: ["DMMarket", "DMCore"]),
         .testTarget(name: "DMLinuxTests", dependencies: ["DMLinux", "DMRuntime", "DMCore", "DMTestSupport", crypto], exclude: ["asker", "files", "jail"]),

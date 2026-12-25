@@ -78,7 +78,7 @@ final class WebViewTests: XCTestCase {
         });
         """)
         let host = GopeedExtensionHost(directory: directory, manifest: try GopeedManifest.load(from: directory),
-                                       storage: storage, network: .allowAll, logger: { _, _ in }, hostVersion: "test")
+                                       storage: storage, network: .allowAll, logger: .none, hostVersion: "test")
         _ = try await host.resolve(TaskRequest(url: URL(string: "http://127.0.0.1/x")!))
         XCTAssertEqual(storage.get("available"), "false")
         XCTAssertEqual(storage.get("error"), "gopeed.runtime.webview is not available on this platform")
@@ -100,7 +100,7 @@ final class WebViewTests: XCTestCase {
         let directory = Self.fixtures.appendingPathComponent("webview")
         return GopeedExtensionHost(directory: directory, manifest: try GopeedManifest.load(from: directory),
                                    storage: storage, network: NetworkPolicy(allowedHosts: [HostPattern("127.0.0.1")]),
-                                   logger: { level, message in print("[webview-test] \(level): \(message)") },
+                                   logger: PluginLogger { print("[webview-test] \($0.level): \($0.text)") },
                                    hostVersion: "test", webViews: pages, webProfile: profile)
     }
 

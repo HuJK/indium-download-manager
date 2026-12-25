@@ -18,11 +18,11 @@ public struct FFmpeg: MediaCore {
     @discardableResult
     public func run(_ job: MediaJob) async throws -> Data {
         try Task.checkCancellation()
-        let run = Run(job)
+        let run = Run(job), label = RunLabel.current ?? RunLabel("ffmpeg")
         let status = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Int32, Never>) in
                 // It blocks for as long as it takes.
-                let thread = Thread { continuation.resume(returning: run.start()) }
+                let thread = Thread { continuation.resume(returning: CrashRecorder.run(label) { run.start() }) }
                 thread.name = "DMMedia"
                 thread.start()
             }

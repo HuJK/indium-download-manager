@@ -23,6 +23,9 @@ public final class Ed2kEngine: ForegroundOnlyEngine {
     /// The port others can reach us at, 0 while it does not run.
     public private(set) var port = 0
 
+    /// The engine made a mistake and was ended; what it said, for its log.
+    public var onBroken: ((String) -> Void)?
+
     private let store: TaskStore
     private let layout: StorageLayout
     /// The engine's own: its settings, what it knows of the networks, and the parts of unfinished files.
@@ -323,7 +326,20 @@ public final class Ed2kEngine: ForegroundOnlyEngine {
         }
     }
 
+    /// A mistake in the engine: it goes on without a part of itself, so it is ended. The user's next start is a new one.
+    private func broke(_ why: String) {
+        onBroken?(why)
+        let line = waiting, message = L("The ed2k engine stopped because of an error")
+        waiting = [:]
+        for (taskID, ids) in line {
+            set(taskID, store.task(taskID)?.entries.filter { ids.contains($0.id) } ?? []) { ($0.state, $0.error) = (.failed, message) }
+        }
+        for hash in Array(active.keys) { failed(hash, message) }
+        if isRunning { shutDown() }
+    }
+
     private func heard(_ event: Ed2kEvent) {
+        if event.event == "broken" { return broke(event.reason ?? "") }
         guard let download = event.download, let hash = Data(hex: download.hash) else { return }
         switch event.event {
         case "progress": show([download])

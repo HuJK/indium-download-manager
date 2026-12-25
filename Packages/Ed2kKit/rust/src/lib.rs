@@ -13,8 +13,9 @@ use njmule_engine::security::task_rules::{self, Peer};
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::net::SocketAddr;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -132,6 +133,26 @@ fn report(event: &EngineEvent) {
     }
 }
 
+/// A mistake in the engine (a panic) ends what was being done, not the whole app, which hears of each: `{ event: "broken" }`.
+/// Most are in tasks of the engine's own. It may have lost one it needs, so it is to be started again.
+fn listen() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        panic::set_hook(Box::new(|info| {
+            let said = info.payload();
+            let text = said.downcast_ref::<String>().map(String::as_str).or_else(|| said.downcast_ref::<&str>().copied()).unwrap_or("no reason given");
+            let place = info.location().map(|l| format!(" ({}:{})", l.file(), l.line())).unwrap_or_default();
+            tell(&json!({ "event": "broken", "reason": format!("{text}{place}") }));
+        }));
+    });
+}
+
+fn caught<T>(or: impl FnOnce() -> T, work: impl FnOnce() -> T) -> T {
+    panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| or())
+}
+
+const BROKEN: &str = "an error in the engine";
+
 fn start(root: &str, wanted: &Value) -> Result<Running, String> {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
     let dirs = AppDirectories::under_root(Path::new(root)).map_err(|e| e.to_string())?;
@@ -157,52 +178,61 @@ fn start(root: &str, wanted: &Value) -> Result<Running, String> {
 /// Null, or what went wrong.
 #[unsafe(no_mangle)]
 pub extern "C" fn edk_start(root: *const c_char, settings: *const c_char, given_hooks: Hooks) -> *mut c_char {
-    *HOOKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = given_hooks;
-    task_rules::answer_with(allows);
-    let mut running = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if running.is_some() {
-        return std::ptr::null_mut();
-    }
-    match start(&text(root), &serde_json::from_str(&text(settings)).unwrap_or(Value::Null)) {
-        Ok(started) => {
-            *running = Some(started);
-            std::ptr::null_mut()
+    listen();
+    caught(|| given(BROKEN), || {
+        *HOOKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = given_hooks;
+        task_rules::answer_with(allows);
+        let mut running = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if running.is_some() {
+            return std::ptr::null_mut();
         }
-        Err(e) => given(e),
-    }
+        match start(&text(root), &serde_json::from_str(&text(settings)).unwrap_or(Value::Null)) {
+            Ok(started) => {
+                *running = Some(started);
+                std::ptr::null_mut()
+            }
+            Err(e) => given(e),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn edk_stop() {
-    let stopped = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-    if let Some(Running { runtime, engine }) = stopped {
-        runtime.block_on(async { drop(tokio::time::timeout(Duration::from_secs(4), engine.stop()).await) });
-        drop(engine);
-        runtime.shutdown_timeout(Duration::from_secs(1));
-    }
+    caught(|| (), || {
+        let stopped = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(Running { runtime, engine }) = stopped {
+            runtime.block_on(async { drop(tokio::time::timeout(Duration::from_secs(4), engine.stop()).await) });
+            drop(engine);
+            runtime.shutdown_timeout(Duration::from_secs(1));
+        }
+    })
 }
 
 /// Logs in to a server and joins Kad, whichever answers.
 #[unsafe(no_mangle)]
 pub extern "C" fn edk_connect() -> *mut c_char {
-    with(given("not running"), |r| {
-        if r.engine.preferences().kad_enabled {
-            r.runtime.block_on(r.engine.connect_kad());
-        }
-        match r.runtime.block_on(r.engine.connect_server(None)) {
-            Ok(()) => std::ptr::null_mut(),
-            Err(e) => given(format!("{e:?}")),
-        }
+    caught(|| given(BROKEN), || {
+        with(given("not running"), |r| {
+            if r.engine.preferences().kad_enabled {
+                r.runtime.block_on(r.engine.connect_kad());
+            }
+            match r.runtime.block_on(r.engine.connect_server(None)) {
+                Ok(()) => std::ptr::null_mut(),
+                Err(e) => given(format!("{e:?}")),
+            }
+        })
     })
 }
 
 /// Name, size and hash of a file link as JSON; null: it is none.
 #[unsafe(no_mangle)]
 pub extern "C" fn edk_link(link: *const c_char) -> *mut c_char {
-    match Ed2kLink::parse(&text(link)) {
-        Ok(Ed2kLink::File(f)) => given(json!({ "name": f.name, "size": f.size, "hash": hex(&f.hash) }).to_string()),
-        _ => std::ptr::null_mut(),
-    }
+    caught(std::ptr::null_mut, || {
+        match Ed2kLink::parse(&text(link)) {
+            Ok(Ed2kLink::File(f)) => given(json!({ "name": f.name, "size": f.size, "hash": hex(&f.hash) }).to_string()),
+            _ => std::ptr::null_mut(),
+        }
+    })
 }
 
 fn known(r: &Running, wanted: [u8; 16]) -> bool {
@@ -212,61 +242,79 @@ fn known(r: &Running, wanted: [u8; 16]) -> bool {
 /// Adds a link, or goes on with the download there is of it.
 #[unsafe(no_mangle)]
 pub extern "C" fn edk_add(link: *const c_char) -> *mut c_char {
-    let file: FileLink = match Ed2kLink::parse(&text(link)) {
-        Ok(Ed2kLink::File(file)) => file,
-        Ok(_) => return given("only links to files can be downloaded"),
-        Err(e) => return given(e.to_string()),
-    };
-    with(given("not running"), |r| {
-        if known(r, file.hash) {
-            r.runtime.block_on(r.engine.resume_download(file.hash));
-            return std::ptr::null_mut();
-        }
-        r.runtime.block_on(r.engine.add_download(file.clone(), Some(false))).map_or_else(given, |_| std::ptr::null_mut())
+    caught(|| given(BROKEN), || {
+        let file: FileLink = match Ed2kLink::parse(&text(link)) {
+            Ok(Ed2kLink::File(file)) => file,
+            Ok(_) => return given("only links to files can be downloaded"),
+            Err(e) => return given(e.to_string()),
+        };
+        with(given("not running"), |r| {
+            if known(r, file.hash) {
+                r.runtime.block_on(r.engine.resume_download(file.hash));
+                return std::ptr::null_mut();
+            }
+            r.runtime.block_on(r.engine.add_download(file.clone(), Some(false))).map_or_else(given, |_| std::ptr::null_mut())
+        })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn edk_pause(file: *const u8) {
-    // Stopped rather than paused: it forgets its sources, so changed rules are asked about all of them again.
-    with((), |r| {
-        r.runtime.block_on(r.engine.stop_download(hash(file)));
-    });
+    caught(|| (), || {
+        // Stopped rather than paused: it forgets its sources, so changed rules are asked about all of them again.
+        with((), |r| {
+            r.runtime.block_on(r.engine.stop_download(hash(file)));
+        });
+    })
 }
 
 /// Takes a download away, with what there is of it; or a complete one off the list, its file left where it is.
 #[unsafe(no_mangle)]
 pub extern "C" fn edk_remove(file: *const u8) {
-    with((), |r| {
-        if !r.runtime.block_on(r.engine.clear_completed_download(hash(file))) {
-            r.runtime.block_on(r.engine.cancel_download(hash(file)));
-        }
-    });
+    caught(|| (), || {
+        with((), |r| {
+            if !r.runtime.block_on(r.engine.clear_completed_download(hash(file))) {
+                r.runtime.block_on(r.engine.cancel_download(hash(file)));
+            }
+        });
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn edk_settings(settings: *const c_char) {
-    let wanted: Value = serde_json::from_str(&text(settings)).unwrap_or(Value::Null);
-    with((), |r| drop(r.engine.change_preferences(&|current| Ok(preferences(current, &wanted)))));
+    caught(|| (), || {
+        let wanted: Value = serde_json::from_str(&text(settings)).unwrap_or(Value::Null);
+        with((), |r| drop(r.engine.change_preferences(&|current| Ok(preferences(current, &wanted)))));
+    })
 }
 
 /// Tells a download of a peer (tests).
 #[unsafe(no_mangle)]
 pub extern "C" fn edk_add_source(file: *const u8, address: *const c_char) -> c_int {
-    let Ok(address) = text(address).parse::<SocketAddr>() else { return 0 };
-    with(0, |r| c_int::from(r.runtime.block_on(r.engine.add_source(hash(file), address))))
+    caught(|| 0, || {
+        let Ok(address) = text(address).parse::<SocketAddr>() else { return 0 };
+        with(0, |r| c_int::from(r.runtime.block_on(r.engine.add_source(hash(file), address))))
+    })
+}
+
+/// Lets a task of the engine's runtime panic (tests).
+#[unsafe(no_mangle)]
+pub extern "C" fn edk_break() {
+    caught(|| (), || with((), |r| drop(r.runtime.spawn(async { panic!("asked to") }))));
 }
 
 /// The downloads and how we are connected, as JSON.
 #[unsafe(no_mangle)]
 pub extern "C" fn edk_status() -> *mut c_char {
-    with(std::ptr::null_mut(), |r| {
-        let downloads: Vec<Value> = r.runtime.block_on(r.engine.downloads()).iter().map(info).collect();
-        let status = r.runtime.block_on(r.engine.status());
-        let server = status.as_ref().and_then(|s| s.server.as_ref()).map(|s| s.name.clone());
-        let kad = status.as_ref().and_then(|s| s.kad.as_ref()).is_some_and(|k| k.connected);
-        given(json!({ "downloads": downloads, "server": server, "kad": kad, "port": r.engine.listen_port(),
-                      "low": status.as_ref().is_some_and(|s| s.low_id) }).to_string())
+    caught(std::ptr::null_mut, || {
+        with(std::ptr::null_mut(), |r| {
+            let downloads: Vec<Value> = r.runtime.block_on(r.engine.downloads()).iter().map(info).collect();
+            let status = r.runtime.block_on(r.engine.status());
+            let server = status.as_ref().and_then(|s| s.server.as_ref()).map(|s| s.name.clone());
+            let kad = status.as_ref().and_then(|s| s.kad.as_ref()).is_some_and(|k| k.connected);
+            given(json!({ "downloads": downloads, "server": server, "kad": kad, "port": r.engine.listen_port(),
+                          "low": status.as_ref().is_some_and(|s| s.low_id) }).to_string())
+        })
     })
 }
 

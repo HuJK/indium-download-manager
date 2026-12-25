@@ -12,6 +12,7 @@ final class MediaRuns: @unchecked Sendable {
     }
 
     private let context: PluginScriptContext
+    private var label: RunLabel { RunLabel("ffmpeg", plugin: context.plugin.id) }
     private let jar: (any CookieJar)?
     private let lock = NSLock()
     private var runs: [String: Run] = [:]
@@ -51,7 +52,7 @@ final class MediaRuns: @unchecked Sendable {
         guard method == "start" else {
             if probe { job.arguments = ["-of", "json"] + job.arguments }
             do {
-                let output = try await core.run(job)
+                let output = try await RunLabel.$current.withValue(label) { [job] in try await core.run(job) }
                 return probe ? try JSHostValue.parse(output) : .null
             } catch { throw Self.error(error) }
         }
@@ -61,10 +62,10 @@ final class MediaRuns: @unchecked Sendable {
             return isOver
         }
         guard !refused else { throw CancellationError() }
-        run.work = Task { [weak self] in
+        run.work = Task { [weak self, label] in
             let result: Result<Void, Error>
             do {
-                _ = try await core.run(ready)
+                _ = try await RunLabel.$current.withValue(label) { try await core.run(ready) }
                 result = .success(())
             } catch { result = .failure(Self.error(error)) }
             self?.settle(run, result)

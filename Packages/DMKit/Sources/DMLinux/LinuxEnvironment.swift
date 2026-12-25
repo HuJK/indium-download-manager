@@ -96,7 +96,7 @@ public final class LinuxEnvironment: @unchecked Sendable {
         let fm = FileManager.default
         if (try? Data(contentsOf: stamp)).flatMap({ try? JSONDecoder().decode(Layers.self, from: $0) }) != layers {
             if files.count > 1 { try LinuxBackend.checkLayers(files[0], over: base) }
-            tell(log, "the plug-in or its image changed", LinuxBackend.files(in: store, limit: Self.told + 1))
+            tell(log, "the plug-in or its image changed", LinuxBackend.files(in: store, isRoot: true, limit: Self.told + 1))
             // In this order: a stamp must never be there for another's files.
             if fm.fileExists(atPath: store.path) { try fm.removeItem(at: store) }
             try fm.createDirectory(at: storage, withIntermediateDirectories: true)
@@ -134,7 +134,7 @@ public final class LinuxEnvironment: @unchecked Sendable {
         }
         let names = Set(places.map(\.1.lastPathComponent))
         for old in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where !names.contains(old.lastPathComponent) {
-            if old.pathExtension.isEmpty { tell(log, "a volume is not declared any more", LinuxBackend.files(in: old, limit: Self.told + 1)) }
+            if old.pathExtension.isEmpty { tell(log, "a volume is not declared any more", LinuxBackend.files(in: old, isRoot: false, limit: Self.told + 1)) }
             try fm.removeItem(at: old)
         }
         return places

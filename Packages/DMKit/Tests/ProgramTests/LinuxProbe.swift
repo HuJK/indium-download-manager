@@ -6,15 +6,22 @@ import XCTest
 /// nothing is downloaded.
 enum LinuxProbe {
     static func environment(_ root: URL, overlay: URL) throws -> LinuxEnvironment {
-        let base = root.appendingPathComponent("image"), pack = root.appendingPathComponent("pack"), archive = root.appendingPathComponent("image.tar.gz")
-        for folder in ["etc", "root", "tmp", "usr/bin"].map(base.appendingPathComponent) + [pack.appendingPathComponent("opt")] {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        }
-        try Data("test\n".utf8).write(to: base.appendingPathComponent("etc/alpine-release"))
+        let pack = root.appendingPathComponent("pack")
+        try FileManager.default.createDirectory(at: pack.appendingPathComponent("opt"), withIntermediateDirectories: true)
         guard try run("go", ["build", "-o", pack.appendingPathComponent("opt/probe").path, "."], in: ProgramTests.probe.appendingPathComponent("linux")) else {
             throw XCTSkip("the probe did not build (Go missing?)")
         }
         XCTAssertTrue(try run("zip", ["-qr", overlay.path, "opt"], in: pack))
+        return try environment(root)
+    }
+
+    /// Those few folders alone.
+    static func environment(_ root: URL) throws -> LinuxEnvironment {
+        let base = root.appendingPathComponent("image"), archive = root.appendingPathComponent("image.tar.gz")
+        for folder in ["etc", "root", "tmp", "usr/bin"].map(base.appendingPathComponent) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try Data("test\n".utf8).write(to: base.appendingPathComponent("etc/alpine-release"))
         XCTAssertTrue(try run("tar", ["-czf", archive.path, "-C", base.path, "."], in: root))
         let (size, sha) = try LinuxImageStore.digest(archive)
         // One backend for each process.

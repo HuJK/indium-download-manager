@@ -231,7 +231,7 @@ async fn scenario(name: &str, begin: &Begin) -> Result<Option<Value>, Error> {
             storage::set("k", "v")?;
             let (now, keys) = (storage::get("k")?, storage::keys()?);
             storage::remove("k")?;
-            json!({ "before": before, "now": now, "keys": keys.into_iter().filter(|k| k == "k").collect::<Vec<_>>(), "after": storage::get("k")? })
+            json!({ "before": before, "now": now, "keys": keys.into_iter().filter(|k| k == "k").collect::<Vec<_>>(), "after": storage::get("k")?, "full": storage::set("full", "v").err().map(|e| e.name) })
         }
         "crypto" => {
             let bytes = |n: u8, from: u8| (0..n).map(|i| i + from).collect::<Vec<u8>>();

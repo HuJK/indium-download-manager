@@ -36,7 +36,28 @@ final class DocumentationExamplesTests: XCTestCase {
 
     func testEveryExampleIsTested() throws {
         let names = try FileManager.default.contentsOfDirectory(atPath: Self.folder.path).filter { !$0.hasPrefix(".") }
-        XCTAssertEqual(names.sorted(), ["album", "bookmarks", "inbox", "locker", "parts", "pictures"])
+        XCTAssertEqual(names.sorted(), ["album", "bookmarks", "hello", "hello-linux", "hello-wasm", "inbox", "locker", "parts", "pictures"])
+    }
+
+    /// Each function of the interface the other runtimes use is named where the pages explain it, and nothing else is.
+    func testThePagesHaveTheWholeInterface() throws {
+        let source = Self.folder.appendingPathComponent("../../../Wasm/wit/indium.wit").standardizedFileURL
+        let camel = { (name: Substring) -> String in
+            let words = name.drop { $0 == "%" }.split(separator: "-")
+            return String(words[0]) + words.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
+        }
+        var interface = "", there: Set<String> = []
+        for line in try String(contentsOf: source, encoding: .utf8).split(separator: "\n") {
+            if let name = line.firstMatch(of: #/^interface ([a-z-]+) \{/#) { interface = camel(name.1) }
+            if let name = line.firstMatch(of: #/^  (%?[a-z-]+): (async )?func\(/#) { there.insert("\(interface).\(camel(name.1))") }
+        }
+        XCTAssertGreaterThan(there.count, 90)
+        var named: Set<String> = []
+        for page in try FileManager.default.contentsOfDirectory(at: Self.folder.appendingPathComponent("../content/docs").standardizedFileURL, includingPropertiesForKeys: nil) where page.pathExtension == "md" {
+            for match in try String(contentsOf: page, encoding: .utf8).matches(of: #/\{\{(?:call|called) ([^}]+)\}\}/#) { named.formUnion(match.1.split(separator: " ").map(String.init)) }
+        }
+        XCTAssertEqual(there.subtracting(named).sorted(), [], "not in the pages")
+        XCTAssertEqual(named.subtracting(there).sorted(), [], "not in the interface")
     }
 
     /// The pages themselves: every `indium.*` they name is there, and every piece of plugin.json they show is
@@ -113,6 +134,16 @@ final class DocumentationExamplesTests: XCTestCase {
             return []
         }
         return missing(shown, try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(read)), "").sorted()
+    }
+
+    func testHello() async throws {
+        try run(try install("hello"))
+        let found = try await coordinator.workOut(EngineOffer(TaskRequest(url: URL(string: "hello://world")!)))
+        XCTAssertEqual(found.files.map(\.name), ["world.txt"])
+        let id = try await coordinator.make("hello://world")
+        try await waitUntil("the file is written") { [.completed, .failed].contains(self.store.task(id)?.state) }
+        XCTAssertEqual(store.task(id)?.state, .completed, store.task(id)?.entries.first?.error ?? "")
+        XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("world.txt"), encoding: .utf8), "Hello")
     }
 
     func testAlbum() async throws {

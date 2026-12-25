@@ -115,7 +115,7 @@ final class Ed2kSession: @unchecked Sendable {
     // MARK: The engine
 
     private func call<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
-        await withCheckedContinuation { done in queue.async { done.resume(returning: work()) } }
+        await withCheckedContinuation { done in queue.async { done.resume(returning: CrashRecorder.run(RunLabel(EngineRef.ed2k.id), work)) } }
     }
 
     private static func take(_ string: UnsafeMutablePointer<CChar>?) -> String? {
@@ -154,6 +154,9 @@ final class Ed2kSession: @unchecked Sendable {
     func addSource(_ hash: Data, _ address: String) async -> Bool {
         await call { hash.withUnsafeBytes { edk_add_source($0.bindMemory(to: UInt8.self).baseAddress!, address) != 0 } }
     }
+
+    /// For tests: a mistake in one of the engine's own tasks.
+    func breakIt() async { await call { edk_break() } }
 
     func status() async -> Ed2kStatus? {
         await call { Self.take(edk_status()) }.flatMap { try? JSONDecoder().decode(Ed2kStatus.self, from: Data($0.utf8)) }

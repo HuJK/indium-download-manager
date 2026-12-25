@@ -1,6 +1,7 @@
 //! Runs a plug-in's WebAssembly component for the app: Wasmtime behind the C interface of `../include/indium_wasm.h`.
 
 mod app;
+mod caught;
 mod folders;
 mod instance;
 mod json;
@@ -42,11 +43,12 @@ unsafe fn json(pointer: *const u8, length: usize) -> Value {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_wasm_load(path: *const c_char, cache: *const c_char, error: *mut *mut c_char) -> *const c_void {
     let path = unsafe { text(path) }.unwrap_or_default();
-    match Module::load(Path::new(path), unsafe { text(cache) }.map(Path::new)) {
+    let loaded = caught::catch(|| Module::load(Path::new(path), unsafe { text(cache) }.map(Path::new)).map_err(|e| format!("{e:#}")));
+    match loaded.and_then(|module| module) {
         Ok(module) => Arc::into_raw(Arc::new(module)).cast(),
         Err(e) => {
             if !error.is_null() {
-                unsafe { *error = give(&format!("{e:#}")) };
+                unsafe { *error = give(&e) };
             }
             std::ptr::null()
         }
@@ -56,19 +58,19 @@ pub unsafe extern "C" fn indium_wasm_load(path: *const c_char, cache: *const c_c
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_wasm_unload(module: *const c_void) {
     if !module.is_null() {
-        drop(unsafe { Arc::from_raw(module.cast::<Module>()) });
+        _ = caught::catch(|| drop(unsafe { Arc::from_raw(module.cast::<Module>()) }));
     }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_wasm_has(module: *const c_void, method: *const c_char) -> bool {
     let module = unsafe { &*module.cast::<Module>() };
-    unsafe { text(method) }.is_some_and(|m| module.has(m))
+    caught::catch(|| unsafe { text(method) }.is_some_and(|m| module.has(m))).unwrap_or(false)
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_wasm_describe(module: *const c_void) -> *mut c_char {
-    give(&unsafe { &*module.cast::<Module>() }.describe().to_string())
+    give(&caught::catch(|| unsafe { &*module.cast::<Module>() }.describe().to_string()).unwrap_or_default())
 }
 
 #[unsafe(no_mangle)]
@@ -86,32 +88,37 @@ pub unsafe extern "C" fn indium_wasm_start(module: *const c_void, options: *cons
     };
     let mut app = App::new(callbacks);
     app.is_direct = !is_plain;
-    Handle::start(module, options, app).map_or(std::ptr::null_mut(), |handle| Box::into_raw(Box::new(handle)).cast())
+    match caught::catch(|| Handle::start(module, options, app)) {
+        Ok(Ok(handle)) => Box::into_raw(Box::new(handle)).cast(),
+        _ => std::ptr::null_mut(),
+    }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_wasm_call(instance: *mut c_void, id: u64, method: *const c_char, params: *const u8, length: usize) {
     let handle = unsafe { &*instance.cast::<Handle>() };
-    handle.call(id, unsafe { text(method) }.unwrap_or_default().into(), unsafe { json(params, length) });
+    _ = caught::catch(|| handle.call(id, unsafe { text(method) }.unwrap_or_default().into(), unsafe { json(params, length) }));
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_wasm_mount(instance: *mut c_void, id: u64, path: *const c_char, folder: *const c_char) {
     let handle = unsafe { &*instance.cast::<Handle>() };
-    handle.mount(id, unsafe { text(path) }.unwrap_or_default().into(), unsafe { text(folder) }.and_then(|t| Place::read(&serde_json::from_str(t).ok()?)));
+    _ = caught::catch(|| handle.mount(id, unsafe { text(path) }.unwrap_or_default().into(), unsafe { text(folder) }.and_then(|t| Place::read(&serde_json::from_str(t).ok()?))));
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_wasm_answer(instance: *mut c_void, id: u64, ok: bool, value: *const u8, length: usize) {
     let handle = unsafe { &*instance.cast::<Handle>() };
-    let value = unsafe { json(value, length) };
-    handle.answer(id, if ok { Ok(value) } else { Err(Refusal::read(&value)) });
+    _ = caught::catch(|| {
+        let value = unsafe { json(value, length) };
+        handle.answer(id, if ok { Ok(value) } else { Err(Refusal::read(&value)) });
+    });
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_wasm_stop(instance: *mut c_void) {
     if !instance.is_null() {
-        unsafe { Box::from_raw(instance.cast::<Handle>()) }.stop();
+        _ = caught::catch(|| unsafe { Box::from_raw(instance.cast::<Handle>()) }.stop());
     }
 }
 
@@ -132,15 +139,15 @@ pub extern "C" fn indium_net_open(callbacks: net::Callbacks) -> *const c_void {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_net_ask(pointer: *const c_void, id: u64, method: *const c_char, params: *const u8, params_length: usize, data: *const u8, length: usize) {
     let data = if data.is_null() { bytes::Bytes::new() } else { bytes::Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(data, length) }) };
-    unsafe { net(pointer).ask(id, text(method).unwrap_or_default().into(), json(params, params_length), data) };
+    _ = caught::catch(|| unsafe { net(pointer).ask(id, text(method).unwrap_or_default().into(), json(params, params_length), data) });
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_net_cancel(pointer: *const c_void, id: u64) {
-    unsafe { net(pointer) }.cancel(id);
+    _ = caught::catch(|| unsafe { net(pointer) }.cancel(id));
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_net_close(pointer: *const c_void) {
-    unsafe { Arc::from_raw(pointer.cast::<net::Net>()) }.close();
+    _ = caught::catch(|| unsafe { Arc::from_raw(pointer.cast::<net::Net>()) }.close());
 }

@@ -35,6 +35,7 @@ package final class LinuxProgram: Program {
     private let environment: LinuxEnvironment
     private var plugin: InstalledPlugin
     private var logger: PluginLogger { setup.context.logger }
+    private var label: RunLabel { RunLabel(setup.area.devices?.contains(PluginArea.video) == true ? "linux.video" : "linux", plugin: plugin.id) }
     /// What the plugin's folders are called.
     private let key: String
 
@@ -50,6 +51,10 @@ package final class LinuxProgram: Program {
     /// Until it has the connection.
     private var boot: Task<Void, Never>?
     private var early: [JSHostValue] = []
+    /// Changes of the settings that are not in `/indium/settings` yet: what the program is told waits for them.
+    private var writing = 0
+    /// What is there.
+    private var settings: [String: Data] = [:]
     private var mounted: [UUID: String] = [:]
     /// SO_MARK numbers of the running tasks' sockets (`LinuxBackend.mark`).
     private var marks: [UUID: UInt32] = [:]
@@ -63,8 +68,7 @@ package final class LinuxProgram: Program {
             do {
                 try await start()
                 channel?.send(["type": "hello", "version": 0])
-                early.forEach { channel?.send($0) }
-                early = []
+                sendEarly()
             } catch {
                 logger(.error, "Linux daemon failed to start: \(error.localizedDescription)")
                 ended(error)
@@ -98,7 +102,43 @@ package final class LinuxProgram: Program {
         return { [answers] in answers.settle(id, .failure(CancellationError())) }
     }
 
-    private func send(_ line: JSHostValue) { if let channel { channel.send(line) } else { early.append(line) } }
+    private func send(_ line: JSHostValue) { if let channel, writing == 0 { channel.send(line) } else { early.append(line) } }
+
+    private func sendEarly() {
+        guard let channel, writing == 0 else { return }
+        early.forEach { channel.send($0) }
+        early = []
+    }
+
+    // MARK: Settings
+
+    /// As files, for programs that know nothing of Indium. Not what is secret: every program in the container could read that.
+    private func files(_ values: [String: JSONValue]) -> [String: Data] {
+        let secret = Set(plugin.manifest.settings?.filter { $0.kind == .secret }.map(\.name) ?? [])
+        return values.filter { !secret.contains($0.key) && $0.value != .null }.mapValues { Data($0.displayString.utf8) }
+    }
+
+    package func settingsChanged(_ values: [String: JSONValue]) {
+        guard !root.isEmpty, !isOver else { return } // `start` writes those of then
+        writing += 1
+        Task {
+            await write(files(values))
+            writing -= 1
+            sendEarly()
+        }
+    }
+
+    private func write(_ files: [String: Data]) async {
+        let changes: [(String, Data?)] = files.filter { settings[$0.key] != $0.value }.map { ($0.key, $0.value) }
+            + settings.keys.filter { files[$0] == nil }.map { ($0, nil) }
+        settings = files
+        let backend = environment.backend, root = root, logger = logger
+        try? await backend.run {
+            for (name, value) in changes {
+                do { try backend.setting(name, value, in: root) } catch { logger(.warn, "/indium/settings has no \"\(name)\": \(error.localizedDescription)") }
+            }
+        }
+    }
 
     private func received(_ line: JSHostValue) {
         switch line["type"]?.stringValue {
@@ -204,8 +244,10 @@ package final class LinuxProgram: Program {
         // Before the root: a plugin without a state folder is taken for one that is gone (`LinuxEnvironment.clean`).
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
         let overlay = area.overlay.map { plugin.directory.appendingPathComponent($0) }, volumes = area.volumes ?? []
-        let root = try await withTimeout(Self.prepareTimeout, L("Preparing the Linux environment took too long")) { [environment, key, logger] in
-            try await environment.open(key: key, image: image, overlay: overlay, volumes: volumes, log: logger)
+        let root = try await withTimeout(Self.prepareTimeout, L("Preparing the Linux environment took too long")) { [environment, key, logger, label] in
+            try await RunLabel.$current.withValue(label) {
+                try await environment.open(key: key, image: image, overlay: overlay, volumes: volumes, log: logger)
+            }
         }
         self.root = root
         guard !isOver else { throw over }
@@ -213,13 +255,16 @@ package final class LinuxProgram: Program {
         let env = [
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8",
             "INDIUM_PROTOCOL=0", "INDIUM_PORT=\(port)",
-            "INDIUM_DATA=/indium/data", "INDIUM_TASKS=/indium/tasks",
+            "INDIUM_DATA=/indium/data", "INDIUM_TASKS=/indium/tasks", "INDIUM_SETTINGS=/indium/settings",
         ]
+        await write(files(setup.calls.currentSettings))
+        guard !isOver else { throw over }
         let argv = [initPath] + (area.args ?? []), logger = logger
+        let label = label
         let flags = area.devices?.contains(PluginArea.video) == true ? networkFlags.union(.video) : networkFlags
         try await backend.run {
             try backend.mount(data, in: root, at: "/indium/data")
-            let pid = try backend.start(number, network: flags, root: root, argv: argv, env: env, output: writer.fileDescriptor)
+            let pid = try backend.start(number, for: label, network: flags, root: root, argv: argv, env: env, output: writer.fileDescriptor)
             logger(.info, "started \(initPath) (pid \(pid))")
         }
         // The container holds its own copy of the write end.
@@ -263,10 +308,10 @@ package final class LinuxProgram: Program {
                 while let newline = pending.firstIndex(of: 0x0A) {
                     let line = String(decoding: pending[pending.startIndex..<newline], as: UTF8.self)
                     pending.removeSubrange(pending.startIndex...newline)
-                    logger(.info, line)
+                    logger.plugin(.info, line)
                 }
             }
-            if !pending.isEmpty { logger(.info, String(decoding: pending, as: UTF8.self)) }
+            if !pending.isEmpty { logger.plugin(.info, String(decoding: pending, as: UTF8.self)) }
         }
         return pipe.fileHandleForWriting
     }

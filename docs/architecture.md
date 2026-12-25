@@ -1544,22 +1544,24 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 
 - **映像檔**：`image` 只能是 app 內建清單裡的名稱加版本（`LinuxImageCatalog`；目前只有 Alpine 3.22.8 aarch64
   minirootfs，約 4 MB），不能寫 `latest`，上限 512 MB。第一次用到時下載，檢查大小和 sha256。
-- **根目錄**（`LinuxEnvironment`；fork 的 `fs/layerfs.h`）：每個插件一個檔案系統，寫的東西疊在兩層唯讀的映像上面。都在
+- **根目錄**（`LinuxEnvironment`；`ilx_root_open`）：每個插件一個，由上往下是 `overlay[ dbfs, erofs(插件), erofs(映像) ]`，三種都是核心的檔案系統
+  （fork 的 `fs/overlay.h`、`fs/dbfs.h`、`fs/erofs.h`）。疊之前各層掛在容器看不到的地方（`/~1`…）。都在
   `Application Support/Indium/Linux`：
   - `images/<sha256>.erofs`、`plugins/<sha256>.erofs`：映像檔和插件包裡的 `overlay`，各轉一次，用同一份的插件共用，沒有插件用就刪掉。
-    格式是不壓縮的 EROFS（`Linux/bridge/ilx_image.c` 直接從 tar、tar.gz 或 zip 轉；fork 的 `fs/erofs.c` 讀），檔案可以直接從映像對應到記憶體。
+    格式是不壓縮的 EROFS（`Linux/bridge/ilx_image.c` 直接從 tar、tar.gz 或 zip 轉；核心讀），檔案可以直接從映像對應到記憶體。
     zip 照 Unix 權限，沒有就目錄 0755、檔案 0644；`..`、經過符號連結的項目、裝置檔都略過。
     `overlay` 的資料夾蓋住映像裡的連結時（Debian 的 `/bin`）拒絕，不然連結後面的檔案會全部不見。
-  - `storage/<插件>/root/`：寫過的東西。`fs.db`（SQLite）記名稱、屬性、連結、64 KB 以下的內容和「映像裡的哪些檔案刪掉了」，
-    更大的內容各是一個 `data/<編號>`。所以 Linux 的檔名、權限、連結、改名都不經過主機的檔案系統，刪掉的空間會還回去。
-    小檔案開著的時候在記憶體，關閉、`fsync`、每 5 秒和 App 離開前景時寫回。
+  - `storage/<插件>/root/`：寫過的東西，一個 `dbfs`，裡面是疊層的 `upper` 和 `work`。`fs.db`（SQLite）記名稱、屬性、連結和 64 KB 以下的內容，
+    更大的內容各是一個 `data/<編號>`。映像裡刪掉的檔案和 Linux 一樣用 0:0 的字元裝置記著。所以 Linux 的檔名、權限、連結、改名都不經過主機的檔案系統，刪掉的空間會還回去。
+    小檔案開著的時候在記憶體，關閉、`fsync`、每 5 秒和 App 離開前景時寫回。疊層的一個動作（例如第一次改映像裡的檔案）在資料庫裡是一筆交易，
+    中途被結束或磁碟滿了就當作沒做。
   - `storage/<插件>/volumes/<雜湊>/`：`runtime.volumes` 的每個資料夾，格式一樣，第一次用到時複製當時的內容。
   - `storage/<插件>/root.json`：`root/` 是疊在哪兩層上面寫的。和現在的不同（插件或映像更新）就整個清掉重來，只留 volume 和
     `/indium/data`，清掉的檔案最多列 20 個在插件的紀錄。
 - **掛載**：插件自己的資料夾（`PluginState/<id>/data`）在 `/indium/data`；每個在跑的任務的資料夾在
   `/indium/tasks/<任務 id>`，任務結束就卸載。另外有 `/dev`（null、zero、full、random、urandom、shm）、`/tmp`、`/proc`、
   主機 DNS 寫成的 `/etc/resolv.conf`。
-- **影片編解碼**（`runtime.devices: ["video"]`；fork 的 `fs/video.c`、`Packages/DMMedia/Bridge/videodevice.c`、`videocodec.c`）：
+- **影片編解碼**（`runtime.devices: ["video"]`；`Linux/bridge/ilx_video.c`、`Packages/DMMedia/Bridge/videodevice.c`、`videocodec.c`）：
   `/dev/video0` 解碼、`/dev/video1` 編碼，照 V4L2 有狀態編解碼器的介面，現成的 ffmpeg 用 `h264_v4l2m2m` 這類編解碼器就能用。
   - fork 只做核心才做得到的事：複製呼叫裡的指標、等待、把緩衝區對應進容器。其他都在一張函式表（`struct ilx_video`）後面，別的後端可以共用。
   - 表的另一邊是佇列、控制項、事件和一條工作執行緒，編解碼交給 App 裡那份 FFmpeg 的 libavcodec，它再用 VideoToolbox。
@@ -1574,6 +1576,10 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 - **啟動**：以 root 跑 `init` 和 `args`，工作目錄 `/`，環境變數 `PATH`、`HOME=/root`、`LANG=C.UTF-8`、
   `INDIUM_PROTOCOL=0`、`INDIUM_PORT`、`INDIUM_DATA`、`INDIUM_TASKS`。stdout、stderr 一行一行進插件的紀錄。
   程式要用 `AF_VSOCK` 聽 `port`，app 每 0.1 秒試一次，最多 60 秒（第一次要下載和展開映像檔，另外最多 15 分鐘）。
+- **映射著的檔案被截短**：容器自己的檔案先改紀錄，沒人映射了才截主機的（`fs/dbfs.c`）；直接用主機檔案的資料夾照截，讀到不在的部分時核心補 0（`kernel/memory.c`），App 不會被結束。
+- **具名管線**在核心的記憶體裡（fork 的 `fs/fifo.c`，`generic_openat` 開），檔案系統只記名稱，主機上沒有。
+- **設定的檔案**：`/indium/settings` 是記憶體裡的唯讀掛載（和 `/sys` 一樣是沒有資料夾的 `dbfs`），App 用 `ilx_setting` 換掉裡面的檔案。`LinuxProgram.settingsChanged` 先換檔案，
+  這段期間要給程式的訊息先排著，換完才送。`secret` 欄位不放。
 - **通訊**：vsock 上每行一個 JSON（fork 的 `fs/vsock.c`）。只有 app 開得了連線（`ilx_connect`，直接交一對主機 socket），埠是容器自己的，
   所以不必密碼，也不佔裝置的埠。app 先送 `hello`，之後兩邊都是 `call`（介面的函式名稱和參數）和 `reply`。
   程式呼叫時不寫 `id` 就沒有回答；app 呼叫的只有 `engine.add`、`daemon.request` 一定要回答。`engine.start` 多帶 `folder` 和 `mark`。
@@ -1584,7 +1590,7 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
   卸載所有資料夾，釋放容器編號（最多 63 個）。程式自己結束時，還在跑、不是在等子任務的任務標成失敗。
 - **網路**（容器的 socket 都經過 fork 的 `sock_policy_hook`）：
   - 問 App、插件、任務的防火牆（見上面「防火牆」）。任務的看 socket 的 `SO_MARK`：程式替任務開的 socket 要標上 `start` 給的 `mark`；標了不是自己的就擋。
-  - 送往迴路以外 53 埠的 TCP、UDP 都轉到 App 的小 DNS（`LinuxNameServer`，fork 的 `sock_set_dns_relay`），
+  - 送往迴路以外 53 埠的 TCP、UDP 都轉到 App 的小 DNS（`LinuxNameServer`；橋接層在 `sock_policy_hook` 裡改寫位址，核心讓容器看到的還是原本的位址），
     不管程式寫的是哪一台伺服器：先比對 L4，擋下的回 NXDOMAIN；其他交給系統查（`DNSServiceQueryRecord`，VPN 和 DNS 描述檔照樣有效）。
     容器看到的來源位址還是它問的那一台。`.local` 會變成 mDNS，所以 L3 擋 5353 時一律回查無此名稱，否則最多等 2 秒。
   - 迴路（127.0.0.0/8、::1）都可以連。`listen` 才能在迴路以外的位址聽。
@@ -1595,10 +1601,39 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
     誰在等也改成每次等待記一次（原本每個 poll 成員記一次，等待中成員有增減就對不上，task 結束後還留在清單上），task 結束時拿掉。
 - **chroot**：分支修了絕對路徑的符號連結和 `..` 會走出 chroot 的問題（`fs/path.c`）。這只是把檔案分開，不是安全邊界：
   所有容器在同一個行程、同一個模擬器裡。
-- **建置**：`Linux/build.sh` 用 meson 編分支的 macOS、iOS 模擬器、iOS 三份靜態庫，加上 `Linux/bridge/`
-  （MIT，介面在 `Linux/include/indium_linux.h`），做成 xcframework。分支的路徑用 `ISH_SRC` 指定。
+- **建置**：`Linux/meson.build` 把分支當子專案（`subprojects/ish`，`build.sh` 做的連結，指向 `ISH_SRC`），和 `Linux/bridge/` 編成一個函式庫；
+  介面在 `Linux/include/indium_linux.h`。`Linux/build.sh` 編 macOS、iOS 模擬器、iOS 三份並做成 xcframework；
+  `Linux/build.sh linux-arm64|linux-x64|android-arm64|windows-x64|windows-arm64` 編其他平台的共用函式庫。
+  `Linux/test/ilx_test.c` 是在每個平台上跑的測試。`ilx_bridge.c`、`ilx_image.c` 是 MIT；從分支搬來的 `ilx_video` 維持分支的授權。
+- **分工**：分支只放通用的功能，自己就能編譯使用（`ish` 命令列）。只有 Indium 用的都在 `Linux/bridge/`，從核心的接入點接上：
+  檔案系統用 `fs_register()`（容器自己掛的 `indium`），裝置用 `char_devs`，連線的規則用 `sock_policy_hook`。
+  分支的測試在 `tests/regress/`（`regress_overlay`、`regress_fifo`、`regress_sock_rules` 也能在真的 Linux 上跑）。
 - **範例**：`Samples/indium-plugin-linux-fetch`（多連線下載，Go）：`mfetch://` 連結用好幾條 Range 連線一起下載，
   自己回整個介面（環境資訊、進度、防火牆測試）。
+
+### 引擎裡的 native code 出錯（`CCrash`、`CrashRecorder`、`CrashReport`、`RunWatch`，DMCore；`LastRun.swift`，App）
+
+C、C++、Rust 出錯會結束整個 App，攔不住的就記下是誰、在哪裡，下次啟動再處理。
+
+- **接得住的**：`Wasm/host` 和 `Packages/Ed2kKit/rust` 的 panic 在 App 呼叫的邊界接住（`caught.rs`、`caught()`）。WASM 的程式結束、任務失敗。ed2k 的
+  panic 多半在引擎自己的工作裡，所以由 panic hook 送出 `broken` 事件，`Ed2kEngine` 結束引擎、讓任務失敗，下次開始是新的引擎。
+  libtorrent 的例外在 `ltbridge.cpp` 接住。
+- **標籤**（`RunLabel`：引擎、插件、任務）：做事的執行緒先標上。JS、WASM 每個程式一條執行緒；FFmpeg 每次執行一條（`RunLabel.current` 是 TaskLocal）；
+  libtorrent 在它的通知裡標自己的執行緒；容器的執行緒是核心開的，用 `ilx_current()` 問是哪個容器。
+  ed2k、libcurl 和 FFmpeg 自己開的執行緒沒有標籤，看呼叫堆疊經過哪個 framework；FFmpeg 只有一個使用者時才算得出是誰。
+- **出錯時**（`crash.c`）：不配置記憶體、不拿鎖，把訊號、位址、標籤、呼叫堆疊、正在做的其他工作寫進開好的 `Support/Log/crash.txt`，再把原本的處理方式放回去，讓它照樣結束，
+  所以系統的報告不變。有標籤的執行緒另有一塊訊號用的堆疊，堆疊爆掉也寫得出來；沒有標籤的（容器的執行緒）寫不出來。
+  C++ 沒接住的例外、Objective-C 的例外和核心的 `die()` 會附上原因。
+- **下次啟動**（`AppModel.settle`，在任何引擎之前）：
+  - 插件的：寫進它的紀錄（App、`fatal`），停用它，通知使用者。
+  - 內建引擎的：引擎照常，它的任務先暫停（`TaskStore.hold`），種子也先不放進 session。
+  - 認不出來的：只寫進 App 的紀錄（設定 → 關於 → 紀錄）。
+  - 連續兩次在啟動後 20 秒內閃退：所有任務先暫停。
+- **系統結束的**沒有機會寫。`run.json` 記著在不在畫面上、記憶體不足的時間，下次啟動推斷後寫進 App 的紀錄；滑掉 App 看起來一樣，所以不處理。
+  MetricKit 送來的報告也寫進去。
+- **紀錄**（`LogFile`）：一行一個 JSON，有時間、誰寫的（`plugin`、`app`）、等級、內容，留 300 筆。`PluginLogger` 直接呼叫是 App 寫的，`.plugin()` 是插件寫的，插件寫不出 `fatal`。
+- **查是哪個函式**：`scripts/trace-crash.py` 吃分享出來的紀錄，用建置識別碼找程式。獨立的 framework 編譯時在 `Vendor/symbols` 留一份帶名稱的。
+- Windows 上 `CCrash` 還沒有內容。
 
 ### 權限（plugin.json）
 

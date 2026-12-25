@@ -51,7 +51,7 @@ final class MediaWorkspace: @unchecked Sendable {
     }
 
     init(root: URL, network: NetworkPolicy, transport: any HTTPTransport, media: (any MediaCore)?,
-         logger: @escaping PluginLogger) {
+         logger: PluginLogger) {
         directory = root.appendingPathComponent("session-\(UUID().uuidString)", isDirectory: true)
         self.network = network
         self.transport = transport

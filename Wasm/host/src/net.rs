@@ -2,14 +2,16 @@
 //! anything comes here, and asks it again about whoever connects or sends something.
 
 use crate::app::Refusal;
-use crate::system;
+use crate::{caught, system};
 use bytes::Bytes;
+use futures::FutureExt;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr};
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -94,7 +96,7 @@ impl Net {
         // Held until it is known, so that it cannot be over before.
         let mut running = self.running.lock().unwrap();
         let task = RUNTIME.spawn(async move {
-            let outcome = net.run(&method, &params, data).await;
+            let outcome = AssertUnwindSafe(net.run(&method, &params, data)).catch_unwind().await.unwrap_or_else(|panic| Err(Refusal::new("Error", caught::why(&*panic))));
             if net.running.lock().unwrap().remove(&id).is_none() {
                 return;
             }

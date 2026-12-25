@@ -251,7 +251,7 @@ func Scenario(begin indium_plugin_engine.Begin) any {
 			}
 		}
 		Get(indium_plugin_storage.Remove("k"))
-		return Object{"before": Or(before), "now": Or(now), "keys": keys, "after": Or(Get(indium_plugin_storage.Get("k")))}
+		return Object{"before": Or(before), "now": Or(now), "keys": keys, "after": Or(Get(indium_plugin_storage.Get("k"))), "full": indium_plugin_storage.Set("full", "v").Err().Name}
 	case "crypto":
 		sequence := func(n, from int) []byte {
 			b := make([]byte, n)

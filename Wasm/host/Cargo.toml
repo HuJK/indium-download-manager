@@ -33,5 +33,6 @@ interpreter = ["wasmtime/pulley"]
 [profile.release]
 lto = "thin"
 codegen-units = 4
-panic = "abort"
+# A panic is caught where the app calls (src/caught.rs).
+panic = "unwind"
 strip = "debuginfo"

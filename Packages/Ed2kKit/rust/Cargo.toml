@@ -19,5 +19,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
 lto = "fat"
 codegen-units = 1
 opt-level = "s"
-panic = "abort"
-strip = "symbols"
+# A panic is caught where the app calls (src/lib.rs, `caught`).
+panic = "unwind"
+# The framework is stripped at the end (scripts/build-ed2k.sh).
+strip = "none"
