@@ -22,6 +22,7 @@ final class MarketService {
     private(set) var indexes: [String: MarketIndex] = [:]
     private(set) var errors: [String: String] = [:]
     private(set) var loading = false
+    @ObservationIgnored private var refreshing: Task<Void, Never>?
 
     @ObservationIgnored private let layout: StorageLayout
     @ObservationIgnored private let plugins: PluginRegistry
@@ -161,14 +162,20 @@ final class MarketService {
     // MARK: Index
 
     /// Fetches every index (Manage Plug-ins does this each time it opens).
+    /// It goes on when the screen that asked for it is left, and one that asks meanwhile waits for the same.
     func refresh() async {
-        guard !loading else { return }
+        if let refreshing { return await refreshing.value }
         loading = true
-        defer { loading = false }
-        await withTaskGroup(of: Void.self) { group in
-            for source in active { group.addTask { await self.refresh(source) } }
+        let task = Task {
+            await withTaskGroup(of: Void.self) { group in
+                for source in active { group.addTask { await self.refresh(source) } }
+            }
+            UserDefaults.standard.set(Date(), forKey: Self.refreshedKey)
+            loading = false
+            refreshing = nil
         }
-        UserDefaults.standard.set(Date(), forKey: Self.refreshedKey)
+        refreshing = task
+        await task.value
     }
 
     private static let refreshedKey = "sourcesRefreshed"
@@ -223,7 +230,7 @@ final class MarketService {
             return .loading(source)
         }
         guard let entry = index.plugins.first(where: { $0.id == request.pluginID }) else { return .missing(source, request.pluginID) }
-        return .found(source, entry)
+        return .found(source, entry.localized(for: plugins.languages))
     }
 
     /// Whether this build can run the plugin (runtime environments, compat layer, app version).
