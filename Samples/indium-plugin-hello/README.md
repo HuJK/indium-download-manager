@@ -1,4 +1,4 @@
-# 範例插件（indium-plugin-hello）
+# 測試插件（indium-plugin-hello）
 
 有自己網頁的插件怎麼寫：
 

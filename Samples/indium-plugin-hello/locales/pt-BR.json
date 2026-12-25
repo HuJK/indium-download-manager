@@ -1,8 +1,8 @@
 {
-  "name": "Plug-in de exemplo",
+  "name": "Plug-in de teste",
   "summary": "Mostra como se faz um plug-in",
   "pages": {
-    "main": "Plug-in de exemplo"
+    "main": "Plug-in de teste"
   },
   "settings": {
     "folder": {
@@ -10,7 +10,7 @@
     }
   },
   "texts": {
-    "Sample Plug-in": "Plug-in de exemplo",
+    "Testing Plug-in": "Plug-in de teste",
     "This page can't connect by itself; it asks the operation logic to connect and to make download tasks.": "Esta página não pode se conectar sozinha; ela pede à lógica de operação que se conecte e crie tarefas de download.",
     "One file": "Um arquivo",
     "https://httpbin.org/bytes/1048576 (1 MB of random data)": "https://httpbin.org/bytes/1048576 (1 MB de dados aleatórios)",

@@ -1,8 +1,8 @@
 {
-  "name": "Module d’exemple",
+  "name": "Module de test",
   "summary": "Montre comment créer un module",
   "pages": {
-    "main": "Module d’exemple"
+    "main": "Module de test"
   },
   "settings": {
     "folder": {
@@ -10,7 +10,7 @@
     }
   },
   "texts": {
-    "Sample Plug-in": "Module d’exemple",
+    "Testing Plug-in": "Module de test",
     "This page can't connect by itself; it asks the operation logic to connect and to make download tasks.": "Cette page ne peut pas se connecter elle-même ; elle demande à la logique de traitement de se connecter et de créer des tâches de téléchargement.",
     "One file": "Un fichier",
     "https://httpbin.org/bytes/1048576 (1 MB of random data)": "https://httpbin.org/bytes/1048576 (1 Mo de données aléatoires)",

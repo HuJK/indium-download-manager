@@ -1,8 +1,8 @@
 {
-  "name": "サンプルプラグイン",
+  "name": "テスト用プラグイン",
   "summary": "プラグインの作り方の見本",
   "pages": {
-    "main": "サンプルプラグイン"
+    "main": "テスト用プラグイン"
   },
   "settings": {
     "folder": {
@@ -10,7 +10,7 @@
     }
   },
   "texts": {
-    "Sample Plug-in": "サンプルプラグイン",
+    "Testing Plug-in": "テスト用プラグイン",
     "This page can't connect by itself; it asks the operation logic to connect and to make download tasks.": "このページは自分では接続できないため、接続やダウンロードタスクの作成を操作ロジックに依頼します。",
     "One file": "1つのファイル",
     "https://httpbin.org/bytes/1048576 (1 MB of random data)": "https://httpbin.org/bytes/1048576（1 MBのランダムデータ）",

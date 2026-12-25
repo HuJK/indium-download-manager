@@ -1,8 +1,8 @@
 {
-  "name": "示例插件",
+  "name": "测试插件",
   "summary": "演示如何制作插件",
   "pages": {
-    "main": "示例插件"
+    "main": "测试插件"
   },
   "settings": {
     "folder": {
@@ -10,7 +10,7 @@
     }
   },
   "texts": {
-    "Sample Plug-in": "示例插件",
+    "Testing Plug-in": "测试插件",
     "This page can't connect by itself; it asks the operation logic to connect and to make download tasks.": "这个页面自己不能联网，只能通过操作逻辑来连接和创建下载任务。",
     "One file": "单个文件",
     "https://httpbin.org/bytes/1048576 (1 MB of random data)": "https://httpbin.org/bytes/1048576（1 MB 随机数据）",

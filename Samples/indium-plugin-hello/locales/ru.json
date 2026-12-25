@@ -1,8 +1,8 @@
 {
-  "name": "Пример плагина",
+  "name": "Тестовый плагин",
   "summary": "Показывает, как устроен плагин",
   "pages": {
-    "main": "Пример плагина"
+    "main": "Тестовый плагин"
   },
   "settings": {
     "folder": {
@@ -10,7 +10,7 @@
     }
   },
   "texts": {
-    "Sample Plug-in": "Пример плагина",
+    "Testing Plug-in": "Тестовый плагин",
     "This page can't connect by itself; it asks the operation logic to connect and to make download tasks.": "Эта страница не может подключаться сама: она просит логику операций подключиться и создать задачи загрузки.",
     "One file": "Один файл",
     "https://httpbin.org/bytes/1048576 (1 MB of random data)": "https://httpbin.org/bytes/1048576 (1 МБ случайных данных)",

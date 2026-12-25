@@ -44,12 +44,12 @@ struct SettingsView: View {
                     Picker("Simultaneous Files per Task", selection: Binding(get: { model.filesPerTask }, set: { model.filesPerTask = $0 })) {
                         ForEach([16, 32, 64, 128, 0], id: \.self) { Text($0 == 0 ? L("Unlimited") : "\($0)").tag($0) }
                     }
-                    Toggle("Live Activities", isOn: Binding(get: { model.liveActivityEnabled }, set: { model.liveActivityEnabled = $0 }))
                 } header: {
                     Text("Downloads")
                 }
-                Section {
-                    Toggle("Picture in Picture", isOn: Binding(get: { model.downloadsWindow.opensByItself }, set: { model.downloadsWindow.opensByItself = $0 }))
+                Section("Show Download Progress") {
+                    Toggle("Live Activities", isOn: Binding(get: { model.liveActivityEnabled }, set: { model.liveActivityEnabled = $0 }))
+                    Toggle("PiP Progress", isOn: Binding(get: { model.downloadsWindow.opensByItself }, set: { model.downloadsWindow.opensByItself = $0 }))
                         .disabled(!DownloadsWindow.isSupported)
                 }
                 Section {

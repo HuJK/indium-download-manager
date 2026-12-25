@@ -1,7 +1,7 @@
 {
   "id": "hello",
-  "name": "Sample Plug-in",
-  "version": "0.2.0",
+  "name": "Testing Plug-in",
+  "version": "0.2.1",
   "minAppVersion": "0.4",
   "author": "Indium",
   "icon": "icon.png",
@@ -11,7 +11,7 @@
   "operation": {
     "env": "js",
     "entry": "operation.js",
-    "pages": [ { "id": "main", "title": "Sample Plug-in", "entry": "index.html" } ],
+    "pages": [ { "id": "main", "title": "Testing Plug-in", "entry": "index.html" } ],
     "permissions": { "network": ["httpbin.org"], "tasks": true }
   },
   "settings": [

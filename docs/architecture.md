@@ -360,7 +360,7 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
   最新的任務名稱、合計的進度和大小，以及有幾個需要 App 執行中。App 每秒從 `TaskStore` 更新；沒有任務在跑時結束，
   照這段時間跑過的任務寫「下載完成」、「下載失敗」、「需要處理」或「已暫停」。完成的 4 秒後消失；其他的在使用者離開 App 時留在鎖定畫面，回到 App 就收掉。
   有背景許可時系統顯示自己的即時動態，這個就收掉（`LiveActivityService.systemShows`），不會有兩個。
-  只能在 App 在前景時開始。設定 → 下載 → 即時動態可以關掉。App 被暫停時（只剩 URLSession 在背景下載）不會更新，下次被叫醒時才更新。
+  只能在 App 在前景時開始。設定 → 顯示下載進度 → 即時動態可以關掉。App 被暫停時（只剩 URLSession 在背景下載）不會更新，下次被叫醒時才更新。
 
 ### 檔案清單和媒體播放器（使用者 2026-12-24 定；`App/UI/FileList.swift`、`App/Player`）
 
@@ -414,7 +414,7 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
 兩個版本都有（使用者 2026-12-24）。背景音訊（`UIBackgroundModes`）是給媒體播放器用的：影片離開 App 會自動浮出來，換下一個檔案時視窗不關
 （換檔時留著上一個的最後一格；把播放器清空，系統會收掉視窗）。另外可以把下載資訊放在子母畫面裡，下面說的是這一個；播放器開著時它讓開。
 
-- **打開**：下載頁右上角的按鈕（有任務在跑時才有）；或設定 → 子母畫面，開了以後離開 App 時自動打開，回來時自動收起。用按鈕開的不會自動收起。
+- **打開**：下載頁右上角的按鈕（有任務在跑時才有）；或設定 → 顯示下載進度 → 子母畫面進度，開了以後離開 App 時自動打開，回來時自動收起。用按鈕開的不會自動收起。
 - **內容**：每秒用 SwiftUI 畫一張圖，經 `AVSampleBufferDisplayLayer` 交給系統當影片的下一格。不用顯示晶片，因為 App 在背景不能用它。
 - **App 繼續執行**：開著時 `BackgroundPermitProvider.isActive` 是真，和 iOS 26 的背景許可一樣，只能前景執行的引擎不停。兩個都沒有了才停。
 - **按鈕的「開始」要重試**：系統收到第一張畫面以後才準備好，在那之前默默拒絕。
@@ -660,7 +660,7 @@ URLSession 引擎的細節：
   - 裝過的 id 記在 `PluginState/preinstalled.json`，所以使用者移除的不會再出現。
   - 更新 app 時，附的版本比裝著的新才換；設定、停用、防火牆都留著。
   - 圖示用 `scripts/draw-plugin-icons.swift` 畫。
-  - 內建插件（`builtin/`）只剩 BitTorrent 和 ed2k 兩份設定，不能停用和移除。範例插件（`Samples/indium-plugin-hello`）不放進 app，從官方插件目錄安裝。
+  - 內建插件（`builtin/`）只剩 BitTorrent 和 ed2k 兩份設定，不能停用和移除。測試插件（`Samples/indium-plugin-hello`）不放進 app，從官方插件目錄安裝。
 - **圖示**：`plugin.json` 的 `icon`。裝好的從插件資料夾讀（`PluginIcon`），還沒裝的從插件目錄抓（`OfferIcon`、`MarketService.icon`），
   照清單裡的雜湊檢查，存在 `Library/Caches/Market/icons`。作者的圖先看尺寸、縮成要顯示的大小才解開（`PluginPicture`）。
 - 插件可以停用（插件設定頁的「啟用」）：引擎拿掉，也不再問它連結和檔案。

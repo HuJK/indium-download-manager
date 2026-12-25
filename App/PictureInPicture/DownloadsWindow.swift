@@ -16,7 +16,7 @@ final class DownloadsWindow: NSObject {
     /// How long the window says what became of the downloads before it closes.
     private static let endingShown: TimeInterval = 10
 
-    /// Settings > Picture in Picture: it opens when the user leaves the app while something downloads.
+    /// Settings > PiP Progress (a video's own window has nothing to do with it): it opens when the user leaves the app while something downloads.
     var opensByItself = UserDefaults.standard.bool(forKey: DownloadsWindow.opensByItselfKey) {
         didSet {
             UserDefaults.standard.set(opensByItself, forKey: Self.opensByItselfKey)
