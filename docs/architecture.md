@@ -1564,7 +1564,11 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 - **影片編解碼**（`runtime.devices: ["video"]`；`Linux/bridge/ilx_video.c`、`Packages/DMMedia/Bridge/videodevice.c`、`videocodec.c`）：
   `/dev/video0` 解碼、`/dev/video1` 編碼，照 V4L2 有狀態編解碼器的介面，現成的 ffmpeg 用 `h264_v4l2m2m` 這類編解碼器就能用。
   - fork 只做核心才做得到的事：複製呼叫裡的指標、等待、把緩衝區對應進容器。其他都在一張函式表（`struct ilx_video`）後面，別的後端可以共用。
-  - 表的另一邊是佇列、控制項、事件和一條工作執行緒，編解碼交給 App 裡那份 FFmpeg 的 libavcodec，它再用 VideoToolbox。
+  - 表的另一邊是佇列、控制項、事件和一條工作執行緒，編解碼交給 libavcodec。硬體是一張張的表（`videohardware.h`），`videohardware.c` 列出每個平台有哪些；
+    iOS 和 Mac 是 VideoToolbox（`videotoolbox.c`），用 App 裡那份 FFmpeg（`scripts/build-ffmpeg.sh`）。
+  - 其他平台先全部用軟體，介面一樣（`Packages/DMMedia/build-platform.sh`，編成一個函式庫，App 用 `ilx_set_video(indium_media_video())` 接上）：
+    解 H.264、HEVC、VP8、VP9、AV1、MPEG-2、MPEG-4，編 H.264（OpenH264）、HEVC（Kvazaar）、VP8、VP9。之後要加硬體，在 `videohardware.c` 多列一個。
+    iOS 和 Mac 的 App 沒有包這些軟體編碼器。
   - 硬體解碼中途失敗時（App 進背景，系統收回硬體），從上一張關鍵畫面起用軟體重解一次，已經交出去的不再交，程式看不出來。
   - 上限：同時 8 個，緩衝區一共 384 MB。
 - **檔名**：App 的資料夾裡外看到的一樣（`FolderAbilities`），磁碟放不下的名稱給 `EINVAL`、`EILSEQ`、`ENAMETOOLONG`，連結、管線、裝置給 `EPERM`。

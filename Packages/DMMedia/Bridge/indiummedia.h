@@ -6,11 +6,26 @@
 #define INDIUM_MEDIA_H
 
 #include <stdint.h>
+#if defined(_WIN32)
+#include <winsock2.h>
+#else
 #include <sys/socket.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#if defined(INDIUM_MEDIA_BUILD) && defined(_WIN32)
+#define INDIUM_MEDIA_API __declspec(dllexport)
+#elif defined(INDIUM_MEDIA_BUILD)
+#define INDIUM_MEDIA_API __attribute__((visibility("default")))
+#else
+#define INDIUM_MEDIA_API
+#endif
+
+// On the platforms where there is only the part for the Linux environment so far (build-platform.sh), only
+// `indium_media_video` and `indium_media_version` are there.
 
 // What a server answered.
 typedef struct {
@@ -56,9 +71,9 @@ void indium_media_stop(void *context);
 void indium_media_resume(void);
 // The devices that decode and encode video for the Linux environment, by the same libraries: a `struct ilx_video`
 // (Linux/include/indium_linux.h).
-const void *indium_media_video(void);
+INDIUM_MEDIA_API const void *indium_media_video(void);
 // FFmpeg's version.
-const char *indium_media_version(void);
+INDIUM_MEDIA_API const char *indium_media_version(void);
 
 #ifdef __cplusplus
 }

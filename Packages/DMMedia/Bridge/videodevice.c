@@ -2,12 +2,20 @@
 // (memory-to-memory, stateful: https://docs.kernel.org/userspace-api/media/v4l/dev-decoder.html and dev-encoder.html).
 // The backend passes the calls on (struct ilx_video, indium_linux.h). Each open descriptor is a device of its own, with a
 // thread that takes what is queued, has it coded (videocodec.c) and fills the buffers of the other queue.
+#if defined(__linux__)
+#define _GNU_SOURCE  // pthread_setname_np
+#endif
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <time.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 #include "indium_linux.h"
 #include "indiummedia.h"
 #include "video.h"
@@ -32,11 +40,23 @@ struct memory {
     atomic_int holders;
 };
 
+// Whole pages of the system's, all zeros: the guest gets them as its own.
+#if defined(_WIN32)
+static void *pages_new(size_t size) { return VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); }
+static void pages_free(void *bytes, size_t size) { (void)size, VirtualFree(bytes, 0, MEM_RELEASE); }
+#else
+static void *pages_new(size_t size) {
+    void *const bytes = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return bytes == MAP_FAILED ? NULL : bytes;
+}
+static void pages_free(void *bytes, size_t size) { munmap(bytes, size); }
+#endif
+
 static struct memory *memory_new(size_t size) {
     size = ALIGN(size, PAGE);
     if (atomic_fetch_add(&memory_used, (long long)size) + (long long)size > MAX_MEMORY) goto no;
-    void *bytes = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (bytes == MAP_FAILED) goto no;
+    void *bytes = pages_new(size);
+    if (!bytes) goto no;
     struct memory *memory = malloc(sizeof(*memory));
     *memory = (struct memory){.bytes = bytes, .size = size, .holders = 1};
     return memory;
@@ -48,7 +68,7 @@ no:
 static void memory_release(void *owner) {
     struct memory *memory = owner;
     if (atomic_fetch_sub(&memory->holders, 1) != 1) return;
-    munmap(memory->bytes, memory->size);
+    pages_free(memory->bytes, memory->size);
     atomic_fetch_sub(&memory_used, (long long)memory->size);
     free(memory);
 }
@@ -278,6 +298,8 @@ static int set_format(struct session *s, struct queue *queue, struct format *f) 
     return 0;
 }
 
+static void put_name(void *to, const char *name, size_t size) { snprintf(to, size, "%s", name); }
+
 static const char *name_of(uint32_t pixels) {
     switch (pixels) {
         case PIX_H264: return "H.264";
@@ -306,7 +328,7 @@ static int enum_format(struct session *s, struct fmtdesc *d) {
     }
     if (!pixels) return -L_EINVAL;
     *d = (struct fmtdesc){.index = d->index, .type = d->type, .pixelformat = pixels, .flags = queue == raw(s) ? 0 : FMT_COMPRESSED | (s->encoder ? 0 : FMT_DYN_RESOLUTION)};
-    strlcpy((char *)d->description, name_of(pixels), sizeof(d->description));
+    put_name(d->description, name_of(pixels), sizeof(d->description));
     return 0;
 }
 
@@ -331,10 +353,11 @@ static int select_rect(struct session *s, struct selection *sel, bool set) {
         return 0;
     }
     switch (sel->target) {
-        case SEL_COMPOSE:
+        // To set either is to be told the only one there is: FFmpeg asks so what is to be seen.
+        case SEL_COMPOSE: case SEL_CROP:
             sel->r = seen;
             return 0;
-        case SEL_CROP: case SEL_CROP_DEFAULT: case SEL_CROP_BOUNDS: case SEL_COMPOSE_DEFAULT: case SEL_COMPOSE_BOUNDS:
+        case SEL_CROP_DEFAULT: case SEL_CROP_BOUNDS: case SEL_COMPOSE_DEFAULT: case SEL_COMPOSE_BOUNDS:
             if (set) return -L_EINVAL;
             sel->r = seen;
             return 0;
@@ -364,7 +387,7 @@ static int query_control(struct session *s, struct query_ext_ctrl *q) {
     *q = (struct query_ext_ctrl){.id = c->id, .type = c->type, .minimum = c->minimum, .maximum = c->maximum, .step = (uint64_t)c->step, .default_value = c->standard,
                                  .flags = c->flags, .elem_size = c->type == CTRL_BUTTON || c->type == CTRL_CLASS ? 0 : 4, .elems = 1};
     if (c->type == CTRL_MENU) q->step = 1;
-    strlcpy(q->name, c->name, sizeof(q->name));
+    put_name(q->name, c->name, sizeof(q->name));
     return 0;
 }
 
@@ -374,7 +397,7 @@ static int query_menu(struct session *s, struct querymenu *q) {
     const struct setting *c = &s->settings[i];
     if (q->index < c->minimum || q->index > c->maximum || !c->menu[q->index]) return -L_EINVAL;
     memset(q->name, 0, sizeof(q->name));
-    strlcpy((char *)q->name, c->menu[q->index], sizeof(q->name));
+    put_name(q->name, c->menu[q->index], sizeof(q->name));
     q->reserved = 0;
     return 0;
 }
@@ -664,7 +687,11 @@ static bool step(struct session *s) {
 
 static void *run(void *argument) {
     struct session *s = argument;
+#if defined(__APPLE__)
     pthread_setname_np("indium.video");
+#else
+    pthread_setname_np(pthread_self(), "indium.video");
+#endif
     pthread_mutex_lock(&s->lock);
     while (!s->closing)
         if (!step(s)) pthread_cond_wait(&s->work, &s->lock);
@@ -861,9 +888,9 @@ static int call(struct session *s, uint32_t command, void *argument) {
             struct capability *c = argument;
             *c = (struct capability){.version = 6 << 16 | 8 << 8, .device_caps = CAP_M2M_MPLANE | CAP_STREAMING | CAP_EXT_PIX_FORMAT};
             c->capabilities = c->device_caps | CAP_DEVICE_CAPS;
-            strlcpy((char *)c->driver, "indium", sizeof(c->driver));
-            strlcpy((char *)c->card, s->encoder ? "Indium video encoder" : "Indium video decoder", sizeof(c->card));
-            strlcpy((char *)c->bus_info, s->encoder ? "platform:indium-enc" : "platform:indium-dec", sizeof(c->bus_info));
+            put_name(c->driver, "indium", sizeof(c->driver));
+            put_name(c->card, s->encoder ? "Indium video encoder" : "Indium video decoder", sizeof(c->card));
+            put_name(c->bus_info, s->encoder ? "platform:indium-enc" : "platform:indium-dec", sizeof(c->bus_info));
             return 0;
         }
         case ENUM_FMT: return enum_format(s, argument);

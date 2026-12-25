@@ -17,7 +17,7 @@
 #   DYNARMIC_BUILD   what the fork's deps/build-dynarmic.sh made for this platform. For x64
 #   ANDROID_NDK_HOME, ANDROID_MIN (default: 29)
 #   NO_JIT           set: arm64 without the JIT
-#   CC, CXX, AR, LDFLAGS   for Linux and Windows (LDFLAGS: Windows only). Windows on arm64 needs a mingw with clang (llvm-mingw)
+#   CC, CXX, AR, LDFLAGS   for Linux and Windows (LDFLAGS: Windows on arm64 only). Windows on arm64 needs a mingw with clang (llvm-mingw with LDFLAGS=-static, or zig)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
@@ -128,7 +128,9 @@ cpu = '$cpu'" ;;
         fi
         # C++ links where dynarmic is in it.
         local link="'-L$deps'"
-        [[ "$platform" != windows-* ]] || link+="$(printf ", '%s'" -static ${LDFLAGS:-})"
+        # (zig, which needs no -static, takes it to mean no DLL.)
+        [ "$platform" != windows-x64 ] || link+=", '-static'"
+        [ "$platform" != windows-arm64 ] || [ -z "${LDFLAGS:-}" ] || link+="$(printf ", '%s'" ${LDFLAGS})"
         cat > "$dir-cross.txt" <<CROSS
 [binaries]
 c = '$CC'

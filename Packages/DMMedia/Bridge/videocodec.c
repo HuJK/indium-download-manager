@@ -1,22 +1,31 @@
 // The codecs of the video devices (videodevice.c), by FFmpeg's libavcodec: it takes streams apart, puts pictures in order,
-// and has VideoToolbox do the work where it can. What VideoToolbox cannot, it does itself; also in the middle of a stream,
-// when the system takes the hardware away (an app that goes to the background).
+// and has the platform's hardware do the work where it can (videohardware.h). What that cannot, or where there is none, it
+// does itself; also in the middle of a stream, when the system takes the hardware away (an app that goes to the background).
 #include "video.h"
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <libavcodec/avcodec.h>
+#include <libavcodec/bsf.h>
+#include <libavutil/cpu.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
-#include <VideoToolbox/VideoToolbox.h>
 #include "indiumhost.h"
+#include "videohardware.h"
 
 #define MAX_KEPT (64u << 20)
 #define MAX_HEADERS (64u << 10)
 #define REMEMBERED 256
 
 struct codec {
-    bool encoder, hardware;
+    bool encoder;
+    const struct video_hardware *hardware;  // that does the work; NULL: none does
     uint32_t coded;
     AVCodecContext *av;
     AVFrame *frame;    // the picture at hand
@@ -34,7 +43,20 @@ struct codec {
     uint64_t given[REMEMBERED], newest;  // number + 1 of what went out
     AVFrame *waiting[32];                // decoded again, and not out yet
     int waiting_count;
+
+    // Encoding without hardware.
+    struct encoder_setup setup;
+    bool cannot_force;      // a picture that needs no other only begins a stream: for one that is asked for, another is begun
+    AVBSFContext *cropper;  // says how much of the pictures is to be seen, where the encoder only takes some sizes
+    AVPacket **rest;        // what the last stream still had
+    int rest_count, rest_next;
+    bool has_begun;
 };
+
+static int thread_count(void) {
+    int const count = av_cpu_count();
+    return count < 1 ? 1 : count > 4 ? 4 : count;
+}
 
 static enum AVCodecID id_of(uint32_t coded) {
     switch (coded) {
@@ -48,17 +70,45 @@ static enum AVCodecID id_of(uint32_t coded) {
     }
 }
 
-static const uint32_t encoders[] = {PIX_H264, PIX_HEVC, PIX_VP8, PIX_VP9, 0};
-static const uint32_t decoders[] = {PIX_H264, PIX_HEVC, PIX_VP9, PIX_VP8, PIX_MPEG2, PIX_MPEG4, 0};
-// There is no other way for AV1 here than the hardware's.
-static const uint32_t decoders_av1[] = {PIX_H264, PIX_HEVC, PIX_VP9, PIX_AV1, PIX_VP8, PIX_MPEG2, PIX_MPEG4, 0};
+// libavcodec's own, not the system's behind its name. For AV1 its own only gives the work to the hardware; without, dav1d does it.
+static const AVCodec *find_decoder(uint32_t coded, bool with_hardware) {
+    if (coded == PIX_AV1 && !with_hardware) return avcodec_find_decoder_by_name("libdav1d");
+    const AVCodec *codec;
+    void *place = NULL;
+    while ((codec = av_codec_iterate(&place)))
+        if (av_codec_is_decoder(codec) && codec->id == id_of(coded) && !codec->wrapper_name) return codec;
+    return NULL;
+}
+
+static const AVCodec *find_encoder(uint32_t coded) {
+    return avcodec_find_encoder_by_name(coded == PIX_H264 ? "libopenh264" : coded == PIX_HEVC ? "libkvazaar" : coded == PIX_VP8 ? "libvpx" : "libvpx-vp9");
+}
+
+static uint32_t encoders[5], decoders[8];
+
+static void find_coded(void) {
+    static const uint32_t encoded[] = {PIX_H264, PIX_HEVC, PIX_VP8, PIX_VP9}, decoded[] = {PIX_H264, PIX_HEVC, PIX_VP9, PIX_AV1, PIX_VP8, PIX_MPEG2, PIX_MPEG4};
+    int count = 0;
+    for (size_t i = 0; i < sizeof(encoded) / sizeof(encoded[0]); i++) {
+        bool has = find_encoder(encoded[i]) != NULL;
+        for (int h = 0; video_hardware[h] && !has; h++) {
+            const char *name = video_hardware[h]->encoder(encoded[i]);
+            has = name && avcodec_find_encoder_by_name(name);
+        }
+        if (has) encoders[count++] = encoded[i];
+    }
+    count = 0;
+    for (size_t i = 0; i < sizeof(decoded) / sizeof(decoded[0]); i++) {
+        bool has = find_decoder(decoded[i], false) != NULL;
+        for (int h = 0; video_hardware[h] && !has; h++) has = video_hardware[h]->decodes(decoded[i]) && find_decoder(decoded[i], true);
+        if (has) decoders[count++] = decoded[i];
+    }
+}
 
 const uint32_t *codec_coded(bool encoder) {
-    if (encoder) return encoders;
-    static dispatch_once_t once;
-    static bool has_av1;
-    dispatch_once(&once, ^{ has_av1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1); });
-    return has_av1 ? decoders_av1 : decoders;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, find_coded);
+    return encoder ? encoders : decoders;
 }
 
 // MARK: Streams
@@ -100,11 +150,18 @@ static int look(uint32_t coded, const uint8_t *data, size_t size) {
     return holds & HOLDS_HEADERS && holds & HOLDS_PICTURE ? holds | HOLDS_KEY : holds;
 }
 
+// memmem(), which Windows does not have.
+static bool has_bytes(const uint8_t *in, size_t size, const uint8_t *what, size_t length) {
+    for (size_t at = 0; at + length <= size; at++)
+        if (memcmp(in + at, what, length) == 0) return true;
+    return false;
+}
+
 static void keep_headers(struct codec *c, const uint8_t *data, size_t size) {
     size_t length;
     for (const uint8_t *at = data, *nal; (nal = next_nal(&at, data + size, &length));) {
         if (!(look_nal(c->coded, nal[0]) & HOLDS_HEADERS) || length + 4 > MAX_HEADERS) continue;
-        if (c->headers_size && memmem(c->headers, c->headers_size, nal, length)) continue;
+        if (has_bytes(c->headers, c->headers_size, nal, length)) continue;
         if (!c->headers) c->headers = malloc(MAX_HEADERS);
         if (c->headers_size + length + 4 > MAX_HEADERS) c->headers_size = 0;
         memcpy(c->headers + c->headers_size, "\0\0\0\1", 4);
@@ -148,42 +205,72 @@ static void keep(struct codec *c, const AVPacket *packet, int holds) {
 // MARK: Decoding
 
 static enum AVPixelFormat choose(AVCodecContext *av, const enum AVPixelFormat *formats) {
+    const struct codec *c = av->opaque;
     const enum AVPixelFormat *own = formats;
     for (; *own != AV_PIX_FMT_NONE; own++) {
-        if (*own == AV_PIX_FMT_VIDEOTOOLBOX && av->hw_device_ctx) return *own;
+        if (c->hardware && *own == c->hardware->pictures && av->hw_device_ctx) return *own;
         if (!(av_pix_fmt_desc_get(*own)->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *own;
     }
     return AV_PIX_FMT_NONE;
 }
 
-static bool begin_decoder(struct codec *c, bool hardware) {
-    const AVCodec *codec = NULL;
-    void *place = NULL;
-    // FFmpeg's own, not the system's behind its name.
-    while ((codec = av_codec_iterate(&place)))
-        if (av_codec_is_decoder(codec) && codec->id == id_of(c->coded) && !codec->wrapper_name) break;
+static bool try_decoder(struct codec *c, const struct video_hardware *hardware) {
+    const AVCodec *codec = find_decoder(c->coded, hardware != NULL);
     if (!codec) return false;
     c->av = avcodec_alloc_context3(codec);
-    c->hardware = hardware && av_hwdevice_ctx_create(&c->av->hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0) == 0;
+    c->av->opaque = c;
+    c->hardware = hardware;
+    if (hardware && av_hwdevice_ctx_create(&c->av->hw_device_ctx, hardware->device, NULL, NULL, 0) != 0) goto no;
     c->av->get_format = choose;
     // By slices only: threads that each take a picture hold pictures back.
     c->av->thread_type = FF_THREAD_SLICE;
-    c->av->thread_count = 4;
+    c->av->thread_count = thread_count();
+    if (codec->wrapper_name) c->av->flags |= AV_CODEC_FLAG_LOW_DELAY;
+    // The same pictures on every processor, also where a format leaves some freedom (MPEG-2 and -4).
+    c->av->flags |= AV_CODEC_FLAG_BITEXACT;
     // Pictures are held back as long as the stream's level allows, so that none comes out of order at its beginning.
     c->av->strict_std_compliance = FF_COMPLIANCE_STRICT;
     c->av->time_base = c->av->pkt_timebase = (AVRational){1, 1000};
     c->av->max_pixels = (int64_t)MAX_SIDE * MAX_SIDE;
     if (avcodec_open2(c->av, codec, NULL) == 0) return true;
+no:
     avcodec_free_context(&c->av);
+    c->hardware = NULL;
     return false;
 }
 
-struct codec *codec_open_decoder(uint32_t coded) {
+static bool begin_decoder(struct codec *c, bool with_hardware) {
+    for (int h = 0; with_hardware && video_hardware[h]; h++)
+        if (video_hardware[h]->decodes(c->coded) && try_decoder(c, video_hardware[h])) return true;
+    return try_decoder(c, NULL);
+}
+
+#if defined(__aarch64__) && defined(__linux__)
+// The Android emulator on a Mac says that the processor has SVE2, but it has not: nor does it say that it has SVE, without which
+// there is no SVE2. (libvpx sees to that itself.)
+#include <sys/auxv.h>
+void dav1d_set_cpu_flags_mask(unsigned mask);
+static void check_processor(void) {
+    if (getauxval(AT_HWCAP) & 1u << 22) return;
+    dav1d_set_cpu_flags_mask(~(1u << 3 | 1u << 4));
+    av_force_cpu_flags(av_get_cpu_flags() & ~(AV_CPU_FLAG_SVE | AV_CPU_FLAG_SVE2));
+}
+#else
+static void check_processor(void) {}
+#endif
+
+static void begin_codecs(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
     indium_media_begin_log();
+    pthread_once(&once, check_processor);
+}
+
+struct codec *codec_open_decoder(uint32_t coded) {
+    begin_codecs();
     struct codec *c = calloc(1, sizeof(*c));
     c->coded = coded;
     c->frame = av_frame_alloc(), c->packet = av_packet_alloc();
-    if (begin_decoder(c, coded == PIX_H264 || coded == PIX_HEVC || coded == PIX_VP9 || coded == PIX_AV1)) return c;
+    if (begin_decoder(c, true)) return c;
     codec_close(c);
     return NULL;
 }
@@ -191,7 +278,7 @@ struct codec *codec_open_decoder(uint32_t coded) {
 // The hardware failed: from the last picture that needs no other everything is decoded again without it. False: that is broken, too.
 static bool fall_back(struct codec *c, uint64_t number) {
     avcodec_free_context(&c->av);
-    if (c->coded == PIX_AV1 || !begin_decoder(c, false)) return false;
+    if (!begin_decoder(c, false)) return false;
     bool fine = true;
     AVPacket *headers = av_packet_alloc();
     if (c->headers_size && av_new_packet(headers, (int)c->headers_size) == 0) {
@@ -217,10 +304,10 @@ static bool fall_back(struct codec *c, uint64_t number) {
     return fine;
 }
 
-// What VideoToolbox answers when it does not do its work.
+// What libavcodec answers when the hardware does not do its work.
 static bool is_hardware_error(struct codec *c, int error) { return c->hardware && (error == AVERROR_UNKNOWN || error == AVERROR_EXTERNAL); }
 
-#if TARGET_OS_OSX
+#if defined(__APPLE__) && TARGET_OS_OSX
 // For the tests: the hardware is gone from this packet on.
 static bool is_taken_away(uint64_t number) {
     const char *at = getenv("INDIUM_VIDEO_LOSES_HARDWARE");
@@ -327,67 +414,125 @@ void codec_copy_picture(struct codec *c, void *memory, struct layout layout) {
 
 // MARK: Encoding
 
-struct codec *codec_open_encoder(const struct encoder_setup *setup) {
-    indium_media_begin_log();
-    const char *const name = setup->coded == PIX_H264 ? "h264_videotoolbox" : setup->coded == PIX_HEVC ? "hevc_videotoolbox" : setup->coded == PIX_VP8 ? "libvpx" : "libvpx-vp9";
-    const AVCodec *codec = avcodec_find_encoder_by_name(name);
-    if (!codec) return NULL;
-    bool const is_apple = codec->wrapper_name && strcmp(codec->wrapper_name, "videotoolbox") == 0;
-    struct codec *c = calloc(1, sizeof(*c));
-    c->encoder = true, c->coded = setup->coded;
-    c->frame = av_frame_alloc(), c->packet = av_packet_alloc();
+// What each of the encoders wants that do without hardware.
+static void prepare(struct codec *c, AVCodecContext *av, const struct encoder_setup *setup) {
+    av->pix_fmt = AV_PIX_FMT_YUV420P;
+    av->thread_count = thread_count();
+    if (setup->coded == PIX_H264) {
+        static const int profiles[] = {AV_PROFILE_H264_CONSTRAINED_BASELINE, AV_PROFILE_H264_CONSTRAINED_BASELINE, AV_PROFILE_H264_MAIN, 0, AV_PROFILE_H264_HIGH};
+        av->profile = setup->profile >= 0 ? profiles[setup->profile] : AV_PROFILE_H264_HIGH;
+        av_opt_set(av->priv_data, "rc_mode", "bitrate", 0);
+        // Its threads each take a part of the picture.
+        av->slices = av->thread_count;
+        if (setup->gop <= 0) av->gop_size = 0;  // means none but the first
+    } else if (setup->coded == PIX_HEVC) {
+        // It only takes sizes that are multiples of eight: what is too much is cut off again by whoever decodes it.
+        av->width = (av->width + 7) & ~7, av->height = (av->height + 7) & ~7;
+        c->cannot_force = true;
+        char words[160];
+        snprintf(words, sizeof(words), "enable-logging=0,preset=ultrafast,gop=0,owf=0,threads=%d,period=%d", av->thread_count, setup->gop > 0 ? setup->gop : 0);
+        av_opt_set(av->priv_data, "kvazaar-params", words, 0);
+    } else {
+        av_opt_set(av->priv_data, "deadline", "realtime", 0);
+        av_opt_set_int(av->priv_data, "cpu-used", 6, 0);
+        av_opt_set_int(av->priv_data, "lag-in-frames", 0, 0);
+        if (setup->constant) av->rc_min_rate = av->rc_max_rate = setup->bitrate, av->rc_buffer_size = (int)setup->bitrate;
+    }
+}
+
+static bool begin_cropper(struct codec *c) {
+    int const right = c->av->width - c->setup.picture.width, bottom = c->av->height - c->setup.picture.height;
+    if (c->cropper || (right == 0 && bottom == 0)) return true;
+    const AVBitStreamFilter *filter = av_bsf_get_by_name("hevc_metadata");
+    if (!filter || av_bsf_alloc(filter, &c->cropper) != 0) return false;
+    c->cropper->par_in->codec_type = AVMEDIA_TYPE_VIDEO;
+    c->cropper->par_in->codec_id = AV_CODEC_ID_HEVC;
+    av_opt_set_int(c->cropper->priv_data, "crop_right", right, 0);
+    av_opt_set_int(c->cropper->priv_data, "crop_bottom", bottom, 0);
+    return av_bsf_init(c->cropper) == 0;
+}
+
+static bool try_encoder(struct codec *c, const AVCodec *codec, const struct video_hardware *hardware) {
+    const struct encoder_setup *setup = &c->setup;
     // Not every encoder can hold a bit rate exactly; then it comes near.
-    for (int exact = setup->constant; exact >= 0; exact--) {
+    for (int exact = setup->constant; codec && exact >= 0; exact--) {
         AVCodecContext *av = c->av = avcodec_alloc_context3(codec);
         av->width = setup->picture.width, av->height = setup->picture.height;
-        av->pix_fmt = is_apple ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
         av->framerate = (AVRational){setup->rate, setup->rate_base};
         av->time_base = av_inv_q(av->framerate);
         av->bit_rate = setup->bitrate;
         if (!setup->constant && setup->peak > setup->bitrate) av->rc_max_rate = setup->peak, av->rc_buffer_size = (int)(setup->peak > INT32_MAX ? INT32_MAX : setup->peak);
         av->gop_size = setup->gop > 0 ? setup->gop : INT32_MAX / 2;
-        av->max_b_frames = is_apple ? setup->b_frames : 0;
+        av->max_b_frames = 0;
         const uint8_t colorspace = setup->picture.colorspace;
         av->color_primaries = colorspace == 3 ? AVCOL_PRI_BT709 : colorspace == 1 ? AVCOL_PRI_SMPTE170M : colorspace == 10 ? AVCOL_PRI_BT2020 : AVCOL_PRI_UNSPECIFIED;
         av->colorspace = colorspace == 3 ? AVCOL_SPC_BT709 : colorspace == 1 ? AVCOL_SPC_SMPTE170M : colorspace == 10 ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_UNSPECIFIED;
         av->color_trc = colorspace == 3 ? AVCOL_TRC_BT709 : colorspace == 1 ? AVCOL_TRC_SMPTE170M : AVCOL_TRC_UNSPECIFIED;
         av->color_range = setup->picture.quantization == 1 ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
-        if (is_apple) {
-            av_opt_set_int(av->priv_data, "allow_sw", 1, 0);
-            if (exact) av_opt_set_int(av->priv_data, "constant_bit_rate", 1, 0);
-            static const int profiles[] = {AV_PROFILE_H264_BASELINE, AV_PROFILE_H264_CONSTRAINED_BASELINE, AV_PROFILE_H264_MAIN, 0, AV_PROFILE_H264_HIGH};
-            static const int levels[] = {0, 0, 0, 0, 13, 0, 21, 0, 30, 31, 32, 40, 41, 42, 50, 51};
-            if (setup->coded == PIX_H264 && setup->profile >= 0) av->profile = profiles[setup->profile];
-            if (setup->coded == PIX_HEVC) av->profile = AV_PROFILE_HEVC_MAIN;
-            if (setup->level >= 0 && levels[setup->level]) av_opt_set_int(av->priv_data, "level", levels[setup->level], 0);
-        } else {
-            av->thread_count = 4;
-            av_opt_set(av->priv_data, "deadline", "realtime", 0);
-            av_opt_set_int(av->priv_data, "cpu-used", 6, 0);
-            av_opt_set_int(av->priv_data, "lag-in-frames", 0, 0);
-            if (setup->constant) av->rc_min_rate = av->rc_max_rate = setup->bitrate, av->rc_buffer_size = (int)setup->bitrate;
+        if (hardware) hardware->prepare(av, setup, exact);
+        else prepare(c, av, setup);
+        if (avcodec_open2(av, codec, NULL) == 0) {
+            c->hardware = hardware;
+            return hardware || begin_cropper(c);
         }
-        if (avcodec_open2(av, codec, NULL) == 0) return c;
         avcodec_free_context(&c->av);
+        if (!hardware) break;
     }
+    return false;
+}
+
+struct codec *codec_open_encoder(const struct encoder_setup *setup) {
+    begin_codecs();
+    struct codec *c = calloc(1, sizeof(*c));
+    c->encoder = true, c->coded = setup->coded, c->setup = *setup;
+    c->frame = av_frame_alloc(), c->packet = av_packet_alloc();
+    for (int h = 0; video_hardware[h]; h++) {
+        const char *name = video_hardware[h]->encoder(setup->coded);
+        if (name && try_encoder(c, avcodec_find_encoder_by_name(name), video_hardware[h])) return c;
+    }
+    if (try_encoder(c, find_encoder(setup->coded), NULL)) return c;
     codec_close(c);
     return NULL;
 }
 
+// Another stream, behind what the last one still has.
+static bool begin_again(struct codec *c) {
+    avcodec_send_frame(c->av, NULL);
+    for (int error; (error = avcodec_receive_packet(c->av, c->packet)) == 0;) {
+        c->rest = realloc(c->rest, (size_t)(c->rest_count + 1) * sizeof(AVPacket *));
+        c->rest[c->rest_count++] = av_packet_clone(c->packet);
+        av_packet_unref(c->packet);
+    }
+    avcodec_free_context(&c->av);
+    return try_encoder(c, find_encoder(c->coded), NULL);
+}
+
+// What is beyond the picture is as its last column and line: that costs the least.
+static void stretch_edges(AVFrame *f, int width, int height) {
+    for (int p = 0; p < 3; p++) {
+        int const small = p > 0, w = (width + small) >> small, h = (height + small) >> small, full = f->width >> small, lines = f->height >> small, line = f->linesize[p];
+        for (int y = 0; y < h; y++) memset(f->data[p] + y * line + w, f->data[p][y * line + w - 1], (size_t)(full - w));
+        for (int y = h; y < lines; y++) memcpy(f->data[p] + y * line, f->data[p] + (h - 1) * line, (size_t)full);
+    }
+}
+
 bool codec_encode(struct codec *c, const void *memory, struct layout layout, uint64_t number, bool key) {
+    if (!c->av || (key && c->cannot_force && c->has_begun && !begin_again(c))) return false;
+    c->has_begun = true;
     AVFrame *frame = av_frame_alloc(), *made = NULL;
-    frame->format = format_of(layout.pixels), frame->width = c->av->width, frame->height = c->av->height;
+    frame->format = format_of(layout.pixels), frame->width = c->setup.picture.width, frame->height = c->setup.picture.height;
     planes_of((uint8_t *)(uintptr_t)memory, layout, frame->data, frame->linesize);
     frame->color_range = c->av->color_range;
-    if (frame->format != c->av->pix_fmt) {
+    if (frame->format != c->av->pix_fmt || frame->width != c->av->width || frame->height != c->av->height) {
         made = av_frame_alloc();
-        made->format = c->av->pix_fmt, made->width = frame->width, made->height = frame->height, made->color_range = frame->color_range;
+        made->format = c->av->pix_fmt, made->width = c->av->width, made->height = c->av->height, made->color_range = frame->color_range;
         if (av_frame_get_buffer(made, 0) != 0) {
             av_frame_free(&made);
             av_frame_free(&frame);
             return false;
         }
         convert(c, frame, made->format, made->data, made->linesize);
+        if (made->width != frame->width || made->height != frame->height) stretch_edges(made, frame->width, frame->height);
     }
     AVFrame *const use = made ? made : frame;
     use->pts = (int64_t)number;
@@ -417,8 +562,15 @@ enum codec_next codec_next(struct codec *c, uint64_t *number, uint32_t *kind) {
     if (!c->av) return CODEC_ENDED;
     if (c->encoder) {
         av_packet_unref(c->packet);
-        int const error = avcodec_receive_packet(c->av, c->packet);
-        if (error) return error == AVERROR(EAGAIN) ? CODEC_WAITS : CODEC_ENDED;
+        if (c->rest_next < c->rest_count) {
+            av_packet_move_ref(c->packet, c->rest[c->rest_next]);
+            av_packet_free(&c->rest[c->rest_next++]);
+            if (c->rest_next == c->rest_count) c->rest_next = c->rest_count = 0;
+        } else {
+            int const error = avcodec_receive_packet(c->av, c->packet);
+            if (error) return error == AVERROR(EAGAIN) ? CODEC_WAITS : CODEC_ENDED;
+        }
+        if (c->cropper && (av_bsf_send_packet(c->cropper, c->packet) != 0 || av_bsf_receive_packet(c->cropper, c->packet) != 0)) return CODEC_ENDED;
         *number = (uint64_t)c->packet->pts;
         *kind = c->packet->flags & AV_PKT_FLAG_KEY ? BUF_KEYFRAME : *number < c->highest ? BUF_BFRAME : BUF_PFRAME;
         if (*number > c->highest) c->highest = *number;
@@ -463,6 +615,9 @@ void codec_flush(struct codec *c) {
 void codec_close(struct codec *c) {
     forget_kept(c, c->kept_count);
     drop_waiting(c);
+    while (c->rest_next < c->rest_count) av_packet_free(&c->rest[c->rest_next++]);
+    free(c->rest);
+    av_bsf_free(&c->cropper);
     free(c->kept);
     free(c->headers);
     av_frame_free(&c->frame);
