@@ -51,6 +51,7 @@ final class PluginService {
         self.webPages = webPages
         desk = ProgramDesk(coordinator: coordinator)
         desk.plugin = { [weak registry] in registry?.plugin($0) }
+        desk.folders = PickedFolders(in: coordinator.layout?.supportRoot)
         operationHost = OperationLogicHost(context: { [unowned self] in self.context($0) })
         operationHost.desk = desk
         operationHost.daemon = { [weak self] in self?.daemons[$0] }
@@ -105,6 +106,7 @@ final class PluginService {
         for (id, version) in operationVersions where active[id] != version { operationHost.stop(id) }
         operationVersions = active
         CompiledPrograms.keep(only: registry.plugins.map(\.id))
+        desk.folders?.tidy(tasks: Set(store.tasks.map(\.id)), plugins: Set(registry.plugins.map(\.id)))
         if linux != nil || FileManager.default.fileExists(atPath: linuxFolder.path) {
             Task { [linuxEnvironment, states = registry.statesFolder] in await linuxEnvironment.clean(states: states) }
         }

@@ -1,9 +1,13 @@
 package export_indium_plugin_engine
 
 import (
+	"fmt"
+	"os"
+
 	. "go.bytecodealliance.org/pkg/wit/types"
 	. "wit_component/indium_plugin_engine"
-	"wit_component/indium_plugin_picked"
+	"wit_component/indium_plugin_file"
+	"wit_component/indium_plugin_files"
 	"wit_component/indium_plugin_report"
 	"wit_component/indium_plugin_storage"
 	types "wit_component/indium_plugin_types"
@@ -17,10 +21,12 @@ func Add(offer Offer, _ []Tuple2[string, types.Any]) (out Result[Answer, types.E
 	answer := MakeAnswerAsIs()
 	if offer.File.IsSome() {
 		file := offer.File.Some()
-		part := Get(indium_plugin_picked.Read(file.Handle, 2, 3))
+		part, at := Get(indium_plugin_file.Read(file.Id, 2, 3)), Get(indium_plugin_files.Mount(file.Id))
+		native, _ := os.ReadFile(at)
+		kept := os.WriteFile(at, nil, 0o644) != nil && os.Remove(at) != nil
 		whole := File(file.Name, "")
 		whole.Size = Some(file.Size)
-		return Ok[Answer, types.Error](MakeAnswerFiles(Listing{Files: []types.FileSpec{whole, File(string(part), "")}}))
+		return Ok[Answer, types.Error](MakeAnswerFiles(Listing{Files: []types.FileSpec{whole, File(string(part), ""), File(fmt.Sprintf("%s %v", native, kept), "")}}))
 	}
 	switch Host(offer.Url.SomeOr("")) {
 	case "no":

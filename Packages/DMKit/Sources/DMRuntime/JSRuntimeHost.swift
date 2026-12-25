@@ -137,6 +137,12 @@ public final class JSRuntimeHost: @unchecked Sendable {
         executor.async { state.engine?.syncOps[name] = handler }
     }
 
+    /// A sync op with bytes both ways, `__host_bytes(name, json, bytes)`. The bytes are there only during the call.
+    func registerBytesOp(_ name: String, _ handler: @escaping (JSHostValue, Data) throws -> Data) {
+        let state = self.state
+        executor.async { state.engine?.bytesOps[name] = handler }
+    }
+
     /// Adds an async op callable from JS as `__host_async(name, json)`, which returns a Promise.
     public func registerAsyncOp(_ name: String, _ handler: @escaping JSAsyncOp) {
         let state = self.state

@@ -72,6 +72,58 @@ const scenarios = {
     return answer;
   },
 
+  // Folders of the user's: with the functions of the handle, and with the environment's own.
+  handles: async (t) => {
+    const work = await t.prompt.folder({ id: 'work', title: 'Work', write: true }), again = await t.prompt.folder({ id: 'work', title: 'Work', write: true });
+    const look = await t.prompt.folder({ id: 'look', title: 'Look' }), read = async (path) => text(await work.read(path, 0, 100));
+    const answer = { about: [work.kind, work.name, work.writable, look.writable], same: again.id === work.id, mode: (await work.info()).mode };
+    answer.list = (await work.list()).map((e) => [e.name, e.folder, e.size ?? null]);
+    answer.part = text(await work.read('sub/b.txt', 1, 2));
+    await work.write('new/c.txt', 'one');
+    await work.write('new/c.txt', 'two', { offset: 3 });
+    answer.written = await read('new/c.txt');
+    await work.move('a.txt', 'sub/a.txt');
+    await work.make('empty');
+    answer.errors = [await refusal(() => work.read('none', 0, 1)), await refusal(() => work.read('../out', 0, 1)), await refusal(() => work.read('link', 0, 9)),
+      await refusal(() => work.remove('sub')), await refusal(() => work.remove('empty')), await refusal(() => look.write('x', 'x')), await refusal(() => look.remove('r.txt'))];
+    const at = await t.fs.mount(work), there = await t.fs.mount(look), { fs } = t;
+    const fails = async (act) => { try { await act(); return false; } catch (_) { return true; } };
+    fs.writeText(`${at}/native.txt`, 'from inside');
+    answer.mounted = { read: fs.readText(`${at}/new/c.txt`), moved: fs.exists(`${at}/sub/a.txt`), back: await read('native.txt'), missing: fs.readText(`${at}/none`) === null,
+      look: fs.readText(`${there}/r.txt`), write: await fails(() => fs.writeText(`${there}/x.txt`, 'x')), remove: await fails(() => fs.remove(`${there}/r.txt`)) };
+    let link = '';
+    try { link = fs.readText(`${at}/link`); } catch (_) { /* no way out */ }
+    answer.leaks = String(link).includes('secret');
+    await t.fs.unmount(work);
+    answer.gone = await fails(() => { if (fs.readText(`${at}/native.txt`) === null) throw new Error('gone'); });
+    answer.still = await read('native.txt');
+    return answer;
+  },
+
+  // What `indium.fs` leaves alone in a folder of the user's.
+  keeps: async (t) => {
+    const work = await t.prompt.folder({ id: 'work', title: 'Work', write: true }), at = await t.fs.mount(work), { fs } = t;
+    const no = (act) => { try { act(); return null; } catch (e) { return e.name; } };
+    const answer = { folder: no(() => fs.remove(`${at}/sub`)), all: no(() => fs.remove(at)), over: no(() => fs.move(`${at}/a.txt`, `${at}/sub`)), nothing: no(() => fs.move(`${at}/none`, `${at}/a.txt`)),
+      itself: no(() => fs.writeText(at, 'x')), other: no(() => fs.readText('/mnt/d_other/a.txt')), out: no(() => fs.readText(`${at}/../out`)), list: fs.list(at).sort() };
+    fs.writeText(`${at}/b.txt`, 'new');
+    fs.move(`${at}/b.txt`, `${at}/a.txt`);
+    fs.writeText('own/c.txt', 'own');
+    fs.move('own/c.txt', `${at}/c.txt`);
+    fs.remove('own');
+    return Object.assign(answer, { list: answer.list.map((p) => p.slice(at.length)), then: [fs.readText(`${at}/a.txt`), fs.readText(`${at}/c.txt`), fs.exists('own')] });
+  },
+
+  // The user takes a folder back.
+  lost: async (t, start) => {
+    const event = next(start.task, 'priority'), work = await t.prompt.folder({ id: 'work', title: 'Work', write: true }), at = await t.fs.mount(work);
+    t.progress({ received: 0, phase: t.fs.readText(`${at}/native.txt`) });
+    await event;
+    let native = false;
+    try { native = t.fs.readText(`${at}/native.txt`) === null; } catch (_) { native = true; }
+    return { functions: await refusal(() => work.read('native.txt', 0, 1)), native };
+  },
+
   subtask: async (t, start) => {
     const done = next(start.task, 'finished');
     const child = await t.create({ files: [{ name: 'data.bin', url: server() + '/data.bin' }] });
@@ -169,7 +221,12 @@ const run = async (start) => {
 };
 
 indium.engine.onAdd(async (offer, options) => {
-  if (offer.file) return { files: [{ name: offer.file.name, size: offer.file.size }, { name: text(await offer.file.read(2, 3)) }] };
+  if (offer.file) {
+    const { file } = offer, at = await indium.fs.mount(file), whole = indium.fs.readText(at);
+    let kept = false;
+    try { indium.fs.writeText(at, ''); } catch (_) { kept = await refusal(async () => indium.fs.remove(at)) !== null; }
+    return { files: [{ name: file.name, size: file.size }, { name: text(await file.read(2, 3)) }, { name: `${whole} ${kept}` }] };
+  }
   switch (new URL(offer.url).hostname) {
     case 'no': return null;
     case 'list': return { name: 'Album', files: [{ name: 'a.bin', size: 5, request: { url: 'https://a.test/a.bin', headers: { 'X-Probe': '1' } } }, { name: 'b.bin', path: 'sub', labels: { n: '1' } }] };

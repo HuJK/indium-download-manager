@@ -38,8 +38,9 @@ public final class SavePlaces: @unchecked Sendable {
     public func name(_ id: UUID) -> String { lock.withLock { places.first { $0.id == id }?.name } ?? "?" }
 
     /// Remembers a folder the user just picked. Throws when nothing can be written there.
+    /// - Parameter writing: false: it is only to be read.
     @discardableResult
-    public func add(_ folder: URL) throws -> Place {
+    public func add(_ folder: URL, writing: Bool = true) throws -> Place {
         let isOpen = Self.begin(folder)
         do {
             #if canImport(Darwin)
@@ -47,9 +48,11 @@ public final class SavePlaces: @unchecked Sendable {
             if try folder.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem == true { throw UserFacingError(L("Folders in iCloud Drive can't be used")) }
             #endif
             // A disk another system wrote may be one that can only be read (NTFS).
-            let trial = folder.appendingPathComponent(".indium-\(UUID().uuidString)")
-            do { try Data().write(to: trial) } catch { throw UserFacingError(L("This folder can't be written to")) }
-            try? FileManager.default.removeItem(at: trial)
+            if writing {
+                let trial = folder.appendingPathComponent(".indium-\(UUID().uuidString)")
+                do { try Data().write(to: trial) } catch { throw UserFacingError(L("This folder can't be written to")) }
+                try? FileManager.default.removeItem(at: trial)
+            }
             return try lock.withLock {
                 let path = folder.resolvingSymlinksInPath().path
                 if let known = places.first(where: { url($0.id)?.resolvingSymlinksInPath().path == path }) {

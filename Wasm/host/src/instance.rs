@@ -79,7 +79,18 @@ impl Module {
                 let method: Arc<str> = format!("{interface}.{}", camel(function)).into();
                 match &*method {
                     // With many bytes, which a list of values is not made for.
-                    "picked.read" => instance.func_wrap_concurrent(function, |accessor, args| Box::pin(read_picked(accessor, args)))?,
+                    "file.read" => instance.func_wrap_concurrent(function, |accessor, (id, offset, length): (String, u64, u32)| {
+                        Box::pin(many(accessor, "file.read", json!({ "id": id, "offset": offset, "length": length }), None))
+                    })?,
+                    "folder.read" => instance.func_wrap_concurrent(function, |accessor, (id, path, offset, length): (String, String, u64, u32)| {
+                        Box::pin(many(accessor, "folder.read", json!({ "id": id, "path": path, "offset": offset, "length": length }), None))
+                    })?,
+                    "folder.write" => instance.func_wrap_concurrent(function, |accessor, (id, path, offset, data): (String, String, Option<u64>, Vec<u8>)| {
+                        Box::pin(async move {
+                            let (done,) = many(accessor, "folder.write", json!({ "id": id, "path": path, "offset": offset }), Some(data)).await?;
+                            Ok((done.map(|_| ()),))
+                        })
+                    })?,
                     "crypto.digest" => instance.func_wrap(function, |store, (hash, data): (String, WasmList<u8>)| compute(&store, "crypto.digest", json!({ "hash": hash }), &data))?,
                     "crypto.hmac" => instance.func_wrap(function, |store, (hash, key, data): (String, Vec<u8>, WasmList<u8>)| {
                         compute(&store, "crypto.hmac", json!({ "hash": hash, "key": BASE64.encode(key) }), &data)
@@ -248,8 +259,15 @@ impl Cipher {
 }
 
 /// What the app computes at once, from where the bytes are in the program's memory.
-fn compute(store: &StoreContextMut<State>, method: &str, params: Value, data: &WasmList<u8>) -> Result<(Result<Vec<u8>, WitError>,)> {
-    Ok((store.data().app.ask_bytes(method, &params, data.as_le_slice(store)).map_err(WitError::from),))
+fn compute(store: &StoreContextMut<State>, method: &str, mut params: Value, data: &WasmList<u8>) -> Result<(Result<Vec<u8>, WitError>,)> {
+    let (app, data) = (&store.data().app, data.as_le_slice(store));
+    let answer = if app.is_direct {
+        app.ask_bytes(method, &params, data)
+    } else {
+        params["data"] = BASE64.encode(data).into();
+        app.ask_now(method, &params).map(|v| bytes(&v))
+    };
+    Ok((answer.map_err(WitError::from),))
 }
 
 fn bytes(value: &Value) -> Vec<u8> {
@@ -268,9 +286,19 @@ fn pairs(value: &Value) -> Vec<(String, String)> {
     }
 }
 
-async fn read_picked(accessor: &Accessor<State>, (handle, offset, length): (String, u64, u32)) -> Result<(Result<Vec<u8>, WitError>,)> {
-    let answer = app(accessor).ask("picked.read", json!({ "handle": handle, "offset": offset, "length": length })).await;
-    Ok((answer.map(|v| bytes(&v)).map_err(WitError::from),))
+/// Bytes from the app or to it: as they are, on a thread that may wait for a disk; or as the interface has it for everyone, in JSON.
+async fn many(accessor: &Accessor<State>, method: &'static str, mut params: Value, data: Option<Vec<u8>>) -> Result<(Result<Vec<u8>, WitError>,)> {
+    let app = app(accessor);
+    let answer = if app.is_direct {
+        // The runtime waits for it before the instance is over.
+        tokio::task::spawn_blocking(move || app.ask_bytes(method, &params, &data.unwrap_or_default())).await?
+    } else {
+        if let Some(data) = data {
+            params["data"] = BASE64.encode(data).into();
+        }
+        app.ask(method, params).await.map(|v| bytes(&v))
+    };
+    Ok((answer.map_err(WitError::from),))
 }
 
 async fn fetch(accessor: &Accessor<State>, (r,): (FetchRequest,)) -> Result<(Result<FetchResponse, WitError>,)> {
@@ -319,6 +347,7 @@ pub struct Options {
 
 enum Order {
     Call(u64, String, Value),
+    /// What is to be seen at a path.
     Mount(u64, String, Option<Place>),
 }
 
@@ -348,8 +377,8 @@ impl Handle {
         _ = self.orders.send(Order::Call(id, method, params));
     }
 
-    pub fn mount(&self, id: u64, task: String, place: Option<Place>) {
-        _ = self.orders.send(Order::Mount(id, task, place));
+    pub fn mount(&self, id: u64, path: String, place: Option<Place>) {
+        _ = self.orders.send(Order::Mount(id, path, place));
     }
 
     pub fn answer(&self, id: u64, answer: Answer) {
@@ -398,8 +427,8 @@ fn run(module: &Module, options: Options, app: &Arc<App>, mut inbox: UnboundedRe
                         order = inbox.recv() => match order {
                             // The app let go of it.
                             None => return Ok(()),
-                            Some(Order::Mount(id, task, place)) => {
-                                let result = accessor.with(|mut access| access.get().mount(&task, place));
+                            Some(Order::Mount(id, path, place)) => {
+                                let result = accessor.with(|mut access| access.get().mount(&path, place));
                                 app.returned(id, &result.map(|()| Value::Null).map_err(|e| Refusal::new("Error", format!("{e:#}"))));
                             }
                             Some(Order::Call(id, method, params)) => calls.push(async move {

@@ -162,6 +162,13 @@ package final class LinuxProgram: Program {
         Task { _ = try? await backend.run { backend.unmount(guest, in: root) } }
     }
 
+    /// (It mounts them itself, with mount(2).)
+    package func unmount(_ id: String) {
+        guard number > 0 else { return }
+        let backend = environment.backend, number = number
+        Task { _ = try? await backend.run { backend.unmountHandle(id, of: number) } }
+    }
+
     /// The container goes on in the same folder (it holds it open), under the same path.
     package func moved(_ task: UUID, to folder: URL) {
         guard let guest = mounted[task] else { return }
@@ -189,6 +196,7 @@ package final class LinuxProgram: Program {
         guard !isOver else { throw over }
         guard let number = backend.allocate() else { throw UserFacingError(L("Too many Linux plug-ins are running at once")) }
         self.number = number
+        backend.setHandles(setup.calls.files, for: number)
         backend.setPolicy(plugin.firewall, for: number)
         backend.onExit(number) { status in
             DispatchQueue.main.async { MainActor.assumeIsolated { [weak self] in self?.exited(status) } }

@@ -62,6 +62,7 @@ struct slot {
     uint32_t flags, sequence;
     int64_t seconds, microseconds;
     uint8_t timecode[16];
+    bool key_wanted;
 };
 
 struct line {
@@ -574,8 +575,7 @@ static void feed(struct session *s) {
     s->stamps[n].seconds = slot->seconds, s->stamps[n].microseconds = slot->microseconds, s->stamps[n].flags = slot->flags & BUF_TIMECODE;
     memcpy(s->stamps[n].timecode, slot->timecode, sizeof(slot->timecode));
     if (s->until_stop > 0) s->until_stop--;
-    bool const key = s->key_wanted || slot->flags & BUF_KEYFRAME;
-    s->key_wanted = false;
+    bool const key = slot->key_wanted || slot->flags & BUF_KEYFRAME;
     struct layout const layout = layout_of(&s->output.format);
     bool fine = s->codec || open_codec(s);
     struct picture found;
@@ -739,6 +739,8 @@ static int queue_buffer(struct session *s, struct buffer *b) {
         slot->used = plane->bytesused, slot->offset = plane->data_offset;
         slot->seconds = b->seconds, slot->microseconds = b->microseconds;
         slot->flags = b->flags & (BUF_KEYFRAME | BUF_PFRAME | BUF_BFRAME | BUF_TIMECODE);
+        // V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME is about the next buffer that is queued, not about one that waits already.
+        slot->key_wanted = s->key_wanted, s->key_wanted = false;
         if (b->flags & BUF_TIMECODE) memcpy(slot->timecode, b->timecode, sizeof(slot->timecode));
         // Raw pictures are whole; a program that says nothing means that.
         if (queue == raw(s) && slot->used == 0) slot->used = queue->format.plane[0].sizeimage;

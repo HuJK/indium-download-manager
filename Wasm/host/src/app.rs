@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::oneshot;
 
-/// All are called on the instance's thread, and must come back soon.
+/// All are called on the instance's thread, `ask_bytes` also on others, and must come back soon.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Callbacks {
@@ -62,6 +62,8 @@ pub struct App {
     next: AtomicU64,
     /// The app wants it to end: at once, wherever it is.
     pub stopped: AtomicBool,
+    /// Many bytes go to the app as they are (`ask_bytes`), not in JSON.
+    pub is_direct: bool,
 }
 
 fn c_string(text: &str) -> CString {
@@ -70,7 +72,7 @@ fn c_string(text: &str) -> CString {
 
 impl App {
     pub fn new(callbacks: Callbacks) -> Self {
-        Self { callbacks, waiting: Mutex::default(), next: AtomicU64::new(1), stopped: AtomicBool::new(false) }
+        Self { callbacks, waiting: Mutex::default(), next: AtomicU64::new(1), stopped: AtomicBool::new(false), is_direct: true }
     }
 
     /// Dropping what this gives back tells the app that nobody waits any more.

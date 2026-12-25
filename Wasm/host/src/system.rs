@@ -2,7 +2,7 @@
 //! are looked up by the app, HTTP requests are made by the app, and what is printed goes to the plug-in's log.
 
 use crate::app::{App, Refusal};
-use crate::folders::{self, Place, Tasks};
+use crate::folders::{self, Place, Shown};
 use crate::names;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use bytes::Bytes;
@@ -18,7 +18,7 @@ use wasmtime::component::{Linker, ResourceTable};
 use wasmtime::{StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::sockets::SocketAddrUse;
-use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
+use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 use wasmtime_wasi_tls::{TlsProvider, TlsStream, TlsTransport, WasiTlsCtx, WasiTlsCtxBuilder, WasiTlsCtxView, WasiTlsView};
 
@@ -27,7 +27,7 @@ pub struct State {
     pub limits: StoreLimits,
     wasi: WasiCtx,
     pub table: ResourceTable,
-    pub tasks: Tasks,
+    pub shown: Shown,
     http: WasiHttpCtx,
     requests: Requests,
     tls: WasiTlsCtx,
@@ -39,9 +39,10 @@ impl State {
         let mut wasi = WasiCtxBuilder::new();
         wasi.arg(argument).stdout(Lines::new(&app, "info")).stderr(Lines::new(&app, "warn"));
         for (name, place) in places {
-            let use_ = if name == folders::TASKS { FsPerms::ReadOnly } else { FsPerms::ReadWrite };
-            wasi.preopened_dir(Path::new(&place.path), name, use_)?;
+            wasi.preopened_dir(Path::new(&place.path), name, place.perms())?;
         }
+        // Files are read and written here, on the instance's own thread: what `folders::AtOnce` needs.
+        wasi.allow_blocking_current_thread(true);
         // Names only through the app (`names`), which holds them to the firewall.
         wasi.allow_tcp(true).allow_udp(true).allow_ip_name_lookup(false);
         let asked = app.clone();
@@ -62,7 +63,7 @@ impl State {
             limits: StoreLimitsBuilder::new().memory_size(memory).build(),
             wasi: wasi.build(),
             table: ResourceTable::new(),
-            tasks: Tasks::new(places),
+            shown: Shown::new(places),
             http: WasiHttpCtx::new(),
             requests: Requests(app.clone()),
             tls: WasiTlsCtxBuilder::new().provider(Box::new(Tls)).build(),

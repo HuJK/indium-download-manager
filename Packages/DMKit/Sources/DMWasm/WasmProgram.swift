@@ -54,13 +54,12 @@ package final class WasmProgram: Program {
                 EngineFolder.removeLinks(in: folder)
                 folders[setup.isDaemon ? "/data" : "/task"] = Self.place(folder)
             }
-            if setup.isDaemon {
-                // Nothing is in it: the instance puts the folders of the tasks there.
-                let empty = FileManager.default.temporaryDirectory.appendingPathComponent("IndiumWasm/tasks")
-                try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
-                folders["/tasks"] = ["place": .string(empty.path)]
-            }
-            let options: JSHostValue = ["name": .string(context.plugin.id), "folders": .object(folders), "memory": .number(Double(Self.memoryLimit))]
+            // Nothing is in it: the instance shows the folders of the tasks there, and those of handles.
+            let empty = FileManager.default.temporaryDirectory.appendingPathComponent("IndiumWasm/empty")
+            try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+            for root in setup.isDaemon ? ["/tasks", "/mnt"] : ["/mnt"] { folders[root] = ["place": .string(empty.path), "readOnly": true] }
+            let options: JSHostValue = ["name": .string(context.plugin.id), "folders": .object(folders), "memory": .number(Double(Self.memoryLimit)),
+                                        "plain": .bool(!ProgramCalls.takesShortcuts)]
             let instance = WasmInstance(module, options: options, calls: setup.calls)
             instance.returned = { [answers] id, result in answers.settle(id, result) }
             instance.ended = { [weak self] in self?.ended($0) }
@@ -72,9 +71,9 @@ package final class WasmProgram: Program {
     }
 
     /// A folder, and what names it takes.
-    nonisolated static func place(_ folder: URL) -> JSHostValue {
+    nonisolated static func place(_ folder: URL, writable: Bool = true) -> JSHostValue {
         let abilities = FolderAbilities(of: folder)
-        return ["place": .string(folder.path), "forbidden": .string(abilities.forbidden), "reserved": .bool(abilities.reserved)]
+        return ["place": .string(folder.path), "forbidden": .string(abilities.forbidden), "reserved": .bool(abilities.reserved), "readOnly": .bool(!writable)]
     }
 
     @discardableResult
@@ -101,14 +100,25 @@ package final class WasmProgram: Program {
         if let failure { throw failure }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         EngineFolder.removeLinks(in: folder)
-        _ = try await withCheckedThrowingContinuation { continuation in
-            let id = answers.expect("mount", patience: nil) { continuation.resume(with: $0) }
-            if let instance { instance.mount(id, task, folder) } else { answers.settle(id, .failure(CancellationError())) }
-        }
-        return ["folder": .string("/tasks/\(task.uuidString)")]
+        return ["folder": .string(try await show(Self.place(folder), at: "/tasks/\(task.uuidString)"))]
     }
 
-    package func letGo(_ task: UUID) { instance?.mount(0, task, nil) }
+    package func letGo(_ task: UUID) { instance?.mount(0, "/tasks/\(task.uuidString)", nil) }
+
+    /// The user's folder: nothing in it is touched. (No link leads the program out of it.)
+    package func mount(_ id: String, _ folder: URL, writable: Bool) async throws -> String {
+        try await show(Self.place(folder, writable: writable), at: "/mnt/" + id)
+    }
+
+    package func unmount(_ id: String) { instance?.mount(0, "/mnt/" + id, nil) }
+
+    private func show(_ place: JSHostValue, at path: String) async throws -> String {
+        _ = try await withCheckedThrowingContinuation { continuation in
+            let id = answers.expect("mount", patience: nil) { continuation.resume(with: $0) }
+            if let instance { instance.mount(id, path, place) } else { answers.settle(id, .failure(CancellationError())) }
+        }
+        return path
+    }
 
     package func end(after grace: TimeInterval) {
         guard !isOver else { return }
@@ -175,8 +185,8 @@ final class WasmInstance: @unchecked Sendable {
             ask_bytes: { context, method, params, length, data, count, ok, answerLength in
                 let answer: Data
                 do {
-                    answer = try ProgramCrypto.run(String(cString: method!), value(params, length),
-                                                   count == 0 ? Data() : Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: data!), count: count, deallocator: .none))
+                    answer = try instance(context).calls.bytes(String(cString: method!), value(params, length),
+                                                               count == 0 ? Data() : Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: data!), count: count, deallocator: .none))
                     ok!.pointee = true
                 } catch {
                     answer = Data(JSHostError(telling: error).wire.jsonString.utf8)
@@ -212,9 +222,9 @@ final class WasmInstance: @unchecked Sendable {
         }
     }
 
-    /// - Parameter folder: nil: the program is done with that task.
-    func mount(_ id: UInt64, _ task: UUID, _ folder: URL?) {
-        lock.withLock { if let pointer { indium_wasm_mount(pointer, id, task.uuidString, folder.map { WasmProgram.place($0).jsonString }) } }
+    /// - Parameter place: nil: nothing is there any more.
+    func mount(_ id: UInt64, _ path: String, _ place: JSHostValue?) {
+        lock.withLock { if let pointer { indium_wasm_mount(pointer, id, path, place?.jsonString) } }
     }
 
     func stop() {

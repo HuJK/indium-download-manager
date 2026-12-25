@@ -1,13 +1,17 @@
 /// What a plug-in's program and the app say to each other. This is the only definition: every environment has the same
 /// functions, with the same arguments.
 ///
-/// - WebAssembly: a component that exports `engine` (world `task`), or `engine` and `daemon` (world `daemon`).
+/// - WebAssembly: a component that exports `engine` (world `task-program`), or `engine` and `daemon` (world `daemon-program`).
 /// - Linux: the same functions by name (`report.progress`), as JSON over the app's connection.
 /// - JavaScript: `indium.*`, which is these functions in the shape a script likes.
 ///
 /// In JSON names are written in camelCase, a record is an object, a list of pairs with a text first is an object too, a
 /// variant's case is its name ("completed") or an object with it ({ "failed": "..." }), bytes are base64, `any` is the
 /// value itself, and what is not there is left out.
+///
+/// What the app has for a program is a handle: a record with its `kind` and an `id`. What can be done with it are the
+/// functions of the interface with the kind's name, and the `id` is always the first argument: `page.close(id)`. When it is
+/// gone they say "InvalidStateError". An environment may make more of a handle, an object or a file, but needs not.
 ///
 /// Reading and writing files, and connections, are not here: they are what the environment itself has (WASI, system calls, `fetch`).
 package indium:plugin@0.1.0;
@@ -56,6 +60,8 @@ interface types {
   record subtask-file { path: string, size: option<u64>, received: u64 }
 
   record subtask {
+    /// "subtask".
+    kind: string,
     id: string,
     engine: string,
     state: task-state,
@@ -68,10 +74,13 @@ interface types {
   }
 
   /// A web page nobody sees. `given`: a tab the plug-in's interface handed over; `moved`: a subtask has it.
-  record page { id: string, url: option<string>, title: string, loading: bool, given: bool, moved: bool }
+  record page { kind: string, id: string, url: option<string>, title: string, loading: bool, given: bool, moved: bool }
 
-  /// A file the user picked; the app's own copy.
-  record picked-file { handle: string, name: string, size: u64, %type: option<string> }
+  /// A file the user picked; the app's own copy. `kind` is "file".
+  record picked-file { kind: string, id: string, name: string, size: u64, %type: option<string> }
+
+  /// A folder the user picked, wherever it is: itself, not a copy. `kind` is "folder".
+  record picked-folder { kind: string, id: string, name: string, writable: bool }
 }
 
 // ---- What a program asks of the app ----
@@ -146,40 +155,50 @@ interface subtasks {
   }
 
   create: async func(task: task-id, order: order) -> result<subtask, error>;
-  pause: async func(task: task-id, id: string) -> result<_, error>;
-  resume: async func(task: task-id, id: string) -> result<_, error>;
-  remove: async func(task: task-id, id: string) -> result<_, error>;
+}
+
+interface subtask {
+  use types.{error};
+  pause: async func(id: string) -> result<_, error>;
+  resume: async func(id: string) -> result<_, error>;
+  remove: async func(id: string) -> result<_, error>;
 }
 
 /// Web pages. `task` is the one a page is for; none: the program itself.
 interface web {
-  use types.{any, error, task-id, page};
-
-  record load { url: option<string>, until: option<string>, timeout: option<f64>, user-agent: option<string>, %record: option<string> }
+  use types.{error, task-id, page};
+  use page.{load};
 
   open: async func(task: option<task-id>, options: load) -> result<page, error>;
   pages: async func(task: option<task-id>) -> result<list<page>, error>;
-  navigate: async func(page: string, options: load) -> result<page, error>;
-  state: async func(page: string) -> result<page, error>;
-  back: async func(page: string) -> result<_, error>;
-  forward: async func(page: string) -> result<_, error>;
-  reload: async func(page: string) -> result<_, error>;
-  stop: async func(page: string) -> result<_, error>;
+}
+
+interface page {
+  use types.{any, error, page as web-page};
+
+  record load { url: option<string>, until: option<string>, timeout: option<f64>, user-agent: option<string>, %record: option<string> }
+
+  navigate: async func(id: string, options: load) -> result<web-page, error>;
+  state: async func(id: string) -> result<web-page, error>;
+  back: async func(id: string) -> result<_, error>;
+  forward: async func(id: string) -> result<_, error>;
+  reload: async func(id: string) -> result<_, error>;
+  stop: async func(id: string) -> result<_, error>;
   /// `body` is the body of an async function of `arg`.
-  evaluate: async func(page: string, body: string, arg: any) -> result<any, error>;
+  evaluate: async func(id: string, body: string, arg: any) -> result<any, error>;
   /// `run-at`: "start" or "end".
-  add-script: async func(page: string, source: string, run-at: option<string>) -> result<_, error>;
+  add-script: async func(id: string, source: string, run-at: option<string>) -> result<_, error>;
   /// `kind`: "mse".
-  %record: async func(page: string, kind: string, on: bool) -> result<_, error>;
-  close: async func(page: string) -> result<_, error>;
+  %record: async func(id: string, kind: string, on: bool) -> result<_, error>;
+  close: async func(id: string) -> result<_, error>;
 }
 
 /// The file the user picked.
-interface picked {
-  use types.{error, task-id};
-  read: async func(handle: string, offset: u64, length: u32) -> result<list<u8>, error>;
+interface file {
+  use types.{error};
+  read: async func(id: string, offset: u64, length: u32) -> result<list<u8>, error>;
   /// Copies it into the task's folder.
-  save: async func(handle: string, path: string) -> result<_, error>;
+  save: async func(id: string, path: string) -> result<_, error>;
 }
 
 /// The folders a program has: a task's, and a daemon's own.
@@ -212,11 +231,39 @@ interface files {
 
   /// Without `task`: of a daemon's own folder.
   info: func(task: option<task-id>) -> result<abilities, error>;
+
+  /// Shows a `file` or a `folder` to the file functions of the environment itself, and says where: "/mnt/<id>/<name>" of a file,
+  /// "/mnt/<id>" of a folder. A file can only be read. Until the program ends, or the handle is gone. Environments without
+  /// file functions say "NotSupportedError"; the functions of the handle do the same.
+  mount: async func(id: string) -> result<string, error>;
+  unmount: async func(id: string) -> result<_, error>;
+}
+
+/// Paths are inside the folder, without a "/" first. While its disk is not connected all say "InvalidStateError", what is not
+/// there is "NotFoundError", and what changes something is "NotAllowedError" when the folder is only to be read.
+interface folder {
+  use types.{error};
+  use files.{abilities};
+
+  /// `modified`: seconds since 1970.
+  record entry { name: string, folder: bool, size: option<u64>, modified: option<f64> }
+
+  info: async func(id: string) -> result<abilities, error>;
+  /// "": of the folder itself.
+  %list: async func(id: string, path: string) -> result<list<entry>, error>;
+  read: async func(id: string, path: string, offset: u64, length: u32) -> result<list<u8>, error>;
+  /// Without an offset these are all of the file. Folders on the way are made.
+  write: async func(id: string, path: string, offset: option<u64>, data: list<u8>) -> result<_, error>;
+  make: async func(id: string, path: string) -> result<_, error>;
+  /// A file takes the place of one that is there.
+  move: async func(id: string, path: string, to: string) -> result<_, error>;
+  /// A file, or an empty folder.
+  remove: async func(id: string, path: string) -> result<_, error>;
 }
 
 /// Questions for the user. They wait as long as the user does, and the same `id` gets the same answer.
 interface prompt {
-  use types.{any, error, task-id, page as web-page};
+  use types.{any, error, task-id, page as web-page, picked-folder};
 
   record question { id: option<string>, title: option<string>, message: option<string> }
   record choice { label: string, value: any }
@@ -237,6 +284,9 @@ interface prompt {
   form: async func(task: option<task-id>, fields: list<field>, question: question) -> result<option<list<tuple<string, any>>>, error>;
   /// The places of those the user ticked.
   files: async func(task: option<task-id>, files: list<offered>) -> result<option<list<u32>>, error>;
+  /// A folder of the user's, `write`: to change what is in it. The same question (its id) gets the same folder without asking,
+  /// also when the program runs again; `again`: ask in any case.
+  folder: async func(task: option<task-id>, write: bool, again: bool, question: question) -> result<option<picked-folder>, error>;
   /// A page of the plug-in's own.
   page: async func(task: option<task-id>, entry: string, params: any, question: question) -> result<option<any>, error>;
   /// A website, for the user to do something on. It stays until `end`.
@@ -347,7 +397,7 @@ interface tasks {
     request: option<string>,
   }
   /// With `managed` the program may go on adding files, pause and resume it.
-  record task-handle { id: task-id, managed: bool }
+  record task-handle { kind: string, id: task-id, managed: bool }
   record summary { id: task-id, title: string, state: task-state, received: u64, expected: option<u64>, engine: string }
   record task-file { id: string, name: string, path: string, state: task-state, received: u64, expected: option<u64> }
   record task-info { id: task-id, title: string, state: task-state, received: u64, expected: option<u64>, files: list<task-file> }
@@ -356,6 +406,12 @@ interface tasks {
   create: async func(draft: draft) -> result<option<task-handle>, error>;
   mine: async func() -> result<list<summary>, error>;
   handle: async func(id: task-id) -> result<option<task-handle>, error>;
+}
+
+/// A task the program manages.
+interface task {
+  use types.{error, task-id, file-spec};
+  use tasks.{task-info};
   add: async func(id: task-id, files: list<file-spec>) -> result<list<string>, error>;
   info: async func(id: task-id) -> result<task-info, error>;
   pause: async func(id: task-id) -> result<_, error>;
@@ -367,7 +423,7 @@ interface browser {
   use types.{any, error};
 
   /// `discarded`: its page is not in memory. `task`: a task has it.
-  record tab { id: string, url: option<string>, title: string, loading: bool, active: bool, progress: f64, discarded: bool, task: bool }
+  record tab { kind: string, id: string, url: option<string>, title: string, loading: bool, active: bool, progress: f64, discarded: bool, task: bool }
   /// What a response says of itself.
   record response { status: option<u16>, name: option<string>, %type: option<string>, size: option<u64>, attachment: option<bool>, can-show: option<bool> }
   /// `reissue`: it can be asked for again, without the page.
@@ -397,17 +453,23 @@ interface browser {
   detect: async func(kind: string, on: option<bool>) -> result<option<bool>, error>;
   /// The next navigation goes to the background session: once, within so many seconds.
   background-route: async func(on: bool, timeout: option<f64>) -> result<bool, error>;
-  navigate: async func(tab: string, url: string) -> result<_, error>;
-  reload: async func(tab: string) -> result<_, error>;
-  back: async func(tab: string) -> result<_, error>;
-  forward: async func(tab: string) -> result<_, error>;
-  stop: async func(tab: string) -> result<_, error>;
-  activate: async func(tab: string) -> result<_, error>;
-  close: async func(tab: string) -> result<_, error>;
-  state: async func(tab: string) -> result<tab, error>;
-  requests: async func(tab: string) -> result<list<found>, error>;
+}
+
+/// One of its tabs.
+interface tab {
+  use types.{any, error};
+  use browser.{tab as browser-tab, found};
+  navigate: async func(id: string, url: string) -> result<_, error>;
+  reload: async func(id: string) -> result<_, error>;
+  back: async func(id: string) -> result<_, error>;
+  forward: async func(id: string) -> result<_, error>;
+  stop: async func(id: string) -> result<_, error>;
+  activate: async func(id: string) -> result<_, error>;
+  close: async func(id: string) -> result<_, error>;
+  state: async func(id: string) -> result<browser-tab, error>;
+  requests: async func(id: string) -> result<list<found>, error>;
   /// `body` is the body of an async function of `arg`.
-  evaluate: async func(tab: string, body: string, arg: any) -> result<any, error>;
+  evaluate: async func(id: string, body: string, arg: any) -> result<any, error>;
 }
 
 // ---- What the app asks of a program ----
@@ -600,8 +662,11 @@ world app {
   import context;
   import report;
   import subtasks;
+  import subtask;
   import web;
-  import picked;
+  import page;
+  import file;
+  import folder;
   import prompt;
   import storage;
   import crypto;
@@ -612,7 +677,7 @@ world app {
 }
 
 /// `type: "task"`: one instance for each task.
-world task {
+world task-program {
   include app;
   export engine;
 }
@@ -621,7 +686,9 @@ world task {
 world daemon-program {
   include app;
   import tasks;
+  import task;
   import browser;
+  import tab;
   export engine;
   export daemon;
 }

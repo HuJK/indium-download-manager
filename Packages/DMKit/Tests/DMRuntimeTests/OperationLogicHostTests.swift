@@ -387,7 +387,7 @@ final class OperationLogicHostTests: XCTestCase {
         _ = host.hold(plugin) // a page is open
         var calls: [String] = []
         host.browser = { _, action, args in
-            calls.append(action + (args["tab"]?.stringValue.map { "@" + $0 } ?? "") + (args["url"]?.stringValue.map { " " + $0 } ?? "")
+            calls.append(action + (args["id"]?.stringValue.map { "@" + $0 } ?? "") + (args["url"]?.stringValue.map { " " + $0 } ?? "")
                          + (args["text"]?.stringValue.map { "=" + $0 } ?? ""))
             switch action {
             case "tabs": return .array([.object(["id": .string("t1"), "url": .string("https://example.com/"), "active": .bool(true)])])

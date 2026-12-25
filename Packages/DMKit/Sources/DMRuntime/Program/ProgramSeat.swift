@@ -1,7 +1,7 @@
 import DMCore
 import Foundation
 
-/// One run of a plugin's program at the desk: `web`, `prompt` and `picked` of the interface (Wasm/wit/indium.wit), and what
+/// One run of a plugin's program at the desk: `web`, `prompt`, `page` and `file` of the interface (Wasm/wit/indium.wit), and what
 /// the app has for it and it works with by a code: web pages, a file the user picked. For a task's engine, for a daemon,
 /// or for an interface.
 @MainActor
@@ -32,15 +32,19 @@ public final class ProgramSeat {
     private var refs: [String: PluginRequestRef] = [:]
     /// The files it was given, by code.
     private var files: [String: PickedFile] = [:]
-    /// Where `save` puts them; nil: there is no task yet.
+    /// Those, and the folders it was given: for the functions of both.
+    private let handles: HandleFiles
+    private var folders: Set<String> = []
+    /// Where `file.save` puts them; nil: there is no task yet.
     package var folder: (@MainActor () -> URL?)?
     private var isOver = false
 
-    init(_ owner: Owner, plugin: InstalledPlugin, web: WebPermissions?, desk: ProgramDesk,
+    init(_ owner: Owner, plugin: InstalledPlugin, web: WebPermissions?, files: HandleFiles, desk: ProgramDesk,
          tell: @escaping @MainActor (JSHostValue, @escaping @MainActor () -> Void) -> Void) {
         self.owner = owner
         self.plugin = plugin
         self.web = web
+        handles = files
         self.desk = desk
         tellProgram = tell
     }
@@ -51,6 +55,8 @@ public final class ProgramSeat {
         isOver = true
         refs.values.forEach { $0.handle?.release() }
         refs = [:]
+        files.keys.forEach(handles.take)
+        folders.forEach(handles.take)
         desk?.ended(self)
     }
 
@@ -59,16 +65,16 @@ public final class ProgramSeat {
     package var pages: JSHostValue { .array((desk?.pages(of: owner) ?? []).filter { desk?.isAsked($0) != true }.map(value)) }
 
     package func call(_ method: String, _ args: JSHostValue) async throws -> JSHostValue {
-        guard !isOver, let desk else { throw Self.over }
+        guard !isOver else { throw Self.over }
         let parts = method.split(separator: ".", maxSplits: 1).map(String.init), name = parts.last ?? ""
-        switch parts.first {
-        case "prompt": return try await prompt(name, args)
-        case "picked": return try await picked(name, args)
-        default:
-            guard let code = args["page"]?.stringValue else { return try await web(name, args) }
-            guard let page = desk.pages(of: owner).first(where: { $0.id == code }) else { throw JSHostError("InvalidStateError", "the page is closed") }
-            return try await use(page, name, args)
-        }
+        return try await parts.first == "prompt" ? prompt(name, args) : web(name, args)
+    }
+
+    /// An operation of a page it has.
+    package func use(_ id: String, _ operation: String, _ args: JSHostValue) async throws -> JSHostValue {
+        guard !isOver, let desk else { throw Self.over }
+        guard let page = desk.pages(of: owner).first(where: { $0.id == id }) else { throw HandleKind.page.gone("the page is closed") }
+        return try await use(page, operation, args)
     }
 
     // MARK: Handles
@@ -77,43 +83,46 @@ public final class ProgramSeat {
     package func give(_ file: PickedFile) -> JSHostValue {
         let code = files.first { $0.value === file || $0.value.file == file.file }?.key ?? "f_" + UUID().uuidString.prefix(8).lowercased()
         files[code] = file
-        return ["handle": .string(code), "name": .string(file.name), "size": .number(Double(file.size)), "type": file.type.map { .string($0) } ?? .null]
+        let own = file.file.deletingLastPathComponent()
+        handles.give(code, .init(kind: .file, name: file.name) { own })
+        return HandleKind.file.handle(code, ["name": .string(file.name), "size": .number(Double(file.size)), "type": file.type.map { .string($0) } ?? .null])
     }
 
     /// The answer it was for is given.
-    package func takeBack(_ file: PickedFile) { files = files.filter { $0.value !== file } }
-
-    /// Whether this code is of something it has.
-    package func holds(_ code: String) -> Bool { files[code] != nil || desk?.pages(of: owner).contains { $0.id == code } == true }
-
-    private func picked(_ method: String, _ args: JSHostValue) async throws -> JSHostValue {
-        guard let file = files[args["handle"]?.stringValue ?? ""] else { throw JSHostError("InvalidStateError", "the file is gone") }
-        switch method {
-        case "read":
-            guard let offset = args["offset"]?.doubleValue.flatMap({ Int64(exactly: $0) }), let length = args["length"]?.doubleValue.flatMap({ Int(exactly: $0) }) else {
-                throw JSHostError.typeError("read needs an offset and a length")
-            }
-            let copy = file.file
-            do {
-                return .string(try await Task.detached { try file.read(offset, length, from: copy) }.value.base64EncodedString())
-            } catch { throw JSHostError.typeError(error.localizedDescription) }
-        case "save":
-            guard let folder = folder?() else { throw JSHostError("InvalidStateError", "there is no task yet to save it for") }
-            do { try file.save(args["path"]?.stringValue ?? "", in: folder) } catch { throw JSHostError.typeError(error.localizedDescription) }
-            return .null
-        default:
-            throw JSHostError.typeError("a file has no method \(method)")
+    package func takeBack(_ file: PickedFile) {
+        for (code, one) in files where one === file {
+            files[code] = nil
+            handles.take(code)
         }
+    }
+
+    /// Lets it work with a folder of the user's.
+    private func give(_ folder: PickedFolders.Folder, _ all: PickedFolders) -> JSHostValue {
+        folders.insert(folder.id)
+        handles.give(folder.id, .init(kind: .folder, writable: folder.writable) { [weak all] in all?.url(folder.id) })
+        return HandleKind.folder.handle(folder.id, ["name": .string(all.name(folder)), "writable": .bool(folder.writable)])
+    }
+
+    /// The user took the folder back.
+    func lose(_ folder: String) { if folders.remove(folder) != nil { handles.take(folder) } }
+
+    package func holds(_ kind: HandleKind, _ id: String) -> Bool {
+        kind == .file ? files[id] != nil : desk?.pages(of: owner).contains { $0.id == id } == true
+    }
+
+    /// `file.save`.
+    package func save(_ id: String, _ args: JSHostValue) throws -> JSHostValue {
+        guard let file = files[id] else { throw HandleKind.file.gone() }
+        guard let folder = folder?() else { throw JSHostError("InvalidStateError", "there is no task yet to save it for") }
+        do { try file.save(args["path"]?.stringValue ?? "", in: folder) } catch { throw JSHostError.typeError(error.localizedDescription) }
+        return .null
     }
 
     // MARK: Pages
 
     private func web(_ method: String, _ args: JSHostValue) async throws -> JSHostValue {
         guard let desk else { throw Self.over }
-        guard method == "open" else {
-            if method == "pages" { return pages }
-            throw JSHostError.typeError("web.\(method) needs a page")
-        }
+        if method == "pages" { return pages }
         let options = args["options"] ?? .null
         let page = try desk.open(self, userAgent: options["userAgent"]?.stringValue)
         do {
@@ -165,8 +174,8 @@ public final class ProgramSeat {
     }
 
     private func value(_ page: any ProgramPage) -> JSHostValue {
-        ["id": .string(page.id), "url": page.url.map { .string($0.absoluteString) } ?? .null, "title": .string(page.title),
-         "loading": .bool(page.isLoading), "given": .bool(page.isGiven), "moved": .bool(page.isMoved)]
+        HandleKind.page.handle(page.id, ["url": page.url.map { .string($0.absoluteString) } ?? .null, "title": .string(page.title),
+                                         "loading": .bool(page.isLoading), "given": .bool(page.isGiven), "moved": .bool(page.isMoved)])
     }
 
     func happened(_ event: ProgramPageEvent, on page: any ProgramPage) {
@@ -238,8 +247,13 @@ public final class ProgramSeat {
         }
         let prompt = try question(method, args)
         if prompt.kind == .files, let known = desk.known(prompt, for: owner.task) { return .array(known.map { .number(Double($0)) }) }
+        if prompt.kind == .folder {
+            guard let all = desk.folders else { throw JSHostError("NotSupportedError", "no folder can be picked here") }
+            if args["again"]?.boolValue != true, let known = all.known(plugin: plugin.id, task: owner.task, question: prompt.id, writing: prompt.writes == true) { return give(known, all) }
+        }
         switch try await desk.ask(prompt, self) {
         case .answered(let value):
+            if prompt.kind == .folder { return desk.folders.flatMap { all in value.stringValue.flatMap(all.folder).map { give($0, all) } } ?? .null }
             let answer = JSHostValue(json: value) ?? .null
             return prompt.kind == .web ? ["answer": answer] : answer
         case .shown: return ["page": desk.pages(of: owner).last { desk.isAsked($0) }.map(value) ?? .null]
@@ -288,6 +302,7 @@ public final class ProgramSeat {
             }
             prompt.entry = entry
             prompt.params = try args["params"]?.decode(JSONValue.self)
+        case .folder: prompt.writes = args["write"]?.boolValue ?? false
         case .open: break
         }
         return prompt

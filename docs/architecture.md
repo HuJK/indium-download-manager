@@ -130,14 +130,27 @@ Task 可以建立子任務，呼叫約定和 UI 邏輯「創建任務」相同�
 ### handle（`TaskHandle`，DMCore）
 
 - handle 是 app 裡的某個記憶體物件，可以對它做指定的操作（使用者 2026-12-24 定）。插件拿到的是代號，用代號呼叫它的方法；它只存在記憶體裡。
-- 三個環境的方法一樣，是介面的 `picked.*` 和 `web.*`（`ProgramSeat`），第一個參數是代號；JS 包成一個物件。
+- **標準介面只有一條規則**（`HandleKind`）：handle 是 `{ kind, id, … }`，操作是 `<kind>.<操作>`，第一個參數是 `id`。每種環境都一樣，`InterfaceTests` 拿 WIT 來比。
 
-  | handle | 方法 |
-  |---|---|
-  | 使用者選的檔案（`PickedFile`） | `read(offset, length)`、`save(path)`；`name`、`size`、`type` 在代號旁邊 |
-  | 網頁 | `navigate`、`evaluate`、`addScript`、`record`、`state`、`back`、`forward`、`reload`、`stop`、`close` |
-  | 網頁裡的 MSE 物件、收到一半的回應、`blob:` | 沒有，只能用代號 `ref` 交出去 |
+  | `kind` | 操作 | 誰做 |
+  |---|---|---|
+  | `page` | `navigate`、`state`、`back`、`forward`、`reload`、`stop`、`evaluate`、`addScript`、`record`、`close` | `ProgramSeat` |
+  | `tab` | `navigate`、`state`、`back`、`forward`、`reload`、`stop`、`evaluate`、`activate`、`requests`、`close` | 插件的瀏覽器 |
+  | `file` | `read`、`save` | `HandleFiles`、`ProgramSeat` |
+  | `folder` | `info`、`list`、`read`、`write`、`make`、`move`、`remove` | `HandleFiles` |
+  | `task` | `add`、`info`、`pause`、`resume` | `PluginTaskHandles` |
+  | `subtask` | `pause`、`resume`、`remove` | `SubtaskCall` |
 
+  網頁裡的 MSE 物件、收到一半的回應、`blob:` 沒有操作，只能用代號 `ref` 交出去。東西不見了一律是 `InvalidStateError`。
+- **捷徑**（使用者 2026-12-26 定）：環境內部可以走更快的路，對插件來說效果要一樣。
+  - 檔案和資料夾的每一條路（操作、捷徑、掛載）都問同一張表 `HandleFiles`，每次都問，所以權限和什麼時候失效都一樣。
+  - 位元組多的函式（`file.read`、`folder.read`、`folder.write`、`crypto.*`）在 JS 和 WASM 走 `ProgramCalls.bytes`，不經過 JSON 和 base64。
+  - `ProgramCalls.takesShortcuts = false` 把它們關掉；`ProgramTests` 的 `…WithoutShortcuts` 用同一套測試再跑一次。新的環境要兩種都過。
+- **掛載**是每個環境自己的事（`Program.mount`，不做就回 `NotSupportedError`）：JS 是 `indium.fs` 認得 `/mnt/<id>`（`ScriptMounts`）；
+  WASM 是 `folders.rs` 把 `/mnt/<id>` 轉過去；Linux 是核心的 `mount(2)`，類型 `indium`，來源是 `id`：核心問 app（`ilx_set_handles`），app 查同一張表。
+  容器只能掛這一種、只能卸自己掛的。使用者收回時 `ilx_unmount_handle` 先讓那裡停用，再卸下（有檔案開著時核心不給卸）。
+- **使用者選的資料夾**（`prompt.folder`，`PickedFolders`）：直接用原本的，不複製，也不刪裡面的連結。記在 `Application Support/Indium/picked-folders.json`，
+  用插件、任務、問題的 `id` 找；使用者在插件的設定頁收回。同一個問題不再問第二次。
 - 使用者選的檔案由 app 複製一份（原檔不動），建立任務時搬到 `Application Support/Indium/Picked/<任務 id>/`，任務完成或刪除時刪掉；取消就馬上刪。app 重開後 `start.file` 是同一份的新代號。
 - **handle 有唯一性：擁有權只能轉移，不能複製；真的建立任務的那一刻才轉移**（使用者 2026-12-23 定）。
   視窗開著時還沒交，介面照樣能控制那個分頁；使用者取消就什麼都沒發生。
@@ -301,7 +314,7 @@ Task 請內建引擎替它抓東西（第 0 節的「子任務」）。
 | 型別 | 做什麼 |
 |---|---|
 | `ProgramDesk` | 全 app 一個。記著每個任務的網頁、問到一半的問題和答案，決定問題何時顯示 |
-| `ProgramSeat` | 一次執行一個。介面的 `web`、`prompt`、`picked`；程式結束時 `end()` |
+| `ProgramSeat` | 一次執行一個。介面的 `web`、`prompt`、`page`、`file.save`；程式結束時 `end()` |
 | `ProgramPage` | 一個網頁。`ProgramWebPage`（DMApple）是程式自己開的，`TabPage`（App）是從插件瀏覽器移進來的分頁 |
 | `ProgramPrompter` | 畫面。App 的 `PromptPresenter`：表單、網站、插件自己的頁面 |
 
@@ -1095,13 +1108,15 @@ indium.engine.onPriority(({ files }) => { ... });   // 使用者在播的檔案�
   不預留位址空間、不靠訊號攔越界（`memory_reservation(0)`、`signals_based_traps(false)`）。
 - **每個實例一條執行緒**，自己的 tokio。`engine.start` 可以一直不回來，其他函式同時叫得動。時鐘每 20 毫秒動一次（epoch），所以無窮迴圈的程式也停得下來。
 - 編譯結果存在 `Caches/IndiumWasm/<插件>/`，檔案沒變就直接讀；Wasmtime 換版本會自己重編。
-- **檔案**：任務是 `/task`；守護進程是 `/data` 和 `/tasks/<任務 id>`。WASI 只認得一開始就有的資料夾，所以 `/tasks` 底下的由 `folders.rs` 轉到那個任務的資料夾，任務來了才有。
+- **檔案**：任務是 `/task`；守護進程是 `/data` 和 `/tasks/<任務 id>`；掛載的 handle 是 `/mnt/<id>`。WASI 只認得一開始就有的資料夾，所以 `/tasks`、`/mnt` 底下的由 `folders.rs` 轉過去，用到了才有。
   不能建符號連結：程式自己走不出去，但替它搬檔案的 app 會。
 - **網路**：`wasi:sockets` 每次綁定、聽、連、收、送都先問 app（`socket.allow`），查網域也由 app 查（`socket.resolve`）；`wasi:http` 變成 app 的 `http.fetch`；
   `wasi:tls`（草案）用 rustls，憑證由系統判斷（`rustls-platform-verifier`）。守護進程的 `wasi:sockets` 只看插件的規則，WASI 沒有地方標是哪個任務。
-- **記憶體**：上限 1 GB。位元組多的函式（`picked.read`、`http.fetch`、`daemon.request`）用固定的型別，不走一般的轉換：那樣一個位元組要 40 個位元組。
+- **記憶體**：上限 1 GB。位元組多的函式（`file.read`、`folder.read`、`folder.write`、`http.fetch`、`daemon.request`）用固定的型別，不走一般的轉換：那樣一個位元組要 40 個位元組。
 - **WASI 0.2**：格式一樣，只是函式另有一套，所以兩套都接（`system.rs` 的 `add_to_linker`）。HTTP 和 socket 的檢查兩套共用；查網域（`names.rs`）和 `/tasks`（`folders.rs`）各接一次。
   需要它的例子是 Go：`componentize-go` 編出來的，檔案和時鐘走 0.2，連線和我們的介面走 0.3。
+- **檔案的讀寫當場做完**（`folders.rs` 的 `AtOnce`，加上 `allow_blocking_current_thread`）：Wasmtime 的 0.2 檔案串流第一次讀一定說「還沒準備好」。
+  Go 這時會讓 goroutine 等，`componentize-go` 看到全部的 goroutine 都在等，就當作函式做完了，程式當掉（2026-12-26 查到；電腦忙的時候三成，改了以後 60 次都沒有）。
 - **不支援 preview 1**：核心模組會說要用 `wasm32-wasip3` 編。以前的 WasmKit 沒有 `poll_oneoff`，Go 的模組一做垃圾回收就當掉。
 - 速度（iPhone 16 Pro，2026-12-25）：解壓 deflate 2.2 MB/s、sha256 9.1 MB/s；3.4 MB 的模組編譯 1.7 秒。函式庫每個平台約 24 MB，連進 app 只留用得到的。
 - **建置**：`Wasm/build.sh` 編 macOS、模擬器、iOS 三份，只露出自己的函式；`Wasm/licenses.py` 產生 `App/Licenses/wasmtime.txt`。

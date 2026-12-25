@@ -245,6 +245,8 @@ extension TaskCoordinator {
         return ref
     }
 
+    public func parent(ofSubtask id: UUID) -> UUID? { store.task(id)?.parent }
+
     public func engine(_ parentID: UUID, subtask id: UUID, _ action: SubtaskAction) throws {
         guard let child = store.task(id), child.parent == parentID else { throw SubtaskError.notYours }
         switch action {

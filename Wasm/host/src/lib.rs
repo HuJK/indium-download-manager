@@ -78,12 +78,15 @@ pub unsafe extern "C" fn indium_wasm_start(module: *const c_void, options: *cons
     let module = unsafe { Arc::from_raw(module) };
     let options: Value = unsafe { text(options) }.and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
     let folders = options["folders"].as_object().into_iter().flatten().filter_map(|(name, place)| Some((name.clone(), Place::read(place)?)));
+    let is_plain = options["plain"] == true;
     let options = Options {
         folders: folders.collect(),
         argument: options["name"].as_str().unwrap_or("plugin").into(),
         memory: options["memory"].as_u64().map_or(1 << 30, |m| m as usize),
     };
-    Handle::start(module, options, App::new(callbacks)).map_or(std::ptr::null_mut(), |handle| Box::into_raw(Box::new(handle)).cast())
+    let mut app = App::new(callbacks);
+    app.is_direct = !is_plain;
+    Handle::start(module, options, app).map_or(std::ptr::null_mut(), |handle| Box::into_raw(Box::new(handle)).cast())
 }
 
 #[unsafe(no_mangle)]
@@ -93,9 +96,9 @@ pub unsafe extern "C" fn indium_wasm_call(instance: *mut c_void, id: u64, method
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn indium_wasm_mount(instance: *mut c_void, id: u64, task: *const c_char, folder: *const c_char) {
+pub unsafe extern "C" fn indium_wasm_mount(instance: *mut c_void, id: u64, path: *const c_char, folder: *const c_char) {
     let handle = unsafe { &*instance.cast::<Handle>() };
-    handle.mount(id, unsafe { text(task) }.unwrap_or_default().into(), unsafe { text(folder) }.and_then(|t| Place::read(&serde_json::from_str(t).ok()?)));
+    handle.mount(id, unsafe { text(path) }.unwrap_or_default().into(), unsafe { text(folder) }.and_then(|t| Place::read(&serde_json::from_str(t).ok()?)));
 }
 
 #[unsafe(no_mangle)]

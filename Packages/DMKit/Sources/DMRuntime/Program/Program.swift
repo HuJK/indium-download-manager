@@ -21,6 +21,11 @@ package protocol Program: AnyObject {
     func moved(_ task: UUID, to folder: URL)
     /// The user changed the plug-in's firewall.
     func firewallChanged(_ plugin: InstalledPlugin)
+    /// Shows the folder of a handle at a path of the program's own, `/mnt/<id>`, for the file functions it has itself: the path.
+    /// An environment that has a better way for it (Linux: mount(2)), or no files, leaves this out.
+    func mount(_ id: String, _ folder: URL, writable: Bool) async throws -> String
+    /// The handle is gone: so is what the environment shows of it, whoever mounted it.
+    func unmount(_ id: String)
     /// Ends it, after `grace` seconds in which what it was told still reaches it.
     func end(after grace: TimeInterval)
 }
@@ -30,6 +35,10 @@ extension Program {
         try await withCheckedThrowingContinuation { continuation in call(method, params, patience: patience) { continuation.resume(with: $0) } }
     }
     package func letGo(_ task: UUID) {}
+    package func mount(_ id: String, _ folder: URL, writable: Bool) async throws -> String {
+        throw JSHostError("NotSupportedError", "there is nothing to mount it in here")
+    }
+    package func unmount(_ id: String) {}
     package func moved(_ task: UUID, to folder: URL) {}
     package func firewallChanged(_ plugin: InstalledPlugin) {}
 }

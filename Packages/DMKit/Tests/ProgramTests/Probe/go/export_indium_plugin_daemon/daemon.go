@@ -7,6 +7,8 @@ import (
 	. "go.bytecodealliance.org/pkg/wit/types"
 	"wit_component/indium_plugin_browser"
 	. "wit_component/indium_plugin_daemon"
+	"wit_component/indium_plugin_tab"
+	"wit_component/indium_plugin_task"
 	"wit_component/indium_plugin_tasks"
 	types "wit_component/indium_plugin_types"
 	. "wit_component/probe"
@@ -47,8 +49,8 @@ func Request(request PageRequest) (out Result[PageResponse, types.Error]) {
 		if made.IsNone() {
 			return answer(200, Object{"made": nil})
 		}
-		added, files, mine := Get(indium_plugin_tasks.Add(made.Some().Id, []types.FileSpec{at("c.bin")})), List{}, List{}
-		for _, f := range Get(indium_plugin_tasks.Info(made.Some().Id)).Files {
+		added, files, mine := Get(indium_plugin_task.Add(made.Some().Id, []types.FileSpec{at("c.bin")})), List{}, List{}
+		for _, f := range Get(indium_plugin_task.Info(made.Some().Id)).Files {
 			files = append(files, f.Name)
 		}
 		for _, t := range Get(indium_plugin_tasks.Mine()) {
@@ -57,9 +59,9 @@ func Request(request PageRequest) (out Result[PageResponse, types.Error]) {
 		return answer(200, Object{"managed": made.Some().Managed, "added": len(added), "files": files, "mine": mine})
 	case "/api/browser":
 		tab := Get(indium_plugin_browser.Tabs())[0]
-		value := Value(Get(indium_plugin_browser.Evaluate(tab.Id, "return arg", AnyOf(Object{"a": List{1}}))))
+		value := Value(Get(indium_plugin_tab.Evaluate(tab.Id, "return arg", AnyOf(Object{"a": List{1}}))))
 		Get(indium_plugin_browser.SetBadge("go", "3"))
-		found := Get(indium_plugin_browser.Requests(tab.Id))[0]
+		found := Get(indium_plugin_tab.Requests(tab.Id))[0]
 		opened := Get(indium_plugin_browser.Open(Some("https://a.test/new"), false))
 		wrong := indium_plugin_browser.Present()
 		return answer(200, Object{"heard": heard, "title": tab.Title, "value": value, "opened": Or(opened.Url),

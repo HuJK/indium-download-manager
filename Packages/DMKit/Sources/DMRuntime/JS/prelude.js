@@ -1347,9 +1347,24 @@
   const BYTES = Symbol('bytes');
   const BLOB_TYPE = Symbol('type');
   const FILE_INFO = Symbol('file');
+  // Bytes that are somewhere else until they are needed: { at, size, read(offset, length) }.
+  const SOURCE = Symbol('source');
+
+  function readSource({ at, size, read }, from = 0, to = size) {
+    const out = new Uint8Array(to - from);
+    for (let done = 0; done < out.length;) {
+      const piece = read(at + from + done, Math.min(out.length - done, 8 << 20));
+      if (!piece.length) throw new DOMException('The file is shorter than it was', 'NotReadableError');
+      out.set(piece, done);
+      done += piece.length;
+    }
+    return out;
+  }
+  // To read, not to keep or change.
+  const bytesOf = (blob) => (blob[SOURCE] ? readSource(blob[SOURCE]) : blob[BYTES]);
 
   function partBytes(part) {
-    if (part instanceof Blob) return part[BYTES];
+    if (part instanceof Blob) return bytesOf(part);
     const view = toBytes(part);
     return view ? view : utf8Encode(String(part));
   }
@@ -1374,7 +1389,7 @@
       const type = String((options && options.type) ?? '');
       define(this, BLOB_TYPE, /[^ -~]/.test(type) ? '' : type.toLowerCase());
     }
-    get size() { return this[BYTES].length; }
+    get size() { return this[SOURCE] ? this[SOURCE].size : this[BYTES].length; }
     get type() { return this[BLOB_TYPE]; }
     slice(start = 0, end = this.size, contentType = '') {
       const size = this.size;
@@ -1382,20 +1397,22 @@
       const from = clamp(Math.trunc(Number(start)) || 0);
       const to = clamp(end === undefined ? size : Math.trunc(Number(end)) || 0);
       const blob = new Blob([], { type: contentType });
-      blob[BYTES] = this[BYTES].slice(from, Math.max(from, to));
+      const source = this[SOURCE];
+      if (source) define(blob, SOURCE, { at: source.at + from, size: Math.max(0, to - from), read: source.read });
+      else blob[BYTES] = this[BYTES].slice(from, Math.max(from, to));
       return blob;
     }
-    async text() { return utf8Decode(this[BYTES]); }
-    async arrayBuffer() { return this[BYTES].slice().buffer; }
-    async bytes() { return this[BYTES].slice(); }
+    async text() { return utf8Decode(bytesOf(this)); }
+    async arrayBuffer() { return partBytes(this).slice().buffer; }
+    async bytes() { return partBytes(this).slice(); }
     stream() {
-      const bytes = this[BYTES];
+      const source = this[SOURCE], bytes = this[BYTES], size = this.size, step = source ? 1 << 20 : 65536;
       let offset = 0;
       return new ReadableStream({
         pull(controller) {
-          if (offset >= bytes.length) return controller.close();
-          const end = Math.min(offset + 65536, bytes.length);
-          controller.enqueue(bytes.slice(offset, end));
+          if (offset >= size) return controller.close();
+          const end = Math.min(offset + step, size);
+          controller.enqueue(source ? readSource(source, offset, end) : bytes.slice(offset, end));
           offset = end;
         },
       });
@@ -1466,13 +1483,20 @@
       let head = `--${boundary}\r\nContent-Disposition: form-data; name="${escape(name)}"`;
       if (value instanceof File) {
         head += `; filename="${escape(value.name)}"\r\nContent-Type: ${value.type || 'application/octet-stream'}\r\n\r\n`;
-        parts.push(utf8Encode(head), value[BYTES], utf8Encode('\r\n'));
+        parts.push(utf8Encode(head), bytesOf(value), utf8Encode('\r\n'));
       } else {
         parts.push(utf8Encode(`${head}\r\n\r\n${value.replace(/\r(?!\n)|(?<!\r)\n/g, '\r\n')}\r\n`));
       }
     }
     parts.push(utf8Encode(`--${boundary}--\r\n`));
     return { bytes: concatBytes(parts), contentType: `multipart/form-data; boundary=${boundary}` };
+  }
+
+  // A File whose bytes stay where they are: `read(offset, length)` gives them at once.
+  function fileOf({ name, size, type, lastModified }, read) {
+    const file = new File([], name, { type: type || '', lastModified });
+    define(file, SOURCE, { at: 0, size, read });
+    return file;
   }
 
   expose('Blob', Blob);
@@ -1568,7 +1592,7 @@
       const { bytes, contentType } = encodeMultipart(init);
       return { body: { bytes }, type: contentType };
     }
-    if (init instanceof Blob) return { body: { bytes: init[BYTES] }, type: init.type || null };
+    if (init instanceof Blob) return { body: { bytes: bytesOf(init) }, type: init.type || null };
     const view = toBytes(init);
     if (view) return { body: { bytes: view.slice() }, type: null };
     return { body: { text: String(init) }, type: 'text/plain;charset=UTF-8' };
@@ -2235,7 +2259,7 @@
   // Byte helpers for the Gopeed layer (gopeed.js); not part of any Web API.
   expose('__dm_bytes', Object.freeze({ toBytes, toBase64: bytesToBase64, fromBase64: base64ToBytes }));
   // Host op access with cancellation, for the same layer.
-  expose('__dm_host', Object.freeze({ call: hostCall, start: hostAsync, cancel: cancelAsync }));
+  expose('__dm_host', Object.freeze({ call: hostCall, start: hostAsync, cancel: cancelAsync, bytes: hostBytes, fileOf }));
 
   // ---------------------------------------------------------------- global aliases
 

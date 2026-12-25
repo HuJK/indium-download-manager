@@ -8,8 +8,8 @@ package protocol ProgramOwner: EngineReportOwner {
     func serves(_ taskID: UUID) -> Bool
     /// The program's own place at the desk, for what is about no task.
     var ownSeat: ProgramSeat? { get }
-    /// The place where the thing behind a code is (a page, a file the user picked).
-    func seat(holding code: String) -> ProgramSeat?
+    /// The place where the thing with this code is (a page, a file the user picked).
+    func seat(holding kind: HandleKind, _ id: String) -> ProgramSeat?
 }
 
 /// Everything a program may ask of the app: the functions a plug-in imports in Wasm/wit/indium.wit, answered here for every
@@ -21,19 +21,16 @@ package final class ProgramCalls: @unchecked Sendable {
                                  "report.progress", "report.files", "report.state", "report.save", "report.setFileName",
                                  "storage.get", "storage.set", "storage.remove", "storage.keys", "files.info",
                                  "crypto.digest", "crypto.hmac", "crypto.encrypt", "crypto.decrypt"]
-    package static let later = ["subtasks.create", "subtasks.pause", "subtasks.resume", "subtasks.remove",
-                                "web.open", "web.pages", "web.navigate", "web.state", "web.back", "web.forward", "web.reload", "web.stop",
-                                "web.evaluate", "web.addScript", "web.record", "web.close",
-                                "picked.read", "picked.save",
-                                "prompt.form", "prompt.files", "prompt.page", "prompt.web", "prompt.closed", "prompt.end",
+    package static let later = HandleKind.methods + ["files.mount", "files.unmount",
+                                "subtasks.create",
+                                "web.open", "web.pages",
+                                "prompt.form", "prompt.files", "prompt.folder", "prompt.page", "prompt.web", "prompt.closed", "prompt.end",
                                 "jar.has", "jar.read", "jar.clear", "jar.save", "jar.load", "jar.remove", "jar.list",
                                 "media.ffmpeg", "media.ffprobe", "media.start", "media.next", "media.stop",
                                 "http.fetch",
-                                "tasks.create", "tasks.mine", "tasks.handle", "tasks.add", "tasks.info", "tasks.pause", "tasks.resume",
+                                "tasks.create", "tasks.mine", "tasks.handle",
                                 "browser.tabs", "browser.open", "browser.present", "browser.setBadge", "browser.openPanel", "browser.closePanel",
-                                "browser.record", "browser.detect", "browser.backgroundRoute", "browser.navigate", "browser.reload", "browser.back",
-                                "browser.forward", "browser.stop", "browser.activate", "browser.close", "browser.state", "browser.requests",
-                                "browser.evaluate"]
+                                "browser.record", "browser.detect", "browser.backgroundRoute"]
 
     package let context: PluginScriptContext
     package let area: PluginArea
@@ -44,11 +41,20 @@ package final class ProgramCalls: @unchecked Sendable {
     /// A daemon's own folder.
     private let folder: URL?
     @MainActor package weak var owner: (any ProgramOwner)?
-    /// `tasks.*`: new tasks, and those it manages.
+    /// `tasks.*`, and `task.*` of those it manages.
     @MainActor package var tasks: (@MainActor (String, JSHostValue) async throws -> JSHostValue)?
-    /// `browser.*`: the plug-in's own.
+    /// `browser.*`, and `tab.*` of its tabs: the plug-in's own.
     @MainActor package var browser: (@MainActor (String, JSHostValue) async throws -> JSHostValue)?
     package let sockets: ProgramSockets
+    /// The files and folders of the user's that it has.
+    package let files = HandleFiles()
+    /// For what its environment can do with a handle besides (`Program.mount`).
+    @MainActor package weak var program: (any Program)? {
+        didSet { files.gone = { [weak program] in program?.unmount($0) } }
+    }
+    /// Whether environments go shorter ways to the functions with many bytes (`bytes`). They have to do the same as the
+    /// functions do: the tests turn them off to compare.
+    package nonisolated(unsafe) static var takesShortcuts = true
     /// Told when the program begins to wait for the user, and when it is over (`prompt`).
     @MainActor package var waiting: (@MainActor (Bool) -> Void)?
     private let media: MediaRuns
@@ -107,8 +113,7 @@ package final class ProgramCalls: @unchecked Sendable {
             default: return .array(context.storage.keys().map { .string($0) })
             }
         case let method where ProgramCrypto.methods.contains(method):
-            guard let data = params["data"]?.stringValue.flatMap({ Data(base64Encoded: $0) }) else { throw JSHostError.typeError("bytes are base64") }
-            return .string(try ProgramCrypto.run(method, params, data).base64EncodedString())
+            return .string(try ProgramCrypto.run(method, params, Self.data(params)).base64EncodedString())
         case "files.info":
             if let id = task ?? params["task"]?.stringValue.flatMap(UUID.init(uuidString:)) { return try places.use(id) { FolderAbilities(of: $0).wire } }
             guard let folder else { throw JSHostError.typeError("there is no task yet, and no folder") }
@@ -127,6 +132,24 @@ package final class ProgramCalls: @unchecked Sendable {
         return .null
     }
 
+    private static func data(_ params: JSHostValue) throws -> Data {
+        guard let data = params["data"]?.stringValue.flatMap({ Data(base64Encoded: $0) }) else { throw JSHostError.typeError("bytes are base64") }
+        return data
+    }
+
+    /// The shorter way to the functions with many bytes, without JSON and base64 around them, on the program's own thread.
+    /// - Parameter data: what the function calls `data`; the answer, too, is only the bytes.
+    package func bytes(_ method: String, _ params: JSHostValue, _ data: Data) throws -> Data {
+        switch method {
+        case "file.read": return try files.read(.file, params)
+        case "folder.read": return try files.read(.folder, params)
+        case "folder.write":
+            try files.write(params, data)
+            return Data()
+        default: return try ProgramCrypto.run(method, params, data)
+        }
+    }
+
     private static func unknown(_ method: String) -> JSHostError { .typeError("there is no \(method)") }
 
     private func taskID(_ params: JSHostValue) throws -> UUID {
@@ -142,11 +165,13 @@ package final class ProgramCalls: @unchecked Sendable {
         let parts = method.split(separator: ".", maxSplits: 1).map(String.init)
         guard parts.count == 2, Self.later.contains(method) else { throw Self.unknown(method) }
         guard !lock.withLock({ isOver }) else { throw JSHostError("InvalidStateError", "the program is not running here any more") }
+        if let kind = HandleKind(rawValue: parts[0]) { return try await use(kind, parts[1], params) }
         switch parts[0] {
         case "subtasks":
             let id = try served(params)
             return try SubtaskCall(parts[1], params).apply(id, owner!)
-        case "web", "prompt", "picked":
+        case "files": return try await mount(parts[1], params)
+        case "web", "prompt":
             let seat = try seat(for: params), waiting = parts[0] == "prompt" ? waiting : nil
             waiting?(true)
             defer { waiting?(false) }
@@ -168,6 +193,60 @@ package final class ProgramCalls: @unchecked Sendable {
         }
     }
 
+    /// An operation of a handle, whatever it is: whoever has the thing does it.
+    @MainActor
+    private func use(_ kind: HandleKind, _ operation: String, _ params: JSHostValue) async throws -> JSHostValue {
+        guard let id = params["id"]?.stringValue else { throw JSHostError.typeError("\(kind.rawValue).\(operation) needs the \(kind.rawValue)'s id") }
+        switch kind {
+        case .page:
+            guard let seat = owner?.seat(holding: kind, id) else { throw kind.gone("the page is closed") }
+            return try await seat.use(id, operation, params)
+        case .file, .folder:
+            guard files[id]?.kind == kind else { throw kind.gone() }
+            if operation == "save" {
+                guard let seat = owner?.seat(holding: kind, id) else { throw kind.gone() }
+                return try seat.save(id, params)
+            }
+            // A disk may take its time: not on the main thread.
+            return try await Task.detached { [files] in
+                switch operation {
+                case "read": return .string(try files.read(kind, params).base64EncodedString())
+                case "write":
+                    try files.write(params, Self.data(params))
+                    return .null
+                default: return try files.folder(operation, params)
+                }
+            }.value
+        case .tab:
+            guard let browser else { throw kind.gone() }
+            return try await browser(operation, params)
+        case .task:
+            guard let tasks else { throw kind.gone() }
+            return try await tasks(operation, params)
+        case .subtask:
+            guard let child = UUID(uuidString: id), let owner, let parent = owner.host?.parent(ofSubtask: child), task == nil || task == parent, owner.serves(parent) else { throw kind.gone() }
+            return try SubtaskCall(operation, params).apply(parent, owner)
+        }
+    }
+
+    /// `files.mount`: for environments whose file functions know no other way to a handle. What is done with it goes without, too.
+    @MainActor
+    private func mount(_ method: String, _ params: JSHostValue) async throws -> JSHostValue {
+        guard let id = params["id"]?.stringValue else { throw JSHostError.typeError("files.\(method) needs the id of a file or a folder") }
+        guard let program else { throw JSHostError("NotSupportedError", "there is nothing to mount it in here") }
+        guard method == "mount" else {
+            program.unmount(id)
+            return .null
+        }
+        let (item, folder) = try files.place(id), path = try await program.mount(id, folder, writable: item.writable)
+        // It may have been taken back meanwhile.
+        guard files[id] != nil else {
+            program.unmount(id)
+            throw item.kind.gone()
+        }
+        return .string(item.name.map { path + "/" + $0 } ?? path)
+    }
+
     @MainActor
     private func served(_ params: JSHostValue) throws -> UUID {
         let id = try taskID(params)
@@ -179,12 +258,6 @@ package final class ProgramCalls: @unchecked Sendable {
     private func seat(for params: JSHostValue) throws -> ProgramSeat {
         let over = JSHostError("InvalidStateError", "the program is not running here any more")
         guard let owner else { throw over }
-        if let code = params["handle"]?.stringValue ?? (params["page"]?.stringValue) {
-            guard let seat = owner.seat(holding: code) else {
-                throw JSHostError("InvalidStateError", params["handle"] != nil ? "the file is gone" : "the page is closed")
-            }
-            return seat
-        }
         guard task != nil || params["task"]?.stringValue != nil else {
             guard let seat = owner.ownSeat else { throw over }
             return seat

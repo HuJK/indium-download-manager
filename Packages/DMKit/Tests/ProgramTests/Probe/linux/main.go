@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 type object = map[string]any
@@ -213,10 +214,22 @@ func called(id any, method string, p object) {
 	}
 }
 
+// `mount -t indium <id> <folder>`
+func mount(id any, at string, flags uintptr) string {
+	check(os.MkdirAll(at, 0o755))
+	check(syscall.Mount(str(id), at, "indium", flags, ""))
+	return at
+}
+
 func add(offer object) any {
 	if file := obj(offer["file"]); file != nil {
-		part, _ := base64.StdEncoding.DecodeString(str(must(ask("picked.read", object{"handle": file["handle"], "offset": 2, "length": 3}))))
-		return object{"files": object{"files": list{object{"name": file["name"], "size": file["size"]}, object{"name": string(part)}}}}
+		part, _ := base64.StdEncoding.DecodeString(str(must(ask("file.read", object{"id": file["id"], "offset": 2, "length": 3}))))
+		at := filepath.Join(mount(file["id"], "/mnt/picked", syscall.MS_RDONLY), str(file["name"]))
+		whole, err := os.ReadFile(at)
+		check(err)
+		kept := os.WriteFile(at, nil, 0o644) != nil && os.Remove(at) != nil
+		check(syscall.Unmount("/mnt/picked", 0))
+		return object{"files": object{"files": list{object{"name": file["name"], "size": file["size"]}, object{"name": string(part)}, object{"name": fmt.Sprintf("%s %v", whole, kept)}}}}
 	}
 	switch host(offer["url"]) {
 	case "no":
@@ -334,6 +347,105 @@ func scenario(name string, begin object) any {
 		}
 		answer["unknown"] = nameOf(run("digest", object{"hash": "MD5"}, data))
 		return answer
+	// Folders of the user's: with the functions of the handle, and with the system's.
+	case "handles":
+		folder := func(id, title string, write bool) object {
+			return obj(must(ask("prompt.folder", with(object{"write": write, "again": false, "question": object{"id": id, "title": title}}))))
+		}
+		work, again, look := folder("work", "Work", true), folder("work", "Work", true), folder("look", "Look", false)
+		of := func(folder object, method, path string, more object) (any, error) {
+			params := object{"id": folder["id"], "path": path}
+			for k, v := range more {
+				params[k] = v
+			}
+			return ask("folder."+method, params)
+		}
+		read := func(path string, offset, length int) (any, error) {
+			data, err := of(work, "read", path, object{"offset": offset, "length": length})
+			text, _ := base64.StdEncoding.DecodeString(str(data))
+			return string(text), err
+		}
+		bytesOf := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+		answer := object{"about": list{work["kind"], work["name"], work["writable"], look["writable"]}, "same": work["id"] == again["id"], "mode": obj(must(of(work, "info", "", nil)))["mode"]}
+		entries := list{}
+		for _, e := range items(must(of(work, "list", "", nil))) {
+			entries = append(entries, list{obj(e)["name"], obj(e)["folder"], obj(e)["size"]})
+		}
+		answer["list"], answer["part"] = entries, must(read("sub/b.txt", 1, 2))
+		must(of(work, "write", "new/c.txt", object{"data": bytesOf("one")}))
+		must(of(work, "write", "new/c.txt", object{"offset": 3, "data": bytesOf("two")}))
+		answer["written"] = must(read("new/c.txt", 0, 100))
+		must(of(work, "move", "a.txt", object{"to": "sub/a.txt"}))
+		must(of(work, "make", "empty", nil))
+		answer["errors"] = list{nameOf(read("none", 0, 1)), nameOf(read("../out", 0, 1)), nameOf(read("link", 0, 9)), nameOf(of(work, "remove", "sub", nil)),
+			nameOf(of(work, "remove", "empty", nil)), nameOf(of(look, "write", "x", object{"data": bytesOf("x")})), nameOf(of(look, "remove", "r.txt", nil))}
+		at, there := mount(work["id"], "/mnt/work", 0), mount(look["id"], "/mnt/look", syscall.MS_RDONLY)
+		check(os.WriteFile(at+"/native.txt", []byte("from inside"), 0o644))
+		inside, err := os.ReadFile(at + "/new/c.txt")
+		check(err)
+		seen, err := os.ReadFile(there + "/r.txt")
+		check(err)
+		_, moved := os.Stat(at + "/sub/a.txt")
+		_, missing := os.ReadFile(at + "/none")
+		answer["mounted"] = object{"read": string(inside), "moved": moved == nil, "back": must(read("native.txt", 0, 100)), "missing": os.IsNotExist(missing), "look": string(seen),
+			"write": os.WriteFile(there+"/x.txt", nil, 0o644) != nil, "remove": os.Remove(there+"/r.txt") != nil}
+		link, _ := os.ReadFile(at + "/link")
+		answer["leaks"] = strings.Contains(string(link), "secret")
+		check(syscall.Unmount(at, 0))
+		_, gone := os.ReadFile(at + "/native.txt")
+		answer["gone"], answer["still"] = gone != nil, must(read("native.txt", 0, 100))
+		return answer
+	// The user takes a folder back.
+	case "lost":
+		event := next(task, "priority")
+		work := obj(must(ask("prompt.folder", with(object{"write": true, "again": false, "question": object{"id": "work", "title": "Work"}}))))
+		at := mount(work["id"], "/mnt/lost", 0)
+		text, err := os.ReadFile(at + "/native.txt")
+		check(err)
+		tell("report.progress", with(object{"progress": object{"received": 0, "phase": string(text)}}))
+		<-event
+		_, native := os.ReadFile(at + "/native.txt")
+		return object{"functions": nameOf(ask("folder.read", object{"id": work["id"], "path": "native.txt", "offset": 0, "length": 1})), "native": native != nil}
+	// What mount(2) and umount2(2) of a container do and do not.
+	case "mounts":
+		folder := func(id string, write bool) object {
+			return obj(must(ask("prompt.folder", with(object{"write": write, "again": false, "question": object{"id": id, "title": id}}))))
+		}
+		work, look := folder("work", true), folder("look", false)
+		code := func(err error) any {
+			if err == nil {
+				return nil
+			}
+			return err.Error()
+		}
+		try := func(source any, at, kind string, flags uintptr) any {
+			os.MkdirAll(at, 0o755)
+			return code(syscall.Mount(str(source), at, kind, flags, ""))
+		}
+		answer := object{"locked": try(look["id"], "/mnt/a", "indium", 0), "unknown": try("d_nothing", "/mnt/a", "indium", 0), "path": try("/", "/mnt/a", "indium", 0),
+			"real": try("/", "/mnt/a", "real", 0), "proc": try("proc", "/mnt/a", "proc", 0), "nowhere": code(syscall.Mount(str(work["id"]), "/not/there", "indium", 0, "")),
+			"first": try(work["id"], "/mnt/a b", "indium", syscall.MS_RELATIME), "same": try(work["id"], "/mnt/a b", "indium", 0), "second": try(work["id"], "/srv/b", "indium", syscall.MS_RDONLY),
+			"function": nameOf(ask("files.mount", object{"id": work["id"]}))}
+		mounts, _ := os.ReadFile("/proc/mounts")
+		lines := list{}
+		for _, line := range strings.Split(string(mounts), "\n") {
+			if strings.Contains(line, " indium ") {
+				lines = append(lines, strings.Replace(line, str(work["id"]), "<id>", 1))
+			}
+		}
+		answer["listed"] = lines
+		answer["narrower"] = code(os.WriteFile("/srv/b/fresh", nil, 0o644)) != nil
+		check(os.WriteFile("/mnt/a b/fresh", []byte("n"), 0o644))
+		open, err := os.Open("/mnt/a b/fresh")
+		check(err)
+		answer["busy"] = code(syscall.Unmount("/mnt/a b", 0))
+		open.Close()
+		answer["free"], answer["app"], answer["data"] = code(syscall.Unmount("/mnt/a b", 0)), code(syscall.Unmount(str(begin["folder"]), 0)), code(syscall.Unmount("/indium/data", 0))
+		_, err = os.Stat("/mnt/a b/fresh")
+		answer["empty"], answer["left"] = os.IsNotExist(err), code(os.Remove("/srv/b/fresh"))
+		check(syscall.Unmount("/srv/b", 0))
+		must(ask("folder.remove", object{"id": work["id"], "path": "fresh"}))
+		return answer
 	case "subtask":
 		done := next(task, "finished")
 		child := obj(must(ask("subtasks.create", with(object{"order": object{"files": list{object{"name": "data.bin", "request": object{"url": setting("server") + "/data.bin"}}}}}))))
@@ -348,9 +460,9 @@ func scenario(name string, begin object) any {
 		message := next(task, "message")
 		pages := func() int { return len(items(must(ask("web.pages", with(object{}))))) }
 		page := obj(must(ask("web.open", with(object{"options": object{"url": "https://a.test/page"}}))))
-		value := must(ask("web.evaluate", object{"page": page["id"], "body": "return arg.x", "arg": object{"x": list{1, "two"}}}))
+		value := must(ask("page.evaluate", object{"id": page["id"], "body": "return arg.x", "arg": object{"x": list{1, "two"}}}))
 		event, there := <-message, pages()
-		must(ask("web.close", object{"page": page["id"]}))
+		must(ask("page.close", object{"id": page["id"]}))
 		return object{"url": page["url"], "title": page["title"], "value": value, "data": event["data"], "from": event["url"], "mainFrame": event["mainFrame"], "pages": there, "left": pages()}
 	case "ask":
 		fields := list{object{"name": "word", "title": "Word", "type": "string"}}
@@ -450,9 +562,9 @@ func request(r object) any {
 		if made == nil {
 			return answer(200, object{}, object{"made": nil})
 		}
-		added := items(must(ask("tasks.add", object{"id": made["id"], "files": list{at("c.bin")}})))
+		added := items(must(ask("task.add", object{"id": made["id"], "files": list{at("c.bin")}})))
 		files, mine := list{}, list{}
-		for _, f := range items(obj(must(ask("tasks.info", object{"id": made["id"]})))["files"]) {
+		for _, f := range items(obj(must(ask("task.info", object{"id": made["id"]})))["files"]) {
 			files = append(files, obj(f)["name"])
 		}
 		for _, t := range items(must(ask("tasks.mine", object{}))) {
@@ -461,9 +573,9 @@ func request(r object) any {
 		return answer(200, object{}, object{"managed": made["managed"], "added": len(added), "files": files, "mine": mine})
 	case "/api/browser":
 		tab := obj(items(must(ask("browser.tabs", object{})))[0])
-		value := must(ask("browser.evaluate", object{"tab": tab["id"], "body": "return arg", "arg": object{"a": list{1}}}))
+		value := must(ask("tab.evaluate", object{"id": tab["id"], "body": "return arg", "arg": object{"a": list{1}}}))
 		must(ask("browser.setBadge", object{"button": "go", "text": "3"}))
-		found := obj(items(must(ask("browser.requests", object{"tab": tab["id"]})))[0])
+		found := obj(items(must(ask("tab.requests", object{"id": tab["id"]})))[0])
 		opened := obj(must(ask("browser.open", object{"url": "https://a.test/new", "active": false})))
 		return answer(200, object{}, object{"heard": heard, "title": tab["title"], "value": value, "opened": opened["url"],
 			"found": list{found["ref"], obj(found["response"])["size"], obj(found["headers"])["Referer"]},

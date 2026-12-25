@@ -37,7 +37,7 @@ extension AppModel {
             if plugin.manifest.type == .daemon { request.managedBy = plugin.id }
         }
         guard let id = await askNewTask(request).first, let task = store.task(id) else { return .null }
-        return .object(["id": .string(task.id.uuidString), "managed": .bool(task.managedBy == plugin.id)])
+        return HandleKind.task.handle(task.id.uuidString, ["managed": .bool(task.managedBy == plugin.id)])
     }
 
     // MARK: Task handles

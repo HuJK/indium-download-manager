@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-/// Called on the instance's own thread; they must come back soon, and may call `indium_wasm_answer`.
+/// Called on the instance's own thread, `ask_bytes` also on others; they must come back soon, and may call `indium_wasm_answer`.
 typedef struct {
     void *context;
     /// The program asks. The answer comes with `indium_wasm_answer`.
@@ -39,16 +39,16 @@ bool indium_wasm_has(const void *module, const char *method);
 /// The methods it takes and has, with their types, as JSON to free().
 char *indium_wasm_describe(const void *module);
 
-/// Starts an instance on a thread of its own. `options` is JSON: `{"name", "folders": {"/task": FOLDER}, "memory"}`,
-/// with FOLDER `{"place": "<path>", "forbidden": ":", "reserved": false}`: characters no new name can have there, and whether
-/// none can end with a dot or a space, or be one of DOS's devices.
-/// A daemon has a folder `/tasks`: an empty one, where `indium_wasm_mount` puts those of its tasks.
+/// Starts an instance on a thread of its own. `options` is JSON: `{"name", "folders": {"/task": FOLDER}, "memory", "plain"}`,
+/// with FOLDER `{"place": "<path>", "forbidden": ":", "reserved": false, "readOnly": false}`: characters no new name can have
+/// there, and whether none can end with a dot or a space, or be one of DOS's devices.
+/// `/tasks` and `/mnt` are empty ones, where `indium_wasm_mount` puts others. `plain`: `ask_bytes` is not used.
 void *indium_wasm_start(const void *module, const char *options, indium_wasm_callbacks callbacks);
 /// Calls a method of the program; `returned` tells how it went, unless the instance ends. Several may be under way.
 void indium_wasm_call(void *instance, uint64_t id, const char *method, const uint8_t *params, size_t length);
-/// A daemon works for a task from now on (its folder, a FOLDER as above, is `/tasks/<task>`), or with NULL no more. `returned` tells how it went;
-/// calls after this find it there.
-void indium_wasm_mount(void *instance, uint64_t id, const char *task, const char *folder);
+/// Shows a folder (a FOLDER as above) at `/tasks/<name>` or `/mnt/<name>` from now on, or with NULL no more. `returned` tells how it
+/// went; calls after this find it there.
+void indium_wasm_mount(void *instance, uint64_t id, const char *path, const char *folder);
 void indium_wasm_answer(void *instance, uint64_t id, bool ok, const uint8_t *value, size_t length);
 /// Ends it wherever it is; `ended` is still called. The pointer is no good after this.
 void indium_wasm_stop(void *instance);

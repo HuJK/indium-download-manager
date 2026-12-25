@@ -178,6 +178,9 @@
   const start = (op) => (method, params) => host.start(op, { method, params: params || {} });
   const ask = (method, params) => start('app.ask')(method, params).promise;
   const wait = (method, params) => start('app.wait')(method, params).promise;
+  // Functions with many bytes: past JSON, to the same place. (A test may close this way, to compare.)
+  const direct = (method, params, data) => new Uint8Array(host.bytes('app.bytes', { method, params }, data));
+  const bytesFrom = async (method, params) => (host.call('app.isDirect') ? direct(method, params) : g.__dm_bytes.fromBase64(await ask(method, params)));
   // Of one task: what a daemon says of those it works for. A program that is for one task needs no name.
   const of = (task, args) => (task == null ? args || {} : Object.assign({ task }, args));
   const text = (value) => (value == null ? null : String(value));
@@ -205,7 +208,10 @@
       exists: (path) => fsCall({ action: 'exists', path: String(path) }),
       move: (from, to) => { fsCall({ action: 'move', path: String(from), to: String(to) }); },
       remove: (path) => { fsCall({ action: 'remove', path: String(path) }); },
-      list: () => fsCall({ action: 'list' }),
+      list: (path) => fsCall({ action: 'list', path: path == null ? null : String(path) }),
+      // Shows a file or a folder of the user's to these functions: its path.
+      mount: (handle) => ask('files.mount', { id: String(handle.id) }),
+      unmount: (handle) => ask('files.unmount', { id: String(handle.id) }),
       info: () => now('files.info', of(task, {})),
     });
   };
@@ -258,14 +264,15 @@
   const makeHandle = (info) => {
     if (!info || typeof info !== 'object' || !info.id) return null;
     const id = String(info.id);
-    if (!info.managed) return Object.freeze({ id, managed: false });
+    if (!info.managed) return Object.freeze({ kind: 'task', id, managed: false });
     return Object.freeze({
+      kind: 'task',
       id,
       managed: true,
-      add: (files) => ask('tasks.add', { id, files: normalizeFiles(files) }),
-      info: () => ask('tasks.info', { id }),
-      pause: () => ask('tasks.pause', { id }),
-      resume: () => ask('tasks.resume', { id }),
+      add: (files) => ask('task.add', { id, files: normalizeFiles(files) }),
+      info: () => ask('task.info', { id }),
+      pause: () => ask('task.pause', { id }),
+      resume: () => ask('task.resume', { id }),
     });
   };
 
@@ -274,7 +281,7 @@
   const makeTab = (info) => {
     if (!info || typeof info !== 'object') return null;
     const id = String(info.id);
-    const tabCall = (method, extra) => ask('browser.' + method, Object.assign({ tab: id }, extra || {}));
+    const tabCall = (method, extra) => ask('tab.' + method, Object.assign({ id }, extra || {}));
     return Object.freeze(Object.assign({}, info, {
       navigate: (url) => tabCall('navigate', { url: String(url) }),
       reload: () => tabCall('reload'),
@@ -309,37 +316,60 @@
   // A subtask: a snapshot with methods.
   const makeChild = (task, info) => {
     const id = String(info.id);
-    const act = (action) => () => ask('subtasks.' + action, of(task, { id }));
+    const act = (action) => () => ask('subtask.' + action, { id });
     return Object.freeze(Object.assign({}, info, { id, pause: act('pause'), resume: act('resume'), remove: act('remove') }));
   };
 
   // Pages of the program's own (`indium.web`), files it was given, and what it asks the user (`indium.prompt`). The app
   // has the pages and the files; the program has a code for each.
   const makeFile = (info) => {
-    const handle = String(info.handle);
+    // A File as the web has it, and a handle: the bytes stay with the app until they are read.
+    const id = String(info.id);
+    const file = host.fileOf(info, (offset, length) => direct('file.read', { id, offset, length }));
+    const own = { kind: 'file', id, name: info.name, size: info.size, type: info.type };
+    for (const key of Object.keys(own)) Object.defineProperty(file, key, { value: own[key], enumerable: true });
+    return Object.freeze(Object.defineProperties(file, {
+      read: { value: (offset, length) => bytesFrom('file.read', { id, offset: Number(offset), length: Number(length) }) },
+      save: { value: async (path) => { await ask('file.save', { id, path: String(path) }); } },
+    }));
+  };
+  // A folder of the user's. Paths are inside it.
+  const makeFolder = (info) => {
+    const id = String(info.id), at = (path) => (path == null ? '' : String(path));
     return Object.freeze({
-      name: info.name, size: info.size, type: info.type,
-      read: async (offset, length) => g.__dm_bytes.fromBase64(await ask('picked.read', { handle, offset: Number(offset), length: Number(length) })),
-      save: async (path) => { await ask('picked.save', { handle, path: String(path) }); },
+      kind: 'folder', id, name: info.name, writable: info.writable,
+      info: () => ask('folder.info', { id }),
+      list: (path) => ask('folder.list', { id, path: at(path) }),
+      read: (path, offset, length) => bytesFrom('folder.read', { id, path: at(path), offset: Number(offset), length: Number(length) }),
+      write: async (path, data, opts) => {
+        const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : g.__dm_bytes.toBytes(data);
+        if (!bytes) throw new TypeError('write takes bytes or a string');
+        const params = { id, path: at(path), offset: opts && opts.offset != null ? Number(opts.offset) : null };
+        if (host.call('app.isDirect')) direct('folder.write', params, bytes);
+        else await ask('folder.write', Object.assign(params, { data: g.__dm_bytes.toBase64(bytes) }));
+      },
+      make: async (path) => { await ask('folder.make', { id, path: at(path) }); },
+      move: async (from, to) => { await ask('folder.move', { id, path: at(from), to: at(to) }); },
+      remove: async (path) => { await ask('folder.remove', { id, path: at(path) }); },
     });
   };
   const load = (o) => ({ url: text(o.url), until: text(o.until), timeout: number(o.timeout), userAgent: text(o.userAgent), record: text(o.record) });
   const makePage = (info) => {
     if (!info || typeof info !== 'object') return null;
-    const page = String(info.id);
-    const does = (method) => () => ask('web.' + method, { page });
+    const id = String(info.id);
+    const does = (method) => () => ask('page.' + method, { id });
     return Object.freeze(Object.assign({}, info, {
-      navigate: async (url, opts) => makePage(await ask('web.navigate', { page, options: load(Object.assign({}, opts || {}, { url })) })),
+      navigate: async (url, opts) => makePage(await ask('page.navigate', { id, options: load(Object.assign({}, opts || {}, { url })) })),
       back: does('back'),
       forward: does('forward'),
       reload: does('reload'),
       stop: does('stop'),
       close: does('close'),
-      state: async () => makePage(await ask('web.state', { page })),
-      evaluate: (script, arg) => ask('web.evaluate', { page, body: body(script), arg: arg === undefined ? null : arg }),
-      addScript: (script, opts) => ask('web.addScript', {
-        page, source: typeof script === 'function' ? `(${script.toString()})();` : String(script), runAt: opts && opts.runAt ? String(opts.runAt) : 'start' }),
-      record: (kind, on) => ask('web.record', { page, kind: String(kind), on: on !== false }),
+      state: async () => makePage(await ask('page.state', { id })),
+      evaluate: (script, arg) => ask('page.evaluate', { id, body: body(script), arg: arg === undefined ? null : arg }),
+      addScript: (script, opts) => ask('page.addScript', {
+        id, source: typeof script === 'function' ? `(${script.toString()})();` : String(script), runAt: opts && opts.runAt ? String(opts.runAt) : 'start' }),
+      record: (kind, on) => ask('page.record', { id, kind: String(kind), on: on !== false }),
     }));
   };
   const makeWeb = (task) => Object.freeze({
@@ -357,6 +387,10 @@
           return { name: String(name), path: text(path) || '', size: number(size) };
         }) }));
         return chosen ? chosen.map((i) => files[i]) : null;
+      },
+      folder: async (o) => {
+        const info = await wait('prompt.folder', of(task, { write: !!(o && o.write), again: !!(o && o.again), question: about(o || {}) }));
+        return info && makeFolder(info);
       },
       page: async (o) => wait('prompt.page', of(task, { entry: text(o && o.entry), params: (o && o.params) === undefined ? null : o.params, question: about(o || {}) })),
       web: async (o, work) => {

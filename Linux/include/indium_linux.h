@@ -114,11 +114,23 @@ struct ilx_folder {
     /// Holes take no room.
     int sparse;
     int permissions;
+    /// Nothing in it can be changed: EROFS.
+    int read_only;
 };
 
 /// Shows the host folder `host_dir` at `path` (created when missing), read and write. A new name the folder would not take
 /// or would change is refused with EINVAL, EILSEQ or ENAMETOOLONG; links, pipes and devices with EPERM.
 int ilx_mount(const char *root, const char *path, const char *host_dir, const struct ilx_folder *folder);
+/// What the app has for a container by the name `id`, that it mounts itself: `mount -t indium <id> <folder>`. Called on the
+/// container's threads, every time. When there is something the app calls `tell`, once, with its folder, which has to be there
+/// until that is back. Returns 0, or -ENOENT when it has nothing of that name, -ENXIO when that is not connected.
+typedef int (*ilx_handle_fn)(int container, const char *id, void *answer,
+                             void (*tell)(void *answer, const char *host_dir, const struct ilx_folder *folder));
+/// Before anything runs.
+void ilx_set_handles(ilx_handle_fn find);
+/// It is not the container's any more: nothing can be reached where it mounted it. (A file it has open stays open.)
+void ilx_unmount_handle(int container, const char *id);
+
 /// The host folder shown at `path` was moved to `host_dir`; what is open in it stays open.
 int ilx_mount_moved(const char *root, const char *path, const char *host_dir);
 int ilx_umount(const char *root, const char *path);

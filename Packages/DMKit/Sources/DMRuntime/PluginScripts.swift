@@ -53,6 +53,9 @@ enum PluginScripts {
         configuration.rulesOfTask = { [places = calls.places] in UUID(uuidString: $0).flatMap(places.rules) }
         let runtime = JSRuntimeHost(configuration: configuration)
         runtime.registerSyncOp("app.now") { try calls.now($0["method"]?.stringValue ?? "", $0["params"] ?? .null) }
+        // Functions with many bytes, without JSON around them: what they do and refuse is the same.
+        runtime.registerBytesOp("app.bytes") { args, data in try calls.bytes(args["method"]?.stringValue ?? "", args["params"] ?? .null, data) }
+        runtime.registerSyncOp("app.isDirect") { _ in .bool(ProgramCalls.takesShortcuts) }
         let ask: JSAsyncOp = { args, completion in
             let work = Task { @MainActor in
                 do { completion(.success(try await calls.ask(args["method"]?.stringValue ?? "", args["params"] ?? .null))) } catch {

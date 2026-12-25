@@ -35,12 +35,12 @@ extension RichBrowser {
     /// A tab as the operation logic sees it (it becomes a tab object there).
     func info(_ tab: BrowserTab) -> JSHostValue {
         var object: [String: JSHostValue] = [
-            "id": .string(tab.id.uuidString), "title": .string(tab.title), "loading": .bool(tab.isLoading),
+            "title": .string(tab.title), "loading": .bool(tab.isLoading),
             "active": .bool(tab.id == activeID), "progress": .number(tab.progress), "discarded": .bool(tab.webView == nil),
             "task": .bool(tab.isHandedOver),
         ]
         object["url"] = (tab.pageURL ?? tab.restoreURL ?? tab.requestedURL).map { .string($0.absoluteString) } ?? .null
-        return .object(object)
+        return HandleKind.tab.handle(tab.id.uuidString, object)
     }
 
     func tabCreated(_ tab: BrowserTab, reason: TabReason, url: URL?, opener: BrowserTab?) {
@@ -243,9 +243,7 @@ extension RichBrowser {
 
     func perform(_ action: String, _ args: JSHostValue) async throws -> JSHostValue {
         func tab() throws -> BrowserTab {
-            guard let id = args["tab"]?.stringValue, let tab = (tabs + taskTabs).first(where: { $0.id.uuidString == id }) else {
-                throw JSHostError("MessageError", "the tab is closed")
-            }
+            guard let id = args["id"]?.stringValue, let tab = (tabs + taskTabs).first(where: { $0.id.uuidString == id }) else { throw HandleKind.tab.gone("the tab is closed") }
             return tab
         }
         /// For what is the owner's to do: a task's page is neither closed nor shown by the plugin.

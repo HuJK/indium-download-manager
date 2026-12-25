@@ -1,20 +1,24 @@
-//! `/tasks` of a daemon: the folders of the tasks it works for come and go while it runs, and WASI knows only folders that
-//! were there at the start. So what goes to `/tasks/<id>/...` is sent on to that task's folder here, before Wasmtime's own
-//! functions. And what is made there is held to the folder's rules: no name that would be another one outside, and no links
+//! `/tasks` of a daemon, and `/mnt`: the folders of the tasks it works for, and those of the user's it was given, come and go while
+//! it runs, and WASI knows only folders that were there at the start. So what goes to `/tasks/<id>/...` is sent on to that task's
+//! folder here, before Wasmtime's own functions. And what is made there is held to the folder's rules: no name that would be another one outside, and no links
 //! (the program could not leave its folders through a symbolic one, but the app could).
 //! For WASI 0.3, and for the 0.2 that some languages have underneath: the same functions, with types of their own.
 
 use crate::system::State;
-use std::collections::{HashMap, HashSet};
+use bytes::Bytes;
+use futures::FutureExt as _;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use serde_json::Value;
-use wasmtime::component::{Linker, Resource};
+use wasmtime::component::{Linker, Resource, ResourceTable};
 use wasmtime_wasi::filesystem::{Descriptor, WasiFilesystemCtxView, WasiFilesystemView};
 use wasmtime_wasi::p3::bindings::filesystem::preopens;
+use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, InputStream, OutputStream, Pollable, StreamError, StreamResult};
 use wasmtime_wasi::{FsPerms, TrappableError, WasiCtxBuilder};
 
-pub const TASKS: &str = "/tasks";
+/// Where others are shown.
+const ROOTS: [&str; 2] = ["/tasks", "/mnt"];
 
 /// What names a disk keeps as they are (DMCore's `FolderAbilities`): a folder looks the same from inside and from outside, so
 /// another one is refused.
@@ -46,19 +50,25 @@ impl Rules {
 pub struct Place {
     pub path: String,
     pub rules: Arc<Rules>,
+    read_only: bool,
 }
 
 impl Place {
+    pub fn perms(&self) -> FsPerms {
+        if self.read_only { FsPerms::ReadOnly } else { FsPerms::ReadWrite }
+    }
+
     pub fn read(value: &Value) -> Option<Self> {
         let rules = Rules { forbidden: value["forbidden"].as_str().unwrap_or_default().into(), reserved: value["reserved"] == true };
-        Some(Self { path: value["place"].as_str()?.into(), rules: Arc::new(rules) })
+        Some(Self { path: value["place"].as_str()?.into(), rules: Arc::new(rules), read_only: value["readOnly"] == true })
     }
 }
 
 #[derive(Default)]
-pub struct Tasks {
-    /// `/tasks` itself, as the program has it.
-    roots: HashSet<u32>,
+pub struct Shown {
+    /// `/tasks` and `/mnt` themselves, as the program has them.
+    roots: HashMap<u32, &'static str>,
+    /// By their whole path.
     folders: HashMap<String, Resource<Descriptor>>,
     /// For the folders the program starts with, by their names.
     given: HashMap<String, Arc<Rules>>,
@@ -66,26 +76,26 @@ pub struct Tasks {
     rules: HashMap<u32, Arc<Rules>>,
 }
 
-impl Tasks {
+impl Shown {
     pub fn new(places: &[(String, Place)]) -> Self {
         Self { given: places.iter().map(|(name, place)| (name.clone(), place.rules.clone())).collect(), ..Self::default() }
     }
 }
 
 impl State {
-    /// - place: where the task's folder is; none: the program is done with it.
-    pub fn mount(&mut self, task: &str, place: Option<Place>) -> wasmtime::Result<()> {
-        if let Some(old) = self.tasks.folders.remove(task) {
+    /// - place: the folder to be seen at this path; none: nothing any more.
+    pub fn mount(&mut self, path: &str, place: Option<Place>) -> wasmtime::Result<()> {
+        if let Some(old) = self.shown.folders.remove(path) {
             self.table.delete(old)?;
         }
         if let Some(place) = place {
             let mut one = WasiCtxBuilder::new();
-            one.preopened_dir(Path::new(&place.path), task, FsPerms::ReadWrite)?;
+            one.preopened_dir(Path::new(&place.path), path, place.perms())?;
             let mut one = one.build();
             let found = preopens::Host::get_directories(&mut WasiFilesystemCtxView { ctx: one.filesystem(), table: &mut self.table })?;
             for (folder, name) in found {
-                self.tasks.rules.insert(folder.rep(), place.rules.clone());
-                self.tasks.folders.insert(name, folder);
+                self.shown.rules.insert(folder.rep(), place.rules.clone());
+                self.shown.folders.insert(name, folder);
             }
         }
         Ok(())
@@ -93,11 +103,11 @@ impl State {
 
     /// The folder and the path in it that a path of the program's leads to, and the rules there.
     fn place(&self, folder: Folder, path: String) -> (Folder, String, Arc<Rules>) {
-        let rules = |rep| self.tasks.rules.get(&rep).cloned().unwrap_or_default();
-        if self.tasks.roots.contains(&folder.rep()) {
+        let rules = |rep| self.shown.rules.get(&rep).cloned().unwrap_or_default();
+        if let Some(root) = self.shown.roots.get(&folder.rep()) {
             let path = path.trim_start_matches("./");
-            let (task, rest) = path.split_once('/').unwrap_or((path, ""));
-            if let Some(found) = self.tasks.folders.get(task) {
+            let (name, rest) = path.split_once('/').unwrap_or((path, ""));
+            if let Some(found) = self.shown.folders.get(&format!("{root}/{name}")) {
                 let rest = rest.trim_start_matches('/');
                 return (Resource::new_borrow(found.rep()), if rest.is_empty() { ".".into() } else { rest.into() }, rules(found.rep()));
             }
@@ -141,11 +151,11 @@ pub fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
             let state: &mut State = store.data_mut();
             let found = preopens::Host::get_directories(&mut state.filesystem())?;
             for (folder, name) in &found {
-                if name == TASKS {
-                    state.tasks.roots.insert(folder.rep());
+                if let Some(root) = ROOTS.iter().find(|root| *root == name) {
+                    state.shown.roots.insert(folder.rep(), root);
                 }
-                let rules = state.tasks.given.get(name).cloned().unwrap_or_default();
-                state.tasks.rules.insert(folder.rep(), rules);
+                let rules = state.shown.given.get(name).cloned().unwrap_or_default();
+                state.shown.rules.insert(folder.rep(), rules);
             }
             Ok((found,))
         })?;
@@ -186,7 +196,7 @@ mod three {
                 }
                 let opened: Told<Folder, _> = told(<WasiFilesystem as HostDescriptorWithStore<State>>::open_at(&own, folder, follow, path, how, flags).await);
                 if let Ok((Ok(new),)) = &opened {
-                    accessor.with(|mut access| access.get().tasks.rules.insert(new.rep(), rules));
+                    accessor.with(|mut access| access.get().shown.rules.insert(new.rep(), rules));
                 }
                 opened
             })
@@ -220,6 +230,41 @@ mod three {
     }
 }
 
+/// The stream of a file in WASI 0.2, which does what it is asked right then. Wasmtime's own begins to, and has nothing yet: for a
+/// program that asks without waiting that is a file that is not ready. Go parks the goroutine then, and componentize-go takes a
+/// function none of whose goroutines can go on as finished, which ends the program.
+struct AtOnce<T>(T);
+
+fn at_once<T>(work: impl Future<Output = StreamResult<T>>) -> StreamResult<T> {
+    // (`allow_blocking_current_thread`: there is nothing it would wait for.)
+    work.now_or_never().unwrap_or_else(|| Err(StreamError::trap("a file was not read or written in place")))
+}
+
+#[wasmtime_wasi::async_trait]
+impl<T: Send + 'static> Pollable for AtOnce<T> {
+    async fn ready(&mut self) {}
+}
+
+#[wasmtime_wasi::async_trait]
+impl InputStream for AtOnce<DynInputStream> {
+    fn read(&mut self, size: usize) -> StreamResult<Bytes> {
+        at_once(self.0.blocking_read(size))
+    }
+}
+
+#[wasmtime_wasi::async_trait]
+impl OutputStream for AtOnce<DynOutputStream> {
+    fn write(&mut self, bytes: Bytes) -> StreamResult<()> {
+        if bytes.is_empty() { Ok(()) } else { at_once(self.0.blocking_write_and_flush(bytes)) }
+    }
+    fn flush(&mut self) -> StreamResult<()> {
+        self.0.flush()
+    }
+    fn check_write(&mut self) -> StreamResult<usize> {
+        self.0.check_write()
+    }
+}
+
 mod two {
     use super::*;
     use wasmtime::StoreContextMut;
@@ -237,9 +282,31 @@ mod two {
         };
     }
 
+    fn written_at_once(table: &mut ResourceTable, stream: Resource<DynOutputStream>) -> Result<Resource<DynOutputStream>, TrappableError<ErrorCode>> {
+        let own = table.delete(stream)?;
+        Ok(table.push(Box::new(AtOnce(own)) as DynOutputStream)?)
+    }
+
     pub fn add_to_linker(linker: &mut Linker<State>) -> wasmtime::Result<()> {
         let mut types = linker.instance("wasi:filesystem/types@0.2.12")?;
         with_a_path!(forward, types);
+        types.func_wrap("[method]descriptor.read-via-stream", |mut store: StoreContextMut<'_, State>, (file, offset): (Folder, u64)| {
+            let mut files = store.data_mut().filesystem();
+            told(HostDescriptor::read_via_stream(&mut files, file, offset).and_then(|stream| {
+                let own = files.table.delete(stream)?;
+                Ok(files.table.push(Box::new(AtOnce(own)) as DynInputStream)?)
+            }))
+        })?;
+        types.func_wrap("[method]descriptor.write-via-stream", |mut store: StoreContextMut<'_, State>, (file, offset): (Folder, u64)| {
+            let mut files = store.data_mut().filesystem();
+            let stream = HostDescriptor::write_via_stream(&mut files, file, offset);
+            told(stream.and_then(|stream| written_at_once(files.table, stream)))
+        })?;
+        types.func_wrap("[method]descriptor.append-via-stream", |mut store: StoreContextMut<'_, State>, (file,): (Folder,)| {
+            let mut files = store.data_mut().filesystem();
+            let stream = HostDescriptor::append_via_stream(&mut files, file);
+            told(stream.and_then(|stream| written_at_once(files.table, stream)))
+        })?;
         types.func_wrap_async("[method]descriptor.open-at", |mut store: StoreContextMut<'_, State>, (folder, follow, path, how, flags): (Folder, PathFlags, String, OpenFlags, DescriptorFlags)| {
             Box::new(async move {
                 let (folder, path, rules) = store.data().place(folder, path);
@@ -248,7 +315,7 @@ mod two {
                 }
                 let opened: Told<Folder, _> = told(HostDescriptor::open_at(&mut store.data_mut().filesystem(), folder, follow, path, how, flags).await);
                 if let Ok((Ok(new),)) = &opened {
-                    store.data_mut().tasks.rules.insert(new.rep(), rules);
+                    store.data_mut().shown.rules.insert(new.rep(), rules);
                 }
                 opened
             })

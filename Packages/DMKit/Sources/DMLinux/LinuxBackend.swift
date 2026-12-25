@@ -1,5 +1,6 @@
 import CFirewall
 import DMCore
+import DMRuntime
 import Foundation
 #if canImport(CIndiumLinux)
 import CIndiumLinux
@@ -63,6 +64,7 @@ public final class LinuxBackend: @unchecked Sendable {
         #if canImport(CIndiumLinux)
         if lock.withLock({ booted }) { return }
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        Self.answerMounts()
         _ = try Self.check(ilx_boot(temporary.path, { _, container, _, status in
             LinuxBackend.shared.exited(container, status)
         }, nil))
@@ -151,6 +153,7 @@ public final class LinuxBackend: @unchecked Sendable {
     }
 
     func release(_ number: Int32) {
+        setHandles(nil, for: number)
         lock.withLock {
             numbers.remove(number)
             policies[number] = nil
@@ -249,8 +252,15 @@ public final class LinuxBackend: @unchecked Sendable {
     func mount(_ host: URL, in root: String, at path: String) throws {
         #if canImport(CIndiumLinux)
         EngineFolder.removeLinks(in: host)
-        let can = FolderAbilities(of: host)
-        let result = can.type.withCString { type in
+        _ = try Self.check(Self.withAbilities(of: host) { ilx_mount(root, path, host.path, &$0) }, path)
+        #endif
+    }
+
+    #if canImport(CIndiumLinux)
+    /// What a folder's disk can do, as the bridge has it.
+    private static func withAbilities<T>(of folder: URL, readOnly: Bool = false, _ work: (inout ilx_folder) -> T) -> T {
+        let can = FolderAbilities(of: folder)
+        return can.type.withCString { type in
             can.forbidden.withCString { forbidden in
                 var folder = ilx_folder()
                 folder.type = type
@@ -262,10 +272,50 @@ public final class LinuxBackend: @unchecked Sendable {
                 folder.max_file = UInt64(can.maxFile ?? 0)
                 folder.sparse = can.sparse ? 1 : 0
                 folder.permissions = can.permissions ? 1 : 0
-                return ilx_mount(root, path, host.path, &folder)
+                folder.read_only = readOnly ? 1 : 0
+                return work(&folder)
             }
         }
-        _ = try Self.check(result, path)
+    }
+    #endif
+
+    // MARK: Handles
+
+    /// What the program of a container has, which it may mount itself: `mount -t indium <id> <folder>`.
+    private static let handles = Handles()
+    private final class Handles: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tables: [Int32: HandleFiles] = [:]
+        subscript(_ container: Int32) -> HandleFiles? {
+            get { lock.withLock { tables[container] } }
+            set { lock.withLock { tables[container] = newValue } }
+        }
+    }
+
+    /// - Parameter files: nil: the program is over.
+    func setHandles(_ files: HandleFiles?, for container: Int32) { Self.handles[container] = files }
+
+    /// The program has it no more: nothing is reached any more where it mounted it.
+    func unmountHandle(_ id: String, of container: Int32) {
+        #if canImport(CIndiumLinux)
+        ilx_unmount_handle(container, id)
+        #endif
+    }
+
+    /// Asked by the kernel, on the container's thread. The same table as for the functions of the handle (`HandleFiles`), so nothing
+    /// can be mounted that could not be used with those.
+    /// (Nothing in the user's folder is touched: a link there leads to a place in the container.)
+    private static func answerMounts() {
+        #if canImport(CIndiumLinux)
+        ilx_set_handles { container, id, answer, tell in
+            guard let id, let files = LinuxBackend.handles[container] else { return -2 } // ENOENT
+            let name = String(cString: id)
+            do {
+                let (item, folder) = try files.place(name)
+                LinuxBackend.withAbilities(of: folder, readOnly: !item.writable) { tell?(answer, folder.path, &$0) }
+                return 0
+            } catch { return files[name] == nil ? -2 : -6 } // ENXIO: its disk is not connected
+        }
         #endif
     }
 

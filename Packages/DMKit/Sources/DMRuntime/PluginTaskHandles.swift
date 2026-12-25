@@ -30,10 +30,10 @@ public struct PluginTaskHandles {
     public func call(_ plugin: InstalledPlugin, action: String, id: UUID, args: JSHostValue) throws -> JSHostValue {
         let valid = manages(plugin, id)
         if action == "handle" {
-            return valid ? .object(["id": .string(id.uuidString), "managed": .bool(true)]) : .null
+            return valid ? HandleKind.task.handle(id.uuidString, ["managed": true]) : .null
         }
         guard valid, let task = coordinator.store.task(id) else {
-            throw JSHostError("MessageError", L("This task isn't managed by \"\(plugin.manifest.name)\" (you took back control, the task was deleted, or the plug-in is disabled)"))
+            throw HandleKind.task.gone("the task is not this plugin's to manage any more: the user took it back, or deleted it")
         }
         switch action {
         case "info":

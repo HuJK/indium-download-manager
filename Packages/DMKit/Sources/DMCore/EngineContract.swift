@@ -160,6 +160,8 @@ public protocol EngineHost: AnyObject {
     @discardableResult
     func engine(_ taskID: UUID, create: SubtaskOrder, handle: (any TaskHandle)?) throws -> UUID
     func engine(_ taskID: UUID, subtask: UUID, _ action: SubtaskAction) throws
+    /// The task a subtask is of.
+    func parent(ofSubtask id: UUID) -> UUID?
     /// Whether the task's work goes on without its engine and without the app in front.
     func subtasksGoOn(_ taskID: UUID) -> Bool
     func waitsForSubtasks(_ taskID: UUID) -> Bool

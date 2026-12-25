@@ -419,11 +419,20 @@ struct rules {
     char forbidden[40];
     bool reserved;
     int max_name;
+    bool read_only;
+    // The host took it back: nothing can be reached here any more. (It stays while a file in it is open.)
+    bool gone;
 };
+
+static bool is_gone(struct mount *mount) { return __atomic_load_n(&((const struct rules *) mount->data)->gone, __ATOMIC_ACQUIRE); }
 
 // The app's `FolderAbilities.check`, with an errno.
 static int refuse(struct mount *mount, const char *path) {
     const struct rules *rules = mount->data;
+    if (is_gone(mount))
+        return _ENXIO;
+    if (rules->read_only)
+        return _EROFS;
     const char *name = strrchr(path, '/');
     name = name != NULL ? name + 1 : path;
     int units = 0;
@@ -469,7 +478,16 @@ static int refuse(struct mount *mount, const char *path) {
     return 0;
 }
 
+static int read_only(struct mount *mount) { return is_gone(mount) ? _ENXIO : ((const struct rules *) mount->data)->read_only ? _EROFS : 0; }
+
 static struct fd *folder_open(struct mount *mount, const char *path, int flags, int mode) {
+    if (is_gone(mount))
+        return ERR_PTR(_ENXIO);
+    if ((flags & O_ACCMODE_) != 0 || flags & O_TRUNC_) {
+        int no = read_only(mount);
+        if (no < 0)
+            return ERR_PTR(no);
+    }
     int err = flags & O_CREAT_ && path[0] != '\0' ? refuse(mount, path) : 0;
     // One that is there may be opened, whatever its name.
     struct statbuf st;
@@ -489,6 +507,32 @@ static int folder_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
     int err = (mode & S_IFMT) != 0 && !S_ISREG(mode) ? _EPERM : refuse(mount, path);
     return err < 0 ? err : realfs.mknod(mount, path, mode, dev);
 }
+static int folder_unlink(struct mount *mount, const char *path) {
+    int err = read_only(mount);
+    return err < 0 ? err : realfs.unlink(mount, path);
+}
+static int folder_rmdir(struct mount *mount, const char *path) {
+    int err = read_only(mount);
+    return err < 0 ? err : realfs.rmdir(mount, path);
+}
+static int folder_setattr(struct mount *mount, const char *path, struct attr attr) {
+    int err = read_only(mount);
+    return err < 0 ? err : realfs.setattr(mount, path, attr);
+}
+static int folder_fsetattr(struct fd *fd, struct attr attr) {
+    int err = read_only(fd->mount);
+    return err < 0 ? err : realfs.fsetattr(fd, attr);
+}
+static int folder_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
+    int err = read_only(mount);
+    return err < 0 ? err : realfs.utime(mount, path, atime, mtime);
+}
+static int folder_stat(struct mount *mount, const char *path, struct statbuf *stat) {
+    return is_gone(mount) ? _ENXIO : realfs.stat(mount, path, stat);
+}
+static ssize_t folder_readlink(struct mount *mount, const char *path, char *buf, size_t size) {
+    return is_gone(mount) ? _ENXIO : realfs.readlink(mount, path, buf, size);
+}
 static int folder_umount(struct mount *mount) {
     free(mount->data);
     close(mount->root_fd);
@@ -504,12 +548,40 @@ static const struct fs_ops *app_folder(void) {
         ops.mkdir = folder_mkdir;
         ops.rename = folder_rename;
         ops.mknod = folder_mknod;
+        ops.unlink = folder_unlink;
+        ops.rmdir = folder_rmdir;
+        ops.setattr = folder_setattr;
+        ops.fsetattr = folder_fsetattr;
+        ops.utime = folder_utime;
+        ops.stat = folder_stat;
+        ops.readlink = folder_readlink;
         ops.umount = folder_umount;
         ops.symlink = NULL;
         ops.link = NULL;
         ops.name = "shared";
     }
     return &ops;
+}
+
+// The same, mounted by a container.
+static const struct fs_ops *handle_folder(void) {
+    static struct fs_ops ops;
+    if (ops.name == NULL) {
+        ops = *app_folder();
+        ops.name = "indium";
+    }
+    return &ops;
+}
+
+static struct rules *rules_of(const struct ilx_folder *folder) {
+    struct rules *rules = calloc(1, sizeof(struct rules));
+    if (rules == NULL)
+        return NULL;
+    snprintf(rules->forbidden, sizeof(rules->forbidden), "%s", folder->forbidden);
+    rules->reserved = folder->reserved;
+    rules->max_name = folder->max_name;
+    rules->read_only = folder->read_only;
+    return rules;
 }
 
 // Makes a folder of the container's and says where it really is.
@@ -524,18 +596,15 @@ int ilx_mount(const char *root, const char *path, const char *host_dir, const st
     struct stat host;
     if (stat(host_dir, &host) < 0)
         return errno_map();
-    struct rules *rules = calloc(1, sizeof(struct rules));
+    struct rules *rules = rules_of(folder);
     if (rules == NULL)
         return _ENOMEM;
-    snprintf(rules->forbidden, sizeof(rules->forbidden), "%s", folder->forbidden);
-    rules->reserved = folder->reserved;
-    rules->max_name = folder->max_name;
     int err;
     char point[MAX_PATH];
     IN_ROOT(root, err, err = real_folder(path, point));
     if (err == 0) {
         AS_KERNEL({
-            err = mount_on(app_folder(), host_dir, point, "", "direct", 0);
+            err = mount_on(app_folder(), host_dir, point, "", "direct", folder->read_only ? MS_READONLY_ : 0);
             if (err == 0) {
                 lock(&mounts_lock);
                 mount_at(point)->data = rules;
@@ -547,6 +616,93 @@ int ilx_mount(const char *root, const char *path, const char *host_dir, const st
     }
     free(rules);
     return err;
+}
+
+// ---- What a container mounts itself ----
+
+static ilx_handle_fn find_handle;
+// From asking the app until it is mounted: what it takes back meanwhile is unmounted after that.
+static pthread_mutex_t handles_lock = PTHREAD_MUTEX_INITIALIZER;
+
+struct found_handle {
+    const char *point;
+    const char *id;
+    int flags;
+    int err;
+};
+
+// The app has it: mounted while what it says is there.
+static void mount_found(void *answer, const char *host_dir, const struct ilx_folder *folder) {
+    struct found_handle *found = answer;
+    struct stat host;
+    if (stat(host_dir, &host) < 0) {
+        found->err = _ENXIO;
+        return;
+    }
+    // As Linux says it of a disk that is locked: `mount` tries again with "ro".
+    if (folder->read_only && !(found->flags & MS_READONLY_)) {
+        found->err = _EROFS;
+        return;
+    }
+    struct rules *rules = rules_of(folder);
+    if (rules == NULL) {
+        found->err = _ENOMEM;
+        return;
+    }
+    rules->read_only |= (found->flags & MS_READONLY_) != 0;
+    lock(&mounts_lock);
+    int err = mount_at(found->point) != NULL ? _EBUSY : do_mount(handle_folder(), host_dir, found->point, "direct", found->flags);
+    if (err == 0) {
+        struct mount *mount = mount_at(found->point);
+        mount->data = rules;
+        mount->container = current->container;
+        mount->shown = strdup(found->id);
+        rules = NULL;
+    }
+    unlock(&mounts_lock);
+    free(rules);
+    found->err = err;
+    if (err < 0)
+        return;
+    char root[MAX_PATH];
+    lock(&current->fs->lock);
+    err = generic_getpath(current->fs->root, root);
+    unlock(&current->fs->lock);
+    // Without it a program only knows less of the disk.
+    if (err >= 0)
+        AS_KERNEL(describe(root, dev_fake_from_real(host.st_dev), "direct", folder));
+}
+
+static int mount_handle(const char *source, const char *point, int flags) {
+    struct found_handle found = {.point = point, .id = source, .flags = flags, .err = _ENOENT};
+    ilx_handle_fn find = find_handle;
+    if (find == NULL)
+        return _ENODEV;
+    pthread_mutex_lock(&handles_lock);
+    int err = find(current->container, source, &found, mount_found);
+    pthread_mutex_unlock(&handles_lock);
+    return err < 0 ? err : found.err;
+}
+
+void ilx_set_handles(ilx_handle_fn find) {
+    find_handle = find;
+    mount_handle_hook = mount_handle;
+}
+
+void ilx_unmount_handle(int container, const char *id) {
+    if (!booted)
+        return;
+    pthread_mutex_lock(&handles_lock);
+    lock(&mounts_lock);
+    struct mount *mount, *next;
+    list_for_each_entry_safe(&mounts, mount, next, mounts) {
+        if (mount->fs != handle_folder() || mount->container != container || mount->shown == NULL || strcmp(mount->shown, id) != 0)
+            continue;
+        __atomic_store_n(&((struct rules *) mount->data)->gone, true, __ATOMIC_RELEASE);
+        mount_remove(mount);
+    }
+    unlock(&mounts_lock);
+    pthread_mutex_unlock(&handles_lock);
 }
 
 int ilx_mount_moved(const char *root, const char *path, const char *host_dir) {

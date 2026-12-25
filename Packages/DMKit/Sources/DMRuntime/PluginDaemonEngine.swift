@@ -162,7 +162,7 @@ public final class PluginDaemonEngine: ForegroundOnlyEngine {
         guard isForeground else { return EngineOps.set(message.taskID, .needsForeground, store) }
         host?.engine(message.taskID, state: .running)
         let id = message.taskID, run = run ?? launch(), first = active.insert(id).inserted
-        let seat = seats[id] ?? desk?.seat(.task(id), plugin: plugin, area: area) { [weak self] in self?.tell(page: $0, $1) }
+        let seat = seats[id] ?? desk?.seat(.task(id), plugin: plugin, area: area, files: run.calls.files) { [weak self] in self?.tell(page: $0, $1) }
         seats[id] = seat
         places.set(id, message.folder, rules: message.descriptor.firewall)
         seat?.folder = { [weak self] in self?.store.task(id).flatMap { self?.coordinator?.folder(for: $0) } }
@@ -367,7 +367,8 @@ public final class PluginDaemonEngine: ForegroundOnlyEngine {
             }
         }
         run.program = environment.start(setup)
-        run.ownSeat = desk?.seat(.interface(UUID()), plugin: plugin, area: area) { [weak self] in self?.tell(page: $0, $1) }
+        run.calls.program = run.program
+        run.ownSeat = desk?.seat(.interface(UUID()), plugin: plugin, area: area, files: run.calls.files) { [weak self] in self?.tell(page: $0, $1) }
         let known = JSHostValue.array(store.tasks.filter { $0.engine.id == ref.id }.map { task in
             [
                 "task": .string(task.id.uuidString),
@@ -414,8 +415,8 @@ extension PluginDaemonEngine: ProgramOwner {
     }
     package func seat(_ taskID: UUID) -> ProgramSeat? { seats[taskID] }
     package var ownSeat: ProgramSeat? { run?.ownSeat }
-    package func seat(holding code: String) -> ProgramSeat? {
-        ([run?.ownSeat] + seats.values.map { $0 }).compactMap { $0 }.first { $0.holds(code) }
+    package func seat(holding kind: HandleKind, _ id: String) -> ProgramSeat? {
+        ([run?.ownSeat] + seats.values.map { $0 }).compactMap { $0 }.first { $0.holds(kind, id) }
     }
     package func moveFolder(_ taskID: UUID, _ move: () -> URL?) {
         var place: URL?

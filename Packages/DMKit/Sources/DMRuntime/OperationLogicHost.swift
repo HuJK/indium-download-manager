@@ -219,7 +219,7 @@ public final class OperationLogicHost {
         func end(_ taskID: UUID) {}
         func moveFolder(_ taskID: UUID, _ move: () -> URL?) {}
         func seat(_ taskID: UUID) -> ProgramSeat? { nil }
-        func seat(holding code: String) -> ProgramSeat? { seat.flatMap { $0.holds(code) ? $0 : nil } }
+        func seat(holding kind: HandleKind, _ id: String) -> ProgramSeat? { seat.flatMap { $0.holds(kind, id) ? $0 : nil } }
     }
 
     public init(context: @escaping @MainActor (InstalledPlugin) -> PluginScriptContext) {
@@ -380,7 +380,7 @@ public final class OperationLogicHost {
             if !waits { self?.endIfUnused(plugin.id, entry) }
         }
         entry.calls.browser = browser(for: plugin)
-        entry.seat = Self.seat(runtime, desk, plugin: plugin, area: area, timeout: requestTimeout)
+        entry.seat = Self.seat(runtime, desk, plugin: plugin, area: area, files: entry.calls.files, timeout: requestTimeout)
         running[plugin.id] = entry
         let timeout = self.timeout
         let answers = takeAnswers(plugin.id)
@@ -430,8 +430,8 @@ public final class OperationLogicHost {
     }
 
     /// Pages and questions of an interface's runtime; its pages' events are `indium.on('page')`.
-    static func seat(_ runtime: JSRuntimeHost, _ desk: ProgramDesk?, plugin: InstalledPlugin, area: PluginArea, timeout: TimeInterval) -> ProgramSeat? {
-        desk?.seat(.interface(UUID()), plugin: plugin, area: area) { [weak runtime] event, done in
+    static func seat(_ runtime: JSRuntimeHost, _ desk: ProgramDesk?, plugin: InstalledPlugin, area: PluginArea, files: HandleFiles, timeout: TimeInterval) -> ProgramSeat? {
+        desk?.seat(.interface(UUID()), plugin: plugin, area: area, files: files) { [weak runtime] event, done in
             guard let runtime else { return done() }
             runtime.submit("__indium_call('engine.page', \(event.jsonString))", timeout: timeout) { _ in
                 DispatchQueue.main.async { MainActor.assumeIsolated { done() } }

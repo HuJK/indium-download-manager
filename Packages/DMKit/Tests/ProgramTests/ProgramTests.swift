@@ -40,6 +40,41 @@ final class ProgramTests: XCTestCase {
     func testAComponentDaemonInGo() async throws { try await everything(.goDaemon) }
     func testALinuxDaemon() async throws { try await everything(.linux) }
 
+    func testAScriptLeavesTheUsersFolderAlone() async throws {
+        try await setUp(.script)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let work = root.appendingPathComponent("Work"), all = try XCTUnwrap(desk.folders)
+        try FileManager.default.createDirectory(at: work.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: work.appendingPathComponent("a.txt"))
+        try Data("b".utf8).write(to: work.appendingPathComponent("sub/b.txt"))
+        user.picks = { question in
+            (try? all.add(work, plugin: question.prompt.plugin, task: question.task, question: question.prompt.id, writing: true)).map { .string($0.id) }
+        }
+        let kept = try await result("keeps")
+        XCTAssertEqual(kept, try written(#"""
+        {
+          "folder": "InvalidModificationError", "all": "TypeError", "over": "InvalidModificationError", "nothing": "NotFoundError", "itself": "TypeError", "other": "NotFoundError", "out": "TypeError",
+          "list": ["/a.txt", "/sub/b.txt"], "then": ["new", "own", false]
+        }
+        """#))
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: work.path).sorted(), ["a.txt", "c.txt", "sub", "sub/b.txt"])
+    }
+
+    /// Everything once more, and the same, where an environment has shorter ways to the functions with many bytes
+    /// (docs/architecture-next.md, "handle"): without them all goes the way the interface says. (Linux has none.)
+    func testAScriptWithoutShortcuts() async throws { try await plain(.script) }
+    func testAScriptDaemonWithoutShortcuts() async throws { try await plain(.scriptDaemon) }
+    func testAComponentWithoutShortcuts() async throws { try await plain(.wasm) }
+    func testAComponentDaemonWithoutShortcuts() async throws { try await plain(.wasmDaemon) }
+    func testAComponentWithWASI2WithoutShortcuts() async throws { try await plain(.two) }
+    func testAComponentInGoWithoutShortcuts() async throws { try await plain(.go) }
+
+    private func plain(_ kind: Kind) async throws {
+        ProgramCalls.takesShortcuts = false
+        defer { ProgramCalls.takesShortcuts = true }
+        try await everything(kind)
+    }
+
     /// What goes wrong in a component is the end of its task, and of nothing else.
     func testAComponentInTrouble() async throws { try await trouble(.wasm) }
     func testAComponentWithWASI2InTrouble() async throws { try await trouble(.two) }
@@ -198,7 +233,66 @@ final class ProgramTests: XCTestCase {
         let picked = root.appendingPathComponent("my.list")
         try Data("abcdefg".utf8).write(to: picked)
         let file = try await engine.add(EngineOffer(try PickedFile(picked, engine: engine.ref)))
-        XCTAssertEqual(file?.files?.map(\.name), ["my.list", "cde"])
+        // (Mounted, too: all of it, which nobody can change.)
+        XCTAssertEqual(file?.files?.map(\.name), ["my.list", "cde", "abcdefg true"])
+        XCTAssertEqual(try String(contentsOf: picked, encoding: .utf8), "abcdefg")
+    }
+
+    private func written(_ json: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)) }
+
+    /// Folders the user picked: the functions of a handle and what the environment makes of it do the same.
+    private func folders(_ kind: Kind) async throws {
+        let fm = FileManager.default, work = root.appendingPathComponent("User/Work"), look = root.appendingPathComponent("User/Look")
+        try fm.createDirectory(at: work.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: look, withIntermediateDirectories: true)
+        for (file, text) in [("Work/a.txt", "hello"), ("Work/sub/b.txt", "deep"), ("Look/r.txt", "look"), ("secret.txt", "secret")] {
+            try Data(text.utf8).write(to: root.appendingPathComponent("User/" + file))
+        }
+        // The user's own link: it leads nobody out, and stays.
+        try fm.createSymbolicLink(at: work.appendingPathComponent("link"), withDestinationURL: root.appendingPathComponent("User/secret.txt"))
+        let all = try XCTUnwrap(desk.folders)
+        var asked: [String] = []
+        user.picks = { question in
+            asked.append("\(question.prompt.title) \(question.prompt.writes == true)")
+            let url = question.prompt.id == "work" ? work : look
+            return (try? all.add(url, plugin: question.prompt.plugin, task: question.task, question: question.prompt.id, writing: question.prompt.writes == true)).map { .string($0.id) }
+        }
+        defer { user.picks = nil }
+        let done = try await result("handles")
+        XCTAssertEqual(done, try written(#"""
+        {
+          "about": ["folder", "Work", true, false], "same": true, "mode": "direct",
+          "list": [["a.txt", false, 5], ["sub", true, null]], "part": "ee", "written": "onetwo",
+          "errors": ["NotFoundError", "TypeError", "TypeError", "InvalidModificationError", null, "NotAllowedError", "NotAllowedError"],
+          "mounted": { "read": "onetwo", "moved": true, "back": "from inside", "missing": true, "look": "look", "write": true, "remove": true },
+          "leaks": false, "gone": true, "still": "from inside"
+        }
+        """#))
+        XCTAssertEqual(asked, ["Work true", "Look false"], "the same question is asked once")
+        XCTAssertEqual(try fm.subpathsOfDirectory(atPath: work.path).sorted(), ["link", "native.txt", "new", "new/c.txt", "sub", "sub/a.txt", "sub/b.txt"])
+        XCTAssertEqual(try fm.subpathsOfDirectory(atPath: look.path), ["r.txt"])
+        if kind == .linux {
+            let mounts = try await result("mounts")
+            XCTAssertEqual(mounts, try written(#"""
+            {
+              "locked": "read-only file system", "unknown": "no such file or directory", "path": "no such file or directory", "real": "operation not permitted", "proc": "operation not permitted",
+              "nowhere": "no such file or directory", "first": null, "same": "device or resource busy", "second": null, "function": "NotSupportedError",
+              "listed": ["<id> /srv/b indium ro,direct 0 0", "<id> /mnt/a\\040b indium rw,direct 0 0"], "narrower": true, "busy": "device or resource busy", "free": null,
+              "app": "operation not permitted", "data": "operation not permitted", "empty": true, "left": "remove /srv/b/fresh: read-only file system"
+            }
+            """#))
+        }
+
+        // The user takes it back while the program has it.
+        let id = add("lost")
+        try await wait("it reads there") { self.store.liveProgress[id]?.phase == "from inside" }
+        let given = try XCTUnwrap(all.all(of: plugin.id).first { $0.task == id })
+        all.takeBack(given.id)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        engine.priority(id, [WantedFile(entry: UUID(), path: "x", rank: 1, ranges: [])])
+        let lost = try await ending(id)
+        XCTAssertEqual(lost.engineState, try written(#"{ "functions": "InvalidStateError", "native": true }"#))
+        XCTAssertTrue(fm.fileExists(atPath: work.appendingPathComponent("native.txt").path))
     }
 
     /// The tasks that need nobody but the program.
@@ -234,6 +328,7 @@ final class ProgramTests: XCTestCase {
             "cbc": .array([.string("b267880b277404060df3439246e5675a57f070e7"), .bool(true)]), "ctr": .array([.string("36f385570ebf05ba25cf6e5699dbd38b3b48cc17"), .bool(true)]),
             "gcm": .array([.string("b0a3445fb5bcbe796d07875065b1ac5fdfa7098b"), .bool(true)]), "altered": .string("OperationError"), "unknown": .string("NotSupportedError"),
         ]))
+        try await folders(kind)
         let subtask = try await result("subtask")
         XCTAssertEqual(subtask, .object(["engine": .string("builtin/http"), "first": .string("queued"), "same": .bool(true), "state": .string("completed"),
                                          "files": .array([.object(["path": .string("data.bin"), "size": .number(6), "received": .number(6)])])]))
@@ -451,6 +546,7 @@ final class ProgramTests: XCTestCase {
         registry = PluginRegistry(layout: layout, builtinDirectory: nil)
         desk = ProgramDesk(coordinator: coordinator)
         desk.prompter = user
+        desk.folders = PickedFolders(in: nil)
         desk.openPage = { [unowned self] _ in
             pages.append(Page())
             return pages.last!
@@ -536,7 +632,11 @@ final class ProgramTests: XCTestCase {
     @MainActor private final class User: ProgramPrompter {
         var questions: [ProgramQuestion] = []
         nonisolated init() {}
-        func show(_ question: ProgramQuestion) { questions.append(question) }
+        /// Answers a question about a folder.
+        var picks: ((ProgramQuestion) -> JSONValue?)?
+        func show(_ question: ProgramQuestion) {
+            if question.prompt.kind == .folder { question.answer(picks?(question)) } else { questions.append(question) }
+        }
         func hide(_ question: ProgramQuestion) { questions.removeAll { $0 === question } }
         func remind(_ question: ProgramQuestion) {}
         func answer(_ value: JSONValue?) { questions.removeFirst().answer(value) }

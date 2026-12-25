@@ -50,7 +50,7 @@ func serve(conn *os.File) {
 				continue
 			}
 			asked, name = m["id"], file["name"]
-			call(3, "picked.read", object{"handle": file["handle"], "offset": 2, "length": 3})
+			call(3, "file.read", object{"id": file["id"], "offset": 2, "length": 3})
 		case m["type"] == "reply" && m["id"] == 3.0:
 			text, _ := m["result"].(string)
 			data, _ := base64.StdEncoding.DecodeString(text)

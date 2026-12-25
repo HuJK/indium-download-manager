@@ -4,7 +4,7 @@
 //! .gz (one file), .tar.gz / .tgz, .tar and .zip. Entries keep their folders; when an archive does not have one top folder
 //! of its own, its entries go into a folder named after the archive.
 
-wit_bindgen::generate!({ world: "task", path: "wit", generate_all });
+wit_bindgen::generate!({ world: "task-program", path: "wit", generate_all });
 
 use exports::indium::plugin::engine::{Answer, Begin, Change, ChildNews, Guest, Offer, PageDetail, StopReason, TaskFile, WantedFile, WebPage};
 use flate2::bufread::MultiGzDecoder;

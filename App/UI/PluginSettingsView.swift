@@ -11,6 +11,8 @@ struct PluginSettingsView: View {
     @State private var draft: [String: JSONValue] = [:]
     @State private var login: LoginRequest?
     @State private var removing: InstalledPlugin?
+    @State private var folders: [PickedFolders.Folder] = []
+    @State private var deletion: Deletion?
     #if !STORE_BUILD
     /// A newer side-loaded version that asks for more, open for review (here: a sheet inside the form is lost).
     @State private var reviewing: UserscriptInstallRequest?
@@ -115,6 +117,7 @@ struct PluginSettingsView: View {
                 }
                 // The user's custody choice changes the manifest the app uses: show the current one.
                 PermissionsSection(manifest: model.plugins.plugin(plugin.id)?.manifest ?? plugin.manifest)
+                if !folders.isEmpty { foldersSection }
                 if let current = model.plugins.plugin(plugin.id) {
                     Section {
                         NavigationLink {
@@ -140,6 +143,8 @@ struct PluginSettingsView: View {
                 }
             }
             .removePluginAlert($removing) { dismiss() }
+            .asks($deletion)
+            .onAppear(perform: loadFolders)
             .navigationTitle(plugin.manifest.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -163,6 +168,26 @@ struct PluginSettingsView: View {
             .task { await model.refreshAccounts(plugin) }
         }
     }
+
+    /// The user's folders it was given (`prompt.folder`).
+    private var foldersSection: some View {
+        Section("Folders") {
+            ForEach(folders) { folder in
+                let name = model.pluginService.desk.folders?.name(folder) ?? ""
+                LabeledContent { FolderAccess(writable: folder.writable) } label: { Label(name, systemImage: "folder") }
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button {
+                            deletion = Deletion(title: L("Take back access to \"\(name)\"?"), button: L("Take Back Access")) {
+                                model.pluginService.desk.folders?.takeBack(folder.id)
+                                loadFolders()
+                            }
+                        } label: { Label("Take Back Access", systemImage: "folder.badge.minus").labelStyle(.iconOnly) }.tint(.red)
+                    }
+            }
+        }
+    }
+
+    private func loadFolders() { folders = model.pluginService.desk.folders?.all(of: plugin.id) ?? [] }
 }
 
 /// One declared account: whether it is signed in, sign in, and clear the login.

@@ -623,7 +623,8 @@ final class TorrentEngineTests: XCTestCase {
         places.unplugged = [place]
         try await waitUntil("out of the session") { !client.engine.isInSession(taskID) }
         try await waitUntil("waits for the disk") { client.store.task(taskID)?.state == .needsUser }
-        XCTAssertTrue(client.store.task(taskID)?.entries.first?.error?.contains("disk") == true)
+        // (One of the two may be there already.)
+        XCTAssertTrue(client.store.task(taskID)?.entries.contains { $0.error?.contains("disk") == true } == true)
 
         places.unplugged = []
         try await waitUntil("back by itself") { client.engine.isInSession(taskID) }

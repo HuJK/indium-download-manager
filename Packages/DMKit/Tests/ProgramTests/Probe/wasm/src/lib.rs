@@ -3,12 +3,12 @@
 #[cfg(feature = "daemon")]
 wit_bindgen::generate!({ world: "daemon-program", path: "../../../../../../Wasm/wit", generate_all });
 #[cfg(not(feature = "daemon"))]
-wit_bindgen::generate!({ world: "task", path: "../../../../../../Wasm/wit", generate_all });
+wit_bindgen::generate!({ world: "task-program", path: "../../../../../../Wasm/wit", generate_all });
 
 use exports::indium::plugin::engine::{Answer, Begin, Change, ChildNews, Guest, Listing, Offer, PageDetail, StopReason, TaskFile, TaskKind, WantedFile, WebPage};
 use futures::channel::oneshot;
 use indium::plugin::types::{Any, Error, FileSpec, Login, PickedFile, Request, Subtask, TaskState};
-use indium::plugin::{context, crypto, files, http, jar, media, picked, prompt, report, storage, subtasks, web};
+use indium::plugin::{context, crypto, file as picked, files, folder, http, jar, media, page as pages, prompt, report, storage, subtasks, web};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
@@ -172,8 +172,8 @@ fn request(url: String) -> http::FetchRequest {
     }
 }
 
-fn load(url: &str) -> web::Load {
-    web::Load { url: Some(url.into()), until: None, timeout: None, user_agent: None, record: None }
+fn load(url: &str) -> pages::Load {
+    pages::Load { url: Some(url.into()), until: None, timeout: None, user_agent: None, record: None }
 }
 
 async fn scenario(name: &str, begin: &Begin) -> Result<Option<Value>, Error> {
@@ -250,6 +250,49 @@ async fn scenario(name: &str, begin: &Begin) -> Result<Option<Value>, Error> {
             answer["unknown"] = crypto::digest("MD5", &data).err().map(|e| e.name).into();
             answer
         }
+        // Folders of the user's: with the functions of the handle, and with WASI's.
+        "handles" => {
+            let ask = |id: &str, title: &str, write: bool| {
+                prompt::folder(Some(task.clone()), write, false, prompt::Question { id: Some(id.into()), title: Some(title.into()), message: None })
+            };
+            let (work, again, look) = (ask("work", "Work", true).await?.unwrap(), ask("work", "Work", true).await?.unwrap(), ask("look", "Look", false).await?.unwrap());
+            let id = work.id.clone();
+            let read = async |path: &str, offset: u64, length: u32| folder::read(id.clone(), path.into(), offset, length).await.map(|b| String::from_utf8(b).unwrap());
+            let mut answer = json!({ "about": [work.kind, work.name, work.writable, look.writable], "same": again.id == id, "mode": folder::info(id.clone()).await?.mode });
+            answer["list"] = folder::list(id.clone(), "".into()).await?.into_iter().map(|e| json!([e.name, e.folder, e.size])).collect();
+            answer["part"] = read("sub/b.txt", 1, 2).await?.into();
+            folder::write(id.clone(), "new/c.txt".into(), None, b"one".to_vec()).await?;
+            folder::write(id.clone(), "new/c.txt".into(), Some(3), b"two".to_vec()).await?;
+            answer["written"] = read("new/c.txt", 0, 100).await?.into();
+            folder::move_(id.clone(), "a.txt".into(), "sub/a.txt".into()).await?;
+            folder::make(id.clone(), "empty".into()).await?;
+            answer["errors"] = json!([
+                name_of(read("none", 0, 1).await), name_of(read("../out", 0, 1).await), name_of(read("link", 0, 9).await), name_of(folder::remove(id.clone(), "sub".into()).await),
+                name_of(folder::remove(id.clone(), "empty".into()).await), name_of(folder::write(look.id.clone(), "x".into(), None, b"x".to_vec()).await), name_of(folder::remove(look.id.clone(), "r.txt".into()).await),
+            ]);
+            let (at, there) = (files::mount(id.clone()).await?, files::mount(look.id).await?);
+            std::fs::write(format!("{at}/native.txt"), "from inside").map_err(io)?;
+            answer["mounted"] = json!({
+                "read": std::fs::read_to_string(format!("{at}/new/c.txt")).map_err(io)?, "moved": std::fs::exists(format!("{at}/sub/a.txt")).map_err(io)?, "back": read("native.txt", 0, 100).await?,
+                "missing": std::fs::read(format!("{at}/none")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound), "look": std::fs::read_to_string(format!("{there}/r.txt")).map_err(io)?,
+                "write": std::fs::write(format!("{there}/x.txt"), "x").is_err(), "remove": std::fs::remove_file(format!("{there}/r.txt")).is_err(),
+            });
+            answer["leaks"] = std::fs::read_to_string(format!("{at}/link")).is_ok_and(|t| t.contains("secret")).into();
+            files::unmount(id.clone()).await?;
+            answer["gone"] = std::fs::read(format!("{at}/native.txt")).is_err().into();
+            answer["still"] = read("native.txt", 0, 100).await?.into();
+            answer
+        }
+        // The user takes a folder back.
+        "lost" => {
+            let event = next(task, "priority");
+            let about = prompt::Question { id: Some("work".into()), title: Some("Work".into()), message: None };
+            let work = prompt::folder(Some(task.clone()), true, false, about).await?.unwrap();
+            let at = files::mount(work.id.clone()).await?;
+            report::progress(task, &told(&std::fs::read_to_string(format!("{at}/native.txt")).map_err(io)?));
+            waited(event).await;
+            json!({ "functions": name_of(folder::read(work.id, "native.txt".into(), 0, 1).await), "native": std::fs::read(format!("{at}/native.txt")).is_err() })
+        }
         "subtask" => {
             let done = next(task, "finished");
             let order = subtasks::Order { files: vec![file("data.bin", Some(address(setting("server") + "/data.bin")))], engine: None, options: vec![], firewall: None };
@@ -267,10 +310,10 @@ async fn scenario(name: &str, begin: &Begin) -> Result<Option<Value>, Error> {
         "page" => {
             let message = next(task, "message");
             let page = web::open(Some(task.clone()), load("https://a.test/page")).await?;
-            let answer = web::evaluate(page.id.clone(), "return arg.x".into(), any(&json!({ "x": [1, "two"] }))).await?;
+            let answer = pages::evaluate(page.id.clone(), "return arg.x".into(), any(&json!({ "x": [1, "two"] }))).await?;
             let event = waited(message).await;
             let pages = web::pages(Some(task.clone())).await?.len();
-            web::close(page.id).await?;
+            pages::close(page.id).await?;
             json!({
                 "url": page.url, "title": page.title, "value": value(&answer), "data": event["data"], "from": event["from"], "mainFrame": event["mainFrame"], "pages": pages,
                 "left": web::pages(Some(task.clone())).await?.len(),
@@ -415,11 +458,13 @@ fn host(url: &str) -> &str {
 
 impl Guest for Probe {
     async fn add(offer: Offer, _: Vec<(String, Any)>) -> Result<Answer, Error> {
-        if let Some(PickedFile { handle, name, size, .. }) = offer.file {
-            let part = picked::read(handle, 2, 3).await?;
+        if let Some(PickedFile { id, name, size, .. }) = offer.file {
+            let (part, at) = (picked::read(id.clone(), 2, 3).await?, files::mount(id).await?);
+            let native = std::fs::read_to_string(&at).map_err(io)?;
+            let kept = std::fs::write(&at, "").is_err() && std::fs::remove_file(&at).is_err();
             let mut whole = file(&name, None);
             whole.size = Some(size);
-            return Ok(Answer::Files(Listing { name: None, files: vec![whole, file(&String::from_utf8_lossy(&part), None)] }));
+            return Ok(Answer::Files(Listing { name: None, files: vec![whole, file(&String::from_utf8_lossy(&part), None), file(&format!("{native} {kept}"), None)] }));
         }
         Ok(match host(offer.url.as_deref().unwrap_or_default()) {
             "no" => Answer::No,
@@ -493,7 +538,7 @@ impl Guest for Probe {
 mod daemon {
     use super::*;
     use exports::indium::plugin::daemon::{BrowserEvent, Guest, KnownTask, PageRequest, PageResponse, Summary, TaskHandle};
-    use indium::plugin::{browser, tasks};
+    use indium::plugin::{browser, tab, task as managed, tasks};
 
     static KNOWN: Mutex<Vec<Value>> = Mutex::new(vec![]);
     static STATES: Mutex<Vec<&str>> = Mutex::new(vec![]);
@@ -520,16 +565,16 @@ mod daemon {
                         request: Some("r1".into()),
                     };
                     let Some(made) = tasks::create(draft).await? else { return answer(200, vec![], json!({ "made": null })) };
-                    let added = tasks::add(made.id.clone(), vec![at("c.bin")]).await?;
-                    let files: Vec<_> = tasks::info(made.id).await?.files.into_iter().map(|f| f.name).collect();
+                    let added = managed::add(made.id.clone(), vec![at("c.bin")]).await?;
+                    let files: Vec<_> = managed::info(made.id).await?.files.into_iter().map(|f| f.name).collect();
                     let mine: Vec<_> = tasks::mine().await?.into_iter().map(|t| t.title).collect();
                     answer(200, vec![], json!({ "managed": made.managed, "added": added.len(), "files": files, "mine": mine }))
                 }
                 "/api/browser" => {
                     let tab = browser::tabs().await?.remove(0);
-                    let answered = browser::evaluate(tab.id.clone(), "return arg".into(), any(&json!({ "a": [1] }))).await?;
+                    let answered = tab::evaluate(tab.id.clone(), "return arg".into(), any(&json!({ "a": [1] }))).await?;
                     browser::set_badge("go".into(), "3".into()).await?;
-                    let found = browser::requests(tab.id).await?.remove(0);
+                    let found = tab::requests(tab.id).await?.remove(0);
                     answer(200, vec![], json!({
                         "heard": *HEARD.lock().unwrap(), "title": tab.title, "value": value(&answered),
                         "opened": browser::open(Some("https://a.test/new".into()), false).await?.url,

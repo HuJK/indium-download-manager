@@ -125,8 +125,8 @@ package enum SubtaskCall {
                     handle?.release()
                     throw error
                 }
-                return ["id": .string(id.uuidString), "engine": .string(order.engine ?? handle?.engine.id ?? EngineRef.http.id), "state": "queued", "received": 0,
-                        "files": .array([]), "needsLogin": false]
+                return HandleKind.subtask.handle(id.uuidString, ["engine": .string(order.engine ?? handle?.engine.id ?? EngineRef.http.id), "state": "queued", "received": 0,
+                                                                 "files": .array([]), "needsLogin": false])
             case .child(let id, let action):
                 try host.engine(taskID, subtask: id, action)
                 return .null

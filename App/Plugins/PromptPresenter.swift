@@ -97,6 +97,8 @@ private struct PromptView: View {
     let question: ProgramQuestion
     @State private var written: [String: JSONValue] = [:]
     @State private var ticked: Set<Int>?
+    @State private var picking = false
+    @State private var failure: String?
     private var chosen: Set<Int> { ticked ?? Set((prompt.files ?? []).indices) }
 
     private var prompt: TaskPrompt { question.prompt }
@@ -147,6 +149,19 @@ private struct PromptView: View {
             Form {
                 Section { FileChoiceRows(files: prompt.files ?? [], chosen: Binding(get: { chosen }, set: { ticked = $0 })) } header: { Text(asker).textCase(nil) }
             }
+        case .folder:
+            Form {
+                Section {
+                    if let message = prompt.message { Text(message) }
+                    LabeledContent("Access") { FolderAccess(writable: prompt.writes == true) }
+                } footer: { Text(asker) }
+                Section {
+                    Button { picking = true } label: { Label("Choose Folder", systemImage: "folder.badge.questionmark") }
+                } footer: {
+                    if let failure { Text(failure).foregroundStyle(.red) }
+                }
+            }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { if case .success(let url) = $0 { give(url) } }
         case .web:
             VStack(spacing: 0) {
                 note
@@ -162,6 +177,14 @@ private struct PromptView: View {
         }
     }
 
+    private func give(_ url: URL) {
+        guard let folders = model.pluginService.desk.folders else { return }
+        do {
+            let folder = try folders.add(url, plugin: prompt.plugin, task: question.task, question: prompt.id, writing: prompt.writes == true)
+            question.answer(.string(folder.id))
+        } catch { failure = error.localizedDescription }
+    }
+
     private var note: some View {
         VStack(alignment: .leading, spacing: 2) {
             if let message = prompt.message { Text(message).font(.callout) }
@@ -170,6 +193,12 @@ private struct PromptView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal).padding(.vertical, 8)
     }
+}
+
+/// What a plug-in may do in a folder of the user's.
+struct FolderAccess: View {
+    let writable: Bool
+    var body: some View { Text(writable ? "Read and Write" : "Read Only") }
 }
 
 /// A website the program watches, under a bar of the app's with where it is.

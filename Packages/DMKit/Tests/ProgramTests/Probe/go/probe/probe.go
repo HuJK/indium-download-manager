@@ -20,9 +20,11 @@ import (
 	"wit_component/indium_plugin_context"
 	"wit_component/indium_plugin_crypto"
 	"wit_component/indium_plugin_engine"
+	"wit_component/indium_plugin_folder"
 	"wit_component/indium_plugin_http"
 	"wit_component/indium_plugin_jar"
 	"wit_component/indium_plugin_media"
+	"wit_component/indium_plugin_page"
 	"wit_component/indium_plugin_prompt"
 	"wit_component/indium_plugin_report"
 	"wit_component/indium_plugin_files"
@@ -276,6 +278,55 @@ func Scenario(begin indium_plugin_engine.Begin) any {
 		}
 		answer["unknown"] = indium_plugin_crypto.Digest("MD5", data).Err().Name
 		return answer
+	// Folders of the user's: with the functions of the handle, and with WASI's.
+	case "handles":
+		folder := func(id, title string, write bool) PickedFolder {
+			return Get(indium_plugin_prompt.Folder(Some(task), write, false, indium_plugin_prompt.Question{Id: Some(id), Title: Some(title), Message: None[string]()})).Some()
+		}
+		work, again, look := folder("work", "Work", true), folder("work", "Work", true), folder("look", "Look", false)
+		read := func(path string, offset uint64, length uint32) Result[[]byte, Error] { return indium_plugin_folder.Read(work.Id, path, offset, length) }
+		answer := Object{"about": List{work.Kind, work.Name, work.Writable, look.Writable}, "same": work.Id == again.Id, "mode": Get(indium_plugin_folder.Info(work.Id)).Mode}
+		entries := List{}
+		for _, e := range Get(indium_plugin_folder.List(work.Id, "")) {
+			entries = append(entries, List{e.Name, e.Folder, Or(e.Size)})
+		}
+		answer["list"], answer["part"] = entries, string(Get(read("sub/b.txt", 1, 2)))
+		Get(indium_plugin_folder.Write(work.Id, "new/c.txt", None[uint64](), []byte("one")))
+		Get(indium_plugin_folder.Write(work.Id, "new/c.txt", Some[uint64](3), []byte("two")))
+		answer["written"] = string(Get(read("new/c.txt", 0, 100)))
+		Get(indium_plugin_folder.Move(work.Id, "a.txt", "sub/a.txt"))
+		Get(indium_plugin_folder.Make(work.Id, "empty"))
+		answer["errors"] = List{nameOf(read("none", 0, 1)), nameOf(read("../out", 0, 1)), nameOf(read("link", 0, 9)), nameOf(indium_plugin_folder.Remove(work.Id, "sub")),
+			nameOf(indium_plugin_folder.Remove(work.Id, "empty")), nameOf(indium_plugin_folder.Write(look.Id, "x", None[uint64](), []byte("x"))), nameOf(indium_plugin_folder.Remove(look.Id, "r.txt"))}
+		at, there := Get(indium_plugin_files.Mount(work.Id)), Get(indium_plugin_files.Mount(look.Id))
+		check(os.WriteFile(at+"/native.txt", []byte("from inside"), 0o644))
+		inside, err := os.ReadFile(at + "/new/c.txt")
+		check(err)
+		seen, err := os.ReadFile(there + "/r.txt")
+		check(err)
+		_, moved := os.Stat(at + "/sub/a.txt")
+		_, missing := os.ReadFile(at + "/none")
+		answer["mounted"] = Object{"read": string(inside), "moved": moved == nil, "back": string(Get(read("native.txt", 0, 100))), "missing": os.IsNotExist(missing), "look": string(seen),
+			"write": os.WriteFile(there+"/x.txt", nil, 0o644) != nil, "remove": os.Remove(there+"/r.txt") != nil}
+		link, _ := os.ReadFile(at + "/link")
+		answer["leaks"] = strings.Contains(string(link), "secret")
+		Get(indium_plugin_files.Unmount(work.Id))
+		_, gone := os.ReadFile(at + "/native.txt")
+		answer["gone"], answer["still"] = gone != nil, string(Get(read("native.txt", 0, 100)))
+		return answer
+	// The user takes a folder back.
+	case "lost":
+		expect(task, "priority")
+		about := indium_plugin_prompt.Question{Id: Some("work"), Title: Some("Work"), Message: None[string]()}
+		work := Get(indium_plugin_prompt.Folder(Some(task), true, false, about)).Some()
+		at := Get(indium_plugin_files.Mount(work.Id))
+		text, err := os.ReadFile(at + "/native.txt")
+		check(err)
+		told(task, string(text))
+		when(task, "priority", func(any) {
+			_, native := os.ReadFile(at + "/native.txt")
+			done(task, Object{"functions": nameOf(indium_plugin_folder.Read(work.Id, "native.txt", 0, 1)), "native": native != nil})
+		})
 	case "subtask":
 		expect(task, "finished")
 		child := Get(indium_plugin_subtasks.Create(task, indium_plugin_subtasks.Order{Files: []FileSpec{File("data.bin", setting("server")+"/data.bin")}}))
@@ -286,17 +337,17 @@ func Scenario(begin indium_plugin_engine.Begin) any {
 	case "refused":
 		return Object{
 			"scheme": nameOf(indium_plugin_subtasks.Create(task, indium_plugin_subtasks.Order{Files: []FileSpec{File("", "file:///etc/passwd")}})),
-			"page":   nameOf(indium_plugin_web.Open(Some(task), indium_plugin_web.Load{Url: Some("https://elsewhere.test/")})),
+			"page":   nameOf(indium_plugin_web.Open(Some(task), indium_plugin_page.Load{Url: Some("https://elsewhere.test/")})),
 			"host":   nameOf(indium_plugin_http.Fetch(indium_plugin_http.FetchRequest{Url: "https://elsewhere.test/"})),
 		}
 	case "page":
 		expect(task, "message")
-		page := Get(indium_plugin_web.Open(Some(task), indium_plugin_web.Load{Url: Some("https://a.test/page")}))
-		answer := Get(indium_plugin_web.Evaluate(page.Id, "return arg.x", AnyOf(Object{"x": List{1, "two"}})))
+		page := Get(indium_plugin_web.Open(Some(task), indium_plugin_page.Load{Url: Some("https://a.test/page")}))
+		answer := Get(indium_plugin_page.Evaluate(page.Id, "return arg.x", AnyOf(Object{"x": List{1, "two"}})))
 		when(task, "message", func(event any) {
 			out := event.(Object)
 			out["pages"] = len(Get(indium_plugin_web.Pages(Some(task))))
-			Get(indium_plugin_web.Close(page.Id))
+			Get(indium_plugin_page.Close(page.Id))
 			out["url"], out["title"], out["value"] = Or(page.Url), page.Title, Value(answer)
 			out["left"] = len(Get(indium_plugin_web.Pages(Some(task))))
 			done(task, out)

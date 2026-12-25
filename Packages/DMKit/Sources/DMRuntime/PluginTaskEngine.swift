@@ -57,7 +57,8 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
         setup.connection = offer.request.connection
         setup.ended = { asked.fail($0 ?? UserFacingError(L("The plug-in's engine ended without an answer"))) }
         let program = environment.start(setup)
-        asked.ownSeat = desk?.seat(.interface(UUID()), plugin: context.plugin, area: area) { [weak program] event, done in
+        calls.program = program
+        asked.ownSeat = desk?.seat(.interface(UUID()), plugin: context.plugin, area: area, files: calls.files) { [weak program] event, done in
             guard let program, let params = event.objectValue else { return done() }
             program.call("engine.page", params, patience: self.timeout) { _ in done() }
         }
@@ -209,7 +210,8 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
             self.host?.engine(taskID, state: .failed(why.map { L("The plug-in's engine stopped: \($0)") } ?? L("The plug-in's engine ended before the task was finished")))
         }
         run.program = environment.start(setup)
-        run.seat = desk?.seat(.task(taskID), plugin: context.plugin, area: area) { [weak run, timeout] event, done in
+        run.calls.program = run.program
+        run.seat = desk?.seat(.task(taskID), plugin: context.plugin, area: area, files: run.calls.files) { [weak run, timeout] event, done in
             guard let run, let params = event.objectValue else { return done() }
             run.program.call("engine.page", params, patience: timeout) { result in
                 if case .failure(let error) = result { context.logger(.error, "engine.page failed: \(error.localizedDescription)") }
@@ -230,7 +232,7 @@ extension PluginTaskEngine: ProgramOwner {
     package func end(_ taskID: UUID) { endRun(taskID) }
     package func seat(_ taskID: UUID) -> ProgramSeat? { runs[taskID]?.seat }
     package var ownSeat: ProgramSeat? { nil }
-    package func seat(holding code: String) -> ProgramSeat? { runs.values.lazy.compactMap(\.seat).first { $0.holds(code) } }
+    package func seat(holding kind: HandleKind, _ id: String) -> ProgramSeat? { runs.values.lazy.compactMap(\.seat).first { $0.holds(kind, id) } }
     package func moveFolder(_ taskID: UUID, _ move: () -> URL?) { places.move(taskID, move) }
 }
 
@@ -243,6 +245,6 @@ private final class Asked: ProgramOwner {
     func serves(_ taskID: UUID) -> Bool { false }
     func end(_ taskID: UUID) {}
     func seat(_ taskID: UUID) -> ProgramSeat? { nil }
-    func seat(holding code: String) -> ProgramSeat? { ownSeat.flatMap { $0.holds(code) ? $0 : nil } }
+    func seat(holding kind: HandleKind, _ id: String) -> ProgramSeat? { ownSeat.flatMap { $0.holds(kind, id) ? $0 : nil } }
     func moveFolder(_ taskID: UUID, _ move: () -> URL?) {}
 }
