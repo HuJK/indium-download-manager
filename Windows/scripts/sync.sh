@@ -6,8 +6,9 @@ top=$(cd "$(dirname "$0")/../.." && pwd)
 scratch=${INDIUM_WINDOWS_SCRATCH:-/Volumes/DATA/scratch/indium-windows}
 . "$scratch/machines"
 cd "$top"
-git ls-files -co --exclude-standard -- Packages Desktop App/BuiltinPlugins App/PreinstalledPlugins App/Licenses Samples Translations Windows Linux/include Wasm/include Wasm/wit docs \
-    ':!Packages/*/Binaries/*.a' ':!docs/images' | sort -u | while IFS= read -r file; do if [ -f "$file" ]; then printf '%s\n' "$file"; fi; done > "$scratch/files.txt"
+# (What the build scripts here made is not git's.)
+{ git ls-files -co --exclude-standard -- Packages Desktop App/BuiltinPlugins App/PreinstalledPlugins App/Licenses Samples Translations Windows Linux/include Wasm/include Wasm/wit docs \
+    ':!Packages/*/Binaries/*.a' ':!docs/images'; find Packages/*/Binaries/windows-x64 Packages/DMWebView2/Binaries/include -type f ! -name '.*'; } | sort -u | while IFS= read -r file; do if [ -f "$file" ]; then printf '%s\n' "$file"; fi; done > "$scratch/files.txt"
 # The libraries are large, and a program that still runs holds them: only those that are new.
 libraries=$(grep '/Binaries/windows-x64/' "$scratch/files.txt" || true)
 : > "$scratch/new.txt"
