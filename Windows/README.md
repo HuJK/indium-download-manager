@@ -129,9 +129,11 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
 
 已知但還沒驗證的：閃退紀錄在 Java 也在同一個程式裡的時候沒有實際當過一次（各種當法是用獨立的小程式測的）。
 
-原因還沒查出來的，各只遇到一次：
+原因還沒查出來的：
 
 - 下載到一半離開再開，有一次從頭抓，沒有接著抓。後來同樣的情形又在測試裡遇到一次，找到一個說得通的原因：進度紀錄寫不進去時沒有人知道
   （別的程式剛好開著那個檔案）。現在會等一下再寫（`Data.write(whole:)`，任務清單、設定、cookie 也一樣）。沒有當場抓到，所以不敢說一定是它。
-- `StreamEngineTests` 有一次在 `dispatch.dll` 裡當掉，之後同一組跑了 140 次沒有再出現。堆疊看不出是誰呼叫的。
-  那組測試用 Foundation 的 `URLSession`；app 的下載、插件和市場都用 libcurl，只有安裝油猴腳本（`UserscriptInstaller`）用到 `URLSession`。
+- Foundation 的 `URLSession` 在 Windows 上偶爾讓程式在 `dispatch.dll` 裡當掉。`StreamEngineTests` 遇過一次；2026-12-27 用一個迴圈重現：
+  每次開一個新的伺服器、用新的 `URLSession` 抓一次、把伺服器關掉，跑十秒，18 個程式裡當掉 2 個，另外 2 個 50 秒後還沒結束（當時電腦很忙，沒看到它們在等什麼）。伺服器不關的話 8 個都沒事，
+  不用 `URLSession`、只用 socket 做同樣的事也沒事。堆疊只看得到 dispatch 自己的執行緒，還沒往下查。
+  app 的下載、插件、市場都用 libcurl，網頁的代理也不經過它；只有安裝油猴腳本（`UserscriptInstaller`）用到 `URLSession`。
