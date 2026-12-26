@@ -7,6 +7,12 @@
 #include <pthread.h>
 #include <spawn.h>
 
+#ifdef __linux__
+#include <atomic>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 #define HIDDEN extern "C" __attribute__((visibility("hidden"), used))
 
 HIDDEN int connect(int fd, sockaddr const *address, socklen_t length) { return indium_connect(fd, address, length); }
@@ -24,9 +30,11 @@ HIDDEN int bind(int fd, sockaddr const *address, socklen_t length) { return indi
 HIDDEN int listen(int fd, int backlog) { return indium_listen(fd, backlog); }
 HIDDEN int setsockopt(int fd, int level, int name, void const *value, socklen_t length) { return indium_setsockopt(fd, level, name, value, length); }
 HIDDEN int close(int fd) { return indium_close(fd); }
+#ifdef __APPLE__
 HIDDEN int kevent(int kq, struct kevent const *changes, int count, struct kevent *events, int room, struct timespec const *timeout) {
     return indium_kevent(kq, changes, count, events, room, timeout);
 }
+#endif
 HIDDEN int poll(struct pollfd *fds, nfds_t count, int timeout) { return indium_poll(fds, count, timeout); }
 HIDDEN int getaddrinfo(char const *host, char const *service, addrinfo const *hints, addrinfo **result) {
     return indium_getaddrinfo(host, service, hints, result);
@@ -71,6 +79,11 @@ HIDDEN int pthread_create(pthread_t *thread, pthread_attr_t const *attributes, v
     return error;
 }
 
+#ifndef __APPLE__
+// An old way to look a name up, which nobody was asked about (libxml2's own HTTP, which nothing uses).
+HIDDEN hostent *gethostbyname(char const *) { return nullptr; }
+#endif
+
 static int refused() {
     errno = EPERM;
     return -1;
@@ -81,16 +94,74 @@ HIDDEN int openat(int, char const *, int, ...) { return refused(); }
 HIDDEN int linkat(int, char const *, int, char const *, int) { return refused(); }
 HIDDEN int renameat(int, char const *, int, char const *) { return refused(); }
 HIDDEN int unlinkat(int, char const *, int) { return refused(); }
+#ifdef __APPLE__
 HIDDEN int fclonefileat(int, int, char const *, uint32_t) {
     errno = ENOTSUP; // a copy is made with open() then
     return -1;
 }
 HIDDEN int clonefile(char const *, char const *, uint32_t) { return fclonefileat(0, 0, nullptr, 0); }
+#endif
 HIDDEN int mkstemp(char *) { return refused(); }
 HIDDEN int mkostemp(char *, int) { return refused(); }
+#ifdef __APPLE__
 HIDDEN int shm_open(char const *, int, ...) { return refused(); }
+#endif
 HIDDEN int fork(void) { return refused(); }
 HIDDEN int execve(char const *, char *const[], char *const[]) { return refused(); }
 HIDDEN int execvp(char const *, char *const[]) { return refused(); }
+#ifdef __linux__
+#ifdef __GLIBC__
+typedef timespec *Patience;
+typedef mmsghdr *Messages;
+#else
+typedef timespec const *Patience;
+typedef mmsghdr const *Messages;
+#endif
+// Several datagrams with one call: each is asked about.
+HIDDEN int recvmmsg(int fd, mmsghdr *messages, unsigned count, int flags, Patience) {
+    unsigned done = 0;
+    for (; done < count; ++done) {
+        ssize_t const size = indium_recvmsg(fd, &messages[done].msg_hdr, (flags & ~MSG_WAITFORONE) | (done ? MSG_DONTWAIT : 0));
+        if (size < 0) break;
+        messages[done].msg_len = static_cast<unsigned>(size);
+    }
+    return done ? static_cast<int>(done) : -1;
+}
+HIDDEN int sendmmsg(int fd, Messages messages, unsigned count, int flags) {
+    unsigned done = 0;
+    for (; done < count; ++done) {
+        ssize_t const size = indium_sendmsg(fd, &messages[done].msg_hdr, flags);
+        if (size < 0) break;
+        const_cast<mmsghdr *>(messages)[done].msg_len = static_cast<unsigned>(size);
+    }
+    return done ? static_cast<int>(done) : -1;
+}
+// Asked of the kernel by number. Rust does that for its locks, for random numbers, and on Android to take a connection.
+// (C++ does it to begin a `static` in a function, so there may be none here: not SYS.)
+static std::atomic<long (*)(long, ...)> ask_kernel{nullptr};
+HIDDEN long syscall(long number, ...) {
+    long a[6];
+    va_list list;
+    va_start(list, number);
+    for (long &one : a) one = va_arg(list, long);
+    va_end(list);
+    switch (number) {
+    case SYS_accept4: {
+        int const fd = indium_accept(static_cast<int>(a[0]), reinterpret_cast<sockaddr *>(a[1]), reinterpret_cast<socklen_t *>(a[2]));
+        if (fd >= 0 && (a[3] & SOCK_NONBLOCK)) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        if (fd >= 0 && (a[3] & SOCK_CLOEXEC)) fcntl(fd, F_SETFD, FD_CLOEXEC);
+        return fd;
+    }
+    case SYS_futex: case SYS_getrandom: case SYS_gettid: case SYS_rt_sigprocmask: case SYS_copy_file_range: {
+        auto real = ask_kernel.load(std::memory_order_relaxed);
+        if (!real) ask_kernel.store(real = reinterpret_cast<long (*)(long, ...)>(dlsym(RTLD_DEFAULT, "syscall")), std::memory_order_relaxed);
+        return real(number, a[0], a[1], a[2], a[3], a[4], a[5]);
+    }
+    default:
+        errno = ENOSYS;
+        return -1;
+    }
+}
+#endif
 HIDDEN int posix_spawn(pid_t *, char const *, posix_spawn_file_actions_t const *, posix_spawnattr_t const *, char *const[], char *const[]) { return EPERM; }
 HIDDEN int posix_spawnp(pid_t *, char const *, posix_spawn_file_actions_t const *, posix_spawnattr_t const *, char *const[], char *const[]) { return EPERM; }
