@@ -35,6 +35,8 @@ struct video_hardware {
 
     // It does not count pictures: whenever one that needs no other is due (setup->gop), it is asked for one.
     bool loose_gop;
+    // Its encoder for that passes over being asked for one: only its first picture needs no other. NULL: none does.
+    bool (*only_begins)(uint32_t coded);
 
     // It works while nobody waits for it, and does not say when something is done: it has to be asked again.
     bool later;
