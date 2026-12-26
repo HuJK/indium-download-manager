@@ -5,7 +5,7 @@
 #include "../../NativeGate/gate_replaces.cpp"
 #endif
 
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__) // (Android's is in gate_replaces.cpp.)
 #include <sys/syscall.h>
 // Rust's libraries also ask the system by number: what has nothing to do with files and connections goes on, the rest is not there.
 HIDDEN long syscall(long number, ...) {
