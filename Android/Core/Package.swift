@@ -28,7 +28,7 @@ let package = Package(
                            .product(name: "Crypto", package: "swift-crypto"), .product(name: "CryptoExtras", package: "swift-crypto")]
                 + (["DMCore", "DMRuntime", "DMMarket", "DMWeb", "DMSniff", "DMLinux", "DMWasm"] + (tests ? ["DMTestSupport"] : [])).map { .product(name: $0, package: "DMKit") },
             // (Rows: until its own pages here are gone.)
-            exclude: ["DMApp/Desktop", "DMApp/Rows"],
+            exclude: ["DMApp/Desktop", "DMApp/Rows/README.md"],
             // As in Packages/DMApp. The app has them with its other files (app/build.gradle.kts).
             resources: [.copy("DMApp/Core/Browser/MediaSourceScript.js"), .copy("DMApp/Core/Browser/FullscreenScript.js")],
             // The full edition; there is no other one here yet (project.yml).

@@ -7,51 +7,28 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
 import org.hujk.indium.ui.App
-import org.hujk.indium.ui.picksFolder
 import org.hujk.indium.web.Web
 import org.json.JSONObject
-import java.io.File
-import java.util.UUID
 import kotlin.concurrent.thread
 
 class MainActivity : ComponentActivity() {
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(::open) }
-    private var isScript = false
-    private val scripts = registerForActivityResult(ActivityResultContracts.OpenDocument()) { isScript = true; it?.let(::open) }
-    private var picked: ((String) -> Unit)? = null
-    private var worksThere = false
-    private val folders = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { address ->
-        val then = picked
-        picked = null
-        if (address == null || then == null) return@registerForActivityResult
-        if (!worksThere) return@registerForActivityResult then(address.toString())
-        val path = AndroidSystem.path(address) ?: return@registerForActivityResult Core.send("say", "text" to t("Not supported by this version")).let {}
-        val give = { then(Uri.fromFile(File(path)).toString()) }
-        // Its own files the app reaches anyway.
-        if (path.startsWith(getExternalFilesDir(null)!!.path) || mayReachAll()) give() else { afterAccess = give; askForAll() }
-    }
-
-    /** What waits for the right to all files. */
-    private var afterAccess: (() -> Unit)? = null
-    private val access = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { accessAnswered() }
-    private val oldAccess = registerForActivityResult(ActivityResultContracts.RequestPermission()) { accessAnswered() }
+    // For the core (`Picking`).
+    private val files = registerForActivityResult(ActivityResultContracts.OpenDocument()) { Picking.picked(it, null) }
+    private val folders = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { Picking.picked(it, if (mayReachAll()) null else ::askForAll) }
+    private val access = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { Picking.accessAnswered() }
+    private val oldAccess = registerForActivityResult(ActivityResultContracts.RequestPermission()) { Picking.accessAnswered() }
     private fun mayReachAll() = if (Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
         else checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
     private fun askForAll() = if (Build.VERSION.SDK_INT >= 30) access.launch(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
         else oldAccess.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-    private fun accessAnswered() {
-        // Without it the core says why: the folder cannot be written to.
-        afterAccess?.invoke()
-        afterAccess = null
-    }
     /** Files for a page (`<input type=file>`). */
     private var chosen: ((Array<Uri>?) -> Unit)? = null
     private val chooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -95,8 +72,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         AndroidSystem.ask = { question.value = it }
         Background.asksPermission = { if (Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS) }
-        AndroidSystem.pickScript = { scripts.launch(arrayOf("*/*")) }
-        picksFolder = { works, then -> worksThere = works; picked = then; folders.launch(null) }
+        Picking.open = { if (it == "file") files.launch(arrayOf("*/*")) else folders.launch(null) }
         Web.picksFiles = { intent, then -> chosen?.invoke(null); chosen = then; chooser.launch(intent) }
         isShown = true
         look()
@@ -110,7 +86,7 @@ class MainActivity : ComponentActivity() {
         if (isChangingConfigurations) return
         AndroidSystem.ask = null
         Background.asksPermission = null
-        AndroidSystem.pickScript = null
+        Picking.open = null
         isShown = false
         look()
     }
@@ -146,14 +122,7 @@ class MainActivity : ComponentActivity() {
 
     /** A file of another app is copied: the core reads files by their path. */
     private fun open(address: Uri) = thread {
-        val name = contentResolver.query(address, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "file"
-        val file = File(cacheDir, "Opened/${UUID.randomUUID()}/${name.replace('/', '_')}")
-        val failure = runCatching {
-            file.parentFile!!.mkdirs()
-            contentResolver.openInputStream(address)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
-        }.exceptionOrNull()
-        val command = if (isScript) "importScript" else "openFile"
-        isScript = false
-        runOnUiThread { if (failure == null) Core.send(command, "path" to file.path) else Core.send("say", "text" to (failure.localizedMessage ?: "$failure")) }
+        val copy = runCatching { AndroidSystem.copyFile(address) }
+        runOnUiThread { copy.fold({ Core.send("openFile", "path" to it.path) }, { Core.send("say", "text" to (it.localizedMessage ?: "$it")) }) }
     }.let {}
 }

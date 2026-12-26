@@ -28,7 +28,6 @@ object AndroidSystem {
     lateinit var app: Application
     /** Where a question to the user goes while there is a screen. */
     var ask: ((JSONObject) -> Unit)? = null
-    var pickScript: (() -> Unit)? = null
 
     fun answer(what: String, values: JSONObject): Any? {
         if (what.startsWith("web/")) return Web.answer(what.removePrefix("web/"), values)
@@ -49,18 +48,23 @@ object AndroidSystem {
             "setSecret" -> Secrets.write(values.getString("key"), if (values.isNull("value")) null else values.getString("value"))
             "background" -> Background.show(values)
             "remind" -> Background.remind(values)
-            "pickScript" -> pickScript?.invoke()
-            "copyFolder" -> kotlin.concurrent.thread {
-                val copy = runCatching { copy(Uri.parse(values.getString("url"))) }
-                app.mainExecutor.execute { Core.send("answered", "reply" to values.getInt("reply"), "value" to copy.getOrNull()?.path) }
-            }
+            "pick" -> Picking.begin(values)
             "ask" -> ask?.invoke(values) ?: app.mainExecutor.execute { Core.send("answered", "reply" to values.getInt("reply"), "value" to null) }
         }
         return null
     }
 
-    /** A folder of another app's, copied: the core reads files by their path. */
-    private fun copy(tree: Uri): File {
+    // Of another app's, copied: the core reads files by their path. Each has a folder of its own around it.
+
+    fun copyFile(address: Uri): File {
+        val name = app.contentResolver.query(address, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "file"
+        val file = File(app.cacheDir, "Opened/${java.util.UUID.randomUUID()}/${name.replace('/', '_')}")
+        file.parentFile!!.mkdirs()
+        app.contentResolver.openInputStream(address)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
+        return file
+    }
+
+    fun copyFolder(tree: Uri): File {
         val into = File(app.cacheDir, "Opened/${java.util.UUID.randomUUID()}")
         fun copy(document: String, to: File) {
             to.mkdirs()

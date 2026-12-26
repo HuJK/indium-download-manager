@@ -14,10 +14,8 @@ final class Bridge {
     let surroundings: Surroundings
     let places = Places()
     let runner: Runner
-    /// The Manage Plug-ins page that was opened last.
-    weak var manager: PluginManager?
-    private let questions: Questions
-    private let visitors: Visitors
+    private var questions: Questions?
+    private var visitors: Visitors?
     /// The new-task window, while it is open.
     private(set) var newTask: NewTaskPage?
     /// What the rows on a task's page do, and whether all of its engine's fields are shown.
@@ -42,8 +40,7 @@ final class Bridge {
         model.shell = shell
         runner = Runner(model, shell)
         // What asks the user, and the pages of plug-ins' programs, come over whatever is on screen.
-        questions = Questions(model, places)
-        visitors = Visitors(places)
+        (questions, visitors) = (Questions(self), Visitors(self))
         model.pluginService.desk.prompter = questions
         model.webPages.presenter = visitors
         topics = [
@@ -91,7 +88,7 @@ final class Bridge {
 
     private func follow(_ focus: MarketFocus?, _ source: AddSourceRequest?, _ script: UserscriptInstallRequest?) {
         if focus != nil, places.plugins.count == 1 { managePlugins() }
-        if let source, followed.insert(source.id).inserted { addSource(source) }
+        if let source, followed.insert(source.id).inserted { places.open(pageToAdd(source), .here) }
         if let script, followed.insert(script.id).inserted { askToInstall(script) }
     }
     /// The windows that were opened for something already.
@@ -142,37 +139,8 @@ private final class SavedSettings {
     }
 }
 
-/// Something a screen shows. It is made again when what it read has changed, and sent when it is different then.
-@MainActor
-final class Topic {
-    private let name: String
-    private let make: @MainActor () -> (any Encodable)?
-    private var sent: Data?
-    private static let encoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        return encoder
-    }()
-
-    init(_ name: String, _ make: @escaping @MainActor () -> (any Encodable)?) { (self.name, self.make) = (name, make) }
-
-    private var hasEnded = false
-    /// Nobody shows it any more.
-    func end() {
-        hasEnded = true
-        free(indium_call("show/" + name, "null"))
-    }
-
-    func look() {
-        guard !hasEnded else { return }
-        let value = withObservationTracking(make) { [weak self] in
-            // It is told before the change, and only once: look again when all of it has happened.
-            Task { @MainActor [weak self] in self?.look() }
-        }
-        guard let data = value.map({ (try? Self.encoder.encode($0)) ?? Data() }) ?? Data("null".utf8) as Data?, data != sent else { return }
-        sent = data
-        free(indium_call("show/" + name, String(decoding: data, as: UTF8.self)))
-    }
+extension Topic {
+    convenience init(_ name: String, _ make: @escaping @MainActor () -> (any Encodable)?) { self.init(name, on: Kotlin.self, make) }
 }
 
 /// What Kotlin asks (`Core.send`), on the main thread.

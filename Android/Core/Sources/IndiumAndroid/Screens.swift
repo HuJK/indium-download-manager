@@ -196,10 +196,10 @@ struct TaskScreen: Encodable {
         facts += [Fact(L("Engine"), it.engine.displayName), Fact(L("Type"), it.kind == .file ? L("File") : it.kind == .folder ? L("Folder") : L("Decided when done"))]
         if let plugin = it.source.pluginID { facts.append(Fact(L("From Plug-in"), model.plugins.plugin(plugin)?.manifest.name ?? plugin)) }
         if let origin = it.source.originURL { facts.append(Fact(L("From Address"), LinkText.text(of: origin))) }
-        facts.append(Fact(L("Created"), Kotlin.ask("date", ["time": .number(it.createdAt.timeIntervalSince1970)])?.stringValue ?? ""))
+        facts.append(Fact(L("Created"), bridge.text(of: it.createdAt)))
         subtasks = model.store.subtasks(of: id).map { TaskLine($0, model) }
         top = writer.write(bridge.groups(above: it))
-        bottom = writer.write(bridge.groups(below: it, showsDetails: bridge.showsTaskDetails) { bridge.showsTaskDetails.toggle() })
+        bottom = writer.write(bridge.groups(below: it))
     }
 }
 

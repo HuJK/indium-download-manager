@@ -116,7 +116,7 @@ final class AndroidPlatform: Platform {
         return service
     }
 
-    func makePlayer(_ model: AppModel) -> any FilePlaying { FilePlayer(model) }
+    func makePlayer(_ model: AppModel) -> any FilePlaying { FilePlayer(model, on: FilmWindow()) }
     func prepareLinux() { LinuxBackend.shared.setVideo(FFmpeg.videoDevices) }
     /// Android takes no socket back: only the network may have become another one.
     func socketsMayBeTakenBack() { CurlTransport.forgetConnections() }

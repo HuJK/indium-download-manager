@@ -27,7 +27,6 @@ extension Bridge {
             }
         case "openURL": if let url = URL(string: text("url")) { model.handleOpenURL(url) }
         case "openFile": model.openFile(URL(fileURLWithPath: text("path")))
-        case "importScript": manager?.importScript(URL(fileURLWithPath: text("path")))
         case "say": model.showBanner(text("text"))
         case "tapBanner": shell.overlay.tapBanner()
         case "closeNotice":
