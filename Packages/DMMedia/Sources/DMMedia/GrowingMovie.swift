@@ -1,4 +1,6 @@
+#if canImport(AVFoundation)
 import AVFoundation
+#endif
 import DMCore
 import Foundation
 
@@ -491,6 +493,7 @@ public actor GrowingMovie: PlayedStream {
     }
 }
 
+#if canImport(AVFoundation)
 extension AVPlayer {
     /// To be called when a `GrowingMovie` begins and whenever `timeControlStatus` changes. What there is of it lies here
     /// already, so waiting for more only makes the beginning late: two seconds are enough. While it plays the system
@@ -499,3 +502,4 @@ extension AVPlayer {
         currentItem?.preferredForwardBufferDuration = timeControlStatus == .playing ? 0 : 2
     }
 }
+#endif

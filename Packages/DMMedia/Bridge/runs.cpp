@@ -7,15 +7,18 @@
 #include "indiumhost.h"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
-#include <dlfcn.h>
-#include <mach-o/loader.h>
 #include <mutex>
 #include <pthread.h>
 #include <string>
 #include <vector>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#include <mach-o/loader.h>
+#endif
 
 extern "C" {
 #include <libavutil/avutil.h>
@@ -39,9 +42,12 @@ struct Copy {
     char const *tool;
     int (*run)(int, char **);
     void (*stop)(void);
-    char *variables;
-    size_t size;
-    char *before;
+    // Where its variables are, and what was there when the library was loaded. What began as zero may be apart.
+    struct Part {
+        char *variables;
+        size_t size;
+        char *before;
+    } parts[2];
     Run *busy;
 };
 Copy copies[8];
@@ -53,8 +59,9 @@ std::vector<Run *> &runs() { static auto *list = new std::vector<Run *>; return 
 
 Run *current() { return static_cast<Run *>(indium_gate_context()); }
 
+#ifdef __APPLE__
 // The part of the library's memory a variable is in, which the build gave each copy one of.
-void segment(void *inside, char *&start, size_t &size) {
+void find(void *inside, Copy &copy) {
     Dl_info info;
     if (!dladdr(inside, &info)) abort();
     auto const *header = static_cast<mach_header_64 const *>(info.dli_fbase);
@@ -71,13 +78,49 @@ void segment(void *inside, char *&start, size_t &size) {
             char *at = const_cast<char *>(reinterpret_cast<char const *>(header)) + (found->vmaddr - base);
             if (inside >= at && inside < at + found->vmsize) {
                 if (std::strncmp(found->segname, "__TOOL", 6)) abort(); // it would put back what is not the tool's
-                start = at;
-                size = found->vmsize;
+                copy.parts[0] = {at, size_t(found->vmsize), nullptr};
                 return;
             }
         }
     abort();
 }
+#elif defined(_WIN32)
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+// The same in a DLL: the build gives each copy one section.
+void find(void *inside, Copy &copy) {
+    char *base = reinterpret_cast<char *>(&__ImageBase);
+    auto const *header = reinterpret_cast<IMAGE_NT_HEADERS const *>(base + __ImageBase.e_lfanew);
+    auto const *section = IMAGE_FIRST_SECTION(header);
+    for (int i = 0; i < header->FileHeader.NumberOfSections; ++i, ++section) {
+        char *at = base + section->VirtualAddress;
+        if (inside < at || inside >= at + section->Misc.VirtualSize) continue;
+        if (std::strncmp(reinterpret_cast<char const *>(section->Name), ".tool", 5)) abort(); // it would put back what is not the tool's
+        copy.parts[0] = {at, section->Misc.VirtualSize, nullptr};
+        return;
+    }
+    abort();
+}
+#else
+// The same in ELF: the build gives each copy two sections, whose ends the linker knows by their names.
+#define COPY(name) \
+    extern "C" char __start_tool_##name##_data[], __stop_tool_##name##_data[], __start_tool_##name##_bss[], __stop_tool_##name##_bss[];
+COPY(ffmpeg1) COPY(ffmpeg2) COPY(ffprobe)
+#undef COPY
+void find(void *inside, Copy &copy) {
+    struct { char *data, *data_end, *bss, *bss_end; } const all[] = {
+#define COPY(name) {__start_tool_##name##_data, __stop_tool_##name##_data, __start_tool_##name##_bss, __stop_tool_##name##_bss}
+        COPY(ffmpeg1), COPY(ffmpeg2), COPY(ffprobe),
+#undef COPY
+    };
+    for (auto const &one : all)
+        if ((inside >= one.data && inside < one.data_end) || (inside >= one.bss && inside < one.bss_end)) {
+            copy.parts[0] = {one.data, size_t(one.data_end - one.data), nullptr};
+            copy.parts[1] = {one.bss, size_t(one.bss_end - one.bss), nullptr};
+            return;
+        }
+    abort();
+}
+#endif
 
 void log(void *about, int level, char const *format, va_list list) {
     level &= 0xff; // the rest is a colour
@@ -99,7 +142,8 @@ void log(void *about, int level, char const *format, va_list list) {
 void *work(void *given) {
     auto *run = static_cast<Run *>(given);
     run->job = indium_gate_enter(run->host->folder, run);
-    std::memcpy(run->copy->variables, run->copy->before, run->copy->size);
+    for (auto const &part : run->copy->parts)
+        if (part.size) std::memcpy(part.variables, part.before, part.size);
     run->status = run->copy->run(int(run->arguments.size()) - 1, run->arguments.data());
     return nullptr;
 }
@@ -111,10 +155,13 @@ extern "C" {
 void indium_media_register(char const *tool, int (*run)(int, char **), void (*stop)(void), void *inside) {
     if (count == int(sizeof(copies) / sizeof(*copies))) abort();
     Copy &copy = copies[count++];
-    copy = {tool, run, stop, nullptr, 0, nullptr, nullptr};
-    segment(inside, copy.variables, copy.size);
-    copy.before = static_cast<char *>(std::malloc(copy.size));
-    std::memcpy(copy.before, copy.variables, copy.size);
+    copy = {tool, run, stop, {}, nullptr};
+    find(inside, copy);
+    for (auto &part : copy.parts) {
+        if (!part.size) continue;
+        part.before = static_cast<char *>(std::malloc(part.size));
+        std::memcpy(part.before, part.variables, part.size);
+    }
 }
 
 indium_media_host const *indium_media_current(void) {
@@ -139,6 +186,7 @@ int indium_media_stopped(void) {
 void indium_media_exit(int status) {
     if (auto *run = current()) run->status = status;
     pthread_exit(nullptr);
+    abort(); // (mingw does not say that this never comes)
 }
 
 void indium_media_begin_log(void) {

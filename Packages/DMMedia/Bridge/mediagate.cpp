@@ -1,6 +1,16 @@
 // The gate of this framework (Packages/NativeGate), which asks the host of whoever's work it is.
+#ifdef _WIN32
+#include "../../NativeGate/gate_replaces_windows.cpp"
+#else
 #include "../../NativeGate/gate_replaces.cpp"
+#endif
 #include "indiumhost.h"
+
+#ifdef _WIN32
+// A codec that ends the program where something cannot be ends its run.
+extern "C" __attribute__((noreturn)) void indium_exit(int status) { indium_media_exit(status); }
+REPLACES(exit, indium_exit)
+#endif
 
 namespace {
 int port(sockaddr const *address) {
@@ -24,4 +34,9 @@ void learned(char const *asked, sockaddr const *address) {
 __attribute__((constructor)) void begin() { indium_gate_set({ask, name, learned}); }
 } // namespace
 
-extern "C" __attribute__((visibility("default"))) void indium_media_resume(void) { indium_gate_resume(); }
+#ifndef _WIN32
+#define SHOWN __attribute__((visibility("default")))
+#else
+#define SHOWN
+#endif
+extern "C" SHOWN void indium_media_resume(void) { indium_gate_resume(); }

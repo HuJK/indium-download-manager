@@ -1,18 +1,40 @@
 import DMCore
+#if canImport(DMCurl)
+import DMCurl
+#endif
 import DMMedia
 import DMTestSupport
 import Foundation
+#if canImport(Android)
+import Android
+#endif
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 
 final class FFmpegTests: XCTestCase {
     private var root: URL!
     private let core = FFmpeg()
+    #if canImport(DMCurl)
+    private let transport: any HTTPTransport = CurlTransport()
+    #else
+    private let transport: any HTTPTransport = URLSessionTransport()
+    #endif
 
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("media-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
     override func tearDown() { try? FileManager.default.removeItem(at: root) }
+
+    #if canImport(Android)
+    /// The system's encoders answer on threads that every app has, and a program of its own has to start.
+    override class func setUp() {
+        guard let binder = dlopen("libbinder_ndk.so", RTLD_NOW), let start = dlsym(binder, "ABinderProcess_startThreadPool") else { return }
+        unsafeBitCast(start, to: (@convention(c) () -> Void).self)()
+    }
+    #endif
 
     /// A film of three seconds: test pattern and a tone.
     private func make(_ name: String, _ more: String...) async throws {
@@ -32,7 +54,7 @@ final class FFmpegTests: XCTestCase {
     func testEncodesWithTheSystemsEncodersAndReportsHowFarItIs() async throws {
         let seen = Seen<MediaProgressReport>()
         try await core.run(MediaJob(["-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=5", "-f", "lavfi", "-i", "sine=duration=5",
-                                     "-c:v", "h264_videotoolbox", "-b:v", "500k", "-c:a", "aac", "a.mp4"], in: root, progress: { seen.add($0) }))
+                                     "-c:v", "h264", "-b:v", "500k", "-c:a", "aac", "a.mp4"], in: root, progress: { seen.add($0) }))
         let film = try await probe("a.mp4")
         XCTAssertEqual(film.codecs, ["h264", "aac"])
         XCTAssertEqual(film.streams[0].nb_read_frames, "150")
@@ -53,12 +75,12 @@ final class FFmpegTests: XCTestCase {
 
     /// What Gopeed's `convert` can make.
     func testEveryCodecAndContainerThereIs() async throws {
-        try await make("a.mp4", "-c:v", "h264_videotoolbox", "-c:a", "aac")
+        try await make("a.mp4", "-c:v", "h264", "-c:a", "aac")
         for (name, arguments, codecs) in [
             ("b.webm", ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "libopus"], ["vp9", "opus"]),
             ("c.webm", ["-c:v", "libvpx", "-deadline", "realtime", "-c:a", "libopus"], ["vp8", "opus"]),
             ("d.mkv", ["-c", "copy"], ["h264", "aac"]), ("e.ts", ["-c", "copy"], ["h264", "aac"]),
-            ("f.mov", ["-c:v", "hevc_videotoolbox", "-c:a", "copy"], ["hevc", "aac"]),
+            ("f.mov", ["-c:v", "hevc", "-c:a", "copy"], ["hevc", "aac"]),
             ("g.mp3", ["-vn", "-c:a", "libmp3lame"], ["mp3"]), ("h.m4a", ["-vn", "-c:a", "alac"], ["alac"]), ("i.flac", ["-vn"], ["flac"]),
             ("j.png", ["-frames:v", "1"], ["png"]), ("k.gif", ["-an"], ["gif"]),
         ] {
@@ -68,18 +90,48 @@ final class FFmpegTests: XCTestCase {
         }
     }
 
+    #if canImport(Darwin)
     func testTheSystemsDecoderReadsWhatItsEncoderWrote() async throws {
-        try await make("a.mp4", "-c:v", "h264_videotoolbox", "-c:a", "aac")
+        try await make("a.mp4", "-c:v", "h264", "-c:a", "aac")
         let lines = Seen<String>()
-        try await core.run(MediaJob(["-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld", "-i", "a.mp4", "-c:v", "hevc_videotoolbox", "-c:a", "copy", "b.mp4"], in: root, log: { line, _ in lines.add(line) }))
+        try await core.run(MediaJob(["-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld", "-i", "a.mp4", "-c:v", "hevc", "-c:a", "copy", "b.mp4"], in: root, log: { line, _ in lines.add(line) }))
         let made = try await probe("b.mp4")
         XCTAssertEqual(made.codecs, ["hevc", "aac"], lines.all.joined(separator: "\n"))
         XCTAssertEqual(made.streams[0].nb_read_frames, "30")
     }
+    #else
+    /// FFmpeg has none of its own: Android's system decodes it, and dav1d on Linux.
+    func testDecodesAV1() async throws {
+        try XCTUnwrap(Data(base64Encoded: Self.av1)).write(to: root.appendingPathComponent("a.mkv"))
+        try await core.run(MediaJob(["-i", "a.mkv", "-c:v", "h264", "b.mp4"], in: root))
+        let made = try await probe("b.mp4")
+        XCTAssertEqual(made.codecs, ["h264"])
+        XCTAssertEqual(made.streams[0].nb_read_frames, "10")
+    }
+    /// Ten pictures of 128 by 96.
+    private static let av1 = """
+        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\
+        uPs4EAt4r3gQHxggGg8IEJ
+        """
+    #endif
 
     /// The tools were made to run once and to end; here they run again and again, side by side, and also after a failure.
     func testRunsAfterEachOtherAndSideBySide() async throws {
-        try await make("a.mp4", "-c:v", "h264_videotoolbox", "-c:a", "aac")
+        try await make("a.mp4", "-c:v", "h264", "-c:a", "aac")
         for name in ["none.mp4", "a.mp4"] {
             do {
                 try await core.run(MediaJob(["-i", name, "-c", "copy", "-bsf:v", "nonsense", "x.mkv"], in: root))
@@ -110,7 +162,7 @@ final class FFmpegTests: XCTestCase {
         let silent = try TestHTTPServer { _ in Thread.sleep(forTimeInterval: 20); return .init() }
         defer { silent.stop() }
         let url = silent.baseURL + "/a.mp4"
-        let waiting = Task { try await core.run(MediaJob(["-i", url, "-c", "copy", "w.mp4"], in: root, policy: .allowAll, transport: URLSessionTransport())) }
+        let waiting = Task { try await core.run(MediaJob(["-i", url, "-c", "copy", "w.mp4"], in: root, policy: .allowAll, transport: transport)) }
         try await Task.sleep(nanoseconds: 300_000_000)
         waiting.cancel()
         do { try await waiting.value; XCTFail("went on") } catch is CancellationError {}
@@ -122,7 +174,7 @@ final class FFmpegTests: XCTestCase {
     func testNothingOutsideOfItsFolder() async throws {
         let inside = root.appendingPathComponent("task"), secret = root.appendingPathComponent("secret.mp4")
         try FileManager.default.createDirectory(at: inside.appendingPathComponent("sub"), withIntermediateDirectories: true)
-        try await make("secret.mp4", "-c:v", "h264_videotoolbox", "-c:a", "aac")
+        try await make("secret.mp4", "-c:v", "h264", "-c:a", "aac")
         try FileManager.default.createSymbolicLink(at: inside.appendingPathComponent("link.mp4"), withDestinationURL: secret)
         try Data("ffconcat version 1.0\nfile '\(secret.path)'\n".utf8).write(to: inside.appendingPathComponent("list.txt"))
         try Data("#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\nfile://\(secret.path)\n#EXT-X-ENDLIST\n".utf8).write(to: inside.appendingPathComponent("list.m3u8"))
@@ -145,7 +197,7 @@ final class FFmpegTests: XCTestCase {
     }
 
     func testWebAddressesGoThroughTheAppAndRawConnectionsThroughItsFirewall() async throws {
-        try await make("a.mp4", "-c:v", "h264_videotoolbox", "-c:a", "aac", "-movflags", "+faststart")
+        try await make("a.mp4", "-c:v", "h264", "-c:a", "aac", "-movflags", "+faststart")
         let film = try Data(contentsOf: root.appendingPathComponent("a.mp4"))
         let server = try TestHTTPServer { request in
             if request.path == "/moved" { return .init(status: 302, headers: [("Location", "/a.mp4")]) }
@@ -157,7 +209,7 @@ final class FFmpegTests: XCTestCase {
         let port = try XCTUnwrap(URL(string: server.baseURL)?.port)
         let jar = MemoryCookieJar([HTTPCookie(properties: [.name: "sid", .value: "ok", .domain: "127.0.0.1", .path: "/"])!])
         func job(_ address: String, _ policy: NetworkPolicy) -> MediaJob {
-            MediaJob(["-headers", "X-Key: 1\r\n", "-i", address, "-c", "copy", "web.mkv"], in: root, policy: policy, transport: URLSessionTransport(), cookieJar: jar)
+            MediaJob(["-headers", "X-Key: 1\r\n", "-i", address, "-c", "copy", "web.mkv"], in: root, policy: policy, transport: transport, cookieJar: jar)
         }
         let here = NetworkPolicy(allowedHosts: [HostPattern("127.0.0.1")])
         try await core.run(job(server.baseURL + "/moved", here))
@@ -185,17 +237,22 @@ final class FFmpegTests: XCTestCase {
             return .init(status: 206, headers: [("Content-Range", "bytes \(from)-\(size - 1)/\(size)")], body: Data(count: size - from))
         }
         defer { server.stop() }
-        try await core.run(MediaJob(["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", server.baseURL + "/raw", "-c:a", "flac", "-f", "null", "-"], in: root, policy: .allowAll, transport: URLSessionTransport()))
+        try await core.run(MediaJob(["-readrate", "3", "-f", "s16le", "-ar", "384000", "-ac", "8", "-i", server.baseURL + "/raw", "-c:a", "pcm_s16le", "-f", "null", "-"], in: root, policy: .allowAll, transport: transport))
         XCTAssertGreaterThan(server.requests.count, 1)
         XCTAssertGreaterThan(server.requests.last?.headers["range"].flatMap { Int($0.dropFirst(6).split(separator: "-")[0]) } ?? 0, 0)
     }
 
     func testJoiningFilesOfDifferentFolders() async throws {
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("parts: 1"), withIntermediateDirectories: true)
-        try await make("file:parts: 1/v.mp4", "-an", "-c:v", "h264_videotoolbox")
+        #if os(Windows)
+        let parts = "parts, 1"
+        #else
+        let parts = "parts: 1"
+        #endif
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(parts), withIntermediateDirectories: true)
+        try await make("file:\(parts)/v.mp4", "-an", "-c:v", "h264")
         try await make("s.m4a", "-vn", "-c:a", "aac")
         for name in ["all.mp4", "all.mkv", "all.ts"] {
-            try await core.join([MediaInput(root.appendingPathComponent("parts: 1/v.mp4"), ["v:0"]), MediaInput(root.appendingPathComponent("s.m4a"), ["a:0"])], to: root.appendingPathComponent(name))
+            try await core.join([MediaInput(root.appendingPathComponent("\(parts)/v.mp4"), ["v:0"]), MediaInput(root.appendingPathComponent("s.m4a"), ["a:0"])], to: root.appendingPathComponent(name))
             let made = try await probe(name)
             XCTAssertEqual(made.codecs, ["h264", "aac"], name)
             XCTAssertEqual(try XCTUnwrap(made.format.duration.flatMap(Double.init)), 3, accuracy: 0.2)

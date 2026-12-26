@@ -315,6 +315,12 @@ public actor MediaStream {
         throw CancellationError()
     }
 
+    #if canImport(Network)
+    private static let encoder = ["h264_videotoolbox", "-allow_sw", "1", "-realtime", "1"]
+    #else
+    private static let encoder = ["h264"]
+    #endif
+
     private func arguments(from first: Int, sounds: Set<Int>) -> [String] {
         let start = starts[first], copies = picture?.copies == true
         // Looking for a place to begin, FFmpeg goes back a little further when pictures are out of order.
@@ -328,7 +334,7 @@ public actor MediaStream {
         if let picture {
             out += ["-map", "0:\(picture.index)"]
             if copies { out += ["-c:v", "copy"] + (picture.isHEVC ? ["-tag:v", "hvc1"] : []) } else {
-                out += ["-vf", "yadif=deint=interlaced,format=yuv420p", "-c:v", "h264_videotoolbox", "-allow_sw", "1", "-realtime", "1", "-b:v", "\(rate)",
+                out += ["-vf", "yadif=deint=interlaced,format=yuv420p", "-c:v"] + Self.encoder + ["-b:v", "\(rate)",
                         "-force_key_frames", starts[first...].map { String(format: "%.3f", $0) }.joined(separator: ",")]
             }
             out += split + ["v-%d.mp4"]

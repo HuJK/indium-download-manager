@@ -25,6 +25,7 @@
 #   CC, CXX, AR      for Linux and Windows. Windows on arm64 needs a mingw with clang (llvm-mingw, zig)
 #   LINUX_INCLUDE    the folder with indium_linux.h (default: Linux/include)
 #   HARDWARE         more arguments for FFmpeg's configure
+#   CODECS_ONLY      set: only what FFmpeg takes from others, in WORK/prefix (for LinuxApp/scripts/build-ffmpeg.sh)
 #   NO_HARDWARE      set: macos-arm64 without VideoToolbox, to test what the others have
 set -euo pipefail
 
@@ -49,7 +50,7 @@ jobs="$(getconf _NPROCESSORS_ONLN)"
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 # --- the platform ---
-name=libindium_media.so host='' cross_make='' configure=() link=()
+name=libindium_media.so host='' cross_make='' avx='' configure=() link=()
 case "$platform" in *-x64) cpu=x86_64 ;; *) cpu=aarch64 ;; esac
 case "$platform" in
 linux-*)
@@ -66,6 +67,8 @@ windows-*)
     else CC="${CC:-$cpu-w64-mingw32-clang}" CXX="${CXX:-$cpu-w64-mingw32-clang++}" vpx=arm64-win64-gcc; fi
     AR="${AR:-$cpu-w64-mingw32-ar}" NM="${NM:-$cpu-w64-mingw32-nm}" RANLIB="${RANLIB:-$cpu-w64-mingw32-ranlib}"
     name=indium_media.dll host=$cpu-w64-mingw32 system=windows kernel=nt
+    # Windows aligns the stack to 16 bytes, and GCC does not know it: what it keeps there for AVX it moves as if it were 32.
+    [ $cpu != x86_64 ] || avx=-Wa,-muse-unaligned-vector-move
     configure=(--target-os=mingw32 --enable-cross-compile) ;;
 macos-arm64)
     CC="${CC:-clang}" CXX="${CXX:-clang++}" AR=ar NM=nm RANLIB=ranlib
@@ -139,9 +142,9 @@ step dav1d "$WORK/dav1d" "$([ -n "$host" ] || echo "CC='$CC' CXX='$CXX'") ${meso
 
 as="$CC -c"; [ $cpu != x86_64 ] || as=nasm
 [ "$as" = nasm ] || cross_make="AS='$as'"
-step vpx "$WORK/vpx" "CC='$CC' CXX='$CXX' AR='$AR' NM='$NM' LD='$CXX' STRIP=true RANLIB='$RANLIB' $cross_make '$SRC/vpx/configure' --target=$vpx --prefix='$prefix' $([ $cpu != x86_64 ] || echo --as=nasm) \
+step vpx "$WORK/vpx" "CC='$CC' CXX='$CXX' AR='$AR' NM='$NM' LD='$CXX' STRIP=true RANLIB='$RANLIB' $cross_make '$SRC/vpx/configure' --target=$vpx --prefix='$prefix' $([ -z "$avx" ] || echo --extra-cflags=$avx --extra-cxxflags=$avx) $([ $cpu != x86_64 ] || echo --as=nasm) \
     --disable-examples --disable-tools --disable-docs --disable-unit-tests --disable-shared --enable-static --enable-pic --disable-webm-io --disable-libyuv --disable-vp8-decoder --disable-vp9-decoder \
-    --enable-vp8-encoder --enable-vp9-encoder --enable-runtime-cpu-detect && make -j$jobs && make install"
+    --enable-vp8-encoder --enable-vp9-encoder --enable-runtime-cpu-detect && python3 -I '$bridge/unpath.py' vpx_config.c '$WORK/' '$SRC/' && make -j$jobs && make install"
 
 # The build files of the last two want more than the libraries. `compile` reads "command<tab>file" and makes an archive.
 compile() { # archive
@@ -158,7 +161,7 @@ compile() { # archive
 found() { local command="$1"; shift; find "$@" | sort | while IFS= read -r file; do printf '%s\t%s\n' "$command" "$file"; done; }
 
 kvazaar() {
-    local s="$SRC/kvazaar/src" c="$CC -std=gnu99 -O3 -DNDEBUG -fPIC -fvisibility=hidden -w -DKVZ_STATIC_LIB -I$SRC/kvazaar/src -I$SRC/kvazaar/src/extras"
+    local s="$SRC/kvazaar/src" c="$CC -std=gnu99 -O3 -DNDEBUG -fPIC -fvisibility=hidden -w $avx -DKVZ_STATIC_LIB -I$SRC/kvazaar/src -I$SRC/kvazaar/src/extras"
     # Whoever closes an encoder destroys locks that are for all of them: twice is too often for Android, which ends the app.
     # They are for a file with statistics, which is not made here.
     perl -ni -e 'print unless /^  kvz_close_rdcost_outfiles\(\);$/' "$s/encoder.c"
@@ -200,6 +203,8 @@ openh264() {
 case "$platform" in macos-*) cxx_library=-lc++ ;; android-*) cxx_library='-lc++_static -lc++abi' ;; windows-arm64) cxx_library=-lc++ ;; *) cxx_library=-lstdc++ ;; esac
 step openh264 "$WORK/openh264" openh264
 
+[ -z "${CODECS_ONLY:-}" ] || exit 0
+
 # --- FFmpeg ---
 # Without parsers and formats: a program in the container gives whole pictures, and takes them.
 step configure "$WORK/ffmpeg" "PKG_CONFIG_LIBDIR='$prefix/lib/pkgconfig' '$SRC/ffmpeg/configure' --prefix='$prefix' --arch=$cpu ${configure[*]} --cc='$CC' --cxx='$CXX' --ld='$CC' --ar='$AR' --nm='$NM' --ranlib='$RANLIB' --strip=true --host-cc=cc \
@@ -209,6 +214,8 @@ step configure "$WORK/ffmpeg" "PKG_CONFIG_LIBDIR='$prefix/lib/pkgconfig' '$SRC/f
     --enable-libdav1d --enable-libvpx --enable-libopenh264 --enable-libkvazaar --enable-decoder=h264,hevc,vp8,vp9,mpeg2video,mpeg4,libdav1d \
     --enable-encoder=libopenh264,libkvazaar,libvpx_vp8,libvpx_vp9 --enable-bsf=hevc_metadata ${HARDWARE:-} || { tail -40 ffbuild/config.log; false; }"
 grep -q '^#define FFMPEG_LICENSE "LGPL' "$WORK/ffmpeg/config.h" || die "FFmpeg is not under the LGPL"
+# Both write how they were configured into the library, with the paths of this computer.
+python3 -I "$bridge/unpath.py" "$WORK/ffmpeg/config.h" "$WORK/" "$SRC/"
 echo "$platform: ffmpeg"
 make -C "$WORK/ffmpeg" -j"$jobs" > "$WORK/ffmpeg.log" 2>&1 || { grep -E '\berror|Error' "$WORK/ffmpeg.log" | head -20; die "ffmpeg failed: $WORK/ffmpeg.log"; }
 

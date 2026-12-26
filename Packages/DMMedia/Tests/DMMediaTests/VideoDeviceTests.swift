@@ -1,6 +1,7 @@
 import DMCore
 @testable import DMLinux
 import DMMedia
+import DMTestSupport
 import Foundation
 import XCTest
 
@@ -17,9 +18,12 @@ final class VideoDeviceTests: XCTestCase {
         root = fm.temporaryDirectory.appendingPathComponent("video-\(UUID().uuidString)")
         let base = root.appendingPathComponent("base"), archive = root.appendingPathComponent("base.tar.gz")
         for folder in [host, base.appendingPathComponent("bin")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("video")
-        guard try run(["go", "build", "-o", base.appendingPathComponent("bin/video").path, "."], in: source) else { throw XCTSkip("the test program did not build (Go missing?)") }
-        XCTAssertTrue(try run(["tar", "--no-xattrs", "-czf", archive.path, "-C", base.path, "."], in: root))
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("video"), program = base.appendingPathComponent("bin/video")
+        // Built elsewhere for a computer without Go (LinuxApp/scripts/guests.sh).
+        if let guests = ProcessInfo.processInfo.environment["INDIUM_GUESTS"] {
+            try fm.copyItem(at: URL(fileURLWithPath: guests).appendingPathComponent("video"), to: program)
+        } else if try !run(["go", "build", "-o", program.path, "."], in: source) { throw XCTSkip("the test program did not build (Go missing?)") }
+        XCTAssertTrue(try Process.pack(base, to: archive))
         let (size, sha) = try LinuxImageStore.digest(archive)
         environment = LinuxEnvironment(folder: root.appendingPathComponent("Linux"), catalog: LinuxImageCatalog([LinuxImage(name: "alpine:3.22.8", url: archive, sha256: sha, size: size)]))
         environment.backend.setVideo(FFmpeg.videoDevices)
@@ -28,11 +32,12 @@ final class VideoDeviceTests: XCTestCase {
 
     private func run(_ words: [String], in folder: URL) throws -> Bool {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = words
+        guard process.set(words[0], Array(words.dropFirst())) else { return false }
         process.currentDirectoryURL = folder
         process.environment = ProcessInfo.processInfo.environment.merging(["GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0", "COPYFILE_DISABLE": "1"]) { $1 }
+        #if !os(Windows)
         process.environment?["PATH", default: "/usr/bin:/bin"] += ":/opt/homebrew/bin:/usr/local/go/bin"
+        #endif
         try process.run()
         process.waitUntilExit()
         return process.terminationStatus == 0
@@ -42,27 +47,38 @@ final class VideoDeviceTests: XCTestCase {
     private func video(_ words: String..., flags: LinuxBackend.NetworkFlags = .video) async throws -> [String] {
         let key = UUID().uuidString, backend = environment.backend, host = host
         let guest = try await environment.open(key: key, image: "alpine:3.22.8"), number = try XCTUnwrap(backend.allocate())
-        let output = Pipe(), fd = output.fileHandleForWriting.fileDescriptor
+        let output = try OutputPipe()
+        defer { output.closeWriter() }
         _ = try await backend.run {
             try backend.mount(host, in: guest, at: "/host")
-            return try backend.start(number, network: flags, root: guest, argv: ["/bin/video"] + words, env: ["GOMAXPROCS=2"], output: fd)
+            return try backend.start(number, network: flags, root: guest, argv: ["/bin/video"] + words, env: ["GOMAXPROCS=2"], output: output.writer)
         }
-        try output.fileHandleForWriting.close()
-        let said = await Task.detached { String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) }.value
+        output.closeWriter()
+        let said = await Task.detached {
+            var said = Data()
+            while let more = output.read() { said += more }
+            return String(decoding: said, as: UTF8.self)
+        }.value
         backend.release(number)
         let closed = await environment.close(root: guest)
         XCTAssertTrue(closed)
         return said.split(separator: "\n").map(String.init)
     }
 
+    /// Pictures that depend on later ones. Android's encoders make none, and neither does OpenH264.
+    #if canImport(Darwin)
+    private static let reordered = ["-bf", "2"]
+    #else
+    private static let reordered: [String] = []
+    #endif
     private func film(_ name: String, _ size: String, _ codec: String, seconds: Int = 1) async throws {
-        try await core.run(MediaJob(["-f", "lavfi", "-i", "testsrc2=size=\(size):rate=25:duration=\(seconds)", "-c:v", "\(codec)_videotoolbox", "-b:v", "1M", "-bf", "2", "-g", "12",
+        try await core.run(MediaJob(["-f", "lavfi", "-i", "testsrc2=size=\(size):rate=25:duration=\(seconds)", "-c:v", codec, "-b:v", "1M"] + Self.reordered + ["-g", "12",
                                      "-bsf:v", "\(codec)_metadata=aud=insert", name], in: host))
     }
 
     /// The sums of a film's pictures.
     private func pictures(_ name: String, _ layout: String = "yuv420p") async throws -> [String] {
-        try await core.run(MediaJob(["-i", name, "-pix_fmt", layout, "-f", "framemd5", "sums"], in: host))
+        try await core.run(MediaJob(["-y", "-i", name, "-pix_fmt", layout, "-f", "framemd5", "sums"], in: host))
         return try String(contentsOf: host.appendingPathComponent("sums"), encoding: .utf8).split(separator: "\n").filter { !$0.hasPrefix("#") }
             .compactMap { $0.split(separator: " ").last.map(String.init) }
     }
@@ -109,11 +125,19 @@ final class VideoDeviceTests: XCTestCase {
         try await film("b.h264", "320x180", "h264")
         try join(["a.h264", "b.h264"], as: "mix.h264")
         let wanted = try await pictures("a.h264") + pictures("b.h264")
-        defer { unsetenv("INDIUM_VIDEO_LOSES_HARDWARE") }
+        defer { lose(at: nil) }
         for packet in ["0", "17", "24", "55"] {
-            setenv("INDIUM_VIDEO_LOSES_HARDWARE", packet, 1)
+            lose(at: packet)
             check(try await video("decode", "H264", "/host/mix.h264"), wanted, "lost at \(packet)")
         }
+    }
+
+    private func lose(at packet: String?) {
+        #if os(Windows)
+        _ = _putenv_s("INDIUM_VIDEO_LOSES_HARDWARE", packet ?? "")
+        #else
+        if let packet { setenv("INDIUM_VIDEO_LOSES_HARDWARE", packet, 1) } else { unsetenv("INDIUM_VIDEO_LOSES_HARDWARE") }
+        #endif
     }
 
     func testEncodes() async throws {

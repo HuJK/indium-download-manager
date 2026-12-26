@@ -1,6 +1,14 @@
 import DMCore
 import Foundation
 import IndiumMedia
+#if os(Windows)
+// (All of it has names that the app has, too.)
+import var WinSDK.AF_INET
+import var WinSDK.AF_INET6
+import struct WinSDK.sockaddr
+import struct WinSDK.sockaddr_in
+import struct WinSDK.sockaddr_in6
+#endif
 
 /// `MediaCore` with the FFmpeg that is built into the app. Two of ffmpeg and one of ffprobe run at once; more wait.
 public struct FFmpeg: MediaCore {
@@ -68,7 +76,7 @@ final class Run: @unchecked Sendable {
             Run.of(context).wrote(String(cString: name!), Data(bytes: data!, count: Int(size)))
         }
         host.check = { context, outbound, kind, peer, port in
-            Run.of(context).check(outbound: outbound != 0, udp: kind == IPPROTO_UDP, peer!, UInt16(truncatingIfNeeded: port)) ? 1 : 0
+            Run.of(context).check(outbound: outbound != 0, udp: kind == 17, peer!, UInt16(truncatingIfNeeded: port)) ? 1 : 0
         }
         host.allows_name = { context, name in Run.of(context).mayLookUp(String(cString: name!)) ? 1 : 0 }
         host.found = { context, name, address in
