@@ -8,8 +8,11 @@ import java.util.concurrent.Executors
 fun main() {
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 8791), 0)
     server.executor = Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+    // The same again and again. Made byte by byte, 300 MB took half a minute, in which nobody was answered.
+    val some = ByteArray(251 * 256) { (it * 31 + it / 251).toByte() }
     for ((path, size, rate) in listOf(Triple("/slow.bin", 4_000_000, 1_000_000), Triple("/file.bin", 300_000, 100_000_000), Triple("/big.bin", 300_000_000, 100_000_000))) {
-        val body = ByteArray(size) { (it * 31 + it / 251).toByte() }
+        val body = ByteArray(size)
+        for (start in 0 until size step some.size) some.copyInto(body, start, 0, minOf(some.size, size - start))
         server.createContext(path) { exchange ->
             val from = exchange.requestHeaders.getFirst("Range")?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
             println("served $path from $from")
