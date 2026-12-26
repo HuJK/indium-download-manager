@@ -8,7 +8,7 @@ import Observation
 @Observable
 final class NewTaskPage {
     @ObservationIgnored let form: NewTaskForm
-    @ObservationIgnored private let bridge: Bridge
+    @ObservationIgnored private let program: any RowsProgram
     @ObservationIgnored private var page: FormPage!
     /// The user picked the folder here: the engine's last one no longer replaces it.
     @ObservationIgnored private var pickedDirectory = false
@@ -20,11 +20,11 @@ final class NewTaskPage {
     /// The requests of which every parameter is shown, and the files whose parameters are.
     private var opened: Set<String> = []
     private var showsDetails = false
-    private var model: AppModel { bridge.model }
+    private var model: AppModel { program.model }
 
-    init(_ request: NewTaskRequest, _ bridge: Bridge) {
-        self.bridge = bridge
-        form = NewTaskForm(request, model: bridge.model)
+    init(_ request: NewTaskRequest, _ program: any RowsProgram) {
+        self.program = program
+        form = NewTaskForm(request, model: program.model)
         page = FormPage { [unowned self] in content }
         followLead()
         Task { form.begin() }
@@ -41,7 +41,7 @@ final class NewTaskPage {
         if !pickedDirectory { form.spot = model.lastSpot(for: id) }
     }
 
-    private func push(_ other: FormPage) { bridge.places.push(other, over: page.id) }
+    private func push(_ other: FormPage) { program.places.push(other, over: page.id) }
     private func name(ofPlugin id: String?) -> String? { id.flatMap { model.plugins.plugin($0)?.manifest.name } }
 
     static func name(of ref: EngineRef) -> String {
@@ -54,9 +54,9 @@ final class NewTaskPage {
 
     private var content: Form {
         let make = Action(L("Download"), isEnabled: form.canMake && unreadable.isEmpty && !form.isWorking, isBold: true) {
-            Task { if await self.form.make() { self.bridge.closeNewTask(self) } }
+            Task { if await self.form.make() { self.program.closeNewTask(self) } }
         }
-        return Form(L("New Download||window"), leading: Action(L("Cancel")) { self.bridge.closeNewTask(self) }, bar: [make]) {
+        return Form(L("New Download||window"), leading: Action(L("Cancel")) { self.program.closeNewTask(self) }, bar: [make]) {
             about
             open
             merges
@@ -127,12 +127,12 @@ final class NewTaskPage {
         guard let plugin = model.plugins.plugin(need.pluginID) else { return }
         switch need.kind {
         case .settings:
-            bridge.openSettings(of: plugin) { [self] in
+            program.openSettings(of: plugin) { [self] in
                 guard let need = form.lines.lazy.compactMap(\.needs).first(where: { $0.kind == .settings }), model.plugins.missingSettings(for: need.pluginID).isEmpty else { return }
                 form.retry(plugin: need.pluginID)
             }
         case .login(let account):
-            if let request = model.loginRequest(plugin, account: account, onSignedIn: { [form] in form.retry(plugin: need.pluginID) }) { bridge.signIn(request) } else {
+            if let request = model.loginRequest(plugin, account: account, onSignedIn: { [form] in form.retry(plugin: need.pluginID) }) { program.signIn(request) } else {
                 // It asked for a login but declared no site: its own screen has to do it.
                 model.showBanner(L("\"\(need.pluginName)\" needs you to sign in but doesn't declare a sign-in site. Sign in from the plug-in's own screen."), about: form.source?.pluginID)
             }
@@ -159,17 +159,17 @@ final class NewTaskPage {
         let units = form.units, one = units.count == 1 ? units.first : nil
         let name = one.map(form.defaultName) ?? "", isFolder = one.map(form.isFolder) == true
         let shown = TaskPlacement(name: form.fileName.isEmpty ? name : form.fileName).cleanName ?? name
-        return Group(L("Task"), note: form.folderError ?? (one == nil ? nil : L("Saved to: \(form.spot.name(in: model.layout) + " \u{203A} " + shown)")), isBad: form.folderError != nil) {
+        return Group(L("Task"), note: form.folderError ?? (one == nil ? nil : L("Saved to: \(form.spot.name(in: model.layout, root: program.rootName) + " \u{203A} " + shown)")), isBad: form.folderError != nil) {
             if one != nil {
                 Row.field(L("Task Name"), form.taskTitle, hint: form.fileName.isEmpty ? name : form.fileName) { self.form.taskTitle = $0 }
                 // A list still on its way: nobody knows yet whether it is a file or a folder.
                 if !form.lines.contains(where: \.isSlow) { Row.field(isFolder ? L("Folder Name") : L("File Name"), form.fileName, hint: name, key: "name") { self.form.fileName = $0 } }
             }
-            saveRow(form.spot, model, failed: { self.form.folderError = $0 }) {
+            program.saveRow(form.spot, on: page, failed: { self.form.folderError = $0 }) {
                 (self.form.spot, self.form.folderError) = ($0, nil)
                 self.pickedDirectory = true
             }
-            Row.link(L("Firewall"), value: form.firewall.summary) { self.push(FirewallPages(self.bridge, .task, get: { self.form.firewall }, set: { self.form.firewall = $0 }).page) }
+            Row.link(L("Firewall"), value: form.firewall.summary) { self.push(FirewallPages(self.program, .task, get: { self.form.firewall }, set: { self.form.firewall = $0 }).page) }
         }
     }
 
@@ -322,24 +322,4 @@ final class NewTaskPage {
         if shown.count < texts.count { rows.append(Row.button(L("Fill In Other Parameters (\(count: texts.count - shown.count))")) { self.opened.insert(key) }.with { $0.key = "more/" + key }) }
         return rows
     }
-}
-
-/// The row that says where to save: the Downloads folder, a folder picked before, or another, picked with the system's window
-/// (App/Mac/SaveInRow.swift).
-@MainActor
-func saveRow(_ spot: SaveSpot, _ model: AppModel, failed: @escaping (String) -> Void, _ chosen: @escaping (SaveSpot) -> Void) -> Row {
-    let layout = model.layout
-    func choose(_ spot: SaveSpot) {
-        // The folder of a task goes with it.
-        if let task = model.store.ownedFolders.owner(of: spot.directory, in: spot.outside) { return failed(L("This is the folder of the task \"\(task)\"; other downloads can't go in it")) }
-        chosen(spot)
-    }
-    return .menu(L("Save In"), spot.name(in: layout), [Action(SaveSpot.root(layout)) { choose(SaveSpot()) }]
-        + layout.places.all.map { place in Action(place.name, isEnabled: layout.places.url(place.id) != nil) { choose(SaveSpot(outside: place.id)) } }
-        + [.line, Action(L("Choose Another Folder")) {
-            Task {
-                guard let folder = await Bridge.shared.platform.pick(nil, from: layout.directory(spot.directory, in: spot.outside)).first else { return }
-                do { choose(try SaveSpot(folder, in: layout)) } catch { failed(error.localizedDescription) }
-            }
-        }])
 }

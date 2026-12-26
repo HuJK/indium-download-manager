@@ -51,8 +51,3 @@ struct Java: Sendable {
         thread.start()
     }
 }
-
-extension URL {
-    /// As the system writes it.
-    var nativePath: String { withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? path }
-}

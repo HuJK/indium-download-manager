@@ -49,13 +49,13 @@ struct FieldGroups {
         switch field.kind {
         case .select: return .pick(field.title, (field.options ?? []).map { ($0.value, $0.label) }, value(field) ?? .null) { change(field, $0) }
         case .boolean: return .toggle(field.title, value(field)?.boolValue ?? false) { change(field, .bool($0)) }
-        case .secret: return .field(nil, text, hint: field.title, isSecret: true) { change(field, .string($0)) }
+        case .secret: return Row.field(nil, text, isSecret: true) { change(field, .string($0)) }.with { $0.says = field.title }
         case .account:
             let account = accounts.first { $0.id == field.account } ?? accounts.first
             return accountRow(account, title: field.title, signedIn: signedIn(field), isEnabled: onAccount != nil && account != nil, { onAccount?(field) }, onSignOut.map { out in { out(field) } })
         case .action: return .button(field.title) { change(field, .bool(true)) }
-        case .number: return .field(nil, text, hint: field.title, keyboard: "number") { change(field, Double($0).map(JSONValue.number) ?? .string($0)) }
-        case .string: return .field(nil, text, hint: field.title, lines: 0) { change(field, .string($0)) }
+        case .number: return Row.field(nil, text, keyboard: "number") { change(field, Double($0).map(JSONValue.number) ?? .string($0)) }.with { $0.says = field.title }
+        case .string: return Row.field(nil, text, lines: 0) { change(field, .string($0)) }.with { $0.says = field.title }
         }
     }
 }
@@ -178,8 +178,9 @@ extension MarketEntry {
 }
 
 /// What a userscript says about itself: `@antifeature` first.
+/// - Parameter open: opens an address in the system's browser.
 @MainActor
-func userscriptInfo(_ info: UserscriptCompat) -> Group? {
+func userscriptInfo(_ info: UserscriptCompat, _ open: @escaping (URL) -> Void) -> Group? {
     let antifeatures = info.antifeatures ?? []
     guard !antifeatures.isEmpty || info.tags != nil || info.supportURL != nil || info.copyright != nil || info.unwrap == true else { return nil }
     func describe(_ antifeature: String) -> String {
@@ -192,7 +193,7 @@ func userscriptInfo(_ info: UserscriptCompat) -> Group? {
     return Group(L("About the Script"), note: antifeatures.isEmpty ? nil : L("Stated by the script's author.")) {
         antifeatures.map { Row.note(describe($0), color: "orange").with { $0.symbol = "exclamationmark.triangle" } }
         info.tags.map { Row.fact(L("Tags"), $0.joinedAsList()) }
-        if let support = info.supportURL.flatMap(URL.init(string:)), ["http", "https"].contains(support.scheme?.lowercased() ?? "") { Row.button(L("Report a Problem")) { Bridge.shared.platform.open(support) } }
+        if let support = info.supportURL.flatMap(URL.init(string:)), ["http", "https"].contains(support.scheme?.lowercased() ?? "") { Row.button(L("Report a Problem")) { open(support) } }
         info.copyright.map { Row.fact(L("Copyright"), $0) }
         if info.unwrap == true { Row.note(L("Runs directly in the page (`@unwrap`) and can't use GM_* functions.")) }
     }

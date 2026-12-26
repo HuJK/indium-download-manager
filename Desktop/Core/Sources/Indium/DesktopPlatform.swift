@@ -223,12 +223,13 @@ final class DesktopPlatform: Platform {
 
     #if HAS_WEB
     func makePlayer(_ model: AppModel) -> any FilePlaying {
-        let player = FilePlayer(model)
-        self.player = player
+        let film = FilmPage(web), player = FilePlayer(model, on: film)
+        film.player = player
+        self.film = film
         return player
     }
-    /// What the screens show of it.
-    private(set) weak var player: FilePlayer?
+    /// What the screens show of the player.
+    private(set) var film: FilmPage?
     #else
     func makePlayer(_ model: AppModel) -> any FilePlaying { SystemPlayer(model) }
     #endif

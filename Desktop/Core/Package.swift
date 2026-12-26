@@ -56,7 +56,7 @@ let package = Package(
             name: "Indium",
             dependencies: ["CIndiumDesktop", .product(name: "DMCurl", package: "DMCurl")] + crypto + usesSockets
                 + peers.map { .product(name: $0.0, package: $0.0) } + (["DMCore", "DMRuntime", "DMMarket", "DMWeb", "DMSniff", "DMLinux"] + wasm).map { .product(name: $0, package: "DMKit") },
-            exclude: ["DMApp/Mobile"],
+            exclude: ["DMApp/Mobile", "DMApp/Rows/README.md"],
             // As in Packages/DMApp. The app has them with its other files (App/build.gradle.kts).
             resources: [.copy("DMApp/Core/Browser/MediaSourceScript.js"), .copy("DMApp/Core/Browser/FullscreenScript.js"), .embedInCode("Player/Player.html")],
             swiftSettings: [.enableUpcomingFeature("BareSlashRegexLiterals")] + peers.map { .define($0.1) } + (hasWeb ? [.define("HAS_WEB")] : [])

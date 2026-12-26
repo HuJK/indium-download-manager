@@ -6,9 +6,10 @@ import Foundation
 import TorrentKit
 #endif
 
-/// What a task's page has besides its files (App/UI/TaskDetailView.swift, RecordingSection.swift): above them, and below.
+/// What a task's page has besides its files (App/UI/TaskDetailView.swift, RecordingSection.swift).
 @MainActor
-extension Bridge {
+extension RowsProgram {
+    /// Above the files: what the user has to do.
     func groups(above task: DownloadTask) -> [Group] {
         var all: [Group] = []
         // The sign-in expired: log in again and the task goes on by itself.
@@ -29,24 +30,18 @@ extension Bridge {
         return all
     }
 
-    func groups(below task: DownloadTask, showsDetails: Bool, onDetails: @escaping () -> Void) -> [Group] {
-        var all: [Group] = []
-        if task.engine.id == EngineRef.webMSE.id, let recording = recording(task) { all.append(recording) }
-        #if HAS_BITTORRENT
-        if task.engine.id == EngineRef.libtorrent.id, let engine = model.torrentEngine { all.append(torrent(task, engine)) }
-        #endif
-        // What the task's engine declares; changes go to it as an update, and are kept for its next start.
-        if let plugin = model.plugins.plugin(task.engine.id) {
-            all += FieldGroups(fields: plugin.manifest.fields(.taskOptions), values: task.descriptor?.options ?? [:], showsDetails: showsDetails, onDetails: onDetails) { field, value in
-                self.model.coordinator.update(task.id, .options([field.name: value]))
-            }.groups
-        }
-        return all
+    /// What the task's engine declares; changes go to it as an update, and are kept for its next start.
+    func options(of task: DownloadTask, showsDetails: Bool, onDetails: @escaping () -> Void) -> [Group] {
+        guard let plugin = model.plugins.plugin(task.engine.id) else { return [] }
+        return FieldGroups(fields: plugin.manifest.fields(.taskOptions), values: task.descriptor?.options ?? [:], showsDetails: showsDetails, onDetails: onDetails) { field, value in
+            self.model.coordinator.update(task.id, .options([field.name: value]))
+        }.groups
     }
 
-    #if HAS_BITTORRENT
     /// Speeds, peers, share ratio, seeding, and the magnet link (App/UI/TorrentSection.swift).
-    private func torrent(_ task: DownloadTask, _ engine: TorrentEngine) -> Group {
+    func torrent(_ task: DownloadTask) -> Group? {
+        #if HAS_BITTORRENT
+        guard task.engine.id == EngineRef.libtorrent.id, let engine = model.torrentEngine else { return nil }
         func describe(_ status: TorrentStatus) -> String {
             let state = switch status.state {
             case .checkingFiles, .checkingResumeData: L("Checking files")
@@ -72,12 +67,16 @@ extension Bridge {
             if task.state == .seeding { Row.button(L("Stop Seeding"), "stop.circle") { self.model.stopSeeding(task.id) } } else if task.state == .completed {
                 Row.button(L("Resume Seeding"), "arrow.up.circle") { self.model.startSeeding(task.id) }
             }
-            engine.magnetLink(for: task.id).map { magnet in Row.button(L("Copy Magnet Link"), "link") { self.platform.copy(magnet, html: false) } }
+            engine.magnetLink(for: task.id).map(magnetRow)
         }
+        #else
+        return nil
+        #endif
     }
-    #endif
 
-    private func recording(_ task: DownloadTask) -> Group? {
+    /// A page that is recorded, or was.
+    func recording(_ task: DownloadTask) -> Group? {
+        guard task.engine.id == EngineRef.webMSE.id else { return nil }
         let recordings = model.recordings
         if let session = recordings.session(task.id) {
             return Group(L("Recording")) {
@@ -99,11 +98,11 @@ extension Bridge {
     private func show(_ session: RecordingSession, _ title: String) {
         places.open(FormPage(gone: { session.park() }) {
             Form(title, bar: [Action(L("Report a Problem"), "exclamationmark.bubble") { self.model.platform.open(URL(string: "https://github.com/HuJK/indium-download-manager/issues")!) }]).with {
-                $0.web = WebPart(page: session.page.web?.viewID)
+                $0.web = WebPart(page: session.page.web.flatMap(self.viewID))
             }
-        }, .window(isHeld: false))
+        }, .window)
         Task {
-            _ = await windows.ask(L("This is the player the engine downloads the video with. You can close this screen at any time; the download goes on.\n\nTake care that the web page inside does not change to another one, for example through a link or its previous page: the player would be gone and the download broken.\n\nIf the video has stopped and does not go on by itself, press Play here and the download goes on. Please also report what happened."),
+            _ = await ask(L("This is the player the engine downloads the video with. You can close this screen at any time; the download goes on.\n\nTake care that the web page inside does not change to another one, for example through a link or its previous page: the player would be gone and the download broken.\n\nIf the video has stopped and does not go on by itself, press Play here and the download goes on. Please also report what happened."),
                                        title: L("For Debugging"), buttons: [(L("OK"), true)], over: session.page.web)
         }
     }

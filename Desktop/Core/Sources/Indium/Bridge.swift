@@ -1,5 +1,6 @@
 import CIndiumDesktop
 import DMCore
+import DMWeb
 import Foundation
 import Observation
 
@@ -15,8 +16,8 @@ final class Bridge {
     let windows = DesktopWindowList()
     let places = Places()
     private let surroundings: Surroundings
-    private let questions: Questions
-    private let visitors: Visitors
+    private var questions: Questions?
+    private var visitors: Visitors?
     /// The new-task windows, while they are open: over the main window, and over those of plug-ins.
     private var newTasks: [ObjectIdentifier: NewTaskPage] = [:]
     /// What the rows about the picked task do.
@@ -36,8 +37,7 @@ final class Bridge {
         model.shell = shell
         (windows.model, windows.shell) = (model, shell)
         // What asks the user, and the pages of plug-ins' programs, have windows of their own.
-        questions = Questions(model, self.places)
-        visitors = Visitors(self.places)
+        (questions, visitors) = (Questions(self), Visitors(self))
         model.pluginService.desk.prompter = questions
         model.webPages.presenter = visitors
     }
@@ -81,7 +81,7 @@ final class Bridge {
             Topic("settings") { [model, shell, windows] in windows.showsSettings ? SettingsScreen(model, shell) : nil },
             Topic("player") { [platform] in
                 #if HAS_WEB
-                PlayerScreen(platform.player)
+                PlayerScreen(platform.film)
                 #else
                 nil
                 #endif
@@ -144,7 +144,7 @@ final class Bridge {
             for (place, page) in newTasks where !known.contains(place) { drop(page, place) }
             for (overlay, window, request, script) in asked {
                 show(request, over: window, overlay)
-                if let script, followed.insert(script.id).inserted { askToInstall(script, over: window) }
+                if let script, followed.insert(script.id).inserted { places.open(pageToInstall(script), in: .sheet(window)) }
             }
             if focus != nil, places.plugins.count == 1 { managePlugins() }
             if settings != shownSettings {
@@ -152,7 +152,7 @@ final class Bridge {
                 places.show(settings: settings.map(settingsPage))
                 if settings == nil { places.closeAll(in: .settings) }
             }
-            if let source, followed.insert(source.id).inserted { addSource(source) }
+            if let source, followed.insert(source.id).inserted { places.open(pageToAdd(source), in: .sheet(.settings)) }
             if model.pluginService.desk.viewed != viewed { model.pluginService.desk.viewed = viewed }
         }
     }
@@ -168,7 +168,7 @@ final class Bridge {
         guard let request else { return overlay.openQueuedNewTask() }
         let page = NewTaskPage(request, self)
         newTasks[place] = page
-        places.open(page.formPage, .sheet(window))
+        places.open(page.formPage, in: .sheet(window))
     }
 
     private func drop(_ page: NewTaskPage, _ place: ObjectIdentifier) {
@@ -205,54 +205,14 @@ final class DetailsPlace {
     var showsFields = false
 }
 
-/// Something a screen shows. It is made again when what it read has changed, and sent when it is different then.
-@MainActor
-final class Topic {
-    private let name: String
-    private let make: @MainActor () -> (any Encodable)?
-    private var sent: Data?
-    private var last = ContinuousClock.now - .seconds(1)
-    /// Downloads change many times a second; nobody reads that fast.
-    private static let pause = Duration.milliseconds(80)
-    private static let encoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        return encoder
-    }()
-
-    init(_ name: String, _ make: @escaping @MainActor () -> (any Encodable)?) { (self.name, self.make) = (name, make) }
-
-    private var hasEnded = false
-    /// Nobody shows it any more.
-    func end() {
-        hasEnded = true
-        Kotlin.show(name, Data("null".utf8))
-    }
-
-    /// The screens were not there when it was sent.
-    func sendAgain() { if let sent { Kotlin.show(name, sent) } }
-
-    func look() {
-        guard !hasEnded else { return }
-        last = .now
-        let value = withObservationTracking(make) { [weak self] in
-            // It is told before the change, and only once: look again when all of it has happened.
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let due = last + Self.pause
-                if due > .now { try? await Task.sleep(until: due, clock: .continuous) }
-                look()
-            }
-        }
-        let data = value.flatMap { try? Self.encoder.encode($0) } ?? Data("null".utf8)
-        guard data != sent else { return }
-        sent = data
-        Kotlin.show(name, data)
-    }
+extension Topic {
+    convenience init(_ name: String, _ make: @escaping @MainActor () -> (any Encodable)?) { self.init(name, on: Kotlin.self, make) }
 }
 
 /// What the screens' side does for this one (`Core.call` in Kotlin).
-enum Kotlin {
+enum Kotlin: TopicScreens {
+    static let pause = Duration.milliseconds(80)
+
     static func show(_ screen: String, _ data: Data) { free(indium_call("show/" + screen, String(decoding: data, as: UTF8.self))) }
 
     static func tell(_ name: String, _ values: [String: JSONValue] = [:]) {

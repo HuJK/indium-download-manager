@@ -60,7 +60,7 @@ data class PlacesScreen(val plugins: List<String>, val settings: List<String>, v
     @Serializable data class Sheet(val pages: List<String>, val window: String? = null, val isHeld: Boolean) { val id get() = pages.first() }
 }
 
-// Pages made of rows (Core/Sources/Indium/Pages/Form.swift).
+// Pages made of rows (Packages/DMApp/Sources/DMApp/Rows/Form.swift).
 
 @Serializable
 data class FormScreen(
@@ -84,7 +84,7 @@ data class FormLine(
     val kind: String, val key: String, val title: String, val act: String? = null, val value: String? = null, val detail: String? = null, val more: List<String> = emptyList(),
     val symbol: String? = null, val color: String? = null, val picture: String? = null, val aside: String? = null, val pale: Boolean = false, val busy: Boolean = false,
     val switch: Toggle? = null, val on: Boolean = false, val disabled: Boolean = false, val dangerous: Boolean = false, val secret: Boolean = false, val code: Boolean = false,
-    val choices: List<Choice> = emptyList(), val hint: String = "", val lines: Int = 1, val chips: List<FormChip> = emptyList(), val fraction: Double? = null,
+    val choices: List<Choice> = emptyList(), val hint: String = "", val says: String = "", val lines: Int = 1, val chips: List<FormChip> = emptyList(), val fraction: Double? = null,
     val confirm: FormAction.Confirm? = null, val buttons: List<FormAction> = emptyList(), val menu: List<FormAction> = emptyList(), val swipes: List<FormAction> = emptyList(),
 ) {
     @Serializable data class Toggle(val title: String, val on: Boolean, val act: String)

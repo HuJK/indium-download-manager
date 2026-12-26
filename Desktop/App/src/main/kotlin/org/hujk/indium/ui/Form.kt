@@ -79,7 +79,7 @@ import org.jetbrains.skia.Data
 import java.io.File
 import org.jetbrains.skia.Image as Picture
 
-// Pages that Swift describes (Core/Sources/Indium/Pages/Form.swift): rows of a few kinds, in the Mac's look.
+// Pages that Swift describes (Packages/DMApp/Sources/DMApp/Rows/Form.swift): rows of a few kinds, in the Mac's look.
 
 /** What a button asks before it does something, over the whole window. */
 class Asker { var question by mutableStateOf<Pair<Deeds, FormAction>?>(null) }
@@ -241,10 +241,11 @@ private fun FieldRow(row: FormLine, deeds: Deeds, focus: FocusRequester?) {
     if (row.title.isNotEmpty() && row.lines == 1) return FormRow(row.title) {
         Field(row.value.orEmpty(), row.title, Modifier.fillMaxWidth(), row.hint, TextAlign.End, focus = focus, isSecret = row.secret, isCode = row.code, enabled = !row.disabled) { deeds.act(row.act, it) }
     }
+    val hint = row.hint.ifEmpty { row.says }
     Column(Modifier.fillMaxWidth().padding(10.dp), Arrangement.spacedBy(5.dp)) {
         row.detail?.let { Caption(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Field(row.value.orEmpty(), row.detail ?: row.title.ifEmpty { row.hint }, Modifier.weight(1f), row.hint, lines = lines, focus = focus, isSecret = row.secret, isCode = row.code, enabled = !row.disabled) { deeds.act(row.act, it) }
+            Field(row.value.orEmpty(), row.detail ?: row.title.ifEmpty { hint }, Modifier.weight(1f), hint, lines = lines, focus = focus, isSecret = row.secret, isCode = row.code, enabled = !row.disabled) { deeds.act(row.act, it) }
             for (button in row.buttons) ActionButton(button, deeds)
         }
     }

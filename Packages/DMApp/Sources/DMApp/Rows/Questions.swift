@@ -8,13 +8,14 @@ import Observation
 @MainActor
 @Observable
 final class PageAddress {
-    @ObservationIgnored let page: any BrowserPage
+    @ObservationIgnored private let page: any BrowserPage
+    @ObservationIgnored private let view: String?
     private(set) var host = ""
     private(set) var isSecure = false
     private(set) var isLoading = false
 
-    init(_ page: any BrowserPage) {
-        self.page = page
+    init(_ page: any BrowserPage, in program: any RowsProgram) {
+        (self.page, view) = (page, program.viewID(of: page))
         Task { [weak self] in
             while let self {
                 look()
@@ -31,33 +32,34 @@ final class PageAddress {
         if now.isLoading != isLoading { isLoading = now.isLoading }
     }
 
-    var part: WebPart { WebPart(page: page.viewID, host: host, isSecure: isSecure, isLoading: isLoading) }
+    var part: WebPart { WebPart(page: view, host: host, isSecure: isSecure, isLoading: isLoading) }
 }
 
 /// What plug-ins' programs ask the user (`indium.prompt`; App/UI/PromptPresenter.swift): a window over whatever is on screen,
 /// which only its own buttons close. A question whose task the user is not looking at waits with the task.
 @MainActor
 final class Questions: ProgramPrompter {
-    private let model: AppModel
-    private let places: Places
+    private unowned let program: any RowsProgram
     private var open: [ObjectIdentifier: FormPage] = [:]
 
-    init(_ model: AppModel, _ places: Places) { (self.model, self.places) = (model, places) }
+    init(_ program: any RowsProgram) { self.program = program }
 
     func show(_ question: ProgramQuestion) {
+        question.task.map(program.forgetReminder)
         guard open[ObjectIdentifier(question)] == nil else { return }
-        open[ObjectIdentifier(question)] = places.open(QuestionPage(question, model).page, .window(isHeld: true))
+        open[ObjectIdentifier(question)] = program.places.open(QuestionPage(question, program).page, .front(isHeld: true))
     }
 
     func hide(_ question: ProgramQuestion) {
-        if let page = open.removeValue(forKey: ObjectIdentifier(question)) { places.close(page.id) }
+        question.task.map(program.forgetReminder)
+        if let page = open.removeValue(forKey: ObjectIdentifier(question)) { program.places.close(page.id) }
     }
 
     func remind(_ question: ProgramQuestion) {
         guard let id = question.task else { return }
-        let task = model.store.task(id)?.title ?? question.plugin?.manifest.name ?? ""
+        let model = program.model, task = model.store.task(id)?.title ?? question.plugin?.manifest.name ?? ""
+        if program.remind(id, title: L("\"\(task)\" needs you"), text: question.prompt.summary) { return }
         model.showBanner(L("\"\(task)\" needs you: \(question.prompt.title)"), about: question.plugin?.id, seconds: 8, onTap: { [weak model] in model?.pluginService.desk.present(id) })
-        Surroundings.say(L("\"\(task)\" needs you"), question.prompt.summary, id)
     }
 }
 
@@ -65,18 +67,19 @@ final class Questions: ProgramPrompter {
 @Observable
 private final class QuestionPage {
     @ObservationIgnored private let question: ProgramQuestion
-    @ObservationIgnored private let model: AppModel
+    @ObservationIgnored private let program: any RowsProgram
     @ObservationIgnored private var address: PageAddress?
     @ObservationIgnored private var own: PluginPage?
     private var written: [String: JSONValue] = [:]
     private var chosen: Set<Int>
     private var failure: String?
+    private var model: AppModel { program.model }
 
-    init(_ question: ProgramQuestion, _ model: AppModel) {
-        (self.question, self.model) = (question, model)
+    init(_ question: ProgramQuestion, _ program: any RowsProgram) {
+        (self.question, self.program) = (question, program)
         chosen = Set((question.prompt.files ?? []).indices)
         if question.prompt.kind == .page, let plugin = question.plugin { own = PluginPage(plugin, model: model, entry: question.prompt.entry, question: question) }
-        if let page = question.page as? ProgramWebPage { address = PageAddress(page.page.web) }
+        if let page = question.page as? ProgramWebPage { address = PageAddress(page.page.web, in: program) }
     }
 
     var page: FormPage { FormPage(gone: { self.own?.close() }) { self.form } }
@@ -110,24 +113,27 @@ private final class QuestionPage {
                     prompt.message.map { Row.note($0) }
                     Row.fact(L("Access"), prompt.writes == true ? L("Read and Write") : L("Read Only"))
                 },
-                Group(note: failure, isBad: true) { Row.action(Action(L("Choose Folder"), "folder.badge.questionmark", picks: nil, give)) },
+                Group(note: failure, isBad: true) { Row.action(Action(L("Choose Folder"), "folder.badge.questionmark") { self.pick() }) },
             ]
         case .web:
             var part = address?.part ?? WebPart()
             (part.note, part.detail) = (prompt.message, asker)
             form.web = part
-        case .page: form.web = WebPart(page: own?.page.viewID, note: prompt.message, detail: asker)
+        case .page: form.web = WebPart(page: own.flatMap { program.viewID(of: $0.page) }, note: prompt.message, detail: asker)
         case .open: break
         }
         return form
     }
 
-    private func give(_ url: URL) {
+    private func pick() {
         guard let folders = model.pluginService.desk.folders else { return }
-        do {
-            let folder = try folders.add(url, plugin: question.prompt.plugin, task: question.task, question: question.prompt.id, writing: question.prompt.writes == true)
-            question.answer(.string(folder.id))
-        } catch { failure = error.localizedDescription }
+        Task {
+            do {
+                guard let url = try await program.pick(.folder) else { return }
+                let folder = try folders.add(url, plugin: question.prompt.plugin, task: question.task, question: question.prompt.id, writing: question.prompt.writes == true)
+                question.answer(.string(folder.id))
+            } catch { failure = error.localizedDescription }
+        }
     }
 }
 
@@ -144,22 +150,22 @@ func fileRows(_ files: [OfferedFile], _ chosen: Set<Int>, more: (Int) -> [Row] =
 /// The pages plug-ins open (`runtime.webview`; App/iOS/WebPagePresenter.swift), so that the user can sign in or pass a check.
 @MainActor
 final class Visitors: PluginWebPagePresenter {
-    private let places: Places
+    private unowned let program: any RowsProgram
     private var open: [ObjectIdentifier: FormPage] = [:]
-    init(_ places: Places) { self.places = places }
+    init(_ program: any RowsProgram) { self.program = program }
 
     func show(_ page: PluginWebPage) {
-        let address = PageAddress(page.web)
-        open[ObjectIdentifier(page)] = places.open(FormPage(gone: { [weak page] in page?.close(byUser: true) }) {
+        let address = PageAddress(page.web, in: program)
+        open[ObjectIdentifier(page)] = program.places.open(FormPage(gone: { [weak page] in page?.close(byUser: true) }) {
             var form = Form(page.options.title.isEmpty ? L("Page") : page.options.title)
             form.web = address.part
             form.web?.detail = L("Page opened by a plug-in")
             return form
-        }, .window(isHeld: false))
+        }, .front(isHeld: false))
     }
 
     func remove(_ page: PluginWebPage) {
         guard let form = open.removeValue(forKey: ObjectIdentifier(page)) else { return }
-        places.close(form.id)
+        program.places.close(form.id)
     }
 }
