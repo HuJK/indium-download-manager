@@ -1,0 +1,460 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- The player's page: a film, and controls like those of the Mac's player. FilePlayer.swift says what plays, and hears what happens. -->
+<style>
+* { box-sizing: border-box; margin: 0 }
+html, body { height: 100%; background: #000; overflow: hidden; font: 500 12px Inter, "Noto Sans CJK TC", system-ui, sans-serif; color: #fff; user-select: none; -webkit-user-select: none }
+video { position: fixed; inset: 0; width: 100%; height: 100%; outline: none }
+video::cue { background: rgba(0, 0, 0, .55); font-family: inherit }
+video::-webkit-media-text-track-container { transition: transform .25s }
+body:not(.still) video::-webkit-media-text-track-container { transform: translateY(-104px) }
+body.still, body.still * { cursor: none }
+#note { position: fixed; inset: 0 0 90px; display: none; place-items: center }
+#note svg { width: 96px; height: 96px; opacity: .35 }
+.sound #note { display: grid }
+#wait { position: fixed; left: 50%; top: 50%; width: 36px; height: 36px; margin: -18px; border-radius: 50%; border: 3px solid rgba(255, 255, 255, .25); border-top-color: #fff; animation: turn 1s linear infinite; opacity: 0; transition: opacity .2s }
+.waiting #wait { opacity: 1; transition-delay: .4s }
+@keyframes turn { to { transform: rotate(1turn) } }
+#bar { position: fixed; left: 50%; bottom: 24px; width: min(460px, calc(100% - 32px)); transform: translateX(-50%); padding: 10px 16px 12px; border-radius: 22px; background: rgba(40, 40, 42, .62); -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6); box-shadow: 0 0 0 .5px rgba(255, 255, 255, .22) inset, 0 8px 30px rgba(0, 0, 0, .35); transition: opacity .25s }
+.still #bar { opacity: 0; pointer-events: none }
+.row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center }
+.side { display: flex; gap: 8px; align-items: center }
+.side:last-child { justify-content: flex-end }
+button { all: unset; box-sizing: border-box; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: #fff }
+button:hover { background: rgba(255, 255, 255, .14) }
+button:active { background: rgba(255, 255, 255, .24) }
+button:focus-visible { box-shadow: 0 0 0 3px rgba(10, 132, 255, .8) }
+svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+#play { width: 42px; height: 42px } #play svg { width: 26px; height: 26px; fill: currentColor }
+#play .b, .playing #play .a { display: none } .playing #play .b { display: block }
+#mute .on, .muted #mute .off { display: block } #mute .off, .muted #mute .on { display: none }
+#full .b, .full #full .a { display: none } .full #full .b { display: block }
+input { -webkit-appearance: none; appearance: none; height: 16px; background: none; width: 100%; outline: none }
+input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, #fff var(--at, 0%), rgba(255, 255, 255, .45) var(--at, 0%) var(--there, 0%), rgba(255, 255, 255, .22) var(--there, 0%)) }
+input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .4) }
+input:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgba(10, 132, 255, .8) }
+#volume { width: 74px; --there: 0% }
+#place { display: flex; gap: 10px; align-items: center; margin-top: 4px; font-variant-numeric: tabular-nums }
+#place span { min-width: 38px; text-align: center; color: rgba(255, 255, 255, .85) }
+#menu { position: absolute; right: 12px; bottom: calc(100% + 8px); min-width: 180px; max-height: 60vh; overflow: auto; padding: 5px; border-radius: 12px; background: rgba(40, 40, 42, .86); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); box-shadow: 0 0 0 .5px rgba(255, 255, 255, .22) inset, 0 8px 30px rgba(0, 0, 0, .4); display: none }
+.menu #menu { display: block }
+#menu div { display: flex; align-items: center; padding: 5px 12px 5px 6px; border-radius: 7px }
+#menu div:hover { background: #0a84ff }
+#menu div::before { content: ""; width: 20px }
+#menu div.on::before { content: "\2713" }
+#menu hr { border: 0; border-top: 1px solid rgba(255, 255, 255, .15); margin: 5px 8px }
+[hidden] { display: none !important }
+</style>
+<body class="still">
+<video id="video" playsinline></video>
+<div id="note"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
+<div id="wait"></div>
+<div id="bar">
+  <div class="row">
+    <div class="side">
+      <button id="mute"><svg class="on" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg><svg class="off" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM22 9l-6 6M16 9l6 6"/></svg></button>
+      <input id="volume" type="range" min="0" max="1" step="any" value="1">
+    </div>
+    <div class="side">
+      <button id="back"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5"/><text x="12" y="15.4" text-anchor="middle" font-size="8.5" font-weight="700" fill="currentColor" stroke="none">10</text></svg></button>
+      <button id="play"><svg class="a" viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z"/></svg><svg class="b" viewBox="0 0 24 24" stroke="none"><rect x="6" y="4.5" width="4.4" height="15" rx="1.2"/><rect x="13.6" y="4.5" width="4.4" height="15" rx="1.2"/></svg></button>
+      <button id="on"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/><text x="12" y="15.4" text-anchor="middle" font-size="8.5" font-weight="700" fill="currentColor" stroke="none">10</text></svg></button>
+    </div>
+    <div class="side">
+      <button id="tracks" hidden><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM7.5 8.5h9M7.5 12h5"/></svg></button>
+      <button id="full"><svg class="a" viewBox="0 0 24 24"><path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7"/></svg><svg class="b" viewBox="0 0 24 24"><path d="M4 14h6v6M10 14l-7 7M20 10h-6V4M14 10l7-7"/></svg></button>
+    </div>
+  </div>
+  <div id="place"><span id="now">0:00</span><input id="seek" type="range" min="0" max="1" step="any" value="0"><span id="left">0:00</span></div>
+  <div id="menu"></div>
+</div>
+<script>const WORDS = /*WORDS*/{ none: "None" };</script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id), video = $("video"), body = document.body;
+const tell = (what, more = {}) => webkit.messageHandlers.player.postMessage({ what, time: video.currentTime, isPaused: video.paused, isWaiting: body.classList.contains("waiting"), ...more });
+
+// ---- Films that come in pieces: a list as HLS has it, always one of this app's own (GrowingMovie, MediaStream). What is read of it is
+// what those two write.
+
+const bytes = (data) => new DataView(data.buffer, data.byteOffset, data.byteLength);
+function* boxes(data, from = 0, to = data.length) {
+  const view = bytes(data);
+  while (from + 8 <= to) {
+    let size = view.getUint32(from), head = 8;
+    const type = String.fromCharCode(...data.subarray(from + 4, from + 8));
+    if (size === 1) { size = Number(view.getBigUint64(from + 8)); head = 16; }
+    if (size < head) return;
+    yield { type, at: from, from: from + head, to: Math.min(to, from + size) };
+    from += size;
+  }
+}
+const find = (data, path, from = 0, to = data.length) => {
+  let found = [{ from, to }];
+  for (const name of path) found = found.flatMap((b) => [...boxes(data, b.from, b.to)].filter((x) => x.type === name));
+  return found;
+};
+const hex = (n, width = 2) => n.toString(16).toUpperCase().padStart(width, "0");
+
+/** The name of a track's codec, as a browser wants to hear it. */
+function codec(data, stsd) {
+  const [entry] = boxes(data, stsd.from + 8, stsd.to), isVideo = ["avc1", "avc3", "hvc1", "hev1", "vp09", "av01"].includes(entry.type);
+  const inside = [...boxes(data, entry.from + (isVideo ? 78 : 28), entry.to)], own = (name) => inside.find((b) => b.type === name);
+  let c = own("avcC");
+  if (c) return entry.type + "." + hex(data[c.from + 1]) + hex(data[c.from + 2]) + hex(data[c.from + 3]);
+  if ((c = own("hvcC"))) {
+    const at = c.from, view = bytes(data);
+    let flags = view.getUint32(at + 2), turned = 0;
+    for (let i = 0; i < 32; i++) turned = (turned << 1) | ((flags >>> i) & 1);
+    const limits = [...data.subarray(at + 6, at + 12)];
+    while (limits.length && limits[limits.length - 1] === 0) limits.pop();
+    return [entry.type, ["", "A", "B", "C"][data[at + 1] >> 6] + (data[at + 1] & 31), (turned >>> 0).toString(16).toUpperCase(), (data[at + 1] & 32 ? "H" : "L") + data[at + 12], ...limits.map((n) => hex(n, 1))].join(".");
+  }
+  if ((c = own("vpcC"))) return "vp09." + [data[c.from + 4], data[c.from + 5], data[c.from + 6] >> 4].map((n) => String(n).padStart(2, "0")).join(".");
+  if ((c = own("av1C"))) return "av01." + (data[c.from + 1] >> 5) + "." + String(data[c.from + 1] & 31).padStart(2, "0") + (data[c.from + 2] & 128 ? "H" : "M") + "." + (data[c.from + 2] & 64 ? "10" : "08");
+  if (entry.type === "mp4a") {
+    const esds = own("esds") || find(data, ["wave", "esds"], entry.from + 28, entry.to)[0];
+    let kind = 0x40, sort = 2;
+    for (let at = esds ? esds.from + 4 : 1e9; at < (esds ? esds.to : 0);) {
+      const tag = data[at++];
+      let size = 0, b;
+      do { b = data[at++]; size = (size << 7) | (b & 127); } while (b & 128);
+      if (tag === 3) at += 3;
+      else if (tag === 4) { kind = data[at]; at += 13; }
+      else if (tag === 5) { sort = data[at] >> 3; break; }
+      else at += size;
+    }
+    return kind === 0x40 ? "mp4a.40." + sort : "mp4a." + hex(kind).toLowerCase();
+  }
+  return { "ac-3": "ac-3", "ec-3": "ec-3", "Opus": "opus", "fLaC": "flac", "alac": "alac" }[entry.type] || entry.type;
+}
+
+class Pieces {
+  constructor(url, at) {
+    this.url = url;
+    this.wanted = at;
+    this.isOver = false;
+    this.stop = new AbortController();
+    this.offset = null;
+    this.lists = [];
+    this.media = new MediaSource();
+    video.src = URL.createObjectURL(this.media);
+    video.addEventListener("seeking", this.wake = () => { this.wanted = video.currentTime; for (const list of this.lists) list.moved?.(); });
+    this.begin().catch((error) => this.fail(error));
+  }
+  end() {
+    this.isOver = true;
+    this.stop.abort();
+    video.removeEventListener("seeking", this.wake);
+  }
+  fail(error) { if (!this.isOver) tell("failed", { message: String(error && error.message || error) }); }
+  async text(url) {
+    const answer = await fetch(url, { signal: this.stop.signal, cache: "no-store" });
+    if (!answer.ok) throw new Error("the list is gone");
+    return (await answer.text()).split("\n").map((line) => line.trim()).filter(Boolean);
+  }
+  async begin() {
+    await new Promise((done) => this.media.readyState === "open" ? done() : this.media.addEventListener("sourceopen", done, { once: true }));
+    const base = this.url.slice(0, this.url.lastIndexOf("/") + 1), sounds = [];
+    this.texts = [];
+    let main;
+    for (const line of await this.text(this.url)) {
+      if (line.startsWith("#EXT-X-MEDIA:")) {
+        const word = (name) => (line.match(new RegExp(name + '="([^"]*)"')) || [])[1];
+        (line.includes("TYPE=AUDIO") ? sounds : this.texts).push({ url: base + word("URI"), name: word("NAME"), isDefault: line.includes("DEFAULT=YES") });
+      } else if (!line.startsWith("#")) main = { url: base + line };
+    }
+    this.sounds = sounds;
+    this.sound = Math.max(0, sounds.findIndex((s) => s.isDefault));
+    this.shown = -1;
+    this.lists = [main, ...(sounds.length ? [{ ...sounds[this.sound] }] : [])];
+    await Promise.all(this.lists.map((list) => this.read(list)));
+    // All of them have to be there before the first gets anything.
+    for (const list of this.lists) await this.head(list, this.number(list, this.wanted));
+    for (const list of this.lists) list.buffer = this.media.addSourceBuffer(list.type);
+    this.long();
+    if (this.wanted > 0) video.currentTime = this.wanted;
+    for (const list of this.lists) this.feed(list).catch((error) => this.fail(error));
+    for (const [i, text] of this.texts.entries()) if (text.isDefault) this.show(i);
+    drawTracks();
+    while (!this.isOver && this.lists.some((list) => !list.isWhole)) {
+      await new Promise((done) => setTimeout(done, 1500));
+      if (this.isOver) return;
+      await Promise.all(this.lists.map((list) => this.read(list)));
+      this.long();
+    }
+  }
+  /** What a list has now. It only becomes longer. */
+  async read(list) {
+    const base = list.url.slice(0, list.url.lastIndexOf("/") + 1), items = [];
+    let head, length = 0, at = 0;
+    for (const line of await this.text(list.url)) {
+      if (line.startsWith("#EXT-X-MAP:")) head = base + line.match(/URI="([^"]*)"/)[1];
+      else if (line.startsWith("#EXTINF:")) length = parseFloat(line.slice(8));
+      else if (line === "#EXT-X-ENDLIST") list.isWhole = true;
+      else if (!line.startsWith("#")) { items.push({ url: base + line, head, at, to: at + length }); at += length; }
+    }
+    list.items = items;
+    list.moved?.();
+  }
+  long() {
+    const end = Math.max(...this.lists.map((list) => list.items.length ? list.items[list.items.length - 1].to : 0));
+    if (this.media.readyState === "open" && !this.lists.some((list) => list.buffer?.updating) && !(this.media.duration >= end)) this.media.duration = end;
+  }
+  number(list, time) {
+    const found = list.items.findIndex((item) => time < item.to - 0.001);
+    return found < 0 ? list.items.length : found;
+  }
+  async get(url, signal = this.stop.signal) {
+    const answer = await fetch(url, { signal, cache: "no-store" });
+    if (!answer.ok) throw new Error("a piece is missing");
+    let data = new Uint8Array(await answer.arrayBuffer());
+    // What was sent to make waiting shorter.
+    while (data.length >= 8 && data[4] === 102 && data[5] === 114 && data[6] === 101 && data[7] === 101) data = data.subarray(bytes(data).getUint32(0));
+    return data;
+  }
+  async head(list, number) {
+    const url = (list.items[Math.min(number, list.items.length - 1)] || {}).head;
+    if (!url || url === list.headURL) return false;
+    list.head = await this.get(url);
+    list.headURL = url;
+    const tracks = find(list.head, ["moov", "trak", "mdia"]);
+    list.scale = {};
+    const ids = find(list.head, ["moov", "trak", "tkhd"]).map((b) => bytes(list.head).getUint32(b.from + (list.head[b.from] ? 20 : 12)));
+    tracks.forEach((mdia, i) => {
+      const [mdhd] = find(list.head, ["mdhd"], mdia.from, mdia.to);
+      list.scale[ids[i]] = bytes(list.head).getUint32(mdhd.from + (list.head[mdhd.from] ? 20 : 12));
+    });
+    const names = tracks.flatMap((mdia) => find(list.head, ["minf", "stbl", "stsd"], mdia.from, mdia.to)).map((b) => codec(list.head, b));
+    list.type = `${names.some((n) => /^(avc|hvc|hev|vp09|av01)/.test(n)) ? "video" : "audio"}/mp4; codecs="${names.join(",")}"`;
+    return true;
+  }
+  /** Both have the same clock, which may begin a little after 0. */
+  clock(list, item, data) {
+    const [traf] = find(data, ["moof", "traf"]);
+    if (!traf) return 0;
+    const view = bytes(data), [tfhd] = find(data, ["tfhd"], traf.from, traf.to), [tfdt] = find(data, ["tfdt"], traf.from, traf.to);
+    const time = data[tfdt.from] ? Number(view.getBigUint64(tfdt.from + 4)) : view.getUint32(tfdt.from + 4);
+    return Math.round(item.at - time / (list.scale[view.getUint32(tfhd.from + 4)] || 1));
+  }
+  async change(list, act) {
+    while (list.buffer.updating) await new Promise((done) => list.buffer.addEventListener("updateend", done, { once: true }));
+    if (this.isOver) return;
+    const done = new Promise((yes, no) => { list.buffer.addEventListener("updateend", yes, { once: true }); list.buffer.addEventListener("error", () => no(new Error("a piece cannot be played")), { once: true }); });
+    act(list.buffer);
+    if (list.buffer.updating) await done;
+  }
+  /** How far there is something from a place on; the place itself: nothing. */
+  reaches(list, time) {
+    const all = list.buffer.buffered;
+    for (let i = 0; i < all.length; i++) if (all.start(i) <= time + 0.3 && all.end(i) > time) return all.end(i);
+    return time;
+  }
+  async feed(list) {
+    let isNew = true, failures = 0;
+    list.had = new Set();
+    while (!this.isOver && !list.isGone) {
+      const time = video.seeking ? this.wanted : video.currentTime, there = this.reaches(list, time);
+      let number = this.number(list, there > time ? there - 0.05 : time);
+      // What was given for this place already did not reach further: the next one goes on from there.
+      while (there > time && list.had.has(number) && number < list.items.length && list.items[number].at < there + 0.3) number++;
+      const item = list.items[number];
+      if (!item || there - time > 30) {
+        if (!item && this.lists.every((l) => l.isWhole && this.number(l, this.reaches(l, video.currentTime) + 0.3) >= l.items.length) && this.media.readyState === "open" && !this.lists.some((l) => l.buffer.updating)) this.media.endOfStream();
+        await new Promise((done) => { list.moved = done; setTimeout(done, 1000); });
+        continue;
+      }
+      const move = new AbortController(), stop = () => move.abort();
+      this.stop.signal.addEventListener("abort", stop, { once: true });
+      // The user went elsewhere while this one was waited for.
+      list.moved = () => { if (video.seeking && this.number(list, this.wanted) !== number && this.reaches(list, this.wanted) === this.wanted) stop(); };
+      let data;
+      try {
+        if (await this.head(list, number)) isNew = true;
+        data = await this.get(item.url, move.signal);
+        failures = 0;
+      } catch (error) {
+        if (this.isOver) return;
+        if (!move.signal.aborted && ++failures > 5) throw error;
+        if (!move.signal.aborted) await new Promise((done) => setTimeout(done, 700));
+        continue;
+      } finally { this.stop.signal.removeEventListener("abort", stop); }
+      if (this.isOver || list.isGone) return;
+      if (this.offset === null) this.offset = this.clock(list, item, data);
+      if (list.buffer.timestampOffset !== this.offset) await this.change(list, (b) => { b.timestampOffset = this.offset; });
+      if (isNew) await this.change(list, (b) => b.appendBuffer(list.head));
+      isNew = false;
+      // Not all of a long film is kept.
+      if (time > 90) await this.change(list, (b) => b.remove(0, time - 60));
+      for (const n of list.had) if (list.items[n].to < time - 60) list.had.delete(n);
+      await this.change(list, (b) => b.appendBuffer(data));
+      list.had.add(number);
+    }
+  }
+  async hear(number) {
+    if (number === this.sound) return;
+    this.sound = number;
+    const [, old] = this.lists, list = { ...this.sounds[number] };
+    old.isGone = true;
+    old.moved?.();
+    await this.change(old, () => {});
+    this.media.removeSourceBuffer(old.buffer);
+    await this.read(list);
+    await this.head(list, this.number(list, video.currentTime));
+    list.buffer = this.media.addSourceBuffer(list.type);
+    this.lists[1] = list;
+    this.feed(list).catch((error) => this.fail(error));
+  }
+  /** The words of a track, read piece by piece as the film goes on. */
+  async show(number) {
+    if (this.track) this.track.mode = "disabled";
+    this.shown = number;
+    const text = this.texts[number];
+    if (!text) return;
+    text.track ||= video.addTextTrack("subtitles", text.name);
+    this.track = text.track;
+    this.track.mode = "showing";
+    text.had ||= new Set();
+    if (!text.items) await this.read(text);
+    while (!this.isOver && this.shown === number) {
+      const now = this.number(text, video.currentTime);
+      for (let n = now; n < Math.min(now + 3, text.items.length); n++) {
+        if (text.had.has(n)) continue;
+        text.had.add(n);
+        try {
+          const answer = await fetch(text.items[n].url, { signal: this.stop.signal });
+          for (const block of (await answer.text()).split("\n\n")) {
+            const lines = block.trim().split("\n"), i = lines.findIndex((l) => l.includes(" --> "));
+            if (i < 0) continue;
+            const [from, to] = lines[i].split(" --> ").map((t) => t.split(" ")[0].split(":").reduce((all, part) => all * 60 + parseFloat(part), 0));
+            if (![...(this.track.cues || [])].some((c) => c.startTime === from && c.text === lines.slice(i + 1).join("\n"))) this.track.addCue(new VTTCue(from, to, lines.slice(i + 1).join("\n")));
+          }
+        } catch { text.had.delete(n); }
+      }
+      await new Promise((done) => setTimeout(done, 700));
+    }
+  }
+}
+
+// ---- What the app says
+
+let pieces = null, isDragged = false, isOpening = false, begins = 0;
+const player = {
+  /** @param film url, inPieces, at (seconds), isPaused, title, isSound */
+  open(film) {
+    pieces?.end();
+    pieces = null;
+    isOpening = true;
+    begins = film.at;
+    body.classList.toggle("sound", film.isSound);
+    body.classList.add("waiting");
+    video.autoplay = !film.isPaused;
+    if (film.inPieces) pieces = new Pieces(film.url, film.at); else video.src = film.url;
+    if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: film.title });
+    drawTracks();
+    draw();
+  },
+  close() { pieces?.end(); pieces = null; video.removeAttribute("src"); video.load(); },
+  key(name) {
+    const step = { ArrowLeft: -10, ArrowRight: 10 }[name];
+    if (step) go(video.currentTime + step);
+    else if (name === " " || name === "k") toggle();
+    else if (name === "ArrowUp" || name === "ArrowDown") { video.muted = false; video.volume = Math.min(1, Math.max(0, video.volume + (name === "ArrowUp" ? .1 : -.1))); }
+    else if (name === "f") tell("full", { on: !isFull });
+    else if (name === "m") video.muted = !video.muted;
+    else if (name === "Escape" && isFull) tell("full", { on: false });
+    else return false;
+    wake();
+    return true;
+  },
+  /** A key that the window heard: the page may have heard it as well. */
+  pressed(name) { if (name !== last.name || performance.now() - last.time > 300) this.key(name); },
+  full(on) { isFull = on; body.classList.toggle("full", on); },
+};
+let isFull = false;
+
+// ---- The controls
+
+const toggle = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); };
+// Where pieces are still to come, the end is a guess: the film may turn out a little shorter.
+const go = (time) => { video.currentTime = Math.max(0, Math.min(isFinite(video.duration) ? video.duration - (pieces ? .1 : 0) : 1e9, time)); draw(); };
+const clock = (seconds) => {
+  const all = Math.max(0, Math.floor(seconds || 0)), two = (n) => String(n).padStart(2, "0"), hours = Math.floor(all / 3600);
+  return (hours ? hours + ":" + two(Math.floor(all / 60) % 60) : Math.floor(all / 60)) + ":" + two(all % 60);
+};
+function draw() {
+  const long = isFinite(video.duration) && video.duration > 0 ? video.duration : 0, now = isDragged ? $("seek").value * long : video.currentTime;
+  let there = 0;
+  for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= now + .5) there = Math.max(there, video.buffered.end(i));
+  if (!isDragged) $("seek").value = long ? now / long : 0;
+  $("seek").style.setProperty("--at", (long ? 100 * now / long : 0) + "%");
+  $("seek").style.setProperty("--there", (long ? 100 * there / long : 0) + "%");
+  $("now").textContent = clock(now);
+  $("left").textContent = long ? "-" + clock(long - now) : "";
+  $("volume").value = video.muted ? 0 : video.volume;
+  $("volume").style.setProperty("--at", $("volume").value * 100 + "%");
+  body.classList.toggle("playing", !video.paused);
+  body.classList.toggle("muted", video.muted || video.volume === 0);
+}
+let rest;
+function wake() {
+  body.classList.remove("still");
+  clearTimeout(rest);
+  rest = setTimeout(() => { if (!video.paused && !isDragged && !body.classList.contains("menu") && !$("bar").matches(":hover")) body.classList.add("still"); else wake(); }, 2500);
+}
+function drawTracks() {
+  const menu = $("menu"), all = [];
+  const sounds = pieces ? (pieces.sounds || []).map((s, i) => ({ name: s.name, on: i === pieces.sound, pick: () => pieces.hear(i).catch(() => {}) }))
+    : [...(video.audioTracks || [])].map((s, i) => ({ name: s.label || s.language || String(i + 1), on: s.enabled, pick: () => { for (const t of video.audioTracks) t.enabled = t === s; } }));
+  if (sounds.length > 1) all.push(sounds);
+  const own = [...video.textTracks].filter((x) => ["subtitles", "captions"].includes(x.kind));
+  const texts = pieces ? (pieces.texts || []).map((s, i) => ({ name: s.name, on: i === pieces.shown, pick: () => pieces.show(i) }))
+    : own.map((s, i) => ({ name: s.label || s.language || String(i + 1), on: s.mode === "showing", pick: () => { for (const t of own) t.mode = t === s ? "showing" : "disabled"; } }));
+  if (texts.length) all.push([{ name: WORDS.none, on: !texts.some((x) => x.on), pick: () => { if (pieces) pieces.show(-1); else for (const t of own) t.mode = "disabled"; } }, ...texts]);
+  menu.replaceChildren(...all.flatMap((group, i) => [...(i ? [document.createElement("hr")] : []), ...group.map((x) => {
+    const row = document.createElement("div");
+    row.textContent = x.name;
+    row.classList.toggle("on", x.on);
+    row.onclick = (event) => { event.stopPropagation(); x.pick(); body.classList.remove("menu"); setTimeout(drawTracks, 100); };
+    return row;
+  })]));
+  $("tracks").hidden = !all.length;
+}
+
+$("play").onclick = toggle;
+$("back").onclick = () => go(video.currentTime - 10);
+$("on").onclick = () => go(video.currentTime + 10);
+$("mute").onclick = () => { video.muted = !video.muted; };
+$("volume").oninput = () => { video.muted = false; video.volume = $("volume").value; };
+$("full").onclick = () => tell("full", { on: !isFull });
+$("tracks").onclick = (event) => { event.stopPropagation(); drawTracks(); body.classList.toggle("menu"); };
+$("seek").oninput = () => { isDragged = true; draw(); };
+$("seek").onchange = () => { isDragged = false; if (isFinite(video.duration)) go($("seek").value * video.duration); };
+document.onclick = () => body.classList.remove("menu");
+video.ondblclick = () => tell("full", { on: !isFull });
+document.onmousemove = wake;
+let last = { name: "", time: 0 };
+document.onkeydown = (event) => {
+  last = { name: event.key, time: performance.now() };
+  if (!event.ctrlKey && !event.altKey && !event.metaKey && player.key(event.key)) event.preventDefault();
+};
+document.oncontextmenu = (event) => event.preventDefault();
+
+for (const name of ["timeupdate", "play", "pause", "volumechange", "durationchange", "progress", "seeked"]) video.addEventListener(name, draw);
+for (const name of ["play", "pause"]) video.addEventListener(name, () => { wake(); if (!isOpening) tell("state"); });
+for (const name of ["waiting", "seeking"]) video.addEventListener(name, () => { body.classList.add("waiting"); tell("state"); });
+for (const name of ["playing", "canplay", "seeked"]) video.addEventListener(name, () => { body.classList.remove("waiting"); tell("state"); });
+video.addEventListener("loadedmetadata", () => {
+  isOpening = false;
+  if (!pieces && begins > 1) video.currentTime = begins;
+  if (!pieces) body.classList.toggle("sound", !video.videoWidth);
+  drawTracks();
+  tell("opened", { duration: isFinite(video.duration) ? video.duration : null });
+});
+video.addEventListener("ended", () => tell("ended"));
+video.addEventListener("error", () => { if (video.error && video.getAttribute("src") !== null) tell("failed", { message: video.error.message || "", code: video.error.code }); });
+if ("mediaSession" in navigator) for (const [action, step] of [["nexttrack", 1], ["previoustrack", -1]]) navigator.mediaSession.setActionHandler(action, () => tell("step", { step }));
+setInterval(() => { if (video.getAttribute("src") !== null) tell("state"); }, 1000);
+wake();
+tell("ready");
+</script>

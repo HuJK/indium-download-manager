@@ -1,0 +1,9 @@
+{ "id": "asker", "name": "Asker", "version": "1", "author": "Test", "summary": "Asks for a password before it downloads", "type": "task",
+  "engine": { "env": "js", "entry": "engine.js", "accepts": { "schemes": ["ask"] }, "permissions": { "network": ["127.0.0.1"] } },
+  "settings": [
+    { "name": "limit", "title": "Limit", "type": "number", "value": 3, "description": "Nothing depends on it." },
+    { "name": "quiet", "title": "Quiet", "type": "boolean", "value": false },
+    { "name": "secret", "title": "Token", "type": "secret" },
+    { "name": "way", "title": "Way", "type": "select", "value": "a", "options": [{ "value": "a", "label": "First" }, { "value": "b", "label": "Second" }] },
+    { "name": "more", "title": "More", "type": "string", "advanced": true }
+  ] }

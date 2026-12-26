@@ -6,7 +6,8 @@
 The English in the code is the key, in plain ASCII; what follows "||" in it only tells apart two uses of the same
 words that other languages translate differently, and is not shown. English has a text of its own in the catalogs
 where it is typeset (curly quotes, an ellipsis) or counts. Two kinds of literals are looked up in Translations/:
-  L("...")          in the app and the packages (DMCore/LocalText.swift); found by reading the code.
+  L("...")          in the app and the packages (DMCore/LocalText.swift), and t("...") in the screens of Windows and
+                    Linux (Desktop/App); found by reading the code.
   Text("...") etc.  SwiftUI's own and String(localized:); only the compiler knows which literals these are.
                     It lists them in *.stringsdata while building (SWIFT_EMIT_LOC_STRINGS, on in project.yml).
                     --derived names the DerivedData folders to read them from; build both editions first.
@@ -121,10 +122,18 @@ def literals(s):
 
 
 def sources():
-    for root in ("App", "Widgets", "Packages"):
+    for root in ("App", "Widgets", "Packages", "Desktop"):
         for path in sorted(glob.glob(os.path.join(ROOT, root, "**/*.swift"), recursive=True)):
             path = os.path.relpath(path, ROOT)
             if not re.search(r"/(\.build|Tests|checkouts)/", path): yield path
+
+
+def kotlin():
+    """The texts the screens of the other systems ask for: t("...")."""
+    for path in sorted(glob.glob(os.path.join(ROOT, "Desktop/App/src/main/**/*.kt"), recursive=True)):
+        text = open(path, encoding="utf-8").read()
+        for found in re.finditer(r'\bt\("((?:[^"\\]|\\.)*)"', text):
+            yield f"{os.path.relpath(path, ROOT)}:{text.count(chr(10), 0, found.start()) + 1}", json.loads(f'"{found[1]}"')
 
 
 def from_compiler(folders):
@@ -231,6 +240,7 @@ def main():
                 problems.append(f"{path}:{l.line}: not looked up: {l.words[:60]}")
         # The app's two editions, or an edit since the build.
         for (line, _), key in places.items(): problems.append(f"{path}:{line}: the build is older than the code: {key[:40]}")
+    for where, key in kotlin(): used["App"][key].append(where)
     missing = collections.defaultdict(dict)
     app_languages = set()
     for name, file in CATALOGS.items():
