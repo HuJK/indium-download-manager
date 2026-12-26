@@ -22,8 +22,9 @@ eval "$(sed -n '/^SOURCES=(/,/^)/p' "$IOS")"
 VERSION="$(sed -n 's/.*curl-impersonate-\([0-9.]*\)\.tar\.gz .*/\1/p' "$IOS" | head -1)"
 [[ ${#SOURCES[@]} -gt 0 && -n "$VERSION" ]] || die "cannot read the sources from scripts/build-curl.sh"
 
-NATIVE="$INDIUM_ROOT/Android/native"
-CURRENT="$({ cat "${BASH_SOURCE[0]}" "$NATIVE"/tls.[ch]; printf '%s\n' "${SOURCES[@]}" "$NDK_VERSION" "$API"; } | sha256sum | cut -d' ' -f1)"
+# The local proxy's TLS and decoding (DMSockets), which takes BoringSSL and Brotli out of here.
+CTLS="$INDIUM_ROOT/Packages/DMSockets/Sources/CTLS"
+CURRENT="$({ cat "${BASH_SOURCE[0]}" "$CTLS"/*.c "$CTLS"/include/ctls.h; printf '%s\n' "${SOURCES[@]}" "$NDK_VERSION" "$API"; } | sha256sum | cut -d' ' -f1)"
 if [[ "${1:-}" != --force && "$(cat "$OUT/fingerprint" 2> /dev/null)" == "$CURRENT" ]]; then echo "libindiumcurl is up to date"; exit 0; fi
 
 mkdir -p "$CACHE" "$SRC"
@@ -93,14 +94,17 @@ build() { # abi, target
     "$BIN/llvm-objcopy" "--redefine-syms=$build/renamed" "$library" "$build/libcurl-renamed.a"
     { echo '// Made by Android/scripts/build-curl.sh: what the functions are called in libindiumcurl.so.'; echo '#pragma once'; echo '#include "curl.h"'
       sed 's/.*/extern __typeof__(&) & __asm__("indium_&");/' "$names"; } > "$headers/names.h"
-    # TLS and decoding for the local proxy, from the same libraries.
-    cp "$NATIVE/tls.h" "$headers/"
-    "$BIN/clang" "--target=$target$API" -c -O2 -fPIC -Wall -Wextra -Werror "-ffile-prefix-map=$NATIVE/=" -I "$SRC/boringssl/include" -I "$prefix/include" "$NATIVE/tls.c" -o "$build/tls.o"
-    echo '{ global: indium_curl_*; indium_tls_*; indium_decoder_*; local: *; };' > "$build/exports"
+    # (DMSockets' manifest looks for this header to know that it is in here.)
+    cp "$CTLS/include/ctls.h" "$headers/"
+    local part
+    for part in tls decode; do
+        "$BIN/clang" "--target=$target$API" -c -O2 -fPIC -ffunction-sections -Wall -Wextra -Werror "-ffile-prefix-map=$CTLS/=" -I "$CTLS/include" -I "$SRC/boringssl/include" -I "$prefix/include" "$CTLS/$part.c" -o "$build/$part.o"
+    done
+    printf '{ global: indium_curl_*; %s local: *; };\n' "$(grep -oE '\bindium_[a-z_]+\(' "$CTLS/include/ctls.h" | tr -d '(' | sort -u | sed 's/$/;/' | tr '\n' ' ')" > "$build/exports"
     "$BIN/clang++" "--target=$target$API" -shared -o "$lib/libindiumcurl.so" -Wl,-soname,libindiumcurl.so -Wl,--no-undefined \
-        "$build/tls.o" -Wl,--whole-archive "$build/libcurl-renamed.a" -Wl,--no-whole-archive "$ssl" "$crypto" "$prefix"/lib/libnghttp2.a "$prefix"/lib/libzstd.a \
+        "$build/tls.o" "$build/decode.o" -Wl,--whole-archive "$build/libcurl-renamed.a" -Wl,--no-whole-archive "$ssl" "$crypto" "$prefix"/lib/libnghttp2.a "$prefix"/lib/libzstd.a \
         "$prefix"/lib/libbrotlidec.a "$prefix"/lib/libbrotlicommon.a -static-libstdc++ "-Wl,--version-script=$build/exports" -Wl,--gc-sections -Wl,-s -lz -llog
-    [[ -z "$("$BIN/llvm-nm" -D --defined-only --format=just-symbols "$lib/libindiumcurl.so" | grep -vE '^indium_(curl|tls|decoder)_')" ]] || die "the library shows more than it should"
+    [[ -z "$("$BIN/llvm-nm" -D --defined-only --format=just-symbols "$lib/libindiumcurl.so" | grep -vE '^indium_(curl|tls|decoder?|certificate)(_|$)')" ]] || die "the library shows more than it should"
     printf '%s: %s KB, %s functions\n' "$abi" "$(($(stat -c %s "$lib/libindiumcurl.so") / 1024))" "$(wc -l < "$names")"
 }
 build arm64-v8a aarch64-linux-android & first=$!

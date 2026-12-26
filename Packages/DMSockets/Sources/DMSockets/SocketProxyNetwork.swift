@@ -18,8 +18,10 @@ import WinSDK
 /// leaf, one per host, carries it as its own public key, so a certificate of any other run, or of anyone else, never passes.
 public final class SocketProxyKey: @unchecked Sendable {
     private let key = P256.Signing.PrivateKey()
-    /// The hash (SHA-256) of its public key, for `HTTPRequest.onlyKey`.
-    public var hash: Data { Data(SHA256.hash(data: key.publicKey.derRepresentation)) }
+    /// The public key as certificates have it (SubjectPublicKeyInfo).
+    public var publicKey: Data { key.publicKey.derRepresentation }
+    /// ... and its hash (SHA-256), for `HTTPRequest.onlyKey`.
+    public var hash: Data { Data(SHA256.hash(data: publicKey)) }
     /// The private key, for the TLS library.
     let der: Data
     private let lock = NSLock()
@@ -68,13 +70,20 @@ public final class SocketProxyKey: @unchecked Sendable {
     }
 }
 
+/// Why the system does not trust a server, by the certificates it sent (DER, its own first) and its name; nil: it does. For a system
+/// that only answers the app itself (Android: Java). It may take a while.
+public typealias SocketTrust = @Sendable (_ chain: [Data], _ host: String) -> WebProxyDistrust?
+
 /// The proxy's connections and TLS with the system's sockets and OpenSSL.
 public final class SocketProxyNetwork: WebProxyNetwork {
     private let key: SocketProxyKey
     private let authorities: String?
+    private let trust: SocketTrust?
 
-    /// - Parameter authorities: the certificates to trust (a PEM file); nil: the system's.
-    public init(key: SocketProxyKey, authorities: String? = nil) { (self.key, self.authorities) = (key, authorities) }
+    /// - Parameters:
+    ///   - authorities: the certificates to trust (a PEM file); nil: the system's.
+    ///   - trust: asked instead, where it is there.
+    public init(key: SocketProxyKey, authorities: String? = nil, trust: SocketTrust? = nil) { (self.key, self.authorities, self.trust) = (key, authorities, trust) }
 
     public func listen(_ accept: @escaping @Sendable (any WebProxyLink) -> Void, failed: @escaping @Sendable () -> Void) async throws -> any WebProxyListener {
         try SocketListener(accept, failed: failed)
@@ -89,7 +98,7 @@ public final class SocketProxyNetwork: WebProxyNetwork {
     }
 
     public func link(to host: String, port: UInt16, tls: WebProxyTLS?, patience: Int?) -> any WebProxyLink {
-        SocketLink(to: host, port: port, tls: tls, patience: patience, authorities: authorities)
+        SocketLink(to: host, port: port, tls: tls, patience: patience, authorities: authorities, trust: trust)
     }
 
     public func isOwn(_ leaf: Data) -> Bool { key.carries(leaf) }

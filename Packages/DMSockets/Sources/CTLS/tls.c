@@ -13,6 +13,10 @@
 #include <pthread.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef OPENSSL_IS_BORINGSSL // Android's, which is in our libcurl
+#include <openssl/ec.h>
+#include <openssl/ec_key.h>
+#endif
 
 struct indium_tls {
     SSL *ssl;
@@ -23,6 +27,17 @@ struct indium_tls {
 };
 
 static const unsigned char http1[] = "\x08http/1.1";
+
+/// The other end's own certificate, as long as the connection is there.
+static X509 *peer(const indium_tls *tls) {
+#ifdef OPENSSL_IS_BORINGSSL
+    X509 *leaf = SSL_get_peer_certificate(tls->ssl);
+    X509_free(leaf); // the session has it, too
+    return leaf;
+#else
+    return SSL_get0_peer_certificate(tls->ssl);
+#endif
+}
 
 // Reading the system's certificates takes a while: one context for all connections with the same.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -47,6 +62,9 @@ static SSL_CTX *client_context(const char *authorities) {
             // It is checked all the same, and the connection goes on: `indium_tls_problem` has what was found.
             SSL_CTX_set_verify(context, SSL_VERIFY_NONE, NULL);
             SSL_CTX_set_alpn_protos(context, http1, sizeof(http1) - 1);
+#ifdef OPENSSL_IS_BORINGSSL
+            SSL_CTX_set_grease_enabled(context, 1);
+#endif
             if (authorities != NULL)
                 SSL_CTX_load_verify_locations(context, authorities, NULL);
 #ifndef _WIN32
@@ -98,14 +116,17 @@ indium_tls *indium_tls_client(const char *host, const char *authorities) {
     if (tls == NULL)
         return NULL;
     // An address has no name to send, and is another kind of entry in a certificate.
+    // (Which one it is has to be known before: BoringSSL trusts nobody any more after a wrong try, and wants the length.)
     X509_VERIFY_PARAM *check = SSL_get0_param(tls->ssl);
+    ASN1_OCTET_STRING *address = a2i_IPADDRESS(host);
     int named;
-    if (X509_VERIFY_PARAM_set1_ip_asc(check, host) == 1)
-        named = 1;
+    if (address != NULL)
+        named = X509_VERIFY_PARAM_set1_ip_asc(check, host) == 1;
     else {
         X509_VERIFY_PARAM_set_hostflags(check, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-        named = X509_VERIFY_PARAM_set1_host(check, host, 0) == 1 && SSL_set_tlsext_host_name(tls->ssl, host) == 1;
+        named = X509_VERIFY_PARAM_set1_host(check, host, strlen(host)) == 1 && SSL_set_tlsext_host_name(tls->ssl, host) == 1;
     }
+    ASN1_OCTET_STRING_free(address);
     if (!named) {
         indium_tls_free(tls);
         return NULL;
@@ -213,18 +234,19 @@ void indium_tls_end(indium_tls *tls) {
     ERR_clear_error();
 }
 
-int indium_tls_certificate(indium_tls *tls, unsigned char *der, int size) {
-    X509 *leaf = SSL_get0_peer_certificate(tls->ssl);
-    int length = leaf != NULL ? i2d_X509(leaf, NULL) : 0;
+int indium_tls_certificate(indium_tls *tls, int index, unsigned char *der, int size) {
+    STACK_OF(X509) *sent = SSL_get_peer_cert_chain(tls->ssl);
+    X509 *one = index == 0 ? peer(tls) : sent != NULL && index < (int) sk_X509_num(sent) ? sk_X509_value(sent, index) : NULL;
+    int length = one != NULL ? i2d_X509(one, NULL) : 0;
     if (length <= 0 || length > size)
         return 0;
-    return i2d_X509(leaf, &der);
+    return i2d_X509(one, &der);
 }
 
 #ifdef _WIN32
 // Windows knows more than the certificates in its store: it gets a root when it is first needed.
 static int ask_windows(indium_tls *tls) {
-    X509 *leaf = SSL_get0_peer_certificate(tls->ssl);
+    X509 *leaf = peer(tls);
     int problem = INDIUM_TLS_UNTRUSTED;
     HCERTSTORE others = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
     PCCERT_CONTEXT given = NULL;
@@ -262,7 +284,7 @@ static int ask_windows(indium_tls *tls) {
 
 int indium_tls_problem(indium_tls *tls) {
     // Without a certificate the result is "good", too.
-    if (SSL_get0_peer_certificate(tls->ssl) == NULL)
+    if (peer(tls) == NULL)
         return INDIUM_TLS_UNTRUSTED;
 #ifdef _WIN32
     if (tls->host != NULL)
@@ -282,10 +304,15 @@ int indium_tls_problem(indium_tls *tls) {
 int indium_certificate_key(const unsigned char *der, long length, unsigned char *key) {
     X509 *leaf = d2i_X509(NULL, &der, length);
     EVP_PKEY *public = leaf != NULL ? X509_get0_pubkey(leaf) : NULL;
+#ifdef OPENSSL_IS_BORINGSSL
+    const EC_KEY *point = public != NULL ? EVP_PKEY_get0_EC_KEY(public) : NULL;
+    int is_there = point != NULL && EC_POINT_point2oct(EC_KEY_get0_group(point), EC_KEY_get0_public_key(point), POINT_CONVERSION_UNCOMPRESSED, key, 65, NULL) == 65;
+#else
     size_t count = 0;
     int is_there = public != NULL && EVP_PKEY_get_base_id(public) == EVP_PKEY_EC
         && EVP_PKEY_get_octet_string_param(public, "encoded-pub-key", NULL, 0, &count) == 1 && count == 65
         && EVP_PKEY_get_octet_string_param(public, "encoded-pub-key", key, 65, &count) == 1 && key[0] == 4;
+#endif
     X509_free(leaf);
     ERR_clear_error();
     return is_there;
@@ -307,9 +334,14 @@ int indium_certificate_facts(const unsigned char *der, long length, char *name, 
             snprintf(name, (size_t) size, "%s", (const char *) text);
         OPENSSL_free(text);
     }
+#ifdef OPENSSL_IS_BORINGSSL
+    int64_t when = 0;
+    *until = ASN1_TIME_to_posix(X509_get0_notAfter(leaf), &when) == 1 ? when : 0;
+#else
     struct tm when;
     memset(&when, 0, sizeof(when));
     *until = ASN1_TIME_to_tm(X509_get0_notAfter(leaf), &when) == 1 ? (long long) timegm(&when) : 0;
+#endif
     *self_signed = X509_NAME_cmp(subject, X509_get_issuer_name(leaf)) == 0;
     X509_free(leaf);
     ERR_clear_error();

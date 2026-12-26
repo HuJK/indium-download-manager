@@ -57,6 +57,22 @@ final class SocketProxyTests: XCTestCase {
                 }
             }, failed: {})
         }
+
+        /// What it is asked goes to another server, and what that says comes back.
+        init(_ key: SocketProxyKey, before port: UInt16) throws {
+            listener = try SocketListener({ link in
+                Task {
+                    let there = WebProxyStream(link: SocketLink(to: "127.0.0.1", port: port, tls: nil, patience: nil))
+                    do {
+                        try await (link as! SocketLink).endTLS(key, begun: Data())
+                        try await there.open()
+                    } catch { return link.cancel() }
+                    let here = WebProxyStream(link: link)
+                    WebProxyStream.pump(here, there)
+                    WebProxyStream.pump(there, here)
+                }
+            }, failed: {})
+        }
     }
 
     private let handler = Handler(), key = SocketProxyKey()
@@ -74,7 +90,11 @@ final class SocketProxyTests: XCTestCase {
             case "/fields": .init(body: Data(request.headers.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n").utf8))
             case "/login": .init(headers: [("Set-Cookie", "sid=secret; Path=/; HttpOnly"), ("Set-Cookie", "ui=1; Path=/")], body: Data("ok".utf8))
             case "/cookie": .init(body: Data((request.headers["cookie"] ?? "").utf8))
-            default: .init(status: 404)
+            case "/echo": .init(body: request.body)
+            case let path:
+                if let (coding, body) = ContentDecoderTests.packed[String(path.dropFirst())] {
+                    .init(headers: [("Content-Type", "text/plain"), ("Content-Encoding", coding)], body: Data(base64Encoded: body)!)
+                } else { .init(status: 404) }
             }
         }
         proxy = WebProxyServer(network: SocketProxyNetwork(key: key), credential: WebProxyCredential(), handler: handler)
@@ -201,11 +221,82 @@ final class SocketProxyTests: XCTestCase {
             state = indium_tls_handshake(tls)
         }
         XCTAssertEqual(state, 1)
-        let length = indium_tls_certificate(tls, &room, Int32(room.count)), leaf = Data(room.prefix(Int(length)))
+        let length = indium_tls_certificate(tls, 0, &room, Int32(room.count)), leaf = Data(room.prefix(Int(length)))
         XCTAssertTrue(proxy.isOwn(leaf))
         XCTAssertEqual(SocketCertificate(leaf)?.name, "nas.test")
         XCTAssertEqual(indium_tls_problem(tls), Int32(INDIUM_TLS_UNTRUSTED), "nothing on this computer trusts it")
         XCTAssertFalse(proxy.isOwn(Data("no certificate".utf8)))
+    }
+
+    /// Where the system answers only the app itself, that is asked what is trusted, with all the server sent.
+    func testTheCallerCanSayWhatIsTrusted() async throws {
+        let said = Said()
+        let asking = WebProxyServer(network: SocketProxyNetwork(key: key, trust: said.judge), credential: WebProxyCredential(), handler: handler)
+        try await asking.start()
+        defer { asking.stop() }
+        proxy.stop()
+        proxy = asking
+        proxy.addresses["nas.test"] = "127.0.0.1"
+        let theirs = SocketProxyKey(), nas = try SecureServer(theirs) { _ in "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi" }, address = "https://nas.test:\(nas.port)/"
+        let (response, _) = try await get(address)
+        XCTAssertEqual(response.status, 200)
+        XCTAssertTrue(handler.asked.isEmpty, "it is trusted")
+        XCTAssertEqual(said.asked.map(\.host), ["nas.test"])
+        XCTAssertEqual(said.asked.first?.chain.count, 1)
+        XCTAssertTrue(theirs.carries(said.asked.first?.chain.first ?? Data()))
+        said.answer = .revoked
+        proxy.dropConnections(host: "nas.test", port: Int(nas.port))
+        let again = try? await get(address)
+        XCTAssertNil(again)
+        XCTAssertEqual(handler.asked.first?.error, .revoked)
+    }
+
+    private final class Said: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [(chain: [Data], host: String)] = [], said: WebProxyDistrust?
+        var asked: [(chain: [Data], host: String)] { lock.withLock { all } }
+        var answer: WebProxyDistrust? { get { lock.withLock { said } } set { lock.withLock { said = newValue } } }
+        @Sendable func judge(_ chain: [Data], _ host: String) -> WebProxyDistrust? { lock.withLock { all.append((chain, host)); return said } }
+    }
+
+    /// The app's own requests through the proxy take its key, and no other one.
+    func testOnlyItsOwnKey() async throws {
+        let nas = try SecureServer(SocketProxyKey()) { _ in "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi" }
+        proxy.addresses["nas.test"] = "127.0.0.1"
+        handler.allow = true
+        var request = HTTPRequest(url: URL(string: "https://nas.test:\(nas.port)/")!, timeout: 10, connection: ConnectionOptions(proxy: address()))
+        let transport = CurlTransport(options: .init(connects: { _, _, _, _ in true }))
+        request.onlyKey = key.hash
+        let status = try await transport.send(request).status
+        XCTAssertEqual(status, 200)
+        request.onlyKey = SocketProxyKey().hash
+        do {
+            _ = try await CurlTransport(options: .init(connects: { _, _, _, _ in true })).send(request)
+            XCTFail("another key was good enough")
+        } catch let error as HTTPTransportError { XCTAssertEqual(error.kind, .tls, error.message) }
+    }
+
+    /// Large bodies both ways, over TLS on both sides.
+    func testALargeBodyOverTLS() async throws {
+        let nas = try SecureServer(SocketProxyKey(), before: server.port)
+        proxy.addresses["nas.test"] = "127.0.0.1"
+        handler.allow = true
+        let body = Data((0..<700_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        let (response, data) = try await get("https://nas.test:\(nas.port)/echo", method: "POST", body: body)
+        XCTAssertEqual(response.status, 200)
+        XCTAssertEqual(data, body)
+    }
+
+    /// The app gets the file, however the server packed it.
+    func testTakenResponsesAreUnpacked() async throws {
+        for name in ContentDecoderTests.packed.keys.sorted() {
+            let sink = Sink()
+            handler.take = { _ in sink }
+            _ = try? await get(url("/" + name))
+            try await wait("\(name) ends") { sink.done }
+            XCTAssertNil(sink.ended ?? nil, name)
+            XCTAssertEqual(sink.data, ContentDecoderTests.lines, name)
+        }
     }
 
     func testATakenResponseGoesToTheSinkAndIsAskedForOnce() async throws {
