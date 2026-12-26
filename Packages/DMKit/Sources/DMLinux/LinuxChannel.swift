@@ -3,7 +3,13 @@ import DMRuntime
 import Foundation
 #if canImport(Glibc)
 import Glibc
+#elseif canImport(Android)
+import Android
 #endif
+
+// Outside the class: there the names are its own.
+private func connectSocket(_ fd: Int32, _ address: UnsafePointer<sockaddr>, _ length: socklen_t) -> Int32 { connect(fd, address, length) }
+private func closeSocket(_ fd: Int32) { _ = close(fd) }
 
 /// The line protocol between the app and a Linux daemon: one JSON object per line, both ways,
 /// over a TCP connection to the port the plugin declared (plan section 13 Linux environment; the
@@ -51,11 +57,11 @@ final class LinuxChannel: @unchecked Sendable {
         address.sin_addr.s_addr = in_addr_t(UInt32(0x7f00_0001).bigEndian)
         let result = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Foundation.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                connectSocket(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
         if result != 0 {
-            Foundation.close(fd)
+            closeSocket(fd)
             return nil
         }
         return fd
@@ -83,7 +89,7 @@ final class LinuxChannel: @unchecked Sendable {
             lock.withLock { closed = true }
             shutdown(fd, Int32(SHUT_RDWR))
             // Writes queued before this point finish first.
-            writes.async { [fd] in Foundation.close(fd) }
+            writes.async { [fd] in closeSocket(fd) }
             DispatchQueue.main.async { MainActor.assumeIsolated { ended() } }
         }
         thread.name = "indium.linux.channel.read"
@@ -113,6 +119,6 @@ final class LinuxChannel: @unchecked Sendable {
         }
         guard first else { return }
         shutdown(fd, Int32(SHUT_RDWR))
-        if !reader { writes.async { [fd] in Foundation.close(fd) } }
+        if !reader { writes.async { [fd] in closeSocket(fd) } }
     }
 }

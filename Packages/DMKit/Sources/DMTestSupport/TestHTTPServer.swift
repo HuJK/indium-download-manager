@@ -3,6 +3,8 @@ import Foundation
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(Android)
+import Android
 #endif
 
 /// A tiny HTTP/1.1 server on 127.0.0.1 for tests of real transports (one thread per connection,
@@ -52,10 +54,10 @@ public final class TestHTTPServer: @unchecked Sendable {
 
     public init(handler: @escaping @Sendable (Request) -> Reply) throws {
         self.handler = handler
-        #if canImport(Darwin)
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        #else
+        #if canImport(Glibc)
         let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
         #endif
         guard fd >= 0 else { throw POSIXError(.EIO) }
         var yes: Int32 = 1
@@ -174,6 +176,8 @@ public final class TestHTTPServer: @unchecked Sendable {
             while offset < raw.count {
                 #if canImport(Darwin)
                 let n = Darwin.send(client, raw.baseAddress! + offset, min(raw.count - offset, 64 << 10), 0)
+                #elseif canImport(Android)
+                let n = Android.send(client, raw.baseAddress! + offset, min(raw.count - offset, 64 << 10), MSG_NOSIGNAL)
                 #else
                 let n = Glibc.send(client, raw.baseAddress! + offset, min(raw.count - offset, 64 << 10), Int32(MSG_NOSIGNAL))
                 #endif

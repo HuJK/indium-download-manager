@@ -1,5 +1,8 @@
 import DMMarket
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 /// Runs a plugin's build in its container (plan section 15, how a plugin is published): the author on their computer
 /// and the store's CI get the same bundle from the same commit.

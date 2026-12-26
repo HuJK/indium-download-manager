@@ -1,5 +1,8 @@
 import CFirewall
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 /// The firewalls a library that connects by itself goes through (libtorrent, njMule): the app's, the engine's own (a
 /// scope of its own, `CFirewall.h`), and those of its single jobs. Its lookups do not say which job they are for, so an

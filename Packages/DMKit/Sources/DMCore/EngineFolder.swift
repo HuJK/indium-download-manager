@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 /// The folder an engine works in, seen from the app. A plugin's code is not trusted: it may leave a
 /// symbolic link there, and a path that looks as if it were inside would lead the app elsewhere (the
