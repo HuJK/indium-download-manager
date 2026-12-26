@@ -96,8 +96,8 @@ ILX_API int ilx_check_layers(const char *upper, const char *lower, char *error, 
 
 /// Puts a root at `root`: `store`, a folder of the host's that holds what containers write (empty for a new one), over
 /// `images`, uppermost first, ending with NULL. It gets what every root needs: /proc, /sys, the devices, /tmp and an
-/// /etc/resolv.conf with the host's name servers (any address, when the host has none and the app's name server is on: it
-/// answers for all of them).
+/// /etc/resolv.conf with the host's name servers (any address, when the host has none but on its loopback and the app's name
+/// server is on: it answers for all of them).
 ILX_API int ilx_root_open(const char *root, const char *store, const char *const *images);
 /// Saves it and takes it away, with everything mounted in it. EBUSY while a process has something open there.
 ILX_API int ilx_root_close(const char *root);
