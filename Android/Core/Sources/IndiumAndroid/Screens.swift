@@ -139,8 +139,9 @@ struct FileLine: Encodable {
             (state, stateText) = (entry.state.rawValue, entry.state.label)
             if let total = entry.expectedBytes, total > 0 { fraction = min(1, Double(entry.receivedBytes) / Double(total)) }
         }
-        facts += [Fact(L("Status"), entry.state.label)]
-        if let error = entry.error { facts.append(Fact(L("Failed"), error)) }
+        // (One that has lost its connection says so, and goes on.)
+        facts += [Fact(L("Status"), entry.state == .failed ? entry.state.label : [entry.state.label, entry.error].compactMap(\.self).joined(separator: " \u{B7} "))]
+        if entry.state == .failed, let error = entry.error { facts.append(Fact(L("Failed"), error)) }
         facts += [Fact(L("Size"), entry.expectedBytes.map { entry.receivedBytes == $0 ? Bytes.string($0) : "\(Bytes.string(entry.receivedBytes)) / \(Bytes.string($0))" } ?? Bytes.string(entry.receivedBytes)),
                   Fact(L("Address"), LinkText.text(of: entry.request.url))]
     }

@@ -789,7 +789,7 @@ static bool try_encoder(struct codec *c, const AVCodec *codec, const struct vide
         av->color_range = setup->picture.quantization == 1 ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         c->cannot_force = false;
         c->headers_size = 0;
-        if (hardware) hardware->prepare(av, setup, exact);
+        if (hardware) hardware->prepare(av, setup, exact), c->cannot_force = hardware->only_begins && hardware->only_begins(setup->coded);
         else prepare(c, av, setup);
         c->takes = av->pix_fmt;
         if ((!hardware || !hardware->uploads || begin_uploads(av, hardware)) && avcodec_open2(av, codec, NULL) == 0) {
@@ -871,7 +871,7 @@ static int collect_packets(struct codec *c) {
 // Another stream, behind what the last one still has.
 static bool begin_again(struct codec *c) {
     avcodec_send_frame(c->av, NULL);
-    for (int i = 0; i < 100 && collect_packets(c) == AVERROR(EAGAIN); i++) usleep(1000);
+    for (int i = 0; i < 2000 && collect_packets(c) == AVERROR(EAGAIN); i++) usleep(1000);
     avcodec_free_context(&c->av);
     return c->hardware ? try_encoder(c, find_hardware_encoder(c->coded, c->hardware), c->hardware) : try_encoder(c, find_encoder(c->coded), NULL);
 }
