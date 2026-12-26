@@ -15,6 +15,8 @@ export DIRHELPER_USER_DIR_SUFFIX=indium-android
 mkdir -p "$INDIUM_SCRATCH/tmp/system" "$INDIUM_SCRATCH/cache/system"
 for _kind in TEMP:tmp CACHE:cache; do
     _link="$(env -u DIRHELPER_USER_DIR_SUFFIX getconf "DARWIN_USER_${_kind%%:*}_DIR")$DIRHELPER_USER_DIR_SUFFIX"
+    # (Several scripts may do this at the same time.)
+    [ "$(readlink "$_link")" = "$INDIUM_SCRATCH/${_kind#*:}/system" ] && continue
     [ -L "$_link" ] || rmdir "$_link" 2> /dev/null || true
     ln -sfn "$INDIUM_SCRATCH/${_kind#*:}/system" "$_link"
 done
