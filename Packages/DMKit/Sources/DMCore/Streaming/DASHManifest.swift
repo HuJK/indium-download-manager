@@ -199,6 +199,8 @@ public struct DASHManifest: Hashable, Sendable {
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
+        /// Only Apple's gives it as characters where nobody has this.
+        func parser(_ parser: XMLParser, foundCDATA block: Data) { text += String(decoding: block, as: UTF8.self) }
 
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
             let element = name.split(separator: ":").last.map(String.init) ?? name
