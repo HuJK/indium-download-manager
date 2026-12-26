@@ -559,9 +559,10 @@ public final class StreamEngine: DownloadEngine {
             let place = job.places[job.arrived[index]]!, part = job.plan.tracks[place.track].parts[place.part]
             return [part.map, part.key].allSatisfy { $0.map(job.plan.finished.contains) ?? true }
         }
-        // The film begins where its picture does.
-        let first = job.plan.offsets.isEmpty ? ready.first { job.arrived[$0] == job.plan.tracks.first?.parts.first?.file } : nil
-        guard let index = first ?? ready.first else { return }
+        // The film begins where its picture does: the others wait for that, as long as it may still come.
+        let begin = job.plan.offsets.isEmpty ? job.plan.tracks.first?.parts.first?.file : nil
+        let waits = begin.map { !job.isOver($0) } ?? false
+        guard let index = waits ? ready.first(where: { job.arrived[$0] == begin }) : ready.first else { return }
         let file = job.arrived.remove(at: index), place = job.places[file]!, part = job.plan.tracks[place.track].parts[place.part]
         job.isWriting = true
         let tools = tools, folder = job.folder

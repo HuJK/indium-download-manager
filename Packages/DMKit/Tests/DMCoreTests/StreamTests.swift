@@ -431,11 +431,15 @@ final class StreamEngineTests: XCTestCase {
     }
 
     func testAMissingSegmentFailsAfterItsTriesAndKeepsWhatArrived() async throws {
+        let gate = Gate()
         try serve([
             "/f/p.m3u8": Data("#EXTM3U\n#EXTINF:1,\nok.ts\n#EXTINF:1,\ngone.ts\n#EXT-X-ENDLIST\n".utf8),
             "/f/ok.ts": Data("TS 0 ok".utf8),
-        ])
-        let task = await finish(add("/f/p.m3u8"))
+        ]) { if $0.path.hasSuffix("gone.ts") { gate.wait() } }
+        let id = add("/f/p.m3u8"), film = coordinator.folder(for: try XCTUnwrap(store.task(id))).appendingPathComponent("p.mp4")
+        try await wait("the film") { FileManager.default.fileExists(atPath: film.path) }
+        gate.open()
+        let task = await finish(id)
         XCTAssertEqual(task?.entries.first?.state, .failed)
         XCTAssertTrue(task?.entries.first?.error?.contains("gone.ts") == true, task?.entries.first?.error ?? "")
         XCTAssertEqual(server.requests.filter { $0.path == "/f/gone.ts" }.count, engine.attempts)
@@ -601,15 +605,20 @@ final class StreamEngineTests: XCTestCase {
 
     /// Picture and sound have times that only their heads bring together.
     func testWhatTheHeadsSayAboutTheTimesCounts() async throws {
-        let video = Clip(edit: 2), audio = Clip(isVideo: false, scale: 48_000, edit: 1, empty: 0.5)
+        let gate = Gate(), video = Clip(edit: 2), audio = Clip(isVideo: false, scale: 48_000, edit: 1, empty: 0.5)
         try serve([
             "/e/m.m3u8": Data("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"a.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"a\"\nv.m3u8\n".utf8),
             "/e/v.m3u8": Data("#EXTM3U\n#EXT-X-MAP:URI=\"v.mp4\"\n#EXTINF:1,\nv1.m4s\n#EXTINF:1,\nv2.m4s\n#EXT-X-ENDLIST\n".utf8),
             "/e/a.m3u8": Data("#EXTM3U\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:1,\na1.m4s\n#EXT-X-ENDLIST\n".utf8),
             "/e/v.mp4": video.head, "/e/v1.m4s": video.segment(["v1"], at: 2), "/e/v2.m4s": video.segment(["v2"], at: 3),
             "/e/a.mp4": audio.head, "/e/a1.m4s": audio.segment(["a1"], at: 1),
-        ])
-        let task = await finish(add("/e/m.m3u8"))
+        ]) { if $0.path.hasSuffix("/v.mp4") { gate.wait() } }
+        // Also when the sound is there first: the film begins where the picture does.
+        let id = add("/e/m.m3u8")
+        try await wait("all but the picture's head") { self.asked.count == 5 }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        gate.open()
+        let task = await finish(id)
         XCTAssertEqual(try output(task).sorted(), ["a1@0.5", "v1@0.0", "v2@1.0"])
     }
 
