@@ -1,0 +1,6 @@
+// libindiumxml.so (made by LinuxApp/scripts/build-xml.sh). Its folder goes to the build as `-Xlinker -L...`.
+module CIndiumXML {
+    header "indium_xml.h"
+    link "indiumxml"
+    export *
+}

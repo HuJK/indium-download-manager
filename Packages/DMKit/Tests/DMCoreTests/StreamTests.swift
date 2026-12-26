@@ -139,6 +139,26 @@ final class DASHManifestTests: XCTestCase {
         XCTAssertEqual(manifest.audios.first?.indexEnd, 100)
     }
 
+    func testMarkedUpWordsArePlain() throws {
+        let mpd = """
+        <?xml version="1.0"?>
+        <!DOCTYPE d:MPD [<!ENTITY own "file:///etc/passwd">]>
+        <d:MPD xmlns:d="urn:mpeg:dash:schema:mpd:2011"><!-- <d:Period> --><d:Period>
+          <d:AdaptationSet mimeType="video/mp4"><d:Representation id="a&#x4E2D;" bandwidth="1">
+            <d:BaseURL><![CDATA[v.mp4?a=1&b=]]>2&amp;c=3</d:BaseURL>
+          </d:Representation></d:AdaptationSet>
+          <d:AdaptationSet mimeType="audio/mp4"><d:Representation id="2" bandwidth="1">
+            <d:SegmentList><d:SegmentURL media="s.m4s?t=1&amp;u=&quot;2&quot;"/></d:SegmentList>
+          </d:Representation></d:AdaptationSet>
+        </d:Period></d:MPD>
+        """
+        let manifest = try DASHManifest.parse(Data(mpd.utf8), base: base)
+        XCTAssertEqual(manifest.videos.first?.id, "a\u{4E2D}")
+        XCTAssertEqual(manifest.videos.first?.segments.map(\.absoluteString), ["https://cdn.test/d/v.mp4?a=1&b=2&c=3"])
+        XCTAssertEqual(manifest.audios.first?.segments.first?.query?.removingPercentEncoding, "t=1&u=\"2\"")
+        XCTAssertThrowsError(try DASHManifest.parse(Data("<MPD><Period></MPD>".utf8), base: base), "not well formed")
+    }
+
     func testLiveManifestsAreRefused() {
         XCTAssertThrowsError(try DASHManifest.parse(Data(#"<MPD type="dynamic"><Period/></MPD>"#.utf8), base: base)) {
             XCTAssertEqual($0 as? DASHManifest.ParseError, .live)
