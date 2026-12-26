@@ -40,6 +40,7 @@ struct codec {
     bool has_come;       // something came out of this decoder
     bool is_finishing;   // no more goes in
     int64_t alive;       // when it was told so, or something came out since
+    bool was_taken_away; // for the tests (INDIUM_VIDEO_LOSES_HARDWARE)
 
     // While the hardware decodes: what came since a picture that needs no other, to have it decoded again without. As long
     // as any before the last such picture is not out, from the one before.
@@ -458,20 +459,21 @@ static bool fetch(AVFrame *frame) {
     return true;
 }
 
-// For the tests: the hardware is gone from this packet or picture on; UINT64_MAX: when it is to give the rest.
+// For the tests: the hardware is gone at this packet or picture; UINT64_MAX: when it is to give the rest. Once: whoever begins it
+// again has it.
 static bool is_taken_away(struct codec *c, uint64_t number) {
-    const char *at = c->hardware ? getenv("INDIUM_VIDEO_LOSES_HARDWARE") : NULL;
-    return at && number == strtoull(at, NULL, 10);
+    const char *at = c->hardware && !c->was_taken_away ? getenv("INDIUM_VIDEO_LOSES_HARDWARE") : NULL;
+    return at && number == strtoull(at, NULL, 10) && (c->was_taken_away = true);
 }
 
 // Hardware that is to give the rest, and gives nothing for a while, never does.
 static int check_alive(struct codec *c, int error) {
-    if (c->is_finishing && is_taken_away(c, UINT64_MAX)) return AVERROR_EXTERNAL;
     if (error == 0) c->alive = av_gettime_relative();
     return error == AVERROR(EAGAIN) && c->hardware && c->is_finishing && av_gettime_relative() - c->alive > 5000000 ? AVERROR_EXTERNAL : error;
 }
 
 static int receive(struct codec *c, AVFrame *frame) {
+    if (c->is_finishing && is_taken_away(c, UINT64_MAX)) return AVERROR_EXTERNAL;
     int const error = check_alive(c, avcodec_receive_frame(c->av, frame));
     if (error) return error;
     c->has_come = true;
@@ -826,6 +828,7 @@ static void forget_held(struct codec *c, int index) {
 
 // The encoder's next packet, as it goes out.
 static int receive_packet(struct codec *c, AVPacket *packet) {
+    if (c->is_finishing && is_taken_away(c, UINT64_MAX)) return AVERROR_EXTERNAL;
     int const error = check_alive(c, avcodec_receive_packet(c->av, packet));
     if (error) return error;
     bool const has_nals = c->coded == PIX_H264 || c->coded == PIX_HEVC;
