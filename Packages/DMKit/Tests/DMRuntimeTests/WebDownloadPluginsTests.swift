@@ -1,5 +1,6 @@
 import DMCore
 @testable import DMRuntime
+import DMTestSupport
 import Foundation
 import XCTest
 
@@ -14,7 +15,7 @@ final class WebDownloadPluginsTests: XCTestCase {
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("web-plugins-\(UUID().uuidString)")
-        let plugins = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../App/PreinstalledPlugins").standardizedFileURL
+        let plugins = sourceFile(#filePath).appendingPathComponent("../../../../../App/PreinstalledPlugins").standardizedFileURL
         guard FileManager.default.fileExists(atPath: plugins.path) else { throw XCTSkip("not in the app's repository") }
         registry = PluginRegistry(layout: StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support")),
                                   builtinDirectory: nil, preinstalled: .init(directory: plugins, namespace: "official"))

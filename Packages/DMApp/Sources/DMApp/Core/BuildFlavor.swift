@@ -1,3 +1,4 @@
+import DMLinux
 import Foundation
 import DMCore
 
@@ -55,12 +56,12 @@ enum BuildFlavor: String {
     /// Runtime environments this build can run. The market hides plugins that need others.
     /// Both builds keep the WASM and Linux environments (user, 2026-12-20).
     var supportedEnvs: Set<String> {
+        var all: Set<String> = ["js"]
         #if canImport(DMWasm)
-        ["js", "wasm", "linux"]
-        #else
-        // Its library is not built for this system yet.
-        ["js", "linux"]
+        all.insert("wasm")
         #endif
+        if LinuxBackend.isAvailable { all.insert("linux") }
+        return all
     }
 
     /// The firewall rules that come first and cannot be removed: one in the App Store build (nothing

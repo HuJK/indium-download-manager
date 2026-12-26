@@ -55,6 +55,18 @@ final class FileNameTests: XCTestCase {
         XCTAssertEqual(FileNames.name(from: URL(string: "https://h/a%20b.zip?x=1")!), "a b.zip")
     }
 
+    /// Chosen by the app from a title: cut so that the disk takes it, with its ending and with room for " (2)".
+    func testALongNameIsCut() {
+        let long = String(repeating: "\u{4e2d}", count: 150)
+        let linux = FolderAbilities(type: "ext4", caseSensitive: true, normalized: false, forbidden: "", reserved: false, countsBytes: true, sparse: true, permissions: true)
+        let apple = FolderAbilities(type: "apfs", caseSensitive: false, normalized: true, forbidden: ":", reserved: false, sparse: true, permissions: true)
+        XCTAssertThrowsError(try linux.check(long))
+        XCTAssertEqual(linux.fitting(long + ".tar.gz"), String(repeating: "\u{4e2d}", count: 80) + ".tar.gz")
+        XCTAssertNoThrow(try linux.check(linux.fitting(long)))
+        XCTAssertEqual(apple.fitting(long + ".mp4"), long + ".mp4")
+        XCTAssertEqual(linux.fitting("a.mp4"), "a.mp4")
+    }
+
     func testUnique() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

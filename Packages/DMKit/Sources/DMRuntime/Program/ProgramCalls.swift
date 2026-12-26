@@ -250,6 +250,7 @@ package final class ProgramCalls: @unchecked Sendable {
         guard let program else { throw JSHostError("NotSupportedError", "there is nothing to mount it in here") }
         guard method == "mount" else {
             program.unmount(id)
+            await program.foldersAreSeen()
             return .null
         }
         let (item, folder) = try files.place(id), path = try await program.mount(id, folder, writable: item.writable)

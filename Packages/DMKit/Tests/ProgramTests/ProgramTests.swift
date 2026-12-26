@@ -33,7 +33,7 @@ final class ProgramTests: XCTestCase {
     private var operations: OperationLogicHost!
     private let user = User(), logs = Lines(), jar = Jar(), media = Media()
     private var pages: [Page] = []
-    static let probe = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Probe")
+    static let probe = sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("Probe")
 
     func testAScript() async throws { try await everything(.script) }
     func testAScriptDaemon() async throws { try await everything(.scriptDaemon) }
@@ -226,8 +226,12 @@ final class ProgramTests: XCTestCase {
     /// While it runs it is known whose threads its are, and not a moment longer.
     private func label(_ kind: Kind) async throws {
         let engine = try XCTUnwrap(engine as? PluginDaemonEngine), id = engine.ref.id
-        let mine = CrashRecorder.running.filter { $0.plugin == id }
-        XCTAssertEqual(Set(mine.map(\.engine)), [kind == .linux ? "linux" : kind == .scriptDaemon ? "js" : "wasm"])
+        #if !os(Windows)
+        // (Nothing is recorded there yet: CCrash.)
+        // (Nor of the test before, whose program may take a moment to end.)
+        let own = kind == .linux ? "linux" : kind == .scriptDaemon ? "js" : "wasm"
+        try await wait("only \(own)") { Set(CrashRecorder.running.filter { $0.plugin == id }.map(\.engine)) == [own] }
+        #endif
         engine.shutDown()
         try await wait("no longer") { !CrashRecorder.running.contains { $0.plugin == id } }
     }
@@ -285,9 +289,11 @@ final class ProgramTests: XCTestCase {
         }
         defer { user.picks = nil }
         let done = try await result("handles")
+        // "Work", with its disk's name before it where the temporary folder is not on the system's own.
+        let one = PickedFolders(in: nil), shown = one.name(try one.add(work, plugin: "", task: nil, question: "", writing: false))
         XCTAssertEqual(done, try written(#"""
         {
-          "about": ["folder", "Work", true, false], "same": true, "mode": "direct",
+          "about": ["folder", "\#(shown)", true, false], "same": true, "mode": "direct",
           "list": [["a.txt", false, 5], ["sub", true, null]], "part": "ee", "written": "onetwo",
           "errors": ["NotFoundError", "TypeError", "TypeError", "InvalidModificationError", null, "NotAllowedError", "NotAllowedError"],
           "mounted": { "read": "onetwo", "moved": true, "back": "from inside", "missing": true, "look": "look", "write": true, "remove": true },

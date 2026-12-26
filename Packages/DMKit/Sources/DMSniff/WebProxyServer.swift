@@ -28,6 +28,10 @@ public final class WebProxyServer: LocalProxy, @unchecked Sendable {
     /// reclaiming of a suspended application's sockets makes it do; the
     /// proxy has stopped by then.
     public var failed: (@Sendable () -> Void)?
+    /// Indium: for an engine that shows a page of its own where none came (Chromium). A page load that comes to nothing is
+    /// answered with 204 then, which leaves the page there was, and this says why: an error, or nil: the app took the response
+    /// over (told of every request it took, also those that load no page). Set before `start`.
+    public var cameToNothing: (@Sendable (WebProxyRequest, URLError.Code?) -> Void)?
     private let queue = DispatchQueue(label: "andarium.web-proxy")
     // The rest is touched on `queue` only.
     private var listener: (any WebProxyListener)?
@@ -297,13 +301,20 @@ public final class WebProxyServer: LocalProxy, @unchecked Sendable {
                     return
                 }
                 if let taken = queue.sync(execute: { recentTake(of: request) }) {
-                    handOver(stream, status: taken.status, fields: taken.fields)
+                    handOver(stream, request, status: taken.status, fields: taken.fields)
                     tunnelled = true
                     return
                 }
                 let keep: Bool
                 request.body = body.isEmpty ? nil : body
                 if let answer = await handler?.answer(request) {
+                    if let cameToNothing, answer.fields.contains(where: { $0.name == webProxyTakenField }) {
+                        cameToNothing(request, nil)
+                        if request.navigation {
+                            tunnelled = true
+                            return leaveThePage(stream)
+                        }
+                    }
                     if request.document { queue.sync { remember(served: url) } }
                     keep = try await write(answer, to: stream, method: head.method)
                 } else {
@@ -328,7 +339,13 @@ public final class WebProxyServer: LocalProxy, @unchecked Sendable {
                                 return
                             } catch {
                                 if request.navigation {
-                                    queue.sync { note(failure: self.network.failure(of: error), for: url) }
+                                    let code = network.failure(of: error)
+                                    queue.sync { note(failure: code, for: url) }
+                                    if let cameToNothing {
+                                        cameToNothing(request, code)
+                                        tunnelled = true
+                                        return leaveThePage(stream)
+                                    }
                                 }
                                 throw error
                             }
@@ -346,7 +363,14 @@ public final class WebProxyServer: LocalProxy, @unchecked Sendable {
                     case .broken: return
                     case .refused:
                         // The server closed before it answered.
-                        if request.navigation { queue.sync { note(failure: .networkConnectionLost, for: url) } }
+                        if request.navigation {
+                            queue.sync { note(failure: .networkConnectionLost, for: url) }
+                            if let cameToNothing {
+                                cameToNothing(request, .networkConnectionLost)
+                                tunnelled = true
+                                leaveThePage(stream)
+                            }
+                        }
                         return
                     case .taken:
                         // The client's connection closes once the head is out.
@@ -413,7 +437,8 @@ public final class WebProxyServer: LocalProxy, @unchecked Sendable {
         }
         let status = (200...599).contains(answer.status) ? answer.status : 200
         let bodiless = method.caseInsensitiveCompare("HEAD") == .orderedSame || status == 204 || status == 304
-        fields.append(bodiless ? .init("Content-Length", "0") : .init("Transfer-Encoding", "chunked"))
+        let said = answer.fields.first { $0.name.lowercased() == "content-length" }?.value
+        fields += bodiless ? WebProxyHead.lengthOfNothing(method: method, status: status, said: said) : [.init("Transfer-Encoding", "chunked")]
         stream.write(WebProxyHead.response(status: status, fields: fields).serialized)
         do {
             for try await bytes in answer.body where !bodiless {
@@ -550,8 +575,17 @@ extension WebProxyServer {
             .map { ($0.status, $0.fields) }
     }
 
+    /// The page that asked for another stays as it is.
+    private func leaveThePage(_ stream: WebProxyStream) {
+        stream.writeThenClose(WebProxyHead.response(status: 204, fields: [.init("Connection", "close")]).serialized)
+    }
+
     /// The client gets a taken response's head, then the connection ends without the body.
-    func handOver(_ stream: WebProxyStream, status: Int, fields received: [WebProxyHead.Field]) {
+    func handOver(_ stream: WebProxyStream, _ request: WebProxyRequest, status: Int, fields received: [WebProxyHead.Field]) {
+        if let cameToNothing {
+            cameToNothing(request, nil)
+            if request.navigation { return leaveThePage(stream) }
+        }
         var fields = received.filter {
             !["content-encoding", "content-length", "transfer-encoding", "connection", "keep-alive", "set-cookie"]
                 .contains($0.name.lowercased())
@@ -625,7 +659,7 @@ final class WebProxyUpstream: @unchecked Sendable {
             if case let .take(sink) = await server.responded(request, status: response.status, fields: response.fields) {
                 began = true
                 server.noteTake(of: request, status: response.status, fields: response.fields)
-                server.handOver(client, status: response.status, fields: response.fields)
+                server.handOver(client, request, status: response.status, fields: response.fields)
                 // A body that ends with the connection must not look whole when the app closed it.
                 let stopped = StopFlag()
                 sink.begin(cancel: { [stream] in
@@ -665,7 +699,8 @@ final class WebProxyUpstream: @unchecked Sendable {
             var fields = response.fields.filter {
                 !["content-length", "transfer-encoding", "connection", "keep-alive"].contains($0.name.lowercased())
             }
-            fields.append(framing == .none ? .init("Content-Length", "0") : .init("Transfer-Encoding", "chunked"))
+            fields += framing == .none ? WebProxyHead.lengthOfNothing(method: head.method, status: response.status, said: response.field("Content-Length"))
+                : [.init("Transfer-Encoding", "chunked")]
             client.write(WebProxyHead.response(status: response.status, fields: fields).serialized)
             began = true
             var decoder = WebProxyBodyDecoder(framing)

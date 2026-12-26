@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds libtorrent with OpenSSL and the C bridge (Packages/TorrentKit/Bridge) for Windows x64 on the Mac, with mingw-w64 (Homebrew):
 # indiumtorrent.dll and .lib, in Packages/TorrentKit/Binaries/windows-x64. The versions, the settings and the changes are
-# those of scripts/build-libtorrent.sh; only what is asked of Windows is another (Packages/NativeGate/gate_windows.cpp).
+# those of scripts/libtorrent-source.sh; only what is asked of Windows is another (Packages/NativeGate/gate_windows.cpp).
 #
 #   Windows/scripts/build-torrent.sh [--force]
 #
@@ -16,7 +16,7 @@ tool=x86_64-w64-mingw32
 dlltool="${DLLTOOL:-$(brew --prefix llvm)/bin/llvm-dlltool}"
 jobs="$(sysctl -n hw.ncpu)"
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
-value() { sed -n "s/^$1=//p" "$top/scripts/build-libtorrent.sh"; }
+value() { sed -n "s/^$1=//p" "$top/scripts/libtorrent-source.sh"; }
 for name in $tool-g++ cmake ninja perl; do command -v "$name" > /dev/null || die "$name is missing (brew install mingw-w64 cmake ninja)"; done
 
 mkdir -p "$work/src" "$out"

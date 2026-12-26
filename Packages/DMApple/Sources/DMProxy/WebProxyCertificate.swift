@@ -2,7 +2,6 @@
 
 import DMSniff
 import Foundation
-import Network
 import Security
 
 /// The key of one guest's run and the leaf certificates it signs for the

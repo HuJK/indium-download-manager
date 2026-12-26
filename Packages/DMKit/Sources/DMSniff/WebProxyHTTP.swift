@@ -164,6 +164,15 @@ public enum WebProxyBody: Equatable, Sendable {
     }
 }
 
+extension WebProxyHead {
+    /// What an answer without a body says of its length. One to HEAD, and a 304, tell how long it would have been: that is the
+    /// server's to say, and pages ask for it. A 204 may say nothing.
+    static func lengthOfNothing(method: String, status: Int, said: String?) -> [Field] {
+        if method.caseInsensitiveCompare("HEAD") == .orderedSame || status == 304 { return said.map { [Field("Content-Length", $0)] } ?? [] }
+        return status == 204 ? [] : [Field("Content-Length", "0")]
+    }
+}
+
 /// Takes a body apart as its bytes arrive: what `feed` returns is the
 /// body's own bytes, without the chunks' framing.
 public struct WebProxyBodyDecoder: Sendable {

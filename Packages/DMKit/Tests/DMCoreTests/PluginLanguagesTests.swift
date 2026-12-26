@@ -1,5 +1,6 @@
 import XCTest
 @testable import DMCore
+import DMTestSupport
 
 final class PluginLanguagesTests: XCTestCase {
     private var root: URL!
@@ -202,7 +203,7 @@ final class PluginLanguagesTests: XCTestCase {
 
     /// The built-in, preinstalled and sample plug-ins (scripts/check-localization.py checks that nothing is missing).
     func testOurOwnPluginsAreTranslated() throws {
-        let top = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../..").standardizedFileURL
+        let top = sourceFile(#filePath).appendingPathComponent("../../../../..").standardizedFileURL
         var count = 0
         for folder in ["App/BuiltinPlugins", "App/PreinstalledPlugins", "Samples"] {
             let folder = top.appendingPathComponent(folder)

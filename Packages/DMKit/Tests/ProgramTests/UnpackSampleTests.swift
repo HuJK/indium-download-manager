@@ -18,7 +18,7 @@ final class UnpackSampleTests: XCTestCase {
     private var server: TestHTTPServer!
     private var engine: PluginTaskEngine!
     private let logs = ProgramTests.Lines()
-    static let sample = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../Samples/indium-plugin-unpack").standardizedFileURL
+    static let sample = sourceFile(#filePath).appendingPathComponent("../../../../../Samples/indium-plugin-unpack").standardizedFileURL
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("unpack-\(UUID().uuidString)")
@@ -118,7 +118,7 @@ final class UnpackSampleTests: XCTestCase {
         let process = Process()
         guard process.set(command[0], Array(command.dropFirst())) else { throw XCTSkip("\(command[0]) is needed") }
         process.currentDirectoryURL = folder
-        #if !os(Windows)
+        #if !os(Windows) && !os(Android)
         process.environment = ["PATH": "/usr/bin:/bin", "COPYFILE_DISABLE": "1"]
         #endif
         try process.run()

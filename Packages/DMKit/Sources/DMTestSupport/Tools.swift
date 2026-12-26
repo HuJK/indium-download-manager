@@ -10,7 +10,7 @@ extension Process {
         executableURL = found
         self.arguments = arguments
         #else
-        executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        executableURL = envProgram
         self.arguments = [tool] + arguments
         #endif
         return true

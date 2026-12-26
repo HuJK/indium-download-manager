@@ -8,8 +8,7 @@ import XCTest
 /// this Mac asks it from its network address, which is not loopback.
 @MainActor
 final class LinuxFirewallTests: XCTestCase {
-    private static let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-
+    private static let sources = sourceFile(#filePath).deletingLastPathComponent()
 
     /// This computer's own address on its network.
     private func networkAddress() async -> String? {
@@ -22,7 +21,7 @@ final class LinuxFirewallTests: XCTestCase {
         var next = list
         while let item = next?.pointee {
             defer { next = item.ifa_next }
-            guard let address = item.ifa_addr, address.pointee.sa_family == UInt8(AF_INET), ["en", "eth", "wl"].contains(where: String(cString: item.ifa_name).hasPrefix) else { continue }
+            guard let address = item.ifa_addr, address.pointee.sa_family == UInt8(AF_INET), ["en", "eth", "wl"].contains(where: String(cString: item.ifa_name!).hasPrefix) else { continue }
             let bytes = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { withUnsafeBytes(of: $0.pointee.sin_addr) { Array($0) } }
             return IPAddress(bytes: bytes)?.description
         }

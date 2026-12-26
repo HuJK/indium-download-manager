@@ -28,9 +28,10 @@ let cryptoExtras: Target.Dependency = .product(
 // fork, a prebuilt library (Binaries/, made by ../../Linux/build.sh); elsewhere through the same as a shared library, and
 // without one it has no backend.
 
-/// Linux: whether one of the folders that INDIUM_LIBRARIES names has this library.
-func has(_ library: String) -> Bool {
-    (Context.environment["INDIUM_LIBRARIES"] ?? "").split(separator: ":").contains { FileManager.default.fileExists(atPath: "\($0)/\(library)") }
+/// Linux, where Android's is built too: which of the folders that INDIUM_LIBRARIES names has this library. They go to the build
+/// as `-Xlinker -L...`.
+func place(of library: String) -> String? {
+    (Context.environment["INDIUM_LIBRARIES"] ?? "").split(separator: ":").map { String($0) }.first { FileManager.default.fileExists(atPath: "\($0)/\(library)") }
 }
 
 /// ../../Wasm/build.sh makes it, for Apple platforms (it is large, and not in the repository). Without it the rest builds:
@@ -44,21 +45,21 @@ let hasWasm = FileManager.default.fileExists(atPath: Context.packageDirectory + 
 let wasmLibrary = Target.systemLibrary(name: "CIndiumWasm", path: "Sources/CIndiumWasmWindows")
 let wasmSettings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/windows-x64"])]
 #else
-// Linux: a shared library (../../LinuxApp/scripts/build-wasm.sh) in one of the folders INDIUM_LIBRARIES names.
-let hasWasm = has("libindium_wasm.so")
+// Linux and Android: a shared library (../../LinuxApp/scripts/build-wasm.sh, ../../Android/scripts/build-wasm.sh).
+let hasWasm = place(of: "libindium_wasm.so") != nil
 let wasmLibrary = Target.systemLibrary(name: "CIndiumWasm"), wasmSettings: [LinkerSetting] = []
 #endif
 
 /// XML for the core. Apple's systems have it in Foundation; FoundationXML of the others needs the system's libxml2, whose name is not the
 /// same in all Linux systems: there it is a library of ours (../../LinuxApp/scripts/build-xml.sh), if it has been built.
 #if os(Linux)
-let hasXML = has("libindiumxml.so")
+let hasXML = place(of: "libindiumxml.so") != nil
 #else
 let hasXML = false
 #endif
 
 /// The Linux environment's library. Apple's is an xcframework in the repository. Windows has a DLL (../../Linux/build.sh
-/// windows-x64), which has to be found next to the program that runs; Linux a shared library in the folder INDIUM_RUNTIME.
+/// windows-x64), which has to be found next to the program that runs; Linux and Android a shared library.
 /// Without it the rest builds.
 #if os(Windows)
 let libraries = Context.packageDirectory + "/Binaries/windows-x64"
@@ -67,9 +68,11 @@ let linuxLibrary: [Target] = [.target(name: "CNameLookup")] + (hasLinux ? [.syst
 let linuxDependencies: [Target.Dependency] = ["CNameLookup"] + (hasLinux ? ["CIndiumLinux"] : [])
 let linuxSettings: [LinkerSetting] = hasLinux ? [.unsafeFlags(["-L" + libraries])] : []
 #elseif os(Linux)
-let runtime = Context.environment["INDIUM_RUNTIME"]
-let linuxLibrary: [Target] = runtime == nil ? [] : [.systemLibrary(name: "CIndiumLinux")]
-let linuxDependencies: [Target.Dependency] = runtime == nil ? [] : ["CIndiumLinux"]
+let runtime = place(of: "libindium_linux.so")
+// Android's resolver, which DMLinux cannot ask from Swift.
+let linuxLibrary: [Target] = [.target(name: "CLookup", linkerSettings: [.linkedLibrary("android", .when(platforms: [.android]))])]
+    + (runtime == nil ? [] : [.systemLibrary(name: "CIndiumLinux")])
+let linuxDependencies: [Target.Dependency] = [.target(name: "CLookup", condition: .when(platforms: [.android]))] + (runtime == nil ? [] : ["CIndiumLinux"])
 let linuxSettings: [LinkerSetting] = runtime.map { [.unsafeFlags(["-L" + $0])] } ?? []
 #else
 let linuxLibrary: [Target] = [.binaryTarget(name: "CIndiumLinux", path: "Binaries/IndiumLinux.xcframework")]

@@ -2,6 +2,8 @@ import CFirewall
 import Foundation
 #if canImport(WinSDK)
 import WinSDK
+#elseif canImport(Android)
+import Android
 #endif
 
 /// The firewalls a library that connects by itself goes through (libtorrent, njMule): the app's, the engine's own (a

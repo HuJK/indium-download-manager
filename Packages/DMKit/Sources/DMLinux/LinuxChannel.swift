@@ -5,6 +5,8 @@ import Foundation
 import Glibc
 #elseif canImport(WinSDK)
 import WinSDK
+#elseif canImport(Android)
+import Android
 #endif
 
 // The connection's descriptor in each system's words. Outside the class: there the names are its own.

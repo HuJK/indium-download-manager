@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # On the Linux build machine: builds libindiumtorrent.so: libtorrent-rasterbar and the C bridge (Packages/TorrentKit/Bridge). The same as
-# ../../scripts/build-libtorrent.sh makes for Apple's systems, from the same sources with the same changes (both are read from there),
+# ../../scripts/build-libtorrent.sh makes for Apple's systems, from the same sources with the same changes (both are read from ../../scripts/libtorrent-source.sh),
 # except that OpenSSL is the system's.
 #
 # The archives have to be in $INDIUM_HOME/downloads; nothing is fetched. The result: $INDIUM_HOME/media/lib.
@@ -8,7 +8,7 @@
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
-APPLE="$INDIUM_ROOT/scripts/build-libtorrent.sh" BRIDGE="$INDIUM_ROOT/Packages/TorrentKit/Bridge" GATE="$INDIUM_ROOT/Packages/NativeGate"
+APPLE="$INDIUM_ROOT/scripts/libtorrent-source.sh" BRIDGE="$INDIUM_ROOT/Packages/TorrentKit/Bridge" GATE="$INDIUM_ROOT/Packages/NativeGate"
 CACHE="$INDIUM_HOME/downloads" WORK="$INDIUM_HOME/build/libtorrent" OUT="$INDIUM_HOME/media/lib"
 SRC="$WORK/src"
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }

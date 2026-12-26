@@ -2,6 +2,8 @@
 import Foundation
 #if canImport(WinSDK)
 import WinSDK
+#elseif canImport(Android)
+import Android
 #endif
 
 /// A file for the programs of a container to write to, as the library takes one.

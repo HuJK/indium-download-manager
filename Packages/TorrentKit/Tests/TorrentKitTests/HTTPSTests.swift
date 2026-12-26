@@ -1,3 +1,4 @@
+#if !os(Android) // with a server in Python
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -222,3 +223,4 @@ final class HTTPSTests: XCTestCase {
         }
     }
 }
+#endif

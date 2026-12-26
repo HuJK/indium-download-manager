@@ -27,7 +27,7 @@ final class LinuxRootTests: XCTestCase {
 
     override func tearDown() { if let root { try? fm.removeItem(at: root) } }
 
-    private static let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("files")
+    private static let source = sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("files")
 
     @discardableResult
     private func run(_ words: [String], in folder: URL, _ environment: [String: String] = [:]) throws -> Bool { try Guests.run(words, in: folder, environment) }
@@ -227,7 +227,12 @@ final class LinuxRootTests: XCTestCase {
         add('f'); add('g',type=tarfile.LNKTYPE,linkname='f'); add('h',type=tarfile.LNKTYPE,linkname='/nowhere'); add('f',mode=0o4755,uid=7,gid=8)
         t.close()
         """
-        XCTAssertTrue(try run([python, "-I", "-c", escape], in: root))
+        let isMade = try run([python, "-I", "-c", escape], in: root)
+        #if os(Android)
+        guard isMade else { throw XCTSkip("no Python there") }
+        #else
+        XCTAssertTrue(isMade)
+        #endif
         let environment = try environment(pack(base, as: "base.tar.gz")), backend = environment.backend
         let guest = try await environment.open(key: "archives", image: "alpine:3.22.8", overlay: root.appendingPathComponent("x.tar"))
         let said = try await say(["/bin/files", "state", "/"], in: guest, backend)

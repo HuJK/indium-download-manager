@@ -18,7 +18,7 @@ final class VideoDeviceTests: XCTestCase {
         root = fm.temporaryDirectory.appendingPathComponent("video-\(UUID().uuidString)")
         let base = root.appendingPathComponent("base"), archive = root.appendingPathComponent("base.tar.gz")
         for folder in [host, base.appendingPathComponent("bin")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("video"), program = base.appendingPathComponent("bin/video")
+        let source = sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("video"), program = base.appendingPathComponent("bin/video")
         // Built elsewhere for a computer without Go (LinuxApp/scripts/guests.sh).
         if let guests = ProcessInfo.processInfo.environment["INDIUM_GUESTS"] {
             try fm.copyItem(at: URL(fileURLWithPath: guests).appendingPathComponent("video"), to: program)

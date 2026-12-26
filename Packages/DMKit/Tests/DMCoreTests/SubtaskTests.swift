@@ -147,7 +147,7 @@ final class SubtaskTests: XCTestCase {
         let id = try coordinator.engine(task.id, create: order("/slow", name: "a"), handle: nil)
         XCTAssertEqual(store.task(id)?.descriptor?.firewall, [rules, own])
         var elsewhere = order("/a", name: "b")
-        elsewhere.files[0].request = TaskRequest(url: URL(string: server.baseURL.replacingOccurrences(of: "127.0.0.1", with: "localhost") + "/a")!)
+        elsewhere.files[0].request = TaskRequest(url: URL(string: server.baseURL.replacingOccurrences(of: "127.0.0.1", with: "[::1]") + "/a")!)
         try coordinator.engine(task.id, create: elsewhere, handle: nil)
         await wait("refused") { !self.events(.failed).isEmpty }
         XCTAssertTrue(events(.failed).first?.error?.contains("firewall") == true, events(.failed).first?.error ?? "")

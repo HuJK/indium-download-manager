@@ -2,6 +2,9 @@ import CFirewall
 import CLibTorrent
 import DMCore
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 /// A torrent inside one `TorrentSession`. Assigned by the bridge, never reused within a session.
 public typealias TorrentID = Int64
@@ -97,10 +100,14 @@ public struct TorrentSettings: Sendable, Equatable {
         self.caCertificates = caCertificates
     }
 
+    /// A file of the platform's in place of the one that comes with TorrentKit. Set before the first session.
+    nonisolated(unsafe) public static var ownCACertificates: URL?
+
     /// Mozilla's CA certificates as extracted by curl (https://curl.se/docs/caextract.html);
     /// refresh with scripts/update-ca-bundle.sh.
     public static var bundledCACertificates: URL? {
-        Bundle.module.url(forResource: "cacert", withExtension: "pem")
+        if let ownCACertificates { return ownCACertificates }
+        return Bundle.module.url(forResource: "cacert", withExtension: "pem")
     }
 
     /// Defaults for real use: random port on every interface, DHT, LSD, UPnP and NAT-PMP on.

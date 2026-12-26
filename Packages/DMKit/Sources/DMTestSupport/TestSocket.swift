@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #elseif canImport(WinSDK)
 import WinSDK
+#elseif canImport(Android)
+import Android
 #endif
 
 /// A TCP socket for the servers of tests, in the words each system has for it.

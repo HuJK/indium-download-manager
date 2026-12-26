@@ -117,7 +117,10 @@ package final class WasmProgram: Program {
 
     package func unmount(_ id: String) { instance?.mount(0, "/mnt/" + id, nil) }
 
-    private func show(_ place: JSHostValue, at path: String) async throws -> String {
+    /// (It is told of them one after the other: an answer to nothing comes after them.)
+    package func foldersAreSeen() async { _ = try? await show(nil, at: "") }
+
+    private func show(_ place: JSHostValue?, at path: String) async throws -> String {
         _ = try await withCheckedThrowingContinuation { continuation in
             let id = answers.expect("mount", patience: nil) { continuation.resume(with: $0) }
             if let instance { instance.mount(id, path, place) } else { answers.settle(id, .failure(CancellationError())) }

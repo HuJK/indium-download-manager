@@ -76,8 +76,19 @@ public struct FolderAbilities: Hashable, Sendable {
         // What a name may not have is the system's, whatever the disk. It tells names apart by their letters only.
         self = Self(type: volume?.type ?? "unknown", caseSensitive: false, normalized: false, forbidden: Self.foreign, reserved: true,
                     maxName: volume?.maxName ?? 255, maxFile: volume?.type.hasPrefix("fat") == true ? 1 << 32 - 1 : nil, sparse: volume?.sparse ?? false, permissions: false)
+        #elseif os(Android)
+        // What the user's other apps see too is under /storage, and goes by rules of its own (the kernel only says "fuse").
+        guard let shared = ["/storage/", "/sdcard", "/mnt/media_rw/"].first(where: { place.path.hasPrefix($0) }) else {
+            self = Self(type: "private", caseSensitive: true, normalized: false, forbidden: "", reserved: false, countsBytes: true, sparse: true, permissions: true)
+            return
+        }
+        // A card or a stick goes to other systems. In the app's own folder on the phone any name can be.
+        let isCard = shared == "/mnt/media_rw/" || (shared == "/storage/" && !["/storage/emulated", "/storage/self"].contains { place.path.hasPrefix($0) })
+        let isOwn = !isCard && place.path.contains("/Android/data/")
+        self = Self(type: isCard ? "card" : "shared", caseSensitive: false, normalized: true, forbidden: isOwn ? "" : Self.foreign, reserved: isCard, countsBytes: true,
+                    sparse: !isCard, permissions: false)
         #else
-        #if os(Linux) || os(Android)
+        #if os(Linux)
         self = Self(linux: indium_fs_number(place.path))
         #else
         self = Self(type: "unknown", caseSensitive: true, normalized: false, forbidden: "", reserved: false, sparse: true, permissions: true)

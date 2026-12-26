@@ -54,3 +54,11 @@ Widgets/Info-*.plist
 # Planning notes, not published
 docs/architecture-next.md
 docs/app-store-tips.md
+
+# The Android port: toolchains, emulator, caches and build output (Android/scripts/env.sh)
+.scratch/
+
+# Android's build (Gradle)
+Android/app/build/
+Android/.gradle/
+Android/.kotlin/

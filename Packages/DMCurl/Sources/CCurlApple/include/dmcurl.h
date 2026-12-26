@@ -2,7 +2,7 @@
 #define DM_CURL_SHIM_H
 
 // Apple: Vendor/IndiumCurl.xcframework (scripts/build-curl.sh), libcurl as changed by curl-impersonate. Windows: the same
-// (Windows/scripts/build-curl.sh). Linux: the same, with names of its own (LinuxApp/scripts/build-curl.sh), or without it the
+// (Windows/scripts/build-curl.sh). Linux and Android: the same, with names of its own (LinuxApp/scripts/build-curl.sh, Android/scripts/build-curl.sh), or without it the
 // system's libcurl, which can do everything but take on a browser's fingerprint.
 #if defined(__APPLE__)
 #include <IndiumCurl/curl.h>

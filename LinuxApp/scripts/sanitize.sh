@@ -2,9 +2,10 @@
 # On the Linux build machine: a package's tests with the thread sanitizer, eight times, four at once: sanitize.sh DMSockets
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+# (Without the Linux environment.)
+export INDIUM_LIBRARIES="$INDIUM_HOME/media/lib"
 package="${1:-DMSockets}"; log="$INDIUM_HOME/logs/tsan-$package"
 place="--package-path $INDIUM_ROOT/Packages/$package --scratch-path $INDIUM_HOME/build/$package-tsan --force-resolved-versions --sanitize=thread $INDIUM_FLAGS"
-unset INDIUM_RUNTIME
 swift build $place --build-tests > "$log-build.txt" 2>&1 || { grep 'error:' "$log-build.txt" | head; exit 1; }
 products="$(swift build $place --show-bin-path)"
 export products log package

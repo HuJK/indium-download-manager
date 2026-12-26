@@ -146,6 +146,30 @@ public struct TransportCases {
         try expectLess(count ?? 0, Self.big.count)
     }
 
+    /// Whenever a request is given up, before it is sent or while it is answered, `send` returns: a download that is paused
+    /// and resumed waits for it.
+    public func cancellingAtAnyTimeEnds() async throws {
+        let done = Counter()
+        for i in 0..<400 {
+            let request = HTTPRequest(url: url(i % 2 == 0 ? "/hello" : "/stall"))
+            let work = Task.detached { [transport] in
+                if let response = try? await transport.send(request) { _ = try? await response.body.collect(limit: Self.big.count) }
+                await done.add()
+            }
+            // At once, while it is made, while it connects.
+            for _ in 0..<(i % 40) { await Task.yield() }
+            if i % 8 == 7 { try await Task.sleep(nanoseconds: 1_000_000) }
+            work.cancel()
+        }
+        for _ in 0..<250 where await done.count < 400 { try await Task.sleep(nanoseconds: 20_000_000) }
+        try expectEqual(await done.count, 400, "every one ends")
+    }
+
+    private actor Counter {
+        private(set) var count = 0
+        func add() { count += 1 }
+    }
+
     public func idleTimeout() async throws {
         let started = Date()
         do {

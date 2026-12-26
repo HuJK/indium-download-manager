@@ -18,6 +18,7 @@ public final class WebPortCases {
     public init(_ engine: any WebEngine, profile: any WebProfile) throws {
         self.engine = engine
         self.profile = profile
+        let count = Count()
         server = try TestHTTPServer { request in
             let html = [("Content-Type", "text/html; charset=utf-8")]
             func page(_ text: String) -> TestHTTPServer.Reply { .init(headers: html, body: Data("<!doctype html><meta charset=utf-8>\(text)".utf8)) }
@@ -30,6 +31,8 @@ public final class WebPortCases {
             case "/blob": return page("<title>Blob</title><a id=d download=made.txt>x</a><script>d.href = URL.createObjectURL(new Blob(['made here']))</script>")
             case "/file": return .init(headers: [("Content-Type", "application/octet-stream"), ("Content-Disposition", "attachment; filename=\"f.bin\"")], body: Data("12345".utf8))
             case "/cookies": return .init(headers: html + [("Set-Cookie", "seen=1; Path=/"), ("Set-Cookie", "hidden=2; Path=/; HttpOnly")], body: Data("<title>Cookies</title>".utf8))
+            case "/who": return .init(headers: [("Content-Type", "text/plain"), ("Cache-Control", "no-store")], body: Data((request.headers["cookie"] ?? "").utf8))
+            case "/counted": return .init(headers: [("Content-Type", "text/plain"), ("Cache-Control", "max-age=600")], body: Data("\(count.next())".utf8))
             case "/agent": return page(request.headers["user-agent"] ?? "")
             default: return .init(status: 404, headers: html, body: Data("<title>None</title>".utf8))
             }
@@ -38,7 +41,7 @@ public final class WebPortCases {
 
     public var all: [(name: String, run: @MainActor () async throws -> Void)] {
         [("loading", loading), ("scripts and worlds", scripts), ("messages", messages), ("frames", frames), ("answers", answers), ("windows", windows),
-         ("downloads", downloads), ("failures", failures), ("cookies", cookies), ("own pages", ownPages), ("a proxy", proxy)]
+         ("downloads", downloads), ("failures", failures), ("cookies", cookies), ("profiles apart", profilesApart), ("own pages", ownPages), ("a proxy", proxy)]
     }
 
     // MARK: Cases
@@ -207,6 +210,65 @@ public final class WebPortCases {
         page.close()
     }
 
+    /// Two plug-ins on the same site, at the same time: neither has anything of the other's.
+    private func profilesApart() async throws {
+        let id = UUID(), second = engine.profile(id)
+        // (The third is of the first one's profile: that has to see it all, or this shows nothing.)
+        let (one, oneEar) = open(), (two, twoEar) = open(in: second), (beside, besideEar) = open()
+        for (page, ear) in [(one, oneEar), (two, twoEar), (beside, besideEar)] { try await go(page, ear, "/two") }
+        let database = """
+        const db = await new Promise((done, no) => {
+          const asked = indexedDB.open('who', 1);
+          asked.onupgradeneeded = () => asked.result.createObjectStore('all');
+          asked.onsuccess = () => done(asked.result); asked.onerror = () => no(asked.error);
+        });
+        const stored = (mode, work) => new Promise((done, no) => { const asked = work(db.transaction('all', mode).objectStore('all')); asked.onsuccess = () => done(asked.result); asked.onerror = () => no(asked.error); });
+        """
+        func write(_ page: any BrowserPage, _ name: String) async throws {
+            _ = try await page.evaluate(database + """
+            document.cookie = 'who=' + arg + '; path=/';
+            localStorage.who = arg;
+            await stored('readwrite', (all) => all.put(arg, 'who'));
+            db.close();
+            if (window.caches) await (await caches.open('who')).put('/kept', new Response(arg));
+            return null;
+            """, arg: .string(name), in: .page)
+        }
+        func read(_ page: any BrowserPage) async throws -> JSHostValue {
+            try await page.evaluate(database + """
+            const indexed = await stored('readonly', (all) => all.get('who')) ?? '';
+            db.close();
+            const kept = window.caches ? await (await (await caches.open('who')).match('/kept'))?.text() ?? '' : localStorage.who ?? '';
+            return [document.cookie, await (await fetch('/who')).text(), localStorage.who ?? '', indexed, kept];
+            """, arg: .null, in: .page)
+        }
+        func all(_ name: String) -> JSHostValue { .array(name.isEmpty ? Array(repeating: .string(""), count: 5) : ["who=\(name)", "who=\(name)", name, name, name].map { .string($0) }) }
+        func counted(_ page: any BrowserPage) async throws -> JSHostValue { try await page.evaluate("return await (await fetch('/counted')).text()", arg: .null, in: .page) }
+
+        _ = try await one.evaluate("window.heard = []; window.channel = new BroadcastChannel('who'); channel.onmessage = (e) => heard.push(e.data); return null", arg: .null, in: .page)
+        try await write(one, "one")
+        try expect(try await read(two), all(""))
+        try expect(try await read(beside), all("one"))
+        try await write(two, "two")
+        try expect(try await read(one), all("one"))
+        try expect(try await read(two), all("two"))
+        // What came from the network before is not there for the other one either.
+        try expect(try await counted(one), .string("1"))
+        try expect(try await counted(beside), .string("1"))
+        try expect(try await counted(two), .string("2"))
+        for (page, name) in [(two, "two"), (beside, "beside")] { _ = try await page.evaluate("new BroadcastChannel('who').postMessage(arg); return null", arg: .string(name), in: .page) }
+        _ = try await one.evaluate("for (let i = 0; i < 100 && !heard.length; i++) await new Promise((done) => setTimeout(done, 20)); return null", arg: .null, in: .page)
+        try expect(try await one.evaluate("return heard", arg: .null, in: .page), .array([.string("beside")]))
+        // One of them is emptied.
+        two.close()
+        await second.clear()
+        try expect(try await read(one), all("one"))
+        try expect(await second.cookies().isEmpty, true)
+        [one, beside].forEach { $0.close() }
+        await profile.clear()
+        await engine.removeProfile(id)
+    }
+
     private func ownPages() async throws {
         let (page, ear) = open(BrowserPageOptions(server: Pages()))
         page.load(URL(string: "\(Pages.scheme)://the.plugin/start")!)
@@ -229,8 +291,8 @@ public final class WebPortCases {
 
     // MARK: Helpers
 
-    private func open(_ options: BrowserPageOptions = BrowserPageOptions()) -> (any BrowserPage, Ear) {
-        let page = engine.makePage(profile, options), ear = Ear()
+    private func open(_ options: BrowserPageOptions = BrowserPageOptions(), in own: (any WebProfile)? = nil) -> (any BrowserPage, Ear) {
+        let page = engine.makePage(own ?? profile, options), ear = Ear()
         page.delegate = ear
         page.hide(size: CGSize(width: 800, height: 600))
         ears.append(ear)
@@ -289,6 +351,12 @@ public final class WebPortCases {
             withoutActuallyEscaping(make) { opens(navigation, $0) }
         }
         func pageClosed(_ page: any BrowserPage) { log.append("closed") }
+    }
+
+    private final class Count: @unchecked Sendable {
+        private let lock = NSLock()
+        private var number = 0
+        func next() -> Int { lock.withLock { number += 1; return number } }
     }
 
     private final class Pages: PageServer {

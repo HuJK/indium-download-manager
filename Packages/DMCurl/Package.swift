@@ -7,7 +7,7 @@ import PackageDescription
 // URLSession cannot (a proxy of its own, a browser's fingerprint, any certificate) with a libcurl changed for that:
 // run scripts/build-curl.sh once to make Vendor/IndiumCurl.xcframework.
 #if os(Linux)
-// The same libcurl: LinuxApp/scripts/build-curl.sh. The folders of our libraries are in INDIUM_LIBRARIES, and go to the build as
+// The same libcurl: LinuxApp/scripts/build-curl.sh, Android/scripts/build-curl.sh (Android's is built on Linux as well). The folders of our libraries are in INDIUM_LIBRARIES, and go to the build as
 // `-Xcc -I... -Xlinker -L...`. Without it the system's.
 let hasOwn = (Context.environment["INDIUM_LIBRARIES"] ?? "").split(separator: ":").contains { FileManager.default.fileExists(atPath: "\($0)/libindiumcurl.so") }
 #else

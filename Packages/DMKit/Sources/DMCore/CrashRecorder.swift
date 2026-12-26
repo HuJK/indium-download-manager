@@ -1,5 +1,8 @@
 import CCrash
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 /// Whose work a thread does. When native code ends the app, this is how the next launch knows whose it was.
 public struct RunLabel: Hashable, Sendable, Codable {

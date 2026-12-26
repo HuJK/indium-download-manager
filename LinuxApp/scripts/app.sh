@@ -89,7 +89,7 @@ export DBUS_SESSION_BUS_ADDRESS="$(cat "$work/bus")"
 start() {
     # (As its desktop file has it: files from outside are handed in.)
     if [[ "${PACKAGED:-}" == flatpak ]]; then flatpak run --user --filesystem="$INDIUM_OWN" --env=INDIUM_HOME="$INDIUM_OWN" --file-forwarding org.hujk.indium @@u "$@" @@; return; fi
-    env -u INDIUM_LIBRARIES -u INDIUM_RUNTIME INDIUM_HOME="$INDIUM_OWN" LD_LIBRARY_PATH="$([[ -n "${PACKAGED:-}" ]] || echo "$INDIUM_LIBRARIES")" "$program" "$@"
+    env -u INDIUM_LIBRARIES INDIUM_HOME="$INDIUM_OWN" LD_LIBRARY_PATH="$([[ -n "${PACKAGED:-}" ]] || echo "$INDIUM_LIBRARIES")" "$program" "$@"
 }
 start ${APP_OPENS:-} > "$INDIUM_HOME/logs/${APP_LOG:-app}.txt" 2>&1 & app=$!
 for step in "$@"; do

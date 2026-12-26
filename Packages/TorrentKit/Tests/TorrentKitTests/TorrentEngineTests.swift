@@ -1,5 +1,8 @@
 import CFirewall
 @testable import DMCore
+#if canImport(Android)
+import Android
+#endif
 import XCTest
 @testable import TorrentKit
 #if os(Windows)

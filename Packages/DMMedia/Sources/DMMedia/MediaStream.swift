@@ -317,8 +317,11 @@ public actor MediaStream {
 
     #if canImport(Network)
     private static let encoder = ["h264_videotoolbox", "-allow_sw", "1", "-realtime", "1"]
+    private static let sounds: Set = ["aac", "ac3", "eac3", "alac"]
     #else
     private static let encoder = ["h264"]
+    /// Dolby's are not in every device.
+    private static let sounds: Set = ["aac"]
     #endif
 
     private func arguments(from first: Int, sounds: Set<Int>) -> [String] {
@@ -341,7 +344,7 @@ public actor MediaStream {
         }
         for number in sounds.sorted() where self.sounds.indices.contains(number) {
             let sound = self.sounds[number]
-            out += ["-map", "0:\(sound.index)"] + (["aac", "ac3", "eac3", "alac"].contains(sound.codec) ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", (sound.channels ?? 2) > 2 ? "448k" : "192k"])
+            out += ["-map", "0:\(sound.index)"] + (Self.sounds.contains(sound.codec) ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", (sound.channels ?? 2) > 2 ? "448k" : "192k"])
                 + (picture == nil ? ["-vn"] : []) + split + ["a\(number)-%d.mp4"]
         }
         for (number, text) in texts.enumerated() { out += ["-map", "0:\(text.index)", "-c:s", "webvtt", "-f", "webvtt", "-flush_packets", "1", "s\(number).vtt"] }

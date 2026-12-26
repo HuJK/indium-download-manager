@@ -194,7 +194,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
           "runtime": { "env": "linux", "image": "alpine:3.22.8", "overlay": "overlay.tar", "init": "/opt/asker", "port": 7311,
                        "accepts": { "urls": ["*://a.test/*"] }, "parameters": ["url", "firewall", { "file": ["list"] }], "permissions": { "web": { "navigate": ["a.test"] } } } }
         """#.utf8).write(to: dir.appendingPathComponent("plugin.json"))
-        try Guests.program(URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("asker"), to: pack.appendingPathComponent("opt/asker"))
+        try Guests.program(sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("asker"), to: pack.appendingPathComponent("opt/asker"))
         try Guests.pack(pack, ["opt"], to: dir.appendingPathComponent("overlay.tar"))
         return try registry.install(from: dir, namespace: "local")
     }
@@ -225,7 +225,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
         let host = root.appendingPathComponent("host"), pack = root.appendingPathComponent("pack")
         for folder in [host, pack.appendingPathComponent("etc")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
         try Data("the app's".utf8).write(to: host.appendingPathComponent("secret.txt"))
-        try Guests.program(URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("jail"), to: pack.appendingPathComponent("jail"))
+        try Guests.program(sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("jail"), to: pack.appendingPathComponent("jail"))
         try Data("the victim's".utf8).write(to: pack.appendingPathComponent("secret.txt"))
         for (who, files) in [("victim", ["jail", "etc", "secret.txt"]), ("attacker", ["jail", "etc"]), ("mover", ["jail", "etc"])] {
             try Guests.pack(pack, files, to: root.appendingPathComponent(who + ".tar"))
@@ -310,7 +310,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
 
     /// The sample with its overlay built from source (needs Go).
     private func installSample() throws -> InstalledPlugin {
-        let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let sample = sourceFile(#filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../Samples/indium-plugin-linux-fetch").standardizedFileURL
         let dir = root.appendingPathComponent("src/linux-fetch")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

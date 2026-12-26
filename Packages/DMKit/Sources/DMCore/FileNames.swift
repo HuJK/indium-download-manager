@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 public enum FileNames {
     /// Makes one path component safe: no separators, no "..", no control characters, not empty.

@@ -6,6 +6,11 @@
 
 #include <pthread.h>
 #include <spawn.h>
+#ifdef __ANDROID__
+#include <atomic>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #define HIDDEN extern "C" __attribute__((visibility("hidden"), used))
 
@@ -87,7 +92,9 @@ HIDDEN int open64(char const *path, int flags, ...) {
     return open(path, flags, mode);
 }
 HIDDEN FILE *fopen64(char const *path, char const *mode) { return indium_fopen(path, mode); }
+#endif
 
+#ifdef __linux__
 // Linux's own ways to take a connection and datagrams.
 HIDDEN int accept4(int fd, sockaddr *address, socklen_t *length, int flags) {
     int const client = indium_accept(fd, address, length);
@@ -96,7 +103,15 @@ HIDDEN int accept4(int fd, sockaddr *address, socklen_t *length, int flags) {
     if (flags & SOCK_NONBLOCK) fcntl(client, F_SETFL, fcntl(client, F_GETFL) | O_NONBLOCK);
     return client;
 }
-HIDDEN int recvmmsg(int fd, mmsghdr *messages, unsigned int count, int flags, timespec *) {
+// Several datagrams with one call: each is asked about.
+#ifdef __GLIBC__
+typedef timespec *Patience;
+typedef mmsghdr *Messages;
+#else
+typedef timespec const *Patience;
+typedef mmsghdr const *Messages;
+#endif
+HIDDEN int recvmmsg(int fd, mmsghdr *messages, unsigned int count, int flags, Patience) {
     unsigned int got = 0;
     // It waits for the first at most (whoever gives a time to wait gets what is there by then).
     for (; got < count; ++got) {
@@ -105,6 +120,44 @@ HIDDEN int recvmmsg(int fd, mmsghdr *messages, unsigned int count, int flags, ti
         messages[got].msg_len = static_cast<unsigned int>(size);
     }
     return got || !count ? static_cast<int>(got) : -1;
+}
+HIDDEN int sendmmsg(int fd, Messages messages, unsigned int count, int flags) {
+    unsigned int sent = 0;
+    for (; sent < count; ++sent) {
+        ssize_t const size = indium_sendmsg(fd, &messages[sent].msg_hdr, flags);
+        if (size < 0) break;
+        const_cast<mmsghdr *>(messages)[sent].msg_len = static_cast<unsigned int>(size);
+    }
+    return sent || !count ? static_cast<int>(sent) : -1;
+}
+#endif
+
+#ifdef __ANDROID__
+// Asked of the kernel by number. Rust does that for its locks, for random numbers, and on Android to take a connection.
+// (C++ does it to begin a `static` in a function, so there may be none here: not SYS.)
+static std::atomic<long (*)(long, ...)> ask_kernel{nullptr};
+HIDDEN long syscall(long number, ...) {
+    long a[6];
+    va_list list;
+    va_start(list, number);
+    for (long &one : a) one = va_arg(list, long);
+    va_end(list);
+    switch (number) {
+    case SYS_accept4: {
+        int const fd = indium_accept(static_cast<int>(a[0]), reinterpret_cast<sockaddr *>(a[1]), reinterpret_cast<socklen_t *>(a[2]));
+        if (fd >= 0 && (a[3] & SOCK_NONBLOCK)) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        if (fd >= 0 && (a[3] & SOCK_CLOEXEC)) fcntl(fd, F_SETFD, FD_CLOEXEC);
+        return fd;
+    }
+    case SYS_futex: case SYS_getrandom: case SYS_gettid: case SYS_rt_sigprocmask: case SYS_copy_file_range: {
+        auto real = ask_kernel.load(std::memory_order_relaxed);
+        if (!real) ask_kernel.store(real = reinterpret_cast<long (*)(long, ...)>(dlsym(RTLD_DEFAULT, "syscall")), std::memory_order_relaxed);
+        return real(number, a[0], a[1], a[2], a[3], a[4], a[5]);
+    }
+    default:
+        errno = ENOSYS;
+        return -1;
+    }
 }
 #endif
 

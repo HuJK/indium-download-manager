@@ -1,5 +1,6 @@
 import DMCore
 @testable import DMRuntime
+import DMTestSupport
 import Foundation
 import XCTest
 
@@ -10,7 +11,7 @@ final class InterfaceTests: XCTestCase {
     /// The one rule of handles: a record with `kind` and `id`, and an interface with the kind's name whose functions all take that
     /// `id` first. An environment to come has all of them with that.
     func testEveryHandleIsOfOneShape() throws {
-        let file = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../Wasm/wit/indium.wit").standardizedFileURL
+        let file = sourceFile(#filePath).appendingPathComponent("../../../../../Wasm/wit/indium.wit").standardizedFileURL
         let text = try String(contentsOf: file, encoding: .utf8)
         let records = text.matches(of: #/record ([a-z-]+) \{(?:\s*///[^\n]*\n)*\s*kind: string,\s*id: (?:string|task-id),/#).map { String($0.1) }
         XCTAssertEqual(records.sorted(), ["page", "picked-file", "picked-folder", "subtask", "tab", "task-handle"], "a record of each kind")
@@ -24,7 +25,7 @@ final class InterfaceTests: XCTestCase {
     }
 
     func testTheAppHasEveryFunctionOfTheDefinition() throws {
-        let file = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../Wasm/wit/indium.wit").standardizedFileURL
+        let file = sourceFile(#filePath).appendingPathComponent("../../../../../Wasm/wit/indium.wit").standardizedFileURL
         let text = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").filter { !$0.contains("///") && !$0.hasPrefix("//") }.joined(separator: "\n")
         func camel(_ name: Substring) -> String {
             let parts = name.drop { $0 == "%" }.split(separator: "-")

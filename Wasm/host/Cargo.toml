@@ -17,7 +17,6 @@ http = "1"
 http-body = "1"
 http-body-util = "0.1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-platform-verifier = "0.7"
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
@@ -25,6 +24,10 @@ wasmtime = { version = "52", default-features = false, features = ["std", "runti
 wasmtime-wasi = { version = "52", default-features = false, features = ["p2", "p3"] }
 wasmtime-wasi-http = { version = "52", default-features = false, features = ["p2", "p3"] }
 wasmtime-wasi-tls = { version = "52", default-features = false, features = ["p3", "rustls"] }
+
+# (Android's own judge of certificates is Java's: src/system.rs reads its list instead.)
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rustls-platform-verifier = "0.7"
 
 [features]
 # The interpreter instead of compiled code: iOS lets no app make code while it runs, and the tests run what iOS does.
