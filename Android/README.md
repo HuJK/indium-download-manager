@@ -60,7 +60,7 @@
 
 4. `build-libraries.sh`，再 `build-app.sh arm64 debug` 或 `release`。
 
-- libcurl 的原始碼、Rust 的 crate、Swift 和 Gradle 的套件會自己下載，版本都釘住了。
+- libcurl 和 njMule 的原始碼、Rust 的 crate、Swift 和 Gradle 的套件會自己下載，版本都釘住了。
 - 合併進來的修改動到 `Linux/`、`Packages/DMMedia/Bridge` 時要重跑 `build-runtime.sh`，不然影片裝置的測試會失敗。
 - 發佈版的 APK 沒有簽名；要裝到模擬器上試，用 `apksigner` 加除錯金鑰。
 
