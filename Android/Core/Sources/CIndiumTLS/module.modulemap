@@ -1,5 +1,0 @@
-module CIndiumTLS [system] {
-    header "shim.h"
-    link "indiumcurl"
-    export *
-}

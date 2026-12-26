@@ -15,20 +15,16 @@ let package = Package(
         .package(path: "../../Packages/DMKit"),
         .package(path: "../../Packages/DMCurl"),
         .package(path: "../../Packages/DMMedia"),
+        .package(path: "../../Packages/DMSockets"),
         .package(path: "../../Packages/TorrentKit"),
         .package(path: "../../Packages/Ed2kKit"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.0.0"),
     ],
     targets: [
-        // TLS and decoding, in libindiumcurl.so (../native, ../scripts/build-curl.sh).
-        .systemLibrary(name: "CIndiumTLS"),
-        // The local proxy's connections, on POSIX sockets.
-        .target(name: "SocketProxy", dependencies: ["CIndiumTLS", .product(name: "DMSniff", package: "DMKit"), .product(name: "DMWeb", package: "DMKit"), .product(name: "Crypto", package: "swift-crypto")]),
-        .testTarget(name: "SocketProxyTests", dependencies: ["SocketProxy", .product(name: "DMTestSupport", package: "DMKit"), .product(name: "DMCurl", package: "DMCurl")]),
         .target(name: "CIndiumAndroid", linkerSettings: [.linkedLibrary("android"), .linkedLibrary("log")]),
         .target(
             name: "IndiumAndroid",
-            dependencies: ["CIndiumAndroid", "SocketProxy", .product(name: "DMCurl", package: "DMCurl"), .product(name: "DMMedia", package: "DMMedia"), .product(name: "TorrentKit", package: "TorrentKit"), .product(name: "Ed2kKit", package: "Ed2kKit"),
+            dependencies: ["CIndiumAndroid", .product(name: "DMSockets", package: "DMSockets"), .product(name: "DMCurl", package: "DMCurl"), .product(name: "DMMedia", package: "DMMedia"), .product(name: "TorrentKit", package: "TorrentKit"), .product(name: "Ed2kKit", package: "Ed2kKit"),
                            .product(name: "Crypto", package: "swift-crypto"), .product(name: "CryptoExtras", package: "swift-crypto")]
                 + (["DMCore", "DMRuntime", "DMMarket", "DMWeb", "DMSniff", "DMLinux", "DMWasm"] + (tests ? ["DMTestSupport"] : [])).map { .product(name: $0, package: "DMKit") },
             exclude: ["DMApp/Desktop"],

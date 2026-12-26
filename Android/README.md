@@ -25,7 +25,7 @@
 | `test-web.sh` | Mac | 在 app 裡跑共用的網頁引擎測試 |
 | `setup-linux.sh` | 開發機 | 裝工具鏈，每個下載都核對簽章或雜湊 |
 | `build-core.sh` | 開發機 | 編一個套件的 Android 版和測試 |
-| `build-curl.sh` | 開發機 | `libindiumcurl.so`：libcurl，加上本機代理用的 TLS（`native/`） |
+| `build-curl.sh` | 開發機 | `libindiumcurl.so`：libcurl，加上本機代理用的 TLS 和解壓縮（`Packages/DMSockets/Sources/CTLS`，用裡面的 BoringSSL） |
 | `build-ffmpeg.sh` | 開發機 | `libindiumffmpeg.so`：ffmpeg、ffprobe |
 | `build-libtorrent.sh` | 開發機 | `libindiumtorrent.so`：libtorrent、OpenSSL、C 橋接 |
 | `build-wasm.sh` | 開發機 | `libindium_wasm.so`：Wasmtime（`Wasm/host`） |
@@ -40,21 +40,21 @@
 - Rust 1.100.1 裝在開發機的 `rust/`，crate 在 `cargo/`，版本都照 `Cargo.lock`。
 - 原始碼用 `rsync` 傳到開發機的 `src/`。開發機的位址放在 `.scratch/machines`（`LINUX=…`），不進 git。
 - FFmpeg 和 libtorrent 的來源壓縮檔要先放在開發機的 `downloads/media`、`downloads/torrent`，腳本不下載。
-- `libindium_linux.so`、`libindium_media.so` 用 `Linux/build.sh android-arm64` 和 `Packages/DMMedia/build-platform.sh android-arm64` 編，放在開發機的 `runtime/arm64-v8a/lib`。
+- `libindium_linux.so`、`libindium_media.so` 用 `Linux/build.sh android-arm64` 和 `Packages/DMMedia/build-platform.sh android-arm64` 編，放在開發機的 `runtime/arm64-v8a/lib`。合併進來的修改動到它們的原始碼時要重編，不然影片裝置的測試會失敗。
 
-## 測試（2026-12-26，`main` 的 `bbcf8ac` 之後）
+## 測試（2026-12-27，`merge` 的 `1ef17c0` 之後）
 
 Swift 6.4.4，NDK r30。Android 的數字是 Android 16；失敗都是 0。
 
 | | macOS | Linux x86_64 | Android arm64 |
 |---|---|---|---|
-| DMKit（含 WASM 外掛） | 588 個，略過 17 | 535 個，略過 29（沒有 WASM） | 585 個，略過 23 |
+| DMKit（含 WASM 外掛） | 595 個，略過 17 | 541 個，略過 29（沒有 WASM） | 591 個，略過 22 |
 | DMCurl | 39 個，略過 1 | 38 個，略過 1 | 38 個，略過 1 |
-| DMMedia（FFmpeg、影片裝置） | 22 個 | 沒有函式庫 | 17 個 |
-| TorrentKit | 33 個，略過 1 | 沒有函式庫 | 27 個 |
-| Ed2kKit | 8 個，略過 1 | 沒有函式庫 | 8 個，略過 1 |
-| 本機代理 | 在 DMApple 裡 | | 9 個 |
-| DMApple | 123 個，略過 8 | | |
+| DMMedia（FFmpeg、影片裝置） | 22 個（12-26） | 沒有函式庫 | 19 個 |
+| TorrentKit | 33 個，略過 1（12-26） | 沒有函式庫 | 27 個 |
+| Ed2kKit | 8 個，略過 1（12-26） | 沒有函式庫 | 8 個，略過 1 |
+| DMSockets（本機代理） | 在 DMApple 裡 | 21 個，略過 1 | 21 個，略過 3 |
+| DMApple | 123 個，略過 8（12-26） | | |
 
 iPhone 完整版、iPhone 精簡版、Mac 完整版都編得過。Linux arm64 這次沒有重跑。
 
@@ -106,7 +106,7 @@ Foundation 在 Android 上的問題：
 
 WebView 夠用，不需要 Cefrium。接口是 `DMWeb` 的 `WebEngine`、`WebPage`，在 `Core/…/Web` 和 `app/…/web`。
 
-- **本機代理是五個平台共用的**：`WebProxyServer` 從 DMApple 搬到 `DMSniff`，平台只要給連線和 TLS（`WebProxyNetwork`）。Apple 用 Network.framework，Android 用 POSIX socket 加 BoringSSL（`SocketProxy`）。
+- **本機代理是五個平台共用的**：`WebProxyServer` 在 `DMSniff`，平台只要給連線和 TLS（`WebProxyNetwork`）。Apple 用 Network.framework；Windows、Linux、Android 用 `Packages/DMSockets`，前兩個配 OpenSSL，Android 配 libcurl 裡的 BoringSSL。網站的憑證能不能信任，Android 要問 Java，所以 `SocketProxyNetwork` 可以帶一個 `trust` 去問。
 - **每個外掛一份 Profile**。兩個外掛同時開同一個網域，cookie（含 HttpOnly）、localStorage、IndexedDB、Cache Storage、HTTP 快取和 BroadcastChannel 都互相看不到；清掉一個不影響另一個。共用測試的 `profiles apart`，WebView 133、149 和 WebKit 都過。
 - **WebView 的代理是整個 app 一個**。`Crossing` 用代理的帳號密碼分辨是哪個外掛的頁面。
 - 憑證：WebView 只多信任代理自己的金鑰（`OwnCertificates.kt`）；網站自己的憑證由代理檢查，警告頁和 iPhone 一樣。

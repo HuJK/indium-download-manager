@@ -9,7 +9,6 @@ import DMSniff
 import DMWasm
 import DMWeb
 import Foundation
-import SocketProxy
 import TorrentKit
 
 /// The core's platform on Android. What only Java can ask of the system is done in Kotlin (`System.kt`).
