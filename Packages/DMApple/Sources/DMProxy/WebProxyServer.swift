@@ -491,7 +491,8 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
         }
         let status = (200...599).contains(answer.status) ? answer.status : 200
         let bodiless = method.caseInsensitiveCompare("HEAD") == .orderedSame || status == 204 || status == 304
-        fields.append(bodiless ? .init("Content-Length", "0") : .init("Transfer-Encoding", "chunked"))
+        let said = answer.fields.first { $0.name.lowercased() == "content-length" }?.value
+        fields += bodiless ? WebProxyHead.lengthOfNothing(method: method, status: status, said: said) : [.init("Transfer-Encoding", "chunked")]
         stream.write(WebProxyHead.response(status: status, fields: fields).serialized)
         do {
             for try await bytes in answer.body where !bodiless {
@@ -757,7 +758,8 @@ final class WebProxyUpstream: @unchecked Sendable {
             var fields = response.fields.filter {
                 !["content-length", "transfer-encoding", "connection", "keep-alive"].contains($0.name.lowercased())
             }
-            fields.append(framing == .none ? .init("Content-Length", "0") : .init("Transfer-Encoding", "chunked"))
+            fields += framing == .none ? WebProxyHead.lengthOfNothing(method: head.method, status: response.status, said: response.field("Content-Length"))
+                : [.init("Transfer-Encoding", "chunked")]
             client.write(WebProxyHead.response(status: response.status, fields: fields).serialized)
             began = true
             var decoder = WebProxyBodyDecoder(framing)

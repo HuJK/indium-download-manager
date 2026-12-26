@@ -138,6 +138,17 @@ final class WebProxyTests: XCTestCase {
         XCTAssertFalse(request([]).navigation)
     }
 
+    /// A page that asks how large a file is before it fetches it.
+    func testHeadSaysHowLongTheFileIs() async throws {
+        var request = URLRequest(url: url("/file.bin"))
+        request.httpMethod = "HEAD"
+        let (data, response) = try await session().data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Length"), "300000")
+        XCTAssertTrue(data.isEmpty)
+        let (whole, _) = try await session().data(from: url("/page.html"))
+        XCTAssertEqual(String(decoding: whole, as: UTF8.self), "<p>hi</p>")
+    }
+
     func testResponsesPassAndTheHandlerSeesThem() async throws {
         let (data, response) = try await session().data(from: url("/page.html"))
         XCTAssertEqual(String(decoding: data, as: UTF8.self), "<p>hi</p>")
