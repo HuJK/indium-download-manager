@@ -33,22 +33,28 @@ import org.hujk.indium.PlayerScreen
 private val keyNames = mapOf(Key.Spacebar to " ", Key.DirectionLeft to "ArrowLeft", Key.DirectionRight to "ArrowRight", Key.DirectionUp to "ArrowUp", Key.DirectionDown to "ArrowDown",
     Key.F to "f", Key.M to "m", Key.Escape to "Escape")
 
+/** These go on as long as they are held: through the film, and louder. */
+private val moving = setOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown)
+
 /** What plays. The film and its controls are a page of the app's own (Core: Player/Player.html). */
 @Composable
 fun NucleusApplicationScope.PlayerWindow(player: PlayerScreen) {
     val state = rememberWindowState(position = WindowPosition(Alignment.Center), size = DpSize(960.dp, 592.dp))
     LaunchedEffect(player.isFull) { state.placement = if (player.isFull) WindowPlacement.Fullscreen else WindowPlacement.Floating }
-    // The page hears them too, if it has the focus.
-    fun onKey(event: KeyEvent): Boolean {
-        val name = keyNames[event.key]?.takeIf { event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isAltPressed } ?: return false
-        Core.send("playerKey", "key" to name)
-        return true
-    }
-    MacosDecoratedWindow({ Core.send("closePlayer") }, state, title = player.title, minimumSize = DpSize(400.dp, 280.dp), onKeyEvent = ::onKey, titleBarHeight = if (player.isFull) 0.dp else 52.dp) {
+    val held = remember { Held() }
+    MacosDecoratedWindow({ Core.send("closePlayer") }, state, title = player.title, minimumSize = DpSize(400.dp, 280.dp), onKeyEvent = { playerKey(it, held) }, titleBarHeight = if (player.isFull) 0.dp else 52.dp) {
         IndiumTheme(remember { Keys() }, dark = true) {
             Scaffold(titleBar = { if (!player.isFull) TitleBar(title = { Text(player.title, style = Fonts.strong, lines = 1) }) }) { edges ->
                 Box(Modifier.padding(if (player.isFull) PaddingValues() else edges).fillMaxSize().background(Color.Black)) { player.view?.let { WebPage(it) } }
             }
         }
     }
+}
+
+/** The page hears them too, if it has the focus. */
+fun playerKey(event: KeyEvent, held: Held): Boolean {
+    val repeats = held.repeats(event)
+    val name = keyNames[event.key]?.takeIf { event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isAltPressed } ?: return false
+    if (!repeats || event.key in moving) Core.send("playerKey", "key" to name)
+    return true
 }

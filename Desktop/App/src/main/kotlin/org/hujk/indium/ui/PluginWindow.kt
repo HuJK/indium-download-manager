@@ -64,32 +64,34 @@ import org.hujk.indium.t
 /** The window of one running plug-in: its own page, its browser, or both. Closing it ends the plug-in; its tasks go on. */
 @Composable
 fun NucleusApplicationScope.PluginWindow(window: PluginWindowScreen) {
-    fun send(name: String, vararg values: Pair<String, Any?>) = Core.send(name, "window" to window.id, *values)
     val keys = remember { Keys() }
-    // The keys every browser has.
-    fun onKey(event: KeyEvent): Boolean {
-        if (keys.onKey(event)) return true
-        val browser = window.browser?.takeIf { window.showsBrowser } ?: return false
-        if (event.type != KeyEventType.KeyDown) return false
-        when {
-            event.isAltPressed && event.key == Key.DirectionLeft -> send("goBack")
-            event.isAltPressed && event.key == Key.DirectionRight -> send("goForward")
-            event.key == Key.F5 || event.isCtrlPressed && event.key == Key.R -> send("reload")
-            browser.isSingle || !event.isCtrlPressed -> return false
-            event.key == Key.T -> send("newTab")
-            event.key == Key.W -> browser.active?.let { send("closeTab", "tab" to it) }
-            event.key == Key.Tab && browser.tabs.size > 1 -> {
-                val i = browser.tabs.indexOfFirst { it.id == browser.active } + (if (event.isShiftPressed) -1 else 1)
-                send("activate", "tab" to browser.tabs[(i + browser.tabs.size) % browser.tabs.size].id)
-            }
-            else -> return false
-        }
-        return true
-    }
-    MacosDecoratedWindow({ send("closePlugin") }, rememberKept("plugin", DpSize(1100.dp, 760.dp)), title = window.title, icon = icon,
-        minimumSize = DpSize(560.dp, 400.dp), onKeyEvent = ::onKey) {
+    MacosDecoratedWindow({ Core.send("closePlugin", "window" to window.id) }, rememberKept("plugin", DpSize(1100.dp, 760.dp)), title = window.title, icon = icon,
+        minimumSize = DpSize(560.dp, 400.dp), onKeyEvent = { pluginKey(it, keys, window) }) {
         IndiumTheme(keys) { PluginScreen(window) }
     }
+}
+
+/** The keys every browser has, once for each time they are pressed. */
+fun pluginKey(event: KeyEvent, keys: Keys, window: PluginWindowScreen): Boolean {
+    if (keys.onKey(event)) return true
+    val browser = window.browser?.takeIf { window.showsBrowser } ?: return false
+    if (event.type != KeyEventType.KeyDown) return false
+    fun send(name: String, vararg values: Pair<String, Any?>) = { Core.send(name, "window" to window.id, *values) }
+    val act: () -> Unit = when {
+        event.isAltPressed && event.key == Key.DirectionLeft -> send("goBack")
+        event.isAltPressed && event.key == Key.DirectionRight -> send("goForward")
+        event.key == Key.F5 || event.isCtrlPressed && event.key == Key.R -> send("reload")
+        browser.isSingle || !event.isCtrlPressed -> return false
+        event.key == Key.T -> send("newTab")
+        event.key == Key.W -> browser.active?.let { send("closeTab", "tab" to it) } ?: return true
+        event.key == Key.Tab && browser.tabs.size > 1 -> {
+            val i = browser.tabs.indexOfFirst { it.id == browser.active } + (if (event.isShiftPressed) -1 else 1)
+            send("activate", "tab" to browser.tabs[(i + browser.tabs.size) % browser.tabs.size].id)
+        }
+        else -> return false
+    }
+    if (!keys.isRepeat) act()
+    return true
 }
 
 @Composable

@@ -113,7 +113,8 @@ fun TaskTable(tasks: List<TaskLine>, pickedIds: List<String>) {
     }
     val list = rememberLazyListState()
 
-    LocalKeys.current.List { event ->
+    val keys = LocalKeys.current
+    keys.List { event ->
         val chosen = sorted.filter { it.id in picked }
         when (event.key) {
             Key.DirectionDown, Key.DirectionUp -> {
@@ -125,8 +126,8 @@ fun TaskTable(tasks: List<TaskLine>, pickedIds: List<String>) {
                 list.requestScrollToItem((next - 4).coerceAtLeast(0))
             }
             Key.A -> if (event.isCtrlPressed || event.isMetaPressed) pick(sorted.map { it.id }.toSet()) else return@List false
-            Key.Enter -> if (chosen.isNotEmpty()) open(chosen)
-            Key.Delete -> if (chosen.isNotEmpty()) Core.send("remove", "tasks" to chosen.map { it.id }, "files" to event.isShiftPressed)
+            Key.Enter -> if (chosen.isNotEmpty() && !keys.isRepeat) open(chosen)
+            Key.Delete -> if (chosen.isNotEmpty() && !keys.isRepeat) Core.send("remove", "tasks" to chosen.map { it.id }, "files" to event.isShiftPressed)
             else -> return@List false
         }
         true
