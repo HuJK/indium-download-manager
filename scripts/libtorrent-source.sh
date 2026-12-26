@@ -116,7 +116,7 @@ grep -q '= ::indium_getaddrinfo(' "$SOCKET_OPS" \
 # may lead out of its own folder, because we rename what it is saved as.
 replace() { # file, how many places, the new text to count, perl
     local file="$LT_SRC/$1"
-    grep -qF "$3" "$file" || perl -0pi -e "$4" "$file"
+    [[ "$(grep -oF "$3" "$file" | wc -l)" -eq "$2" ]] || perl -0pi -e "$4" "$file"
     [[ "$(grep -oF "$3" "$file" | wc -l)" -eq "$2" ]] || die "libtorrent's $1 is not what it was: expected $2 of $3"
 }
 replace src/file.cpp            2 '::indium_open('    's/= ::open\(/= ::indium_open(/g'

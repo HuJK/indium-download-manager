@@ -35,10 +35,6 @@ wait
 changes="$(sed -n '/^# What a library does by itself goes through the app/,/^if \[\[ ! -f "\$OPENSSL_SRC/p' "$APPLE" | sed '$d')"
 [[ "$changes" == *indium_filter* ]] || die "the changes are not where they were: check $APPLE"
 eval "$changes"
-# The same for what only Linux's part has: no symbolic links, which may lead out of a torrent's own folder.
-config="$LT_SRC/include/libtorrent/config.hpp"
-perl -pi -e 's/^#define TORRENT_HAS_SYMLINK 1$/#define TORRENT_HAS_SYMLINK 0 \/\/ not on Linux either/' "$config"
-! grep -qE '^#define TORRENT_HAS_SYMLINK 1' "$config" || die "libtorrent still makes symbolic links"
 
 eval "$(sed -n '/^COMMON_ARGS=(/,/^)/p' "$APPLE")"
 ARGS=()
