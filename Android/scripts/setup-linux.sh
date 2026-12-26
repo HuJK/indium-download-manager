@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Installs what the port is built with on a Linux x86_64 machine (Ubuntu 24.04), into INDIUM_HOME: Swift, its Android
-# SDK, the Android SDK and NDK, and Gradle. Every download is checked. What is there already is left alone.
+# SDK, the Android SDK and NDK, Gradle, and Rust. Every download is checked. What is there already is left alone.
 #
 # Packages of the system it needs: cmake openjdk-21-jdk-headless libcurl4-openssl-dev libxml2-dev zlib1g-dev
-# libstdc++-13-dev, installed by hand (`apt-get install --no-install-recommends --no-upgrade`).
+# libstdc++-13-dev meson ninja-build pkg-config perl make patch unzip bzip2 xz-utils python3 git, installed by hand (`apt-get install --no-install-recommends --no-upgrade`).
 #
 # Running it accepts the licences of the Android SDK.
 set -euo pipefail
@@ -58,6 +58,15 @@ if [[ ! -x "$INDIUM_HOME/gradle/bin/gradle" ]]; then
         sha256sum b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b
     unzip -q "$DOWNLOADS/gradle.zip" -d "$INDIUM_HOME"
     mv "$INDIUM_HOME/gradle-$GRADLE_VERSION" "$INDIUM_HOME/gradle"
+fi
+
+if [[ ! -d "$INDIUM_HOME/rust/toolchains/$RUST_VERSION-x86_64-unknown-linux-gnu" ]]; then
+    fetch rustup-init https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init \
+        sha256sum dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+    chmod +x "$DOWNLOADS/rustup-init"
+    log "Installing Rust"
+    RUSTUP_HOME="$INDIUM_HOME/rust" CARGO_HOME="$INDIUM_HOME/cargo" "$DOWNLOADS/rustup-init" -y --no-modify-path --profile minimal \
+        --default-toolchain "$RUST_VERSION" --target aarch64-linux-android
 fi
 
 log "Ready"

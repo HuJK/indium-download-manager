@@ -700,6 +700,11 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         for torrent in lookups.keys { session.connectPeer(torrent, host: host, port: port) }
     }
 
+    /// What each question waits for, for a test that waits too long.
+    var openQuestions: [String] {
+        lookups.values.map { "asked by \($0.askers), \($0.isLeaving ? "leaving" : "waiting"), \($0.error ?? "no error"), \(session.status($0.torrent).map { "\($0)" } ?? "not in the session")" }
+    }
+
     /// True while the task's torrent is in the libtorrent session.
     public func isInSession(_ taskID: UUID) -> Bool { running[taskID] != nil }
 

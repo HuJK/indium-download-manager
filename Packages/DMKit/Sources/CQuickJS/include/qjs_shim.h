@@ -27,6 +27,10 @@ JSRuntime *qjs_runtime_new(size_t memory_limit, size_t max_stack_size, qjs_host_
 /// Frees the runtime and the shim state attached to it.
 void qjs_runtime_free(JSRuntime *rt);
 
+/// Whether the runtime came to its memory limit since `qjs_forget_refusal`. What it throws then may be null, for want of memory.
+bool qjs_was_refused_memory(JSRuntime *rt);
+void qjs_forget_refusal(JSRuntime *rt);
+
 /// Monotonic clock in nanoseconds, the clock deadlines are measured in.
 uint64_t qjs_now_ns(void);
 /// Running JS is interrupted once qjs_now_ns() passes this value. 0 disables the deadline.

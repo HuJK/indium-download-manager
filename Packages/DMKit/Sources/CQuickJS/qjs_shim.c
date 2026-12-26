@@ -3,6 +3,11 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <time.h>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#else
+#include <malloc.h>
+#endif
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -14,11 +19,70 @@ typedef struct {
     _Atomic uint64_t deadline_ns;
     _Atomic bool interrupt_requested;
     qjs_host_dispatch_fn dispatch;
+    // What the runtime has of the system's memory, and may have.
+    size_t used, limit;
+    bool was_refused;
 } qjs_rt_state;
 
 static qjs_rt_state *state_of(JSRuntime *rt) {
     return (qjs_rt_state *)JS_GetRuntimeOpaque(rt);
 }
+
+// The limit is kept here and not by JS_SetMemoryLimit, for the host to know when the runtime came to it: with nothing left the
+// engine cannot even make the error that says so, and throws null.
+
+static size_t size_of(const void *ptr) {
+    if (!ptr) return 0;
+#if defined(__APPLE__)
+    return malloc_size(ptr);
+#elif defined(_WIN32)
+    return _msize((void *)ptr);
+#else
+    return malloc_usable_size((void *)ptr);
+#endif
+}
+
+static bool may_have(qjs_rt_state *st, size_t more) {
+    if (st->limit == 0 || (st->used < st->limit && more < st->limit - st->used)) return true;
+    st->was_refused = true;
+    return false;
+}
+
+static void *counted(qjs_rt_state *st, void *ptr) {
+    if (ptr) st->used += size_of(ptr);
+    else st->was_refused = true;
+    return ptr;
+}
+
+static void *rt_malloc(void *opaque, size_t size) { return may_have(opaque, size) ? counted(opaque, malloc(size)) : NULL; }
+
+static void *rt_calloc(void *opaque, size_t count, size_t size) {
+    if (size != 0 && count > SIZE_MAX / size) return NULL;
+    return may_have(opaque, count * size) ? counted(opaque, calloc(count, size)) : NULL;
+}
+
+static void rt_free(void *opaque, void *ptr) {
+    ((qjs_rt_state *)opaque)->used -= size_of(ptr);
+    free(ptr);
+}
+
+static void *rt_realloc(void *opaque, void *ptr, size_t size) {
+    qjs_rt_state *st = opaque;
+    size_t old = size_of(ptr);
+    if (size > old && !may_have(st, size - old)) return NULL;
+    void *moved = realloc(ptr, size);
+    if (!moved) {
+        st->was_refused = true;
+        return NULL;
+    }
+    st->used = st->used - old + size_of(moved);
+    return moved;
+}
+
+static const JSMallocFunctions memory = { rt_calloc, rt_malloc, rt_free, rt_realloc, size_of };
+
+bool qjs_was_refused_memory(JSRuntime *rt) { return state_of(rt)->was_refused; }
+void qjs_forget_refusal(JSRuntime *rt) { state_of(rt)->was_refused = false; }
 
 uint64_t qjs_now_ns(void) {
 #if defined(__APPLE__)
@@ -57,14 +121,14 @@ static void rejection_tracker(JSContext *ctx, JSValueConst promise, JSValueConst
 JSRuntime *qjs_runtime_new(size_t memory_limit, size_t max_stack_size, qjs_host_dispatch_fn dispatch) {
     qjs_rt_state *st = calloc(1, sizeof(qjs_rt_state));
     if (!st) return NULL;
-    JSRuntime *rt = JS_NewRuntime();
+    st->limit = memory_limit;
+    JSRuntime *rt = JS_NewRuntime2(&memory, st);
     if (!rt) {
         free(st);
         return NULL;
     }
     st->dispatch = dispatch;
     JS_SetRuntimeOpaque(rt, st);
-    JS_SetMemoryLimit(rt, memory_limit);
     JS_UpdateStackTop(rt);
     JS_SetMaxStackSize(rt, max_stack_size);
     JS_SetInterruptHandler(rt, interrupt_handler, st);
