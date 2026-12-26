@@ -122,12 +122,27 @@ public struct HTTPResponse: Sendable {
 public struct HTTPBody: AsyncSequence, Sendable {
     public typealias Element = Data
 
-    private let stream: AsyncThrowingStream<Data, Error>
+    /// The connection ends when nobody can read it any more.
+    fileprivate final class Reader: Sendable {
+        let buffer: BodyBuffer
+        init(_ buffer: BodyBuffer) { self.buffer = buffer }
+        deinit { buffer.leave() }
+    }
+
+    fileprivate enum Source {
+        case stream(AsyncThrowingStream<Data, Error>)
+        case buffer(Reader)
+    }
+
+    private let source: Source
     private let onCancel: @Sendable () -> Void
 
     public init(_ stream: AsyncThrowingStream<Data, Error>, cancel: @escaping @Sendable () -> Void) {
-        self.stream = stream
-        self.onCancel = cancel
+        (source, onCancel) = (.stream(stream), cancel)
+    }
+
+    public init(_ buffer: BodyBuffer, cancel: @escaping @Sendable () -> Void) {
+        (source, onCancel) = (.buffer(Reader(buffer)), cancel)
     }
 
     /// A body that is already complete (stub transports, tests).
@@ -138,7 +153,24 @@ public struct HTTPBody: AsyncSequence, Sendable {
         return HTTPBody(stream, cancel: {})
     }
 
-    public func makeAsyncIterator() -> AsyncThrowingStream<Data, Error>.AsyncIterator { stream.makeAsyncIterator() }
+    public struct AsyncIterator: AsyncIteratorProtocol {
+        private var stream: AsyncThrowingStream<Data, Error>.AsyncIterator?
+        private let reader: Reader?
+
+        fileprivate init(_ source: Source) {
+            switch source {
+            case .stream(let stream): (self.stream, reader) = (stream.makeAsyncIterator(), nil)
+            case .buffer(let reader): (stream, self.reader) = (nil, reader)
+            }
+        }
+
+        public mutating func next() async throws -> Data? {
+            if let reader { return try await reader.buffer.next() }
+            return try await stream?.next()
+        }
+    }
+
+    public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(source) }
 
     /// Stops the transfer; the iteration ends.
     public func cancel() { onCancel() }

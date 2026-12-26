@@ -127,7 +127,7 @@ final class ApplePlatform: Platform {
     /// The app downloads by itself. A session in the background goes on without it, and the Mac's system puts such downloads
     /// off, for minutes, whenever the app is behind others and there is much to do.
     func files(_ store: TaskStore, _ layout: StorageLayout) -> any WebFileEngine {
-        let web = URLSessionTransport { configuration in
+        let web = URLSessionTransport(holds: true) { configuration in
             // Without a network it waits for one.
             configuration.waitsForConnectivity = true
         }

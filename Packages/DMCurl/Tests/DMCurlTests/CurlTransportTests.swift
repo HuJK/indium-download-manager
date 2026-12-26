@@ -28,6 +28,7 @@ final class CurlTransportTests: XCTestCase {
     func testCancellingTheReaderStopsTheTransfer() async throws { try await cases().cancellingTheReaderStopsTheTransfer() }
     func testCancellingAtAnyTimeEnds() async throws { try await cases().cancellingAtAnyTimeEnds() }
     func testIdleTimeout() async throws { try await cases().idleTimeout() }
+    func testASlowReaderHoldsTheConnection() async throws { try await cases().aSlowReaderHoldsTheConnection(idle: 1) }
     func testConnectionRefused() async throws { try await cases().connectionRefused() }
 
     func testUserAgentAndEmptyPost() async throws {
