@@ -1609,12 +1609,30 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 - **影片編解碼**（`runtime.devices: ["video"]`；`Linux/bridge/ilx_video.c`、`Packages/DMMedia/Bridge/videodevice.c`、`videocodec.c`）：
   `/dev/video0` 解碼、`/dev/video1` 編碼，照 V4L2 有狀態編解碼器的介面，現成的 ffmpeg 用 `h264_v4l2m2m` 這類編解碼器就能用。
   - fork 只做核心才做得到的事：複製呼叫裡的指標、等待、把緩衝區對應進容器。其他都在一張函式表（`struct ilx_video`）後面，別的後端可以共用。
-  - 表的另一邊是佇列、控制項、事件和一條工作執行緒，編解碼交給 libavcodec。硬體是一張張的表（`videohardware.h`），`videohardware.c` 列出每個平台有哪些；
-    iOS 和 Mac 是 VideoToolbox（`videotoolbox.c`），用 App 裡那份 FFmpeg（`scripts/build-ffmpeg.sh`）。
-  - 其他平台先全部用軟體，介面一樣（`Packages/DMMedia/build-platform.sh`，編成一個函式庫，App 用 `ilx_set_video(indium_media_video())` 接上）：
-    解 H.264、HEVC、VP8、VP9、AV1、MPEG-2、MPEG-4，編 H.264（OpenH264）、HEVC（Kvazaar）、VP8、VP9。之後要加硬體，在 `videohardware.c` 多列一個。
-    iOS 和 Mac 的 App 沒有包這些軟體編碼器。
-  - 硬體解碼中途失敗時（App 進背景，系統收回硬體），從上一張關鍵畫面起用軟體重解一次，已經交出去的不再交，程式看不出來。
+  - 表的另一邊是佇列、控制項、事件和一條工作執行緒，編解碼交給 libavcodec。硬體是一張張的表（`videohardware.h`），`videohardware.c` 列出每個平台有哪些、
+    照什麼順序問。在執行的那台機器上才知道有沒有，每個串流都從頭問起，都不行就用軟體：
+
+    | 平台 | 後端 | 解碼 | 編碼 |
+    |---|---|---|---|
+    | iOS、Mac | VideoToolbox（`videotoolbox.c`） | H.264、HEVC、VP9、AV1 | H.264、HEVC |
+    | Android | MediaCodec（`mediacodec.c`） | H.264、HEVC、VP8、VP9、AV1，看手機 | H.264、HEVC、VP8、VP9，看手機 |
+    | Windows | Direct3D 11、Media Foundation（`d3d11.c`），不分顯示卡廠牌 | H.264、HEVC、VP9、AV1、MPEG-2 | H.264、HEVC |
+    | Linux | 依序：VA-API（Intel、AMD，`vaapi.c`）、NVDEC／NVENC（NVIDIA，`nvidia.c`）、系統的 `/dev/video*`（ARM 板子和筆電，`v4l2host.c`） | H.264、HEVC、VP8、VP9，前兩個還有 AV1、MPEG-2 | H.264、HEVC，VA-API 和 V4L2 還有 VP8 |
+
+    - 兩種後端：一種是 libavcodec 拆流、硬體算圖（VideoToolbox、Direct3D、VA-API、NVDEC），畫面再搬回記憶體；另一種是系統整顆的編解碼器
+      （MediaCodec、V4L2），要先知道畫面多大才能打開，所以自己讀串流的標頭（`videoheaders.c`），尺寸變了就重開一個。
+    - Linux 的 libva 和 NVIDIA 的函式庫用到時才找（`valibrary.c`），沒有的機器一樣能開。NVIDIA 的驅動沒有 VA-API，所以另外接。
+    - MPEG-4 一律用軟體，MPEG-2 在 Android 也是：Android 自己的 MPEG-4 解碼器不認得 B 畫格，會不聲不響給錯的畫面。
+    - 左邊或上面有裁切的影片，VideoToolbox、MediaCodec、V4L2 不一定說得出畫面從哪裡開始，改用軟體。
+    - 對 FFmpeg 的修改在 `Packages/DMMedia/patches/`（MediaCodec 的指定關鍵畫格、10 位元、卡住時放棄）。
+  - 軟體有什麼：iOS 和 Mac 用 App 裡那份 FFmpeg（`scripts/build-ffmpeg.sh`），沒有 H.264、HEVC 的軟體編碼器。其他平台編成一個函式庫
+    （`Packages/DMMedia/build-platform.sh`，App 用 `ilx_set_video(indium_media_video())` 接上）：解 H.264、HEVC、VP8、VP9、AV1、MPEG-2、MPEG-4，
+    編 H.264（OpenH264）、HEVC（Kvazaar）、VP8、VP9。
+  - 硬體中途失敗時（App 進背景、驅動重啟），換清單上的下一個接手，最後是軟體；只有那一個時就重開它。解碼從上一張關鍵畫面重解一次，已經交出去的不再交；
+    編碼把還沒出來的畫面重編，從那裡起是新的一段。程式看不出來，一張也不少。
+  - **在一台機器上確認硬體**：`build-platform.sh` 也編出 `videotest`，直接執行就會列出每種格式由誰編解碼、和軟體的結果是否每張相同。
+    環境變數：`INDIUM_VIDEO_HARDWARE` 只用哪個（`none` 是都不用）、`INDIUM_VAAPI_DEVICE` 用哪張卡、`INDIUM_VIDEO_LOG=1` 印出選了誰、
+    `INDIUM_VIDEO_LOSES_HARDWARE=<編號>` 假裝硬體在那一張失去（測試用）。
   - 上限：同時 8 個，緩衝區一共 384 MB。
 - **檔名**：App 的資料夾裡外看到的一樣（`FolderAbilities`），磁碟放不下的名稱給 `EINVAL`、`EILSEQ`、`ENAMETOOLONG`，連結、管線、裝置給 `EPERM`。
   容器自己的根目錄收 Linux 的所有名稱。每個掛載點能放什麼在 `/sys/fs/indium/<major>:<minor>/`，`/proc/self/mounts` 寫 `direct` 或 `escape`。

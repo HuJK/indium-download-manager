@@ -1,0 +1,228 @@
+--- a/libavcodec/mediacodec_sw_buffer.c
++++ b/libavcodec/mediacodec_sw_buffer.c
+@@ -137,6 +137,8 @@
+ {
+     int i;
+     uint8_t *src = NULL;
++    int bytes = avctx->pix_fmt == AV_PIX_FMT_P010 ? 2 : 1;
++    int stride = FFMAX(s->stride, s->width * bytes);
+ 
+     for (i = 0; i < 2; i++) {
+         int height;
+@@ -145,31 +147,31 @@
+         if (i == 0) {
+             height = avctx->height;
+ 
+-            src += s->crop_top * s->stride;
+-            src += s->crop_left;
++            src += s->crop_top * stride;
++            src += s->crop_left * bytes;
+         } else if (i == 1) {
+-            height = avctx->height / 2;
++            height = AV_CEIL_RSHIFT(avctx->height, 1);
+ 
+-            src += s->slice_height * s->stride;
+-            src += s->crop_top * s->stride;
+-            src += s->crop_left;
++            src += s->slice_height * stride;
++            src += s->crop_top / 2 * stride;
++            src += FFALIGN(s->crop_left, 2) * bytes;
+         }
+ 
+-        if (frame->linesize[i] == s->stride) {
+-            memcpy(frame->data[i], src, height * s->stride);
++        if (frame->linesize[i] == stride && s->crop_left == 0) {
++            memcpy(frame->data[i], src, height * stride);
+         } else {
+             int j, width;
+             uint8_t *dst = frame->data[i];
+ 
+             if (i == 0) {
+-                width = avctx->width;
++                width = avctx->width * bytes;
+             } else if (i == 1) {
+-                width = FFMIN(frame->linesize[i], FFALIGN(avctx->width, 2));
++                width = FFMIN(frame->linesize[i], FFALIGN(avctx->width, 2) * bytes);
+             }
+ 
+             for (j = 0; j < height; j++) {
+                 memcpy(dst, src, width);
+-                src += s->stride;
++                src += stride;
+                 dst += frame->linesize[i];
+             }
+         }
+--- a/libavcodec/mediacodec_wrapper.c
++++ b/libavcodec/mediacodec_wrapper.c
+@@ -1961,6 +1961,7 @@
+     // Available since API level 26.
+     media_status_t (*setInputSurface)(AMediaCodec*, ANativeWindow *);
+     media_status_t (*signalEndOfInputStream)(AMediaCodec *);
++    media_status_t (*setParameters)(AMediaCodec *, const AMediaFormat *);
+     media_status_t (*setAsyncNotifyCallback)(AMediaCodec *,
+             struct AMediaCodecOnAsyncNotifyCallback callback, void *userdata);
+ } FFAMediaCodecNdk;
+@@ -2200,6 +2201,7 @@
+ 
+     GET_SYMBOL(setInputSurface)
+     GET_SYMBOL(signalEndOfInputStream)
++    GET_SYMBOL(setParameters)
+     GET_SYMBOL(setAsyncNotifyCallback)
+ 
+ #undef GET_SYMBOL
+@@ -2476,6 +2478,25 @@
+     return 0;
+ }
+ 
++static int mediacodec_ndk_requestSyncFrame(FFAMediaCodec *ctx)
++{
++    FFAMediaCodecNdk *codec = (FFAMediaCodecNdk *)ctx;
++    media_status_t status;
++    AMediaFormat *format;
++
++    if (!codec->setParameters)
++        return AVERROR(ENOSYS);
++
++    format = AMediaFormat_new();
++    if (!format)
++        return AVERROR(ENOMEM);
++    AMediaFormat_setInt32(format, "request-sync", 0);
++    status = codec->setParameters(codec->impl, format);
++    AMediaFormat_delete(format);
++
++    return media_status_to_error(status);
++}
++
+ static void mediacodec_ndk_onInputAvailable(AMediaCodec *impl, void *userdata,
+                                             int32_t index)
+ {
+@@ -2625,6 +2646,7 @@
+     .getConfigureFlagEncode = mediacodec_ndk_getConfigureFlagEncode,
+     .cleanOutputBuffers = mediacodec_ndk_cleanOutputBuffers,
+     .signalEndOfInputStream = mediacodec_ndk_signalEndOfInputStream,
++    .requestSyncFrame = mediacodec_ndk_requestSyncFrame,
+     .setAsyncNotifyCallback = mediacodec_ndk_setAsyncNotifyCallback,
+ };
+ 
+--- a/libavcodec/mediacodec_wrapper.h
++++ b/libavcodec/mediacodec_wrapper.h
+@@ -236,6 +236,9 @@
+     // For encoder with FFANativeWindow as input.
+     int (*signalEndOfInputStream)(FFAMediaCodec *);
+ 
++    // Asks an encoder to make the next frame a key frame. NDK only, since API 26.
++    int (*requestSyncFrame)(FFAMediaCodec *);
++
+     // Introduced in Android API 28
+     int (*setAsyncNotifyCallback)(FFAMediaCodec *codec,
+                                   const FFAMediaCodecOnAsyncNotifyCallback *callback,
+@@ -362,6 +365,11 @@
+ static inline int ff_AMediaCodec_signalEndOfInputStream(FFAMediaCodec *codec)
+ {
+     return codec->signalEndOfInputStream(codec);
++}
++
++static inline int ff_AMediaCodec_requestSyncFrame(FFAMediaCodec *codec)
++{
++    return codec->requestSyncFrame ? codec->requestSyncFrame(codec) : AVERROR(ENOSYS);
+ }
+ 
+ static inline int ff_AMediaCodec_setAsyncNotifyCallback(FFAMediaCodec *codec,
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -31,6 +31,7 @@
+ #include "libavutil/opt.h"
+ #include "libavutil/intreadwrite.h"
+ #include "libavutil/pixfmt.h"
++#include "libavutil/time.h"
+ #include "libavutil/internal.h"
+ 
+ #include "avcodec.h"
+@@ -436,6 +437,9 @@
+     if (avctx->codec_type == AVMEDIA_TYPE_VIDEO) {
+         ff_AMediaFormat_setInt32(format, "width", avctx->width);
+         ff_AMediaFormat_setInt32(format, "height", avctx->height);
++        // Without, a decoder may give 8 bits of 10.
++        if (avctx->sw_pix_fmt == AV_PIX_FMT_P010)
++            ff_AMediaFormat_setInt32(format, "color-format", 54 /* COLOR_FormatYUVP010 */);
+     } else {
+         ff_AMediaFormat_setInt32(format, "channel-count", avctx->ch_layout.nb_channels);
+         ff_AMediaFormat_setInt32(format, "sample-rate", avctx->sample_rate);
+@@ -493,6 +497,7 @@
+     MediaCodecContext *s = avctx->priv_data;
+     int ret;
+     ssize_t index;
++    int64_t stuck_since = 0;
+ 
+     /* In delay_flush mode, wait until the user has released or rendered
+        all retained frames. */
+@@ -521,8 +526,18 @@
+                  * return EAGAIN, which violate the design.
+                  */
+                 if (ff_AMediaCodec_infoTryAgainLater(s->ctx->codec, index) &&
+-                    ret == AVERROR(EAGAIN))
++                    ret == AVERROR(EAGAIN)) {
++                    int64_t now = av_gettime_relative();
++                    if (!stuck_since) {
++                        stuck_since = now;
++                    } else if (now - stuck_since > 3000000) {
++                        av_log(avctx, AV_LOG_ERROR, "The codec takes and gives nothing\n");
++                        return AVERROR_EXTERNAL;
++                    } else {
++                        av_usleep(1000);
++                    }
+                     continue;
++                }
+                 return ret;
+             }
+             s->ctx->current_input_buffer = index;
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -192,6 +192,7 @@
+     COLOR_FormatYUV420Planar                              = 0x13,
+     COLOR_FormatYUV420SemiPlanar                          = 0x15,
+     COLOR_FormatYCbYCr                                    = 0x19,
++    COLOR_FormatYUVP010                                   = 0x36,
+     COLOR_FormatAndroidOpaque                             = 0x7F000789,
+     COLOR_QCOM_FormatYUV420SemiPlanar                     = 0x7fa30c00,
+     COLOR_QCOM_FormatYUV420SemiPlanar32m                  = 0x7fa30c04,
+@@ -209,6 +210,7 @@
+ 
+     { COLOR_FormatYUV420Planar,                              AV_PIX_FMT_YUV420P },
+     { COLOR_FormatYUV420SemiPlanar,                          AV_PIX_FMT_NV12    },
++    { COLOR_FormatYUVP010,                                   AV_PIX_FMT_P010    },
+     { COLOR_QCOM_FormatYUV420SemiPlanar,                     AV_PIX_FMT_NV12    },
+     { COLOR_QCOM_FormatYUV420SemiPlanar32m,                  AV_PIX_FMT_NV12    },
+     { COLOR_QCOM_FormatYUV420PackedSemiPlanar64x32Tile2m8ka, AV_PIX_FMT_NV12    },
+@@ -490,6 +492,7 @@
+         ff_mediacodec_sw_buffer_copy_yuv420_planar(avctx, s, data, size, info, frame);
+         break;
+     case COLOR_FormatYUV420SemiPlanar:
++    case COLOR_FormatYUVP010:
+     case COLOR_QCOM_FormatYUV420SemiPlanar:
+     case COLOR_QCOM_FormatYUV420SemiPlanar32m:
+         ff_mediacodec_sw_buffer_copy_yuv420_semi_planar(avctx, s, data, size, info, frame);
+--- a/libavcodec/mediacodecenc.c
++++ b/libavcodec/mediacodecenc.c
+@@ -705,6 +705,11 @@
+     }
+ 
+     if (out_info.flags & ff_AMediaCodec_getBufferFlagCodecConfig(codec)) {
++        if (avctx->codec_id == AV_CODEC_ID_VP8 || avctx->codec_id == AV_CODEC_ID_VP9) {
++            // CodecPrivate, which does not belong into the stream
++            ff_AMediaCodec_releaseOutputBuffer(codec, index, false);
++            return mediacodec_receive(avctx, pkt);
++        }
+         if (avctx->codec_id == AV_CODEC_ID_AV1) {
+             // Skip AV1CodecConfigurationRecord without configOBUs
+             if (out_info.size <= 4) {
+@@ -823,6 +828,9 @@
+     }
+ 
+     if (frame) {
++        if (frame->pict_type == AV_PICTURE_TYPE_I)
++            ff_AMediaCodec_requestSyncFrame(codec);
++
+         input_buf = ff_AMediaCodec_getInputBuffer(codec, index, &input_size);
+         copy_frame_to_buffer(avctx, frame, input_buf, input_size);
+ 

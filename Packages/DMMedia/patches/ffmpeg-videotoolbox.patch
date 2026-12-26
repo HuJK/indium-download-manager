@@ -1,0 +1,27 @@
+--- a/libavcodec/videotoolbox.c
++++ b/libavcodec/videotoolbox.c
+@@ -1294,6 +1294,24 @@
+ 
+     vtctx->logctx = avctx;
+ 
++    /* The decoder is asked for pictures of the visible size and gives them from
++     * the first column and line: a stream that cuts off something on the left or
++     * above cannot be decoded with it. */
++#if CONFIG_H264_VIDEOTOOLBOX_HWACCEL
++    if (avctx->codec_id == AV_CODEC_ID_H264) {
++        const H264Context *h = avctx->priv_data;
++        if (h->crop_left || h->crop_top)
++            return AVERROR(ENOSYS);
++    }
++#endif
++#if CONFIG_HEVC_VIDEOTOOLBOX_HWACCEL
++    if (avctx->codec_id == AV_CODEC_ID_HEVC) {
++        const HEVCSPS *sps = ((const HEVCContext *)avctx->priv_data)->layers[0].sps;
++        if (sps && (sps->output_window.left_offset || sps->output_window.top_offset))
++            return AVERROR(ENOSYS);
++    }
++#endif
++
+     if (!avctx->hw_frames_ctx && !avctx->hw_device_ctx &&
+             avctx->hwaccel_context)
+         return videotoolbox_start(avctx);

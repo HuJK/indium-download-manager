@@ -135,12 +135,14 @@ final class VideoDeviceTests: XCTestCase {
         }
         for picture in ["0", "17", "39", Self.end] {
             lose(at: picture)
-            let name = "\(picture).h264", said = try await video("encode", "H264", "320", "180", "40", "/host/\(name)")
-            XCTAssertEqual(said.last, "fine", "lost at \(picture)")
-            XCTAssertEqual(said.dropLast().map { $0.split(separator: " ")[0] }, (0..<40).map { "\($0)" }, "lost at \(picture)")
-            XCTAssertTrue(said.contains("30 key"), "lost at \(picture)")
-            let made = try await pictures(name)
-            XCTAssertEqual(made.count, 40, "lost at \(picture)")
+            for codec in ["H264", "HEVC"] {
+                let name = "\(picture).\(codec.lowercased())", said = try await video("encode", codec, "320", "180", "40", "/host/\(name)")
+                XCTAssertEqual(said.last, "fine", "\(codec), lost at \(picture)")
+                XCTAssertEqual(said.dropLast().map { $0.split(separator: " ")[0] }, (0..<40).map { "\($0)" }, "\(codec), lost at \(picture)")
+                XCTAssertTrue(said.contains("30 key"), "\(codec), lost at \(picture)")
+                let made = try await pictures(name)
+                XCTAssertEqual(made.count, 40, "\(codec), lost at \(picture)")
+            }
         }
     }
     /// Once everything went in.
@@ -150,10 +152,10 @@ final class VideoDeviceTests: XCTestCase {
     func testWhatIsCutOffOnTheLeftAndAboveIsNotSeen() async throws {
         for codec in ["h264", "hevc"] {
             try await film("a.\(codec)", "640x360", codec)
-            try await core.run(MediaJob(["-i", "a.\(codec)", "-c", "copy", "-bsf:v", "\(codec)_metadata=crop_left=32:crop_top=16:crop_right=8", "cut.\(codec)"], in: host))
+            try await core.run(MediaJob(["-i", "a.\(codec)", "-c", "copy", "-bsf:v", "\(codec)_metadata=crop_left=32:crop_top=16:crop_right=6", "cut.\(codec)"], in: host))
             let wanted = try await pictures("cut.\(codec)"), said = try await video("decode", codec.uppercased(), "/host/cut.\(codec)")
             check(said, wanted, "\(codec), cut off")
-            XCTAssertEqual(said.filter { $0.contains(" 600x344 ") }.count, wanted.count, said.first ?? "")
+            XCTAssertEqual(said.filter { $0.contains(" 602x344 ") }.count, wanted.count, said.first ?? "")
             // The same with the system's decoder in FFmpeg itself.
             try await core.run(MediaJob(["-y", "-hwaccel", "auto", "-i", "cut.\(codec)", "-pix_fmt", "yuv420p", "-f", "framemd5", "sums"], in: host))
             XCTAssertEqual(try sums(), wanted, codec)

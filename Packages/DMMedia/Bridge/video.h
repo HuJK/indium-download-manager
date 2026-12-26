@@ -51,6 +51,10 @@ const uint32_t *codec_coded(bool encoder);
 struct codec *codec_open_decoder(uint32_t coded);
 struct codec *codec_open_encoder(const struct encoder_setup *setup);
 void codec_close(struct codec *codec);
+// Who does the work, by name.
+const char *codec_by(struct codec *codec);
+// For tests (videotest.c): whether those opened from now on may use hardware.
+void codec_use_hardware(bool may);
 // Forgets all it was given: the stream goes on somewhere else.
 void codec_flush(struct codec *codec);
 
@@ -63,6 +67,9 @@ void codec_finish(struct codec *codec);
 enum codec_next { CODEC_WAITS, CODEC_HAS, CODEC_ENDED };
 // The next picture or packet, which stays until the next call. `kind` is BUF_KEYFRAME, BUF_PFRAME or BUF_BFRAME.
 enum codec_next codec_next(struct codec *codec, uint64_t *number, uint32_t *kind);
+
+// It said that it waits, but works on what it has, and does not tell when that is done: it is to be asked again.
+bool codec_is_busy(struct codec *codec);
 
 // The stream's pictures as far as is known; false: nothing yet.
 bool codec_stream(struct codec *codec, struct picture *picture);
