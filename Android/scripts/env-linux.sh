@@ -10,6 +10,10 @@ export GNUPGHOME="$HOME/.gnupg" GRADLE_USER_HOME="$HOME/.gradle"
 export ANDROID_HOME="$INDIUM_HOME/android-sdk" ANDROID_USER_HOME="$HOME/.android"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
 export SWIFT_SDKS="$INDIUM_HOME/swift-sdks"
+# The libraries in other languages. (The packages' manifests look for some of them there.)
+INDIUM_LIBRARIES="$(for part in curl media runtime torrent rust-libraries; do printf '%s:' "$INDIUM_HOME/$part/arm64-v8a/lib"; done)"
+export INDIUM_LIBRARIES="${INDIUM_LIBRARIES%:}"
+LINK=(); for folder in ${INDIUM_LIBRARIES//:/ }; do LINK+=(-Xlinker "-L$folder"); done
 export PATH="$INDIUM_HOME/swift/usr/bin:$INDIUM_HOME/gradle/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
 
 mkdir -p "$HOME" "$TMPDIR" "$ANDROID_USER_HOME" "$SWIFT_SDKS"

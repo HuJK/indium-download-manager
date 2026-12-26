@@ -6,6 +6,8 @@ set -euo pipefail
 LOGS="$INDIUM_SCRATCH/logs"
 mkdir -p "$LOGS"
 
+# None of an earlier version of the packages.
+find -L "$INDIUM_SCRATCH/build/DMKit/debug" "$INDIUM_SCRATCH/build/DMCurl/debug" -maxdepth 1 -name '*.xctest' -exec rm -r {} + 2> /dev/null || true
 builds=()
 for package in DMKit DMCurl; do
     spm build "$package" --build-tests --disable-automatic-resolution > "$LOGS/mac-build-$package.txt" 2>&1 & builds+=($!)

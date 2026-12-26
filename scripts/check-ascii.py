@@ -9,14 +9,14 @@ character is written as an escape: \\u{2026} in Swift, \\u2026 in JavaScript, JS
 Left out:
   Translations/, locales/   what people read in their own language belongs there
   *.md, docs/, content/     documents for people
-  App/Licenses/             the licences of others, word for word
+  App/Licenses/, Android/app/licenses/  the licences of others, word for word
   CQuickJS/                 QuickJS-ng as its authors published it, with their names in it
   files that are not text   recognised by a zero byte
 """
 import os, re, subprocess, sys
 
 ROOT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LEFT_OUT = re.compile(r"(^|/)(Translations|locales)/|\.md$|^docs/|^site/content/|^App/Licenses/|/CQuickJS/")
+LEFT_OUT = re.compile(r"(^|/)(Translations|locales)/|\.md$|^docs/|^site/content/|^App/Licenses/|^Android/app/licenses/|/CQuickJS/")
 BAD = re.compile(rb"[^\t\n\r\x20-\x7e]")
 
 

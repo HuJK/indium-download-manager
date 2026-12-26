@@ -3,6 +3,7 @@
 # Logs are in $INDIUM_HOME/logs/linux-<program>.txt.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env-linux.sh"
+unset INDIUM_LIBRARIES # Those are Android's.
 LOGS="$INDIUM_HOME/logs"
 mkdir -p "$LOGS"
 builds=()
