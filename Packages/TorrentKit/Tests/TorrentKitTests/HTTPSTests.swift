@@ -1,3 +1,4 @@
+#if canImport(Darwin) // with a server in Python
 import Foundation
 import XCTest
 @testable import TorrentKit
@@ -207,3 +208,4 @@ final class HTTPSTests: XCTestCase {
         }
     }
 }
+#endif

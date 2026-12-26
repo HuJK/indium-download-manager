@@ -7,6 +7,17 @@ import PackageDescription
 //                header is public)
 // - TorrentKit:  TorrentSession (thin Swift wrapper over the bridge) and TorrentEngine (DownloadEngine)
 // - bt-seed:     macOS tool that seeds a file or folder on localhost for manual testing
+//
+// Android has the same bridge and libraries in libindiumtorrent.so (Android/scripts/build-libtorrent.sh), whose folder goes to
+// the build as `-Xlinker -L...`.
+#if os(macOS)
+let libtorrent: Target = .binaryTarget(name: "CLibTorrent", path: "../../Vendor/LibTorrent.xcframework")
+let system: [LinkerSetting] = [.linkedLibrary("c++"), .linkedFramework("CoreFoundation"), .linkedFramework("SystemConfiguration")]
+#else
+let libtorrent: Target = .systemLibrary(name: "CLibTorrent")
+let system: [LinkerSetting] = []
+#endif
+
 let package = Package(
     name: "TorrentKit",
     platforms: [.iOS(.v17), .macOS(.v14)],
@@ -18,16 +29,12 @@ let package = Package(
         .package(path: "../DMKit"),
     ],
     targets: [
-        .binaryTarget(name: "CLibTorrent", path: "../../Vendor/LibTorrent.xcframework"),
+        libtorrent,
         .target(
             name: "TorrentKit",
             dependencies: ["CLibTorrent", .product(name: "DMCore", package: "DMKit"), .product(name: "CFirewall", package: "DMKit")],
             resources: [.copy("Resources/cacert.pem")],
-            linkerSettings: [
-                .linkedLibrary("c++"),
-                .linkedFramework("CoreFoundation"),
-                .linkedFramework("SystemConfiguration"),
-            ]
+            linkerSettings: system
         ),
         .executableTarget(name: "bt-seed", dependencies: ["TorrentKit"]),
         .testTarget(

@@ -1,5 +1,8 @@
 import CFirewall
 @testable import DMCore
+#if canImport(Android)
+import Android
+#endif
 import XCTest
 @testable import TorrentKit
 
@@ -527,6 +530,7 @@ final class TorrentEngineTests: XCTestCase {
                             copy: client.layout.downloadsRoot.appendingPathComponent("Trip", isDirectory: true))
     }
 
+    #if canImport(Darwin) // no other system does
     /// iOS takes sockets back while the app is suspended (TN2277). Here the test does it to the seeder's listener: the
     /// number stays, its port goes. After the gate put it back, the seeder takes the client's connection again.
     func testAListenerTheSystemTookBackIsPutBack() async throws {
@@ -551,6 +555,7 @@ final class TorrentEngineTests: XCTestCase {
         try await waitUntil("download finishes") { client.store.task(taskID)?.state == .seeding }
         try assertSameFiles(files, source: content, copy: client.layout.downloadsRoot.appendingPathComponent("Back", isDirectory: true))
     }
+    #endif
 
     /// The process's sockets that listen on this port.
     private static func listeners(on port: Int) -> [Int32] {
