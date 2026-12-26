@@ -28,6 +28,11 @@ let cryptoExtras: Target.Dependency = .product(
 // fork, a prebuilt library (Binaries/, made by ../../Linux/build.sh); elsewhere through the same as a shared library, and
 // without one it has no backend.
 
+/// Linux: whether one of the folders that INDIUM_LIBRARIES names has this library.
+func has(_ library: String) -> Bool {
+    (Context.environment["INDIUM_LIBRARIES"] ?? "").split(separator: ":").contains { FileManager.default.fileExists(atPath: "\($0)/\(library)") }
+}
+
 /// ../../Wasm/build.sh makes it, for Apple platforms (it is large, and not in the repository). Without it the rest builds:
 /// the core, market-tool and their tests.
 #if os(macOS)
@@ -39,7 +44,8 @@ let hasWasm = FileManager.default.fileExists(atPath: Context.packageDirectory + 
 let wasmLibrary = Target.systemLibrary(name: "CIndiumWasm", path: "Sources/CIndiumWasmWindows")
 let wasmSettings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/windows-x64"])]
 #else
-let hasWasm = false
+// Linux: a shared library (../../LinuxApp/scripts/build-wasm.sh) in one of the folders INDIUM_LIBRARIES names.
+let hasWasm = has("libindium_wasm.so")
 let wasmLibrary = Target.systemLibrary(name: "CIndiumWasm"), wasmSettings: [LinkerSetting] = []
 #endif
 

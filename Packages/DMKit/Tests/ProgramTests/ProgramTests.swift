@@ -339,10 +339,12 @@ final class ProgramTests: XCTestCase {
         let names = try await run("names")
         #if os(Windows)
         let forbidden = "\"*:<>?\\|", reserved = true
-        #else
+        #elseif canImport(Darwin)
         let forbidden = ":", reserved = false
+        #else
+        let forbidden = "", reserved = false
         #endif
-        XCTAssertEqual(names.engineState, .object(["colon": .bool(true), "own": .string("direct"), "mode": .string("direct"), "names": .string("utf8"),
+        XCTAssertEqual(names.engineState, .object(["colon": .bool(forbidden.contains(":")), "own": .string("direct"), "mode": .string("direct"), "names": .string("utf8"),
                                              "forbidden": .string(forbidden), "reserved": .bool(reserved), "maxName": .number(255)]), names.entries.first?.error ?? "")
         XCTAssertEqual(names.entries.map { [$0.path, $0.name] }, [[".config", "a.txt"], ["", "b.txt"]])
         for (entry, text) in zip(names.entries, ["dot", "one"]) {
