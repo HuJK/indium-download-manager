@@ -1,7 +1,8 @@
 # Runs the program without a window (Desktop/App/src/test/kotlin/org/hujk/indium/Stage.kt), with a script in C:\indium\stage.txt; pictures go to
 # C:\indium\shots\stage-*.png: stage.ps1 [-Fresh] [-Plugins] [-Share] [-Packaged]
 # -Plugins: with those of Desktop/App/src/test/plugins installed.
-# -Share: "{magnet}" in the script is a torrent that a program here gives out (bt-seed, of Packages/TorrentKit): a folder with two files.
+# -Share: "{magnet}" in the script is a torrent that a program here gives out (bt-seed, of Packages/TorrentKit): a folder with two files
+# and two films.
 # -Packaged: what package.ps1 made, with nothing from elsewhere but the stage.
 param([switch] $Fresh, [switch] $Plugins, [switch] $Share, [switch] $Packaged)
 . "$PSScriptRoot\env.ps1"
@@ -30,6 +31,7 @@ if ($Share) {
     $shared = "$root\tmp\share\$([char]0x8a66)$([char]0x8a66) Album"
     New-Item -ItemType Directory -Force "$shared\two" | Out-Null
     foreach ($file in "$shared\one.bin", "$shared\two\three.bin") { if (-not (Test-Path $file)) { $bytes = New-Object byte[] (12MB); (New-Object Random 7).NextBytes($bytes); [IO.File]::WriteAllBytes($file, $bytes) } }
+    if (Test-Path $env:INDIUM_FILM) { foreach ($name in 'film 1.mp4', 'film 2.mp4') { Copy-Item $env:INDIUM_FILM "$shared\$name" } }
     $path = $env:Path; $env:Path = "$($ours -join ';');$runtime\usr\bin;$path"
     $seeder = Start-Process "$root\src\Packages\TorrentKit\.build\out\Products\Debug-windows-x86_64\bt-seed.exe" -ArgumentList "`"$shared`"", '--port', '6899', '--upload-limit', '0' -PassThru -NoNewWindow -RedirectStandardOutput "$root\logs\seed.txt" -RedirectStandardError "$root\logs\seed.err.txt"
     $env:Path = $path

@@ -14,7 +14,7 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 | `check.sh [套件…]` | Mac | 傳原始碼、在開發機上同時編，只列出錯誤。`Desktop` 是程式本身（`Desktop/Core`） |
 | `test.sh [套件] [測試]` | Mac | 跑編好的測試，每個類別一個程序，十個同時跑 |
 | `screens.sh [pictures\|stage]` | Mac | 編畫面（`Desktop/App`）；畫出每個畫面的圖抓回來 |
-| `stage.sh 腳本 [-Fresh] [-Plugins] [-Share]` | Mac | 真的程式配真的畫面，但沒有視窗，照腳本操作，把圖抓回來。`-Share` 會在開發機上分享一個種子給它抓 |
+| `stage.sh 腳本 [-Fresh] [-Plugins] [-Share]` | Mac | 真的程式配真的畫面，但沒有視窗，照腳本操作，把圖抓回來。`-Share` 會在開發機上分享一個種子（兩個檔案、兩部影片）給它抓 |
 | `build-curl.sh` | Mac | 用和 iOS 同一份原始碼在開發機上編 libcurl |
 | `build-torrent.sh` | Mac | 用 mingw-w64 編 libtorrent 和 OpenSSL：`indiumtorrent.dll`，9.8 MB。原始碼、設定和 Mac 的一樣 |
 | `build-ffmpeg.sh` | Mac | 用 mingw-w64 編 FFmpeg：`indiumffmpeg.dll`，19 MB |
@@ -48,7 +48,7 @@ Windows 是和 Linux、Android 合併之後重跑的；另外兩欄是合併之�
 | TorrentKit | 32 個，略過 1 | 33 個，略過 1 | 這次沒跑 |
 | DMMedia | 18 個 | 22 個 | 這次沒跑 |
 | Ed2kKit | 8 個 | 8 個，略過 1 | 這次沒跑 |
-| DMSockets（本機代理） | 16 個，略過 1 | 不適用 | 16 個，略過 1 |
+| DMSockets（本機代理） | 21 個，略過 1 | 不適用 | 16 個，略過 1 |
 | DMWebView2（網頁） | 8 個 | 不適用 | 不適用 |
 
 失敗都是 0。TorrentKit 在 macOS 上有一個測試在機器很忙時超過了時間上的界線，單獨跑兩次都過。
@@ -71,7 +71,7 @@ Windows 是和 Linux、Android 合併之後重跑的；另外兩欄是合併之�
   可信、過期、名稱不符、自簽都答對（`INDIUM_NETWORK_TESTS=1` 才跑）。
 - **網頁**：和其他平台同一套測試（`WebPortCases`，12 項）全過。用真的程式測過：開插件的瀏覽器、Google、開新分頁、
   點檔案跳出「新增下載」、連不上和憑證有問題的說明。
-- **播放器**：和 Linux 線同一個，一部 H.264 加 AAC 的影片從頭播到完。
+- **播放器**：和 Linux 線同一個，H.264 加 AAC 的影片從頭播到完，同一個任務的下一部接著播。
 - **WASM 環境**：同一個插件用 Rust、Go、JavaScript 寫的，答案都和 Mac 一樣。電腦上直接編成機器碼跑，不是解譯。
 - **FFmpeg**：合併、換容器、轉檔都能用。沒有系統的編碼器可用，H.264 用 OpenH264、HEVC 用 Kvazaar、AV1 解碼用 dav1d，和 Linux 版一樣。
   容器裡的 `/dev/video0`、`/dev/video1` 也通了：有顯示卡時用 Direct3D 11 解碼、Media Foundation 編碼，沒有就用軟體。
