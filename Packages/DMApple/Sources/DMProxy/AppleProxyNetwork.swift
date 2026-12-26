@@ -155,6 +155,9 @@ final class AppleProxyLink: WebProxyLink, @unchecked Sendable {
     private let queue: DispatchQueue
     /// Everything was read. For the one task that reads.
     private var isOver = false
+    /// A connection that is cancelled before it starts never says anything: it is one or the other first.
+    private let lock = NSLock()
+    private var isCancelled = false
     /// Called on the queue once it is over.
     var ended: (() -> Void)? {
         didSet {
@@ -172,6 +175,9 @@ final class AppleProxyLink: WebProxyLink, @unchecked Sendable {
     /// Starts the connection and waits until it is ready.
     func open() async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            lock.lock()
+            defer { lock.unlock() }
+            if isCancelled { return done.resume(throwing: CancellationError()) }
             connection.stateUpdateHandler = { [connection] state in
                 switch state {
                 case .ready:
@@ -212,7 +218,12 @@ final class AppleProxyLink: WebProxyLink, @unchecked Sendable {
         connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [connection] _ in connection.cancel() })
     }
 
-    func cancel() { connection.cancel() }
+    func cancel() {
+        lock.withLock {
+            isCancelled = true
+            connection.cancel()
+        }
+    }
 }
 
 extension WebProxyStream {

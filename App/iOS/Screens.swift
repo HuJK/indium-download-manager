@@ -54,11 +54,23 @@ enum Screens {
     static func ask(_ message: String, title: String?, buttons: [(String, Bool)]) async -> Bool {
         guard let top else { return false }
         return await withCheckedContinuation { continuation in
+            let answer = Answer(continuation)
             let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
             for (title, value) in buttons {
-                alert.addAction(UIAlertAction(title: title, style: value ? .default : .cancel) { _ in continuation.resume(returning: value) })
+                alert.addAction(UIAlertAction(title: title, style: value ? .default : .cancel) { _ in answer.give(value) })
             }
             top.present(alert, animated: true)
+        }
+    }
+
+    /// An alert's: no when it goes without one, because the screen under it closed or it never came up.
+    private final class Answer {
+        private var waiting: CheckedContinuation<Bool, Never>?
+        init(_ waiting: CheckedContinuation<Bool, Never>) { self.waiting = waiting }
+        deinit { waiting?.resume(returning: false) }
+        func give(_ value: Bool) {
+            waiting?.resume(returning: value)
+            waiting = nil
         }
     }
 }
