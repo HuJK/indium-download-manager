@@ -148,9 +148,9 @@ final class ProgramDeskTests: XCTestCase {
         let (plugin, _) = try engine("""
         indium.engine.onStart(async (start) => {
           await indium.web.open();
+          indium.save(1);
           indium.progress({ phase: start.pages.map((p) => p.id + p.given).join() });
           if (start.saved) indium.state('completed');
-          indium.save(1);
         });
         """, parameters: #", "parameters": ["webview"]"#)
         let declaration = try XCTUnwrap(EngineDeclaration.plugin(plugin))
