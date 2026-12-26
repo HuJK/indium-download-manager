@@ -29,6 +29,8 @@ package protocol Program: AnyObject {
     func mount(_ id: String, _ folder: URL, writable: Bool) async throws -> String
     /// The handle is gone: so is what the environment shows of it, whoever mounted it.
     func unmount(_ id: String)
+    /// Once the program sees what was done to its folders so far. An environment where it does at once leaves this out.
+    func foldersAreSeen() async
     /// Ends it, after `grace` seconds in which what it was told still reaches it.
     func end(after grace: TimeInterval)
     /// Once it was told to end: comes back when it does nothing in its task's folder any more. An environment whose programs have
@@ -46,6 +48,7 @@ extension Program {
         throw JSHostError("NotSupportedError", "there is nothing to mount it in here")
     }
     package func unmount(_ id: String) {}
+    package func foldersAreSeen() async {}
     package func gone() async {}
     package func moved(_ task: UUID, to folder: URL) {}
     package func firewallChanged(_ plugin: InstalledPlugin) {}
