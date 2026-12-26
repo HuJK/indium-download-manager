@@ -52,7 +52,8 @@ fun main() {
     // What the user sees: the settings lie over the main window, and questions over both.
     fun frontName() = if (own() != null) "own" else if (Core.settings != null) "settings" else "main"
     fun front() = scenes.getValue(frontName())
-    fun page(): String = Core.places!!.let { all -> own()?.pages?.last() ?: frontName().let { name -> all.sheets.lastOrNull { it.window == name }?.pages?.last() ?: (if (name == "settings") all.settings else all.plugins).last() } }
+    // What lies over a plug-in's window is answered first.
+    fun page(): String = Core.places!!.let { all -> all.sheets.lastOrNull { sheet -> Core.windows.orEmpty().any { it.id == sheet.window } }?.pages?.last() ?: own()?.pages?.last() ?: frontName().let { name -> all.sheets.lastOrNull { it.window == name }?.pages?.last() ?: (if (name == "settings") all.settings else all.plugins).last() } }
     fun run(milliseconds: Long) {
         val end = System.nanoTime() + milliseconds * 1_000_000
         do {

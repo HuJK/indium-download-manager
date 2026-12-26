@@ -54,6 +54,18 @@ fun main() {
         exchange.responseBody.write(bytes)
         exchange.close()
     }
+    // A userscript that is newer each time it is asked for, and what it needs.
+    val versions = java.util.concurrent.atomic.AtomicInteger()
+    for ((path, text) in listOf<Pair<String, () -> String>>(
+        "/hello.user.js" to { "// ==UserScript==\n// @name Hello\n// @namespace test\n// @version 1.${versions.incrementAndGet()}\n// @match http://127.0.0.1/*\n// @require http://127.0.0.1:8791/hello.js\n// ==/UserScript==\nhello()\n" },
+        "/hello.js" to { "function hello() { document.title = 'Hello' }\n" })) server.createContext(path) { exchange ->
+        println("served ${exchange.requestURI}")
+        val bytes = text().toByteArray()
+        exchange.responseHeaders.set("Content-Type", "text/javascript")
+        exchange.sendResponseHeaders(200, bytes.size.toLong())
+        exchange.responseBody.write(bytes)
+        exchange.close()
+    }
     server.start()
     Thread.sleep(600_000)
 }
