@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- App/Assets.xcassets/AppIcon.appiconset, in its own coordinates. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="1331" android:viewportHeight="1331">
+    <group android:translateX="153.5" android:translateY="143.5">
+        <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+            android:pathData="M512,140C440,275 324,368 324,484A188,188 0,0 0,700 484C700,368 584,275 512,140ZM405.4,490.6A32,32 0,0 1,450.6 445.4L512,506.7L573.4,445.4A32,32 0,0 1,618.6 490.6L534.6,574.6A32,32 0,0 1,489.4 574.6Z" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="72" android:strokeLineCap="round"
+            android:pathData="M250,752V812A56,56 0,0 0,306 868H718A56,56 0,0 0,774 812V752" />
+    </group>
+</vector>
