@@ -75,7 +75,8 @@ extension MediaCore {
     public func join(_ inputs: [MediaInput], to output: URL, format: String? = nil, arguments: [String] = [], log: (@Sendable (String, Bool) -> Void)? = nil) async throws {
         let (folder, names) = MediaNames.names(inputs.map(\.file) + [output])
         let container = (format ?? output.pathExtension).lowercased(), isMP4 = ["mp4", "mov", "m4a", "m4v"].contains(container)
-        var job = MediaJob([], in: folder, log: log)
+        // (-y: what a run that broke off left there.)
+        var job = MediaJob(["-y"], in: folder, log: log)
         for name in names.dropLast() { job.arguments += ["-i", name] }
         for (index, input) in inputs.enumerated() { for stream in input.streams { job.arguments += ["-map", "\(index):\(stream)"] } }
         job.arguments += ["-c", "copy", "-c:s", isMP4 ? "mov_text" : container == "webm" ? "webvtt" : "copy"]
@@ -97,7 +98,7 @@ extension MediaCore {
     public func fragment(_ input: URL, to output: URL) async throws {
         let (folder, names) = MediaNames.names([input, output])
         let found = try await streams(names[0], in: folder, log: nil).streams, sounds = found.filter { $0.codec_type == "audio" }
-        var job = MediaJob(["-copyts", "-i", names[0], "-map", "0:v:0?", "-map", "0:a?", "-c", "copy"], in: folder)
+        var job = MediaJob(["-y", "-copyts", "-i", names[0], "-map", "0:v:0?", "-map", "0:a?", "-c", "copy"], in: folder)
         // Apple's players know HEVC in an MP4 by this name only.
         if found.first(where: { $0.codec_type == "video" })?.codec_name == "hevc" { job.arguments += ["-tag:v", "hvc1"] }
         for (index, sound) in sounds.enumerated() where sound.codec_name == "aac" { job.arguments += ["-bsf:a:\(index)", "aac_adtstoasc"] }
@@ -170,7 +171,7 @@ extension MediaCore {
         let found = try await streams(names[0], in: folder, log: log)
         // A cover picture is a stream as well, and not the film.
         let film = found.streams.first { $0.codec_type == "video" && $0.disposition?["attached_pic"] != 1 }, sound = found.streams.first { $0.codec_type == "audio" }
-        var job = MediaJob(["-hwaccel", "auto", "-i", names[0]], in: folder, log: log, progress: progress)
+        var job = MediaJob(["-y", "-hwaccel", "auto", "-i", names[0]], in: folder, log: log, progress: progress)
         if let codec = usual.video.map({ wanted.video ?? $0 }), let film {
             job.arguments += ["-map", "0:V:0"]
             if codec == "copy" || (codec == film.codec_name && wanted.videoBitrate == nil) {

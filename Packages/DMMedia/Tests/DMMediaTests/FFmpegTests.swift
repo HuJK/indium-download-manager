@@ -171,6 +171,24 @@ final class FFmpegTests: XCTestCase {
 
     // MARK: What it may reach
 
+    /// Its own rule: a file that is there stays, unless `-y` says otherwise.
+    func testAFileThatIsThereStays() async throws {
+        let file = root.appendingPathComponent("a.mkv"), text = Data("the user's".utf8)
+        try text.write(to: file)
+        do {
+            try await make("a.mkv")
+            XCTFail("written over")
+        } catch { XCTAssertTrue("\(error.localizedDescription)".contains("already exists"), error.localizedDescription) }
+        XCTAssertEqual(try Data(contentsOf: file), text)
+        try await make("a.mkv", "-y")
+        XCTAssertGreaterThan(try Data(contentsOf: file).count, 1000)
+        // What the app itself makes begins anew after a run that broke off.
+        try text.write(to: root.appendingPathComponent("b.mp4"))
+        try await core.join([MediaInput(file)], to: root.appendingPathComponent("b.mp4"))
+        let film = try await probe("b.mp4")
+        XCTAssertEqual(film.streams.count, 2)
+    }
+
     func testNothingOutsideOfItsFolder() async throws {
         let inside = root.appendingPathComponent("task"), secret = root.appendingPathComponent("secret.mp4")
         try FileManager.default.createDirectory(at: inside.appendingPathComponent("sub"), withIntermediateDirectories: true)

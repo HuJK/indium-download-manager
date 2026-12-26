@@ -562,6 +562,19 @@ int indium_unlink(char const *path) {
     return folder < 0 ? -1 : closing(folder, SYS(unlinkat)(folder, name.c_str(), 0));
 }
 
+int indium_access(char const *path, int mode) {
+    if (!job || *path == '/') return SYS(access)(path, mode);
+    Place place;
+    if (!find(path, place)) {
+        errno = EPERM;
+        return -1;
+    }
+    if (place.rest.empty()) return faccessat(job->open, ".", mode, 0);
+    std::string name;
+    int const folder = parent(path, name);
+    return folder < 0 ? -1 : closing(folder, faccessat(folder, name.c_str(), mode, 0));
+}
+
 int indium_rmdir(char const *path) {
     std::string name;
     int const folder = parent(path, name);

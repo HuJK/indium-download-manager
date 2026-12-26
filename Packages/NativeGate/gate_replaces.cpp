@@ -53,6 +53,7 @@ HIDDEN int rename(char const *from, char const *to) { return indium_rename(from,
 HIDDEN int link(char const *from, char const *to) { return indium_link(from, to); }
 HIDDEN int unlink(char const *path) { return indium_unlink(path); }
 HIDDEN int rmdir(char const *path) { return indium_rmdir(path); }
+HIDDEN int access(char const *path, int mode) { return indium_access(path, mode); }
 
 // A thread belongs to the work of the one that starts it.
 struct Start {

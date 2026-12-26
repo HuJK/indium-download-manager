@@ -5,8 +5,8 @@
 //
 // Files: a path has to be inside a folder the library was given, and no part of it below that folder may be a symbolic
 // link. The kernel refuses one while opening (O_NOFOLLOW_ANY), so nothing can be put in its place between a check and
-// the use; Windows has the same (OBJ_DONT_REPARSE). Names of files are often a stranger's (a torrent's, a peer's). What is only asked about a path (stat) is
-// not held.
+// the use; Windows has the same (OBJ_DONT_REPARSE). Names of files are often a stranger's (a torrent's, a peer's). What is only
+// asked about an absolute path (stat, access) is not held.
 //
 // Network: the app's firewall is asked before a connection or a datagram, about what came in, and whether a host name
 // may be looked up.
@@ -115,6 +115,8 @@ int indium_unlink(const char *path);
 int indium_rmdir(const char *path);
 // Either of the two, as remove(3).
 int indium_remove(const char *path);
+// Whether a file is there, before it is written over.
+int indium_access(const char *path, int mode);
 #endif
 
 #ifdef __cplusplus
