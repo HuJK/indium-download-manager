@@ -1,0 +1,64 @@
+# Runs a package's tests that build.ps1 built, each TARGET, TARGET.CLASS or TARGET.CLASS/test in a process of its own, ten at a time:
+#   test.ps1 DMKit DMMarketTests DMRuntimeTests.GopeedTests     (test.sh names every class of a package)
+# What they said is in C:\indium\logs; shown are the counts, and what failed.
+param([Parameter(Mandatory)] [string] $Package, [Parameter(ValueFromRemainingArguments)] [string[]] $Tests)
+. "$PSScriptRoot\env.ps1"
+$products = "$root\src\Packages\$Package\.build\out\Products\Debug-windows-x86_64"
+$library = Get-ChildItem "$platform\Windows.platform\Developer\Library" | ForEach-Object { Get-ChildItem "$($_.FullName)\usr" -Directory -Filter 'bin64' } | ForEach-Object FullName
+$env:Path = "$products;$($ours -join ';');$($library -join ';');$env:Path"
+$env:INDIUM_GUESTS = "$root\guests"
+if (Test-Path "$root\guests\host\peer.exe") { $env:INDIUM_NJMULE = "$root\guests\host\peer.exe" }
+$logs = "$root\logs"
+New-Item -ItemType Directory -Force $logs | Out-Null
+if (-not $Tests) { $Tests = Get-ChildItem $products -Filter '*-test-runner.exe' | ForEach-Object { $_.Name -replace '-test-runner.exe$', '' } }
+$missing = $Tests | ForEach-Object { $_.Split('.')[0] } | Sort-Object -Unique | Where-Object { -not (Test-Path "$products\$_-test-runner.exe") }
+foreach ($target in $missing) { "${target}: not built here" }
+$Tests = @($Tests | Where-Object { $_.Split('.')[0] -notin $missing })
+Set-Location "$root\src\Packages\$Package"
+# Defender looks through each program that was just built when it first starts, which takes the time tests count on.
+foreach ($target in $Tests | ForEach-Object { $_.Split('.')[0] } | Sort-Object -Unique) {
+    Start-Process "$products\$target-test-runner.exe" -ArgumentList 'None.None', '--testing-library', 'xctest' -Wait -NoNewWindow `
+        -RedirectStandardOutput "$logs\warm.txt" -RedirectStandardError "$logs\warm.err.txt"
+}
+$waiting = New-Object System.Collections.Queue (, $Tests)
+$running = @()
+$totals = @{}
+$bad = 0
+while ($waiting.Count -or $running.Count) {
+    while ($waiting.Count -and $running.Count -lt 10) {
+        $test = $waiting.Dequeue()
+        $target = $test.Split('.')[0]
+        $name = $test -replace '[\\/]', '-'
+        $words = @('--testing-library', 'xctest')
+        if ($test -ne $target) { $words = @($test) + $words }
+        $process = Start-Process "$products\$target-test-runner.exe" -ArgumentList $words -PassThru -NoNewWindow `
+            -RedirectStandardOutput "$logs\$name.txt" -RedirectStandardError "$logs\$name.err.txt"
+        $null = $process.Handle # or its exit code is not known later
+        $running += [pscustomobject]@{ Test = $test; Target = $target; Name = $name; Process = $process; Until = (Get-Date).AddSeconds(240) }
+    }
+    Start-Sleep -Milliseconds 100
+    $still = @()
+    foreach ($run in $running) {
+        $late = (Get-Date) -gt $run.Until
+        if (-not $run.Process.HasExited -and -not $late) { $still += $run; continue }
+        if (-not $run.Process.HasExited) { Stop-Process -Id $run.Process.Id -Force }
+        $code = if ($late) { 'stopped after 240 s' } else { $run.Process.ExitCode }
+        $said = @(Get-Content "$logs\$($run.Name).txt" -Encoding UTF8) + @(Get-Content "$logs\$($run.Name).err.txt" -Encoding UTF8)
+        $sum = $said | Select-String 'Executed (\d+) tests?(?:, with (?:(\d+) tests? skipped and )?(\d+) failure)' | Select-Object -Last 1
+        if ($sum) {
+            if (-not $totals[$run.Target]) { $totals[$run.Target] = @(0, 0, 0) }
+            1..3 | ForEach-Object { $totals[$run.Target][$_ - 1] += [int] ('0' + $sum.Matches[0].Groups[$_].Value) }
+        }
+        if ($sum -and $code -eq 0) { continue }
+        $bad++
+        "$($run.Test): $(if ($sum) { "$sum".Trim() } else { 'NO RESULT' }) (exit $code)"
+        $said | Select-String ' error: ' | ForEach-Object { '  ' + ("$_" -replace '^C:\\indium\\src\\Packages\\', '') }
+        if (-not $sum) {
+            $said | Select-String 'started at' | Select-Object -Last 1 | ForEach-Object { "  last: $_" }
+            $said | Select-Object -Last 12 | ForEach-Object { "  | $_" }
+        }
+    }
+    $running = $still
+}
+foreach ($target in $totals.Keys | Sort-Object) { '{0}: {1} tests, {2} skipped, {3} failed' -f (@($target) + $totals[$target]) }
+exit [Math]::Min($bad, 1)

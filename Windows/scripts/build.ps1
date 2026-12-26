@@ -1,0 +1,12 @@
+# Builds a package, with its tests: build.ps1 DMKit [-Test] [-Filter NAME] [-- swift's own arguments]
+param([Parameter(Mandatory)] [string] $Package, [switch] $Test, [string] $Filter, [Parameter(ValueFromRemainingArguments)] [string[]] $Rest)
+. "$PSScriptRoot\env.ps1"
+Set-Location $(if ($Package -eq 'Desktop') { "$root\src\Desktop\Core" } else { "$root\src\Packages\$Package" })
+$ErrorActionPreference = 'Continue' # swift writes its progress to standard error
+if ($Test) {
+    $words = @('test') + $swiftpm + $(if ($Filter) { '--filter', $Filter }) + $Rest
+} else {
+    $words = @('build') + $swiftpm + $(if ($Package -ne 'Desktop') { '--build-tests' }) + $Rest
+}
+& swift.exe @words 2>&1 | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.TargetObject } else { $_ } }
+exit $LASTEXITCODE
