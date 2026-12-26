@@ -52,10 +52,30 @@ public final class URLSessionTransport: NSObject, HTTPTransport, @unchecked Send
                 }
                 lock.withLock { transfers[task.taskIdentifier] = transfer }
                 task.resume()
+                // Cancelled before it was in the list.
+                if Task.isCancelled { cancel(task) }
             }
         } onCancel: {
-            task.cancel()
+            cancel(task)
         }
+    }
+
+    /// Whoever waits hears of it at once: FoundationNetworking says nothing at all of a task that is cancelled before it
+    /// has connected.
+    private func cancel(_ task: URLSessionTask) {
+        task.cancel()
+        end(task, CancellationError())
+    }
+
+    private func end(_ task: URLSessionTask, _ failure: Error?) {
+        let (transfer, head) = lock.withLock { () -> (Transfer?, CheckedContinuation<HTTPResponse, Error>?) in
+            let transfer = transfers.removeValue(forKey: task.taskIdentifier)
+            defer { transfer?.head = nil }
+            return (transfer, transfer?.head)
+        }
+        guard let transfer else { return }
+        head?.resume(throwing: failure ?? HTTPTransportError(.invalidResponse, "no HTTP response"))
+        transfer.body.finish(throwing: failure)
     }
 
     static func urlRequest(_ request: HTTPRequest) -> URLRequest {
@@ -132,20 +152,6 @@ extension URLSessionTransport: URLSessionDataDelegate {
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let (transfer, head) = lock.withLock { () -> (Transfer?, CheckedContinuation<HTTPResponse, Error>?) in
-            let transfer = transfers.removeValue(forKey: task.taskIdentifier)
-            defer { transfer?.head = nil }
-            return (transfer, transfer?.head)
-        }
-        guard let transfer else { return }
-        let failure = error.map(Self.transportError)
-        if let head {
-            head.resume(throwing: failure ?? HTTPTransportError(.invalidResponse, "no HTTP response"))
-        }
-        if let failure {
-            transfer.body.finish(throwing: failure)
-        } else {
-            transfer.body.finish()
-        }
+        end(task, error.map(Self.transportError))
     }
 }

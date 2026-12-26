@@ -29,6 +29,7 @@ final class URLSessionTransportTests: XCTestCase {
     func testHTTPErrorIsAResponse() async throws { try await cases().httpErrorIsAResponse() }
     func testBodyLimits() async throws { try await cases().bodyLimits() }
     func testCancellingTheReaderStopsTheTransfer() async throws { try await cases().cancellingTheReaderStopsTheTransfer() }
+    func testCancellingAtAnyTimeEnds() async throws { try await cases().cancellingAtAnyTimeEnds() }
     func testIdleTimeout() async throws {
         #if !canImport(Darwin)
         // FoundationNetworking does not treat timeoutInterval as an idle timeout once the body flows.
