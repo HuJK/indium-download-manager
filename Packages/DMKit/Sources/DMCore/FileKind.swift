@@ -1,6 +1,8 @@
 import Foundation
 #if canImport(WinSDK)
 import WinSDK
+#elseif canImport(Android)
+import Android
 #endif
 
 /// What is at a path itself, not what a link there leads to.

@@ -146,7 +146,7 @@ final class LinuxNameServer: @unchecked Sendable {
                     guard self.sources.contains(where: { Int32($0.handle) == fd }) else { return }
                     _ = reply.withUnsafeBytes { bytes in
                         withUnsafePointer(to: &peer) {
-                            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes.baseAddress, bytes.count, 0, $0, size) }
+                            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes.baseAddress!, bytes.count, 0, $0, size) }
                         }
                     }
                 }

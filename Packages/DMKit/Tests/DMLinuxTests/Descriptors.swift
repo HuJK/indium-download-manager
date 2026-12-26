@@ -82,7 +82,7 @@ func askOnce(_ data: Data, host: String = "127.0.0.1", port: UInt16, tcp: Bool, 
     var wait = timeval(tv_sec: .init(seconds), tv_usec: .init((seconds - seconds.rounded(.down)) * 1_000_000))
     setsockopt(handle, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
     guard withUnsafePointer(to: &address, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(handle, $0, socklen_t(size)) } }) == 0,
-          data.isEmpty || data.withUnsafeBytes({ send(handle, $0.baseAddress, $0.count, 0) }) == data.count else { return nil }
+          data.isEmpty || data.withUnsafeBytes({ send(handle, $0.baseAddress!, $0.count, 0) }) == data.count else { return nil }
     let count = recv(handle, &buffer, buffer.count, 0)
     #endif
     return count > 0 ? Data(buffer[..<count]) : nil

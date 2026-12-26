@@ -3,6 +3,9 @@ import DMCore
 import DMTestSupport
 import Foundation
 import XCTest
+#if canImport(Android)
+import Android
+#endif
 
 #if canImport(CIndiumLinux)
 /// Who may come in (Settings > Firewall, L3, Inbound): a program in a container listens on every address, and

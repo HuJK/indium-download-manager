@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 /// Lets nobody write in a folder, or everybody again. False: this user can write everywhere (root).
 @discardableResult
