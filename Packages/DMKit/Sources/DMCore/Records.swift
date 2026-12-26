@@ -97,7 +97,12 @@ public final class Records: @unchecked Sendable {
     static func isFull(_ error: any Error) -> Bool {
         let error = error as NSError
         if error.domain == NSCocoaErrorDomain, error.code == CocoaError.Code.fileWriteOutOfSpace.rawValue { return true }
-        if error.domain == NSPOSIXErrorDomain, error.code == ENOSPC || error.code == EDQUOT { return true }
+        #if os(Windows)
+        let full = [ENOSPC]
+        #else
+        let full = [ENOSPC, EDQUOT]
+        #endif
+        if error.domain == NSPOSIXErrorDomain, full.contains(Int32(error.code)) { return true }
         return (error.userInfo[NSUnderlyingErrorKey] as? NSError).map(isFull) ?? false
     }
 }
