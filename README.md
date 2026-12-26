@@ -401,6 +401,19 @@ python3 -I scripts/check-ascii.py
   - 沒有經過本機代理的網頁（例如 localhost），下載會請求兩次：WebView 一次，App 再一次。經過代理的只有一次。
   - WebKit 引擎的下載（`blob:`、`data:`）不能暫停或續傳，中斷後要回到網頁重新下載。
 
+## 平台
+
+一份程式碼，五個平台。共用的部分在 `Packages/`；每個平台只有畫面和接上系統的部分是自己的。
+
+| 平台 | 在哪裡 | 畫面 | 怎麼編 |
+|---|---|---|---|
+| iOS、iPadOS、macOS | `App/` | SwiftUI | 下面的「建置」 |
+| Windows | `Desktop/`、`Windows/` | Compose Multiplatform | [Windows/README.md](Windows/README.md) |
+| Linux | `Desktop/`、`LinuxApp/` | 同上 | [LinuxApp/README.md](LinuxApp/README.md) |
+| Android | `Android/` | Jetpack Compose | [Android/README.md](Android/README.md) |
+
+Windows、Linux、Android 版還在開發，沒有發佈。
+
 ## 目錄
 
 ```
@@ -416,6 +429,9 @@ Packages/DMApp/      App 裡和平台無關的邏輯
   Core/              任務、插件、插件目錄、代理、帳號、MSE 錄製
   Window/            一個視窗的零件：瀏覽器、新建任務的表單、詢問
   Mobile/、Desktop/  單視窗的殼（iPhone、iPad）、多視窗的殼（Mac）
+Desktop/             Windows 和 Linux 共用的 App：App/（畫面，Kotlin）、Core/（Swift）
+Windows/、LinuxApp/  各自的建置腳本和測試。LinuxApp 是 Linux 版的 App，Linux/ 是插件用的 Linux 環境
+Android/             Android 版：app/（畫面，Kotlin）、Core/（Swift）、建置腳本
 Packages/TorrentKit/ BitTorrent 引擎（libtorrent + C bridge）、bt-seed 測試工具
 Packages/Ed2kKit/    ed2k 引擎（njMule 的 Rust 引擎 + C bridge）
 Packages/DMCurl/     libcurl 實作的 HTTP 用戶端
@@ -425,7 +441,7 @@ scripts/             編第三方函式庫的腳本、check-localization.py、tr
 Linux/               Linux 環境裡只有 Indium 用的部分（C：橋接層、容器的檔案系統、影片裝置）和 build.sh（編 ish-arm64 分支，產生 xcframework）
 Wasm/                程式和 App 之間的函式（wit/indium.wit）、WASM 的執行核心（host，Rust）和 build.sh（產生 xcframework）
 Vendor/              編好的 xcframework 和下載快取（不進 git）
-Packages/DMKit/      跨平台的 core（macOS、Linux 都能測試）
+Packages/DMKit/      跨平台的 core（五個平台都能測試）
   Sources/DMCore     任務、插件 manifest、權限、傳輸引擎的接口
   Sources/CQuickJS   quickjs-ng（MIT）
   Sources/DMRuntime  JS 執行環境、Gopeed 相容層、網頁和媒體的接口、守護進程
@@ -436,6 +452,11 @@ Packages/DMKit/      跨平台的 core（macOS、Linux 都能測試）
   Sources/DMMarket   插件目錄索引、簽章、插件包
   Sources/market-tool  插件目錄工具（作者的 publish；商店的檢查、建索引、簽章）
 Packages/DMApple/    Apple 轉接層：URLSession 背景引擎、WKWebView 頁面
+Packages/DMWebView2/、DMWebKitGTK/  Windows 和 Linux 的網頁引擎
+Packages/DMSockets/  本機代理的連線和 TLS，給沒有 Network.framework 的平台
+Packages/DMCurl/     HTTP 引擎（libcurl）
+Packages/DMMedia/    FFmpeg、播放用的串流、Linux 環境的影片裝置
+Packages/NativeGate/ 原生函式庫碰檔案和連線都經過這裡
 market-template/     插件目錄 repo 範本（含 CI、上架說明、架設說明）
 Translations/        App 和小工具的翻譯（插件的在各自的 locales/）
 Samples/             範例插件、開發用伺服器（dev-server）
