@@ -14,7 +14,7 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 | `check.sh [套件…]` | Mac | 傳原始碼、在開發機上同時編，只列出錯誤。`Desktop` 是程式本身（`Desktop/Core`） |
 | `test.sh [套件] [測試]` | Mac | 跑編好的測試，每個類別一個程序，十個同時跑 |
 | `screens.sh [pictures\|stage]` | Mac | 編畫面（`Desktop/App`）；畫出每個畫面的圖抓回來 |
-| `stage.sh 腳本 [-Fresh] [-Plugins] [-Share]` | Mac | 真的程式配真的畫面，但沒有視窗，照腳本操作，把圖抓回來。`-Share` 會在開發機上分享一個種子給它抓 |
+| `stage.sh 腳本 [-Fresh] [-Plugins] [-Share]` | Mac | 真的程式配真的畫面，但沒有視窗，照腳本操作，把圖抓回來。`-Share` 會在開發機上分享一個種子（兩個檔案、兩部影片）給它抓 |
 | `build-curl.sh` | Mac | 用和 iOS 同一份原始碼在開發機上編 libcurl |
 | `build-torrent.sh` | Mac | 用 mingw-w64 編 libtorrent 和 OpenSSL：`indiumtorrent.dll`，9.8 MB。原始碼、設定和 Mac 的一樣 |
 | `build-ffmpeg.sh` | Mac | 用 mingw-w64 編 FFmpeg：`indiumffmpeg.dll`，19 MB |
@@ -48,7 +48,7 @@ Windows 是和 Linux、Android 合併之後重跑的；另外兩欄是合併之�
 | TorrentKit | 32 個，略過 1 | 33 個，略過 1 | 這次沒跑 |
 | DMMedia | 18 個 | 22 個 | 這次沒跑 |
 | Ed2kKit | 8 個 | 8 個，略過 1 | 這次沒跑 |
-| DMSockets（本機代理） | 16 個，略過 1 | 不適用 | 16 個，略過 1 |
+| DMSockets（本機代理） | 21 個，略過 1 | 不適用 | 16 個，略過 1 |
 | DMWebView2（網頁） | 8 個 | 不適用 | 不適用 |
 
 失敗都是 0。TorrentKit 在 macOS 上有一個測試在機器很忙時超過了時間上的界線，單獨跑兩次都過。
@@ -71,7 +71,7 @@ Windows 是和 Linux、Android 合併之後重跑的；另外兩欄是合併之�
   可信、過期、名稱不符、自簽都答對（`INDIUM_NETWORK_TESTS=1` 才跑）。
 - **網頁**：和其他平台同一套測試（`WebPortCases`，12 項）全過。用真的程式測過：開插件的瀏覽器、Google、開新分頁、
   點檔案跳出「新增下載」、連不上和憑證有問題的說明。
-- **播放器**：和 Linux 線同一個，一部 H.264 加 AAC 的影片從頭播到完。
+- **播放器**：和 Linux 線同一個，H.264 加 AAC 的影片從頭播到完，同一個任務的下一部接著播。
 - **WASM 環境**：同一個插件用 Rust、Go、JavaScript 寫的，答案都和 Mac 一樣。電腦上直接編成機器碼跑，不是解譯。
 - **FFmpeg**：合併、換容器、轉檔都能用。沒有系統的編碼器可用，H.264 用 OpenH264、HEVC 用 Kvazaar、AV1 解碼用 dav1d，和 Linux 版一樣。
   容器裡的 `/dev/video0`、`/dev/video1` 也通了：有顯示卡時用 Direct3D 11 解碼、Media Foundation 編碼，沒有就用軟體。
@@ -129,9 +129,11 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
 
 已知但還沒驗證的：閃退紀錄在 Java 也在同一個程式裡的時候沒有實際當過一次（各種當法是用獨立的小程式測的）。
 
-原因還沒查出來的，各只遇到一次：
+原因還沒查出來的：
 
 - 下載到一半離開再開，有一次從頭抓，沒有接著抓。後來同樣的情形又在測試裡遇到一次，找到一個說得通的原因：進度紀錄寫不進去時沒有人知道
   （別的程式剛好開著那個檔案）。現在會等一下再寫（`Data.write(whole:)`，任務清單、設定、cookie 也一樣）。沒有當場抓到，所以不敢說一定是它。
-- `StreamEngineTests` 有一次在 `dispatch.dll` 裡當掉，之後同一組跑了 140 次沒有再出現。堆疊看不出是誰呼叫的。
-  那組測試用 Foundation 的 `URLSession`；app 的下載、插件和市場都用 libcurl，只有安裝油猴腳本（`UserscriptInstaller`）用到 `URLSession`。
+- Foundation 的 `URLSession` 在 Windows 上偶爾讓程式在 `dispatch.dll` 裡當掉。`StreamEngineTests` 遇過一次；2026-12-27 用一個迴圈重現：
+  每次開一個新的伺服器、用新的 `URLSession` 抓一次、把伺服器關掉，跑十秒，18 個程式裡當掉 2 個，另外 2 個 50 秒後還沒結束（當時電腦很忙，沒看到它們在等什麼）。伺服器不關的話 8 個都沒事，
+  不用 `URLSession`、只用 socket 做同樣的事也沒事。堆疊只看得到 dispatch 自己的執行緒，還沒往下查。
+  app 的下載、插件、市場都用 libcurl，網頁的代理也不經過它；只有安裝油猴腳本（`UserscriptInstaller`）用到 `URLSession`。

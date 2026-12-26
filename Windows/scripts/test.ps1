@@ -18,8 +18,9 @@ Set-Location "$root\src\Packages\$Package"
 # Defender looks through each program that was just built when it first starts, which takes the time tests count on.
 foreach ($target in $Tests | ForEach-Object { $_.Split('.')[0] } | Sort-Object -Unique) {
     Start-Process "$products\$target-test-runner.exe" -ArgumentList 'None.None', '--testing-library', 'xctest' -Wait -NoNewWindow `
-        -RedirectStandardOutput "$logs\warm.txt" -RedirectStandardError "$logs\warm.err.txt"
+        -RedirectStandardOutput "$logs\warm-$PID.txt" -RedirectStandardError "$logs\warm-$PID.err.txt"
 }
+Remove-Item "$logs\warm-$PID.txt", "$logs\warm-$PID.err.txt" -ErrorAction SilentlyContinue
 $waiting = New-Object System.Collections.Queue (, $Tests)
 $running = @()
 $totals = @{}

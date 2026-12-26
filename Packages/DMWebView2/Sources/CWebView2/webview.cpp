@@ -680,6 +680,10 @@ void made(PageRef const &page, std::wstring const &agent, std::wstring const &su
         char const *const name = key == 'T' ? "newTab" : key == 'W' ? "closeTab" : key == VK_TAB ? (GetKeyState(VK_SHIFT) < 0 ? "tabBefore" : "tabAfter") : nullptr;
         if (!name) return;
         args->put_Handled(TRUE);
+        // Once for each time it is pressed, however long it is held.
+        COREWEBVIEW2_PHYSICAL_KEY_STATUS is = {};
+        args->get_PhysicalKeyStatus(&is);
+        if (is.WasKeyDown) return;
         if (auto const page = weak.lock()) page->tell("key", name);
     }), true).it, &token);
     if (page->composition) {
