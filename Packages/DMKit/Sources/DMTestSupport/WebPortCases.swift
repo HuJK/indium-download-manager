@@ -184,8 +184,9 @@ public final class WebPortCases {
         let (page, ear) = open()
         try await go(page, ear, "/")
         // Nobody listens there any more.
-        let port = try TestHTTPServer { _ in .init() }.port
-        page.load(URL(string: "http://127.0.0.1:\(port)/")!)
+        let gone = try TestHTTPServer { _ in .init() }
+        gone.stop()
+        page.load(URL(string: gone.baseURL + "/")!)
         try await wait("the failure") { ear.failure != nil }
         try expect(ear.failure?.code, .cannotConnectToHost)
         try expect(ear.failure?.isProvisional, true)

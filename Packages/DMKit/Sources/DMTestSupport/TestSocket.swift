@@ -52,6 +52,22 @@ public struct TestSocket: Sendable {
         return (made, UInt16(bigEndian: address.sin_port))
     }
 
+    /// A client of who listens there on 127.0.0.1. (Closed at once, it may be gone before anybody sees it.)
+    static func calling(_ port: UInt16) -> TestSocket {
+        #if canImport(Glibc)
+        let handle = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
+        let handle = socket(AF_INET, SOCK_STREAM, 0)
+        #endif
+        let made = TestSocket(handle)
+        var address = sockaddr_in()
+        address.sin_family = .init(AF_INET)
+        address.sin_port = port.bigEndian
+        inet_pton(AF_INET, "127.0.0.1", &address.sin_addr)
+        withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { _ = connect(handle, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        return made
+    }
+
     /// The next client; nil: none came, or nobody listens any more.
     public func accepted() -> TestSocket? {
         let client = accept(handle, nil, nil)

@@ -37,6 +37,7 @@ public final class TestHTTPServer: @unchecked Sendable {
     private let handler: @Sendable (Request) -> Reply
     private let lock = NSLock()
     private var stopped = false
+    private let ended = DispatchSemaphore(value: 0)
     private var seen: [Request] = []
     private var sent = 0
 
@@ -48,29 +49,36 @@ public final class TestHTTPServer: @unchecked Sendable {
     public init(handler: @escaping @Sendable (Request) -> Reply) throws {
         self.handler = handler
         (listener, port) = try TestSocket.listening()
-        let thread = Thread { [weak self] in self?.acceptLoop() }
+        // (It keeps the server until `stop`, which waits for its end: it has to begin in any case.)
+        let thread = Thread { [self] in acceptLoop() }
         thread.start()
     }
-
-    deinit { stop() }
 
     public func stop() {
         let first = lock.withLock { () -> Bool in
             defer { stopped = true }
             return !stopped
         }
-        if first {
-            listener.shutDown()
-            listener.close()
-        }
+        guard first else { return }
+        // The loop closes its socket itself. Closed here, the number could be another server's by the time the loop looks at it again, and
+        // it would take that one's clients.
+        let knock = TestSocket.calling(port)
+        ended.wait()
+        knock.close()
     }
 
     private func acceptLoop() {
+        defer {
+            listener.close()
+            ended.signal()
+        }
         while true {
-            guard let client = listener.accepted() else {
-                if lock.withLock({ stopped }) { return }
-                continue
+            let next = listener.accepted()
+            if lock.withLock({ stopped }) {
+                next?.close()
+                return
             }
+            guard let client = next else { continue }
             let thread = Thread { [weak self] in
                 self?.serve(client)
                 client.close()
