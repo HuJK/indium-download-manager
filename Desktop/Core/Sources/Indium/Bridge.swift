@@ -120,7 +120,13 @@ final class Bridge {
             // Where the downloads are is written a moment later.
             try? await Task.sleep(for: .milliseconds(300))
             model.store.saveNow()
+            #if os(Linux)
+            // At once: with threads of Java, of WebKit and of the Linux environment about, the libraries' own clearing up ends in a crash.
+            UserDefaults.standard.synchronize()
+            _exit(failure == nil ? 0 : 1)
+            #else
             exit(failure == nil ? 0 : 1)
+            #endif
         }
     }
 

@@ -68,7 +68,7 @@ extension Bridge {
         items += [("libcurl", L("curl as changed by curl-impersonate, with BoringSSL, nghttp2, Brotli and Zstandard - curl, MIT, Apache License 2.0, BSD"), "curl"),
                   ("QuickJS-ng", L("JavaScript runtime - MIT"), "quickjs-ng")]
         #if canImport(DMMedia)
-        items += [("FFmpeg", L("Joining, remuxing and converting media, with LAME, libvpx and Opus - GNU LGPL version 2.1 or later, BSD"), "ffmpeg"), ("dav1d, OpenH264, Kvazaar, zlib", "BSD, zlib License", "codecs")]
+        items += [("FFmpeg", L("Joining, remuxing and converting media, with LAME, libvpx and Opus - GNU LGPL version 2.1 or later, BSD"), "ffmpeg"), ("dav1d, OpenH264, Kvazaar, libxml2, zlib", "BSD, MIT, zlib License", "codecs")]
         #endif
         if BuildFlavor.current.supportedEnvs.contains("wasm") { items.append(("Wasmtime", L("WASM runtime, with rustls, Tokio and the Rust libraries they use - Apache License 2.0, MIT, BSD, ISC"), "wasmtime")) }
         #if os(Windows)
