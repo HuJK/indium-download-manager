@@ -718,6 +718,8 @@ struct Job: Sendable {
             var last = first, unsaved = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 200_000_000)
+                // Woken by the end: what comes after that has its own words.
+                if Task.isCancelled { return }
                 let now = parts.received
                 guard now != last else { continue }
                 last = now
