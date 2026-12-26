@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import DMSniff
 import Foundation
-import Network
-import Security
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// The proxy that lets an Android application answer its web views' requests
 /// (`WebViewClient.shouldInterceptRequest`). An application's data store
@@ -15,8 +15,10 @@ import Security
 /// (Indium: also for HTTPS, which went through a URL session before; the
 /// decision on a response's head works the same either way). A WebSocket
 /// becomes a tunnel to its server.
-public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
-    public let key: WebProxyKey
+///
+/// Its connections, TLS and certificates are the platform's (`WebProxyNetwork`).
+public final class WebProxyServer: LocalProxy, @unchecked Sendable {
+    public let network: any WebProxyNetwork
     public let credential: WebProxyCredential
     /// Hosts the proxy reaches at another address (tests).
     public var addresses: [String: String] = [:]
@@ -28,13 +30,11 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
     public var failed: (@Sendable () -> Void)?
     private let queue = DispatchQueue(label: "andarium.web-proxy")
     // The rest is touched on `queue` only.
-    private var listener: NWListener?
-    private var secureListener: NWListener?
-    private var securePort: UInt16 = 0
-    private var _port: UInt16 = 0
-    /// Connections to the TLS listener, by their loopback port, until it takes them.
-    private var relayed: [UInt16: (authority: WebProxyAuthority, uid: Int)] = [:]
-    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var listener: (any WebProxyListener)?
+    private struct Weakly { weak var link: (any WebProxyLink)? }
+    /// Those that are still there are ended with the proxy.
+    private var links: [ObjectIdentifier: Weakly] = [:]
+    private var linksToLookThrough = 64
     private var hsts = WebProxyHSTS()
     private var certificates: [WebProxyAuthority: Data] = [:]
     /// Indium: servers the application went on with although the device does not trust their
@@ -56,98 +56,49 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
     /// Indium: where the proxy may connect; nil for anywhere.
     let gate: (any WebProxyGate)?
 
-    public init(key: WebProxyKey, credential: WebProxyCredential, handler: any WebProxyHandler, gate: (any WebProxyGate)? = nil) {
-        self.key = key
+    public init(network: any WebProxyNetwork, credential: WebProxyCredential, handler: any WebProxyHandler, gate: (any WebProxyGate)? = nil) {
+        self.network = network
         self.credential = credential
         self.handler = handler
         self.gate = gate
     }
 
     /// The loopback port the data stores connect to; 0 until started.
-    public var port: UInt16 { queue.sync { _port } }
+    public var port: UInt16 { queue.sync { listener?.port ?? 0 } }
 
-    /// Starts listening on loopback, on ports the system picks.
+    /// Starts listening on loopback, on a port the system picks.
     public func start() async throws {
-        let plain = NWParameters.tcp
-        plain.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        let listener = try NWListener(using: plain)
-        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
-
-        let tls = NWProtocolTLS.Options()
-        let options = tls.securityProtocolOptions
-        sec_protocol_options_add_tls_application_protocol(options, "http/1.1")
-        // The leaf for the host the client names.
-        sec_protocol_options_set_challenge_block(options, { [key] metadata, complete in
-            var host = "localhost"
-            if #available(iOS 18.5, macOS 15.5, *) {
-                if let name = sec_protocol_metadata_copy_server_name(metadata) {
-                    host = String(cString: name)
-                    free(UnsafeMutableRawPointer(mutating: name))
-                }
-            } else if let name = WebProxyServer.serverName(metadata) {
-                host = name
+        let listener = try await network.listen({ [weak self] in self?.accept($0) }, failed: { [weak self] in
+            guard let self else { return }
+            let first = self.queue.sync {
+                defer { self.halt() }
+                return !self.stopped
             }
-            complete(key.identity(host: host).flatMap { sec_identity_create($0) })
-        }, queue)
-        let secure = NWParameters(tls: tls, tcp: .init())
-        secure.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        let secureListener = try NWListener(using: secure)
-        secureListener.newConnectionHandler = { [weak self] connection in self?.acceptSecure(connection) }
-
-        let port = try await Self.ready(listener, queue)
-        let securePort = try await Self.ready(secureListener, queue)
-        for started in [listener, secureListener] {
-            started.stateUpdateHandler = { [weak self] state in
-                guard case .failed = state, let self, !self.stopped else { return }
-                self.halt()
-                self.failed?()
-            }
+            if first { self.failed?() }
+        })
+        let isLate = queue.sync {
+            if !stopped { self.listener = listener }
+            return stopped
         }
-        queue.sync {
-            self.listener = listener
-            self.secureListener = secureListener
-            self._port = port
-            self.securePort = securePort
-        }
+        if isLate { listener.stop() }
     }
 
-    static func ready(_ listener: NWListener, _ queue: DispatchQueue) async throws -> UInt16 {
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<UInt16, any Error>) in
-            listener.stateUpdateHandler = { [listener] state in
-                switch state {
-                case .ready:
-                    listener.stateUpdateHandler = nil
-                    done.resume(returning: listener.port?.rawValue ?? 0)
-                case let .failed(error):
-                    listener.stateUpdateHandler = nil
-                    done.resume(throwing: error)
-                case .cancelled:
-                    listener.stateUpdateHandler = nil
-                    done.resume(throwing: CancellationError())
-                default:
-                    break
-                }
-            }
-            listener.start(queue: queue)
-        }
-    }
-
-    /// Whether both listeners still take connections (Indium). iOS may take a suspended or locked
+    /// Whether it still takes connections (Indium). iOS may take a suspended or locked
     /// application's sockets back without a word to the listener: `failed` is not called then, and
     /// every page behind the proxy would fail.
     public func isListening() async -> Bool {
-        let ports = queue.sync { stopped ? [] : [_port, securePort] }
+        let ports = queue.sync { stopped ? [] : listener?.ports ?? [] }
         guard !ports.isEmpty else { return false }
-        for port in ports where await !Self.takesConnections(port) { return false }
+        for port in ports where await !Self.takesConnections(port, network) { return false }
         return true
     }
 
     /// Whether something listens on a loopback port.
-    static func takesConnections(_ port: UInt16) async -> Bool {
-        guard let port = NWEndpoint.Port(rawValue: port), port != .any else { return false }
-        let stream = WebProxyStream(NWConnection(host: "127.0.0.1", port: port, using: .tcp))
+    public static func takesConnections(_ port: UInt16, _ network: any WebProxyNetwork) async -> Bool {
+        guard port != 0 else { return false }
+        let stream = WebProxyStream(link: network.link(to: "127.0.0.1", port: port, tls: nil, patience: nil))
         return await withTaskGroup(of: Bool.self) { group in
-            group.addTask { (try? await stream.open(.global())) != nil }
+            group.addTask { (try? await stream.open()) != nil }
             group.addTask {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 return false
@@ -168,12 +119,10 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
     private func halt() {
         dispatchPrecondition(condition: .onQueue(queue))
         stopped = true
-        listener?.cancel()
-        secureListener?.cancel()
+        listener?.stop()
         listener = nil
-        secureListener = nil
-        for connection in connections.values { connection.cancel() }
-        connections.removeAll()
+        for link in links.values { link.link?.cancel() }
+        links.removeAll()
     }
 
     /// Indium: keeps the HttpOnly cookies of client `uid` in `vault` (nil: hands them on again).
@@ -182,20 +131,10 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
         queue.sync { vaults[uid] = vault.map { ($0, firstParty) } }
     }
 
-    public func isOwn(_ leaf: Data) -> Bool { key.carries(leaf) }
+    public func isOwn(_ leaf: Data) -> Bool { network.isOwn(leaf) }
 
     /// Indium: where client `uid` finds the proxy, and who it says it is.
     public func address(uid: Int) -> (port: UInt16, user: String, password: String) { (port, credential.user(uid: uid), credential.secret) }
-
-    /// The proxy configuration of the data store of Linux user `uid`: no
-    /// direct connection when the proxy is gone.
-    public func configuration(uid: Int) -> ProxyConfiguration {
-        var configuration = ProxyConfiguration(
-            httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port) ?? .any))
-        configuration.applyCredential(username: credential.user(uid: uid), password: credential.secret)
-        configuration.allowFailover = false
-        return configuration
-    }
 
     /// The certificate (DER) of the server that last answered a document
     /// at `url` over the network: empty when the application served it, nil
@@ -216,18 +155,6 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
         queue.sync { failures.last { $0.url == url }?.code }
     }
 
-    /// The URL error code for a failure to reach a server.
-    static func failure(of error: any Error) -> URLError.Code {
-        if let error = error as? URLError { return error.code }
-        guard let error = error as? NWError else { return .cannotConnectToHost }
-        switch error {
-        case .dns: return .cannotFindHost
-        case let .posix(code) where code == .ETIMEDOUT: return .timedOut
-        case .tls: return .secureConnectionFailed
-        default: return .cannotConnectToHost
-        }
-    }
-
     /// On `queue`.
     private func note(failure code: URLError.Code?, for url: String) {
         failures.removeAll { $0.url == url }
@@ -238,32 +165,27 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
 
     // MARK: Connections
 
-    private func track(_ connection: NWConnection) -> Bool {
-        dispatchPrecondition(condition: .onQueue(queue))
-        guard !stopped else {
-            connection.cancel()
-            return false
-        }
-        let id = ObjectIdentifier(connection)
-        connections[id] = connection
-        connection.stateUpdateHandler = { [weak self, weak connection] state in
-            switch state {
-            case .failed, .cancelled:
-                self?.connections[id] = nil
-                connection?.stateUpdateHandler = nil
-            default:
-                break
+    /// Keeps a connection to end it with the proxy; false: the proxy has stopped, and so has the connection.
+    private func track(_ link: any WebProxyLink) -> Bool {
+        let isKept = queue.sync {
+            guard !stopped else { return false }
+            if links.count >= linksToLookThrough {
+                links = links.filter { $0.value.link != nil }
+                linksToLookThrough = max(64, links.count * 2)
             }
+            links[ObjectIdentifier(link)] = Weakly(link: link)
+            return true
         }
-        return true
+        if !isKept { link.cancel() }
+        return isKept
     }
 
-    private func accept(_ connection: NWConnection) {
-        guard track(connection) else { return }
-        let stream = WebProxyStream(connection)
+    private func accept(_ link: any WebProxyLink) {
+        guard track(link) else { return }
+        let stream = WebProxyStream(link: link)
         Task {
             do {
-                try await stream.open(queue)
+                try await stream.open()
                 try await self.greet(stream)
             } catch {
                 stream.close()
@@ -282,11 +204,19 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
                 ]).serialized)
                 continue
             }
-            guard head.method == "CONNECT", let authority = WebProxyAuthority(head.target, defaultPort: 443) else {
+            // Some clients (libsoup, curl) ask for a tunnel for HTTPS only, and send the proxy itself what is plain.
+            if head.method != "CONNECT", head.target.hasPrefix("http://") {
+                return await carry(stream, begun: head, secure: false, authority: nil, uid: uid)
+            }
+            guard head.method == "CONNECT", var authority = WebProxyAuthority(head.target, defaultPort: 443) else {
                 stream.write(WebProxyHead.response(status: 405, fields: [
                     .init("Content-Length", "0"), .init("Connection", "close"),
                 ]).serialized)
                 return stream.close()
+            }
+            // libsoup 3.4 (WebKitGTK), asking again with its credential, names the proxy itself. Its `Host` is right.
+            if authority.host == "127.0.0.1", authority.port == Int(port), let host = head.field("Host"), let meant = WebProxyAuthority(host, defaultPort: 443) {
+                authority = meant
             }
             stream.write(Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8))
             guard try await stream.fill() else { return stream.close() }
@@ -299,41 +229,21 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
         }
     }
 
-    /// Hands a TLS tunnel to the TLS listener, which ends TLS with the host's leaf.
+    /// Ends a TLS tunnel with the host's leaf, and answers what is asked in it.
     private func relay(_ outer: WebProxyStream, authority: WebProxyAuthority, uid: Int) async throws {
-        let port = queue.sync { securePort }
-        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port) ?? .any, using: .tcp)
-        let tracked = queue.sync { track(connection) }
-        guard tracked else { return outer.close() }
-        let inner = WebProxyStream(connection)
-        try await inner.open(queue)
-        guard case let .hostPort(_, local)? = connection.currentPath?.localEndpoint else { return outer.close() }
-        queue.sync { relayed[local.rawValue] = (authority, uid) }
-        WebProxyStream.pump(outer, inner)
-        WebProxyStream.pump(inner, outer)
-    }
-
-    private func acceptSecure(_ connection: NWConnection) {
-        guard track(connection) else { return }
-        let stream = WebProxyStream(connection)
-        Task {
-            do {
-                try await stream.open(self.queue)
-                guard case let .hostPort(_, remote) = connection.endpoint,
-                      let target = self.queue.sync(execute: { self.relayed.removeValue(forKey: remote.rawValue) })
-                else { return stream.close() }
-                await self.carry(stream, secure: true, authority: target.authority, uid: target.uid)
-            } catch {
-                stream.close()
-            }
-        }
+        let link = try await network.endTLS(of: outer, host: authority.host)
+        guard track(link) else { return }
+        await carry(WebProxyStream(link: link), secure: true, authority: authority, uid: uid)
     }
 
     // MARK: Requests
 
     /// Answers the requests on one connection to `authority`, one after another.
-    private func carry(_ stream: WebProxyStream, secure: Bool, authority: WebProxyAuthority, uid: Int) async {
-        var upstream: WebProxyUpstream?
+    /// - Parameters:
+    ///   - begun: the first request, when it was read already.
+    ///   - only: nil: each request says where to and who asks.
+    private func carry(_ stream: WebProxyStream, begun: WebProxyHead? = nil, secure: Bool, authority only: WebProxyAuthority?, uid: Int) async {
+        var upstream: WebProxyUpstream?, begun = begun
         // A WebSocket's tunnel keeps the connection.
         var tunnelled = false
         defer {
@@ -342,7 +252,19 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
         }
         do {
             while true {
-                guard var head = try await stream.head() else { return }
+                var next = begun
+                begun = nil
+                if next == nil { next = try await stream.head() }
+                guard var head = next else { return }
+                let authority: WebProxyAuthority
+                if let only { authority = only } else {
+                    guard credential.uid(authorization: head.field("Proxy-Authorization")) == uid, let there = head.splitTarget() else { return }
+                    authority = there
+                    if let old = upstream, old.authority != there {
+                        old.close()
+                        upstream = nil
+                    }
+                }
                 if head.field("Expect")?.lowercased() == "100-continue" {
                     stream.write(Data("HTTP/1.1 100 Continue\r\n\r\n".utf8))
                 }
@@ -406,7 +328,7 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
                                 return
                             } catch {
                                 if request.navigation {
-                                    queue.sync { note(failure: Self.failure(of: error), for: url) }
+                                    queue.sync { note(failure: self.network.failure(of: error), for: url) }
                                 }
                                 throw error
                             }
@@ -578,9 +500,7 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
         queue.sync { addresses[host] ?? host }
     }
 
-    var handlerQueue: DispatchQueue { queue }
-
-    func responded(_ request: WebProxyRequest, status: Int, fields: [WebProxyHead.Field]) async -> WebProxyDecision {
+        func responded(_ request: WebProxyRequest, status: Int, fields: [WebProxyHead.Field]) async -> WebProxyDecision {
         await handler?.responded(request, status: status, fields: fields) ?? .pass
     }
 
@@ -596,17 +516,30 @@ public final class WebProxyServer: NSObject, LocalProxy, @unchecked Sendable {
         await handler?.proceed(request, certificate: certificate, error: error) ?? false
     }
 
-    func tracked(_ connection: NWConnection) -> Bool {
-        queue.sync { track(connection) }
+    func tracked(_ link: any WebProxyLink) -> Bool { track(link) }
+}
+
+extension WebProxyHead {
+    /// A request to the proxy itself becomes one to its server: which one. Nil: the target is no plain HTTP address.
+    mutating func splitTarget() -> WebProxyAuthority? {
+        guard target.hasPrefix("http://") else { return nil }
+        let rest = target.dropFirst(7), host = rest.prefix { $0 != "/" && $0 != "?" }
+        guard !host.contains("@"), let authority = WebProxyAuthority(String(host), defaultPort: 80) else { return nil }
+        let path = rest.dropFirst(host.count)
+        second = path.hasPrefix("/") ? String(path) : "/" + path
+        // Who asks is for the proxy only.
+        fields.removeAll { ["proxy-authorization", "proxy-connection"].contains($0.name.lowercased()) }
+        return authority
     }
 }
 
 extension WebProxyServer {
-    /// On `queue`.
     func noteTake(of request: WebProxyRequest, status: Int, fields: [WebProxyHead.Field]) {
-        let now = Date()
-        takes.removeAll { now.timeIntervalSince($0.at) > 3 }
-        takes.append((request.uid, request.method, request.url, status, fields, now))
+        queue.sync {
+            let now = Date()
+            takes.removeAll { now.timeIntervalSince($0.at) > 3 }
+            takes.append((request.uid, request.method, request.url, status, fields, now))
+        }
     }
 
     /// On `queue`.
@@ -647,44 +580,19 @@ final class WebProxyUpstream: @unchecked Sendable {
 
     static func open(_ authority: WebProxyAuthority, secure: Bool, server: WebProxyServer,
                      request: WebProxyRequest) async throws -> WebProxyUpstream {
-        let parameters: NWParameters
-        if secure {
-            let tls = NWProtocolTLS.Options()
-            let options = tls.securityProtocolOptions
-            sec_protocol_options_set_tls_server_name(options, authority.host)
-            sec_protocol_options_add_tls_application_protocol(options, "http/1.1")
-            sec_protocol_options_set_verify_block(options, { [weak server] _, secTrust, complete in
-                guard let server else { return complete(false) }
-                let answer = Completion(complete)
-                let trust = Trust(sec_trust_copy_ref(secTrust).takeRetainedValue())
-                // Evaluation may wait on the network (revocation): off the proxy's queue.
-                Trust.queue.async {
-                    SecTrustEvaluateAsyncWithError(trust.trust, Trust.queue) { trust, trusted, failure in
-                        guard let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else {
-                            return answer.call(trusted)
-                        }
-                        let der = SecCertificateCopyData(leaf) as Data
-                        server.noteCertificate(der, for: authority)
-                        if trusted {
-                            server.noteOverride(false, for: authority)
-                            return answer.call(true)
-                        }
-                        let why = WebProxyDistrust(OSStatus(truncatingIfNeeded: failure.map { CFErrorGetCode($0) } ?? 0))
-                        Task {
-                            let goOn = await server.trust(request, certificate: der, error: why)
-                            if goOn { server.noteOverride(true, for: authority) }
-                            answer.call(goOn)
-                        }
-                    }
-                }
-            }, server.handlerQueue)
-            parameters = NWParameters(tls: tls, tcp: .init())
-        } else {
-            parameters = .tcp
+        let tls = !secure ? nil : WebProxyTLS(host: authority.host) { [weak server] leaf, problem in
+            guard let server else { return false }
+            server.noteCertificate(leaf, for: authority)
+            guard let problem else {
+                server.noteOverride(false, for: authority)
+                return true
+            }
+            let goesOn = await server.trust(request, certificate: leaf, error: problem)
+            if goesOn { server.noteOverride(true, for: authority) }
+            return goesOn
         }
-        let stream = try await WebProxyDial.open(server.address(of: authority.host), port: UInt16(authority.port), parameters: parameters,
-                                                 gate: server.gate, uid: request.uid, name: authority.host, queue: server.handlerQueue,
-                                                 track: server.tracked)
+        let stream = try await WebProxyDial.open(server.address(of: authority.host), port: UInt16(authority.port), tls: tls, on: server.network,
+                                                 gate: server.gate, uid: request.uid, name: authority.host, track: server.tracked)
         return WebProxyUpstream(stream, authority: authority, secure: secure)
     }
 
@@ -716,7 +624,7 @@ final class WebProxyUpstream: @unchecked Sendable {
             let framing = WebProxyBody.of(response: response, method: head.method)
             if case let .take(sink) = await server.responded(request, status: response.status, fields: response.fields) {
                 began = true
-                server.handlerQueue.sync { server.noteTake(of: request, status: response.status, fields: response.fields) }
+                server.noteTake(of: request, status: response.status, fields: response.fields)
                 server.handOver(client, status: response.status, fields: response.fields)
                 // A body that ends with the connection must not look whole when the app closed it.
                 let stopped = StopFlag()
@@ -727,7 +635,7 @@ final class WebProxyUpstream: @unchecked Sendable {
                 var decoder = WebProxyBodyDecoder(framing)
                 // The sink gets the content itself, not its coding.
                 let codings = WebProxyContentCoding.codings(response.fields)
-                let content = codings.count == 1 ? WebProxyContentDecoder(codings[0]) : nil
+                let content = codings.count == 1 ? server.network.decoder(codings[0]) : nil
                 do {
                     if !codings.isEmpty, content == nil { throw URLError(.cannotDecodeContentData) }
                     while !decoder.finished {
@@ -746,7 +654,7 @@ final class WebProxyUpstream: @unchecked Sendable {
                         if !rest.isEmpty { sink.receive(rest) }
                     }
                     sink.finish(stopped.isSet ? URLError(.cancelled) : nil)
-                } catch is WebProxyContentDecoder.Failure {
+                } catch is WebProxyContentCoding.Corrupt {
                     stream.close()
                     sink.finish(URLError(.cannotDecodeContentData))
                 } catch {
@@ -762,7 +670,7 @@ final class WebProxyUpstream: @unchecked Sendable {
             began = true
             var decoder = WebProxyBodyDecoder(framing)
             var beginning = framing != .none && server.wantsBeginning(request, status: response.status, fields: response.fields)
-                ? WebProxyBeginning(fields: response.fields) : nil
+                ? WebProxyBeginning(fields: response.fields, network: server.network) : nil
             while !decoder.finished {
                 if stream.buffer.isEmpty {
                     guard try await stream.fill() else {
@@ -791,12 +699,12 @@ final class WebProxyUpstream: @unchecked Sendable {
 struct WebProxyBeginning {
     static let size = 512
     private(set) var bytes = Data()
-    private let content: WebProxyContentDecoder?
+    private let content: (any WebProxyContentDecoding)?
     private var broken = false
 
-    init(fields: [WebProxyHead.Field]) {
+    init(fields: [WebProxyHead.Field], network: any WebProxyNetwork) {
         let codings = WebProxyContentCoding.codings(fields)
-        content = codings.count == 1 ? WebProxyContentDecoder(codings[0]) : nil
+        content = codings.count == 1 ? network.decoder(codings[0]) : nil
         broken = !codings.isEmpty && content == nil
     }
 
@@ -815,176 +723,10 @@ struct WebProxyBeginning {
     }
 }
 
-/// A server's trust on its way to evaluation, which runs on `queue`.
-private struct Trust: @unchecked Sendable {
-    static let queue = DispatchQueue(label: "andarium.web-proxy.trust", attributes: .concurrent)
-    let trust: SecTrust
-
-    init(_ trust: SecTrust) {
-        self.trust = trust
-    }
-}
-
-/// A TLS verify block's completion, called once from a task.
-private final class Completion: @unchecked Sendable {
-    private let complete: sec_protocol_verify_complete_t
-
-    init(_ complete: @escaping sec_protocol_verify_complete_t) {
-        self.complete = complete
-    }
-
-    func call(_ trusted: Bool) { complete(trusted) }
-}
-
-/// An NWConnection read as a byte stream with a buffer. One task reads it
-/// at a time; writes queue in order.
-final class WebProxyStream: @unchecked Sendable {
-    let connection: NWConnection
-    var buffer = Data()
-    private(set) var ended = false
-
-    init(_ connection: NWConnection) {
-        self.connection = connection
-    }
-
-    /// Starts the connection and waits until it is ready.
-    func open(_ queue: DispatchQueue) async throws {
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
-            let previous = connection.stateUpdateHandler
-            connection.stateUpdateHandler = { [connection] state in
-                previous?(state)
-                switch state {
-                case .ready:
-                    connection.stateUpdateHandler = previous
-                    done.resume()
-                case let .failed(error), let .waiting(error):
-                    connection.stateUpdateHandler = previous
-                    connection.cancel()
-                    done.resume(throwing: error)
-                case .cancelled:
-                    connection.stateUpdateHandler = previous
-                    done.resume(throwing: CancellationError())
-                default:
-                    break
-                }
-            }
-            if connection.state == .setup { connection.start(queue: queue) }
-        }
-    }
-
-    /// Reads what arrives next into the buffer; false at the end.
-    func fill() async throws -> Bool {
-        if ended { return false }
-        return try await withCheckedThrowingContinuation { (done: CheckedContinuation<Bool, any Error>) in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { data, _, complete, error in
-                if let data, !data.isEmpty { self.buffer.append(data) }
-                if let error {
-                    self.ended = true
-                    return done.resume(throwing: error)
-                }
-                if complete { self.ended = true }
-                done.resume(returning: !(data?.isEmpty ?? true))
-            }
-        }
-    }
-
-    /// The next message head; nil when the connection ends first.
-    func head() async throws -> WebProxyHead? {
-        while true {
-            if let end = WebProxyHead.end(in: buffer) {
-                let data = buffer.prefix(end)
-                buffer.removeFirst(end)
-                guard let head = WebProxyHead(Data(data)) else { throw WebProxyBodyDecoder.Failure.malformed }
-                return head
-            }
-            if buffer.count > WebProxyHead.limit { throw WebProxyBodyDecoder.Failure.malformed }
-            guard try await fill() else { return nil }
-        }
-    }
-
-    func write(_ data: Data) {
-        guard !data.isEmpty else { return }
-        connection.send(content: data, completion: .idempotent)
-    }
-
-    /// Writes and waits until the connection took it (Indium): a reader that is slow slows the sender
-    /// down, instead of everything piling up in memory, and one that left is an error.
-    func send(_ data: Data) async throws {
-        guard !data.isEmpty else { return }
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
-            connection.send(content: data, completion: .contentProcessed { error in
-                if let error { done.resume(throwing: error) } else { done.resume() }
-            })
-        }
-    }
-
-    func close() {
-        ended = true
-        connection.cancel()
-    }
-
-    /// Sends `data`, then closes once the connection took it.
-    func writeThenClose(_ data: Data) {
-        ended = true
-        connection.send(content: data, completion: .contentProcessed { [connection] _ in connection.cancel() })
-    }
-
-    /// Ends the connection after everything written so far (Indium): a cancel right after a write can
-    /// lose the write.
-    func finish() {
-        ended = true
-        connection.send(content: nil, contentContext: .finalMessage, isComplete: true,
-                        completion: .contentProcessed { [connection] _ in connection.cancel() })
-    }
-
-    /// Copies what `from` reads to `to` until either ends.
-    static func pump(_ from: WebProxyStream, _ to: WebProxyStream) {
-        Task {
-            var whole = false
-            do {
-                while true {
-                    if !from.buffer.isEmpty {
-                        let bytes = from.buffer
-                        from.buffer.removeAll()
-                        to.write(bytes)
-                    }
-                    guard try await from.fill() else { break }
-                }
-                whole = true
-            } catch {}
-            // A connection that broke off must not look like one that ended.
-            if whole { to.finish() } else { to.close() }
-            from.close()
-        }
-    }
-}
-
-extension WebProxyServer {
-    /// The server name the client sent, before iOS 18.5 (Indium runs on iOS 17).
-    @available(iOS, deprecated: 18.5)
-    @available(macOS, deprecated: 15.5)
-    static func serverName(_ metadata: sec_protocol_metadata_t) -> String? {
-        sec_protocol_metadata_get_server_name(metadata).map { String(cString: $0) }
-    }
-}
-
 /// Set once the app stopped a taken response (Indium).
 private final class StopFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
     var isSet: Bool { lock.withLock { value } }
     func set() { lock.withLock { value = true } }
-}
-
-extension WebProxyDistrust {
-    /// From a trust evaluation (`SecTrustEvaluateWithError`).
-    init(_ status: OSStatus) {
-        switch status {
-        case errSecCertificateExpired: self = .expired
-        case errSecCertificateNotValidYet: self = .notYetValid
-        case errSecHostNameMismatch: self = .wrongHost
-        case errSecCertificateRevoked: self = .revoked
-        default: self = .untrusted
-        }
-    }
 }

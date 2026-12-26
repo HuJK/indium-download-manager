@@ -305,7 +305,7 @@ public final class GopeedExtensionHost: @unchecked Sendable {
     /// Reads a script entry, refusing paths that leave the extension folder.
     private func loadEntry(_ entry: String) throws -> String {
         let url = directory.appendingPathComponent(entry).standardizedFileURL
-        guard url.path.hasPrefix(directory.path.hasSuffix("/") ? directory.path : directory.path + "/") else {
+        guard url.isInside(directory) else {
             throw JSRuntimeError.setupFailed("script entry \(entry) is outside the extension folder")
         }
         do {

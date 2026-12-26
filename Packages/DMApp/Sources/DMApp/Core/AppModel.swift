@@ -198,7 +198,12 @@ final class AppModel {
                                          transport: platform.curl) { [store] job in store.task(job.taskID).map(layout.staging) ?? layout.stagingDir }
         transfersByPlace = TransfersByPlace(own: transfers, outside: direct) { [store] in store.task($0)?.outside != nil }
         coordinator.transfers = transfersByPlace
+        #if canImport(Darwin)
         markets = MarketService(layout: layout, plugins: plugins)
+        #else
+        // Foundation's own is not the app's HTTP there.
+        markets = MarketService(layout: layout, plugins: plugins, transport: platform.http)
+        #endif
         #if HAS_BITTORRENT
         do {
             Self.applyTorrentFirewall(plugins)

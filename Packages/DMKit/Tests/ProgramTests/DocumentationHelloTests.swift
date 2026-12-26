@@ -59,6 +59,9 @@ final class DocumentationHelloTests: XCTestCase {
     }
 
     private func shell(_ script: String) throws -> (status: Int32, output: String) {
+        #if os(Windows)
+        throw XCTSkip("the documentation's commands are for a POSIX shell")
+        #endif
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", script]

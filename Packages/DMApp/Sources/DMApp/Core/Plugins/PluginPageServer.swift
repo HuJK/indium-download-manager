@@ -77,7 +77,7 @@ final class PluginPageServer: PageServer {
     private func resolve(_ path: String) -> URL? {
         let path = path.isEmpty || path == "/" ? "/index.html" : path
         let file = root.appendingPathComponent(String(path.dropFirst())).standardizedFileURL
-        guard file.path.hasPrefix(root.path + "/") else { return nil }
+        guard file.isInside(root) else { return nil }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDir), !isDir.boolValue else { return nil }
         return file

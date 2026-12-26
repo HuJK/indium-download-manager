@@ -200,7 +200,9 @@ struct Clip {
     static func frames(_ film: URL) throws -> [String] {
         let data = try Data(contentsOf: film)
         return try RecordedTrack.read(film).flatMap { track in
-            track.frames.map { String(decoding: data[Int($0.at)..<(Int($0.at) + $0.size)], as: UTF8.self) + String(format: "@%.1f", track.seconds($0.pts)) }
+            // It may still be written.
+            guard track.frames.allSatisfy({ Int($0.at) + $0.size <= data.count }) else { throw MediaError("not all there") }
+            return track.frames.map { String(decoding: data[Int($0.at)..<(Int($0.at) + $0.size)], as: UTF8.self) + String(format: "@%.1f", track.seconds($0.pts)) }
         }
     }
 }
@@ -423,16 +425,19 @@ final class StreamEngineTests: XCTestCase {
     }
 
     func testDeletingATaskTakesItsRecordAndParts() async throws {
+        let gate = Gate()
         try serve([
             "/g/p.m3u8": Data("#EXTM3U\n#EXTINF:1,\nok.ts\n#EXTINF:1,\ngone.ts\n#EXT-X-ENDLIST\n".utf8),
             "/g/ok.ts": Data("TS 0 ok".utf8),
-        ])
+        ]) { if $0.path.hasSuffix("gone.ts") { gate.wait() } }
         let id = add("/g/p.m3u8")
-        let task = await finish(id)
-        let folder = coordinator.folder(for: try XCTUnwrap(task)).appendingPathComponent(StreamEngine.work)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        let folder = coordinator.folder(for: try XCTUnwrap(store.task(id))).appendingPathComponent(StreamEngine.work)
         let film = folder.deletingLastPathComponent().appendingPathComponent("p.mp4")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: film.path))
+        // It fails when the film has begun.
+        try await wait("the film") { FileManager.default.fileExists(atPath: film.path) }
+        gate.open()
+        _ = await finish(id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
         coordinator.delete(id, deleteFiles: true)
         XCTAssertNil(store.task(id))
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
@@ -550,6 +555,9 @@ final class StreamEngineTests: XCTestCase {
         engine.concurrency = 1
         let id = add("/r/p.m3u8"), entry = try XCTUnwrap(store.task(id)?.entries.first?.id)
         try await wait("four segments") { self.asked.last == "s4.ts" && (try? Clip.frames(self.engine.readable(id, entry, from: 0)!.file).count) == 8 }
+        // They are in the film a moment before the engine knows it, and takes the last one away.
+        let last = layout.stagingDir.appendingPathComponent("tasks/\(id.uuidString)/stream-parts/media/000003")
+        try await wait("the fourth is taken away") { !FileManager.default.fileExists(atPath: last.path) }
         coordinator.pause(id)
         XCTAssertEqual(store.task(id)?.state, .paused)
         XCTAssertNotNil(engine.readable(id, entry, from: 0), "what is there can be watched")

@@ -30,6 +30,15 @@ struct Builder {
         return url
     }
 
+    /// Whom the container works as: what it makes in the folder is the author's then.
+    private static var user: String {
+        #if os(Windows)
+        "1000:1000" // any but root: Docker gives its files to the author there
+        #else
+        "\(getuid()):\(getgid())"
+        #endif
+    }
+
     /// Exports the plugin's committed files, builds them if the recipe has a command, and leaves the
     /// bundle's files in `stage`.
     func build(plugin: URL, stage: URL) throws {
@@ -40,7 +49,7 @@ struct Builder {
             try SourceStage.clean(recipe, in: folder)
             printError("building in \(image)")
             try Shell.run([docker, "run", "--rm", "--init", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                     "--user", "\(getuid()):\(getgid())", "-v", "\(source.path):/src", "-w", path.isEmpty ? "/src" : "/src/\(path)",
+                     "--user", Self.user, "-v", "\(source.path):/src", "-w", path.isEmpty ? "/src" : "/src/\(path)",
                      "-e", "HOME=/tmp/home", "-e", "TZ=UTC", "-e", "LC_ALL=C.UTF-8", "-e", "SOURCE_DATE_EPOCH=315532800"]
                 + (recipe.platform.map { ["--platform", $0] } ?? [])
                 + [image, "sh", "-euc", "mkdir -p \"$HOME\"\n\(command)"])

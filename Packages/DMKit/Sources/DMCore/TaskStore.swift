@@ -113,7 +113,7 @@ public final class TaskStore {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let file = StoredTasks(version: Self.fileVersion, tasks: tasks, subtasks: subtasks)
-            try Self.encoder.encode(file).write(to: fileURL, options: .atomic)
+            try Self.encoder.encode(file).write(whole: fileURL)
         } catch {
             NSLog("TaskStore: save failed: \(error)")
         }
@@ -182,7 +182,7 @@ extension TaskStore {
             let target = FileNames.unique(layout.destination(for: entry, in: task, fallbackName: fallback))
             do {
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try fm.moveItem(at: staged, to: target)
+                try staged.move(to: target)
             } catch {
                 try? fm.removeItem(at: staged)
                 changes[entry.id] = {

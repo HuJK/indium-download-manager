@@ -2,6 +2,9 @@ import CFirewall
 import Foundation
 import XCTest
 @testable import DMCore
+#if canImport(WinSDK)
+import WinSDK
+#endif
 
 final class FirewallTests: XCTestCase {
     private let firewall = Firewall.shared
@@ -85,7 +88,7 @@ final class FirewallTests: XCTestCase {
 
     private func check(_ direction: Int, _ proto: Int, _ address: String, _ port: UInt16, fd: Int32 = -1, scope: Int32 = 0) -> Bool {
         var peer = sockaddr_in()
-        peer.sin_family = sa_family_t(AF_INET)
+        peer.sin_family = .init(AF_INET)
         peer.sin_port = port.bigEndian
         inet_pton(AF_INET, address, &peer.sin_addr)
         return withUnsafePointer(to: &peer) {

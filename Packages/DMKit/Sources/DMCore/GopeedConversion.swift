@@ -23,7 +23,7 @@ public enum GopeedConversion {
         let gopeed = try GopeedManifestSummary.load(from: directory)
         return convert(gopeed, record: record) { entry in
             let url = directory.appendingPathComponent(entry).standardizedFileURL
-            guard url.path.hasPrefix(directory.standardizedFileURL.path) else { return nil }
+            guard url.isInside(directory.standardizedFileURL) else { return nil }
             return try? String(contentsOf: url, encoding: .utf8)
         }
     }

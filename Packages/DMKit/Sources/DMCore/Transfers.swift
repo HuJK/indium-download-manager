@@ -155,7 +155,7 @@ public final class TransferLedger {
         guard let fileURL else { return }
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(Array(records.values)).write(to: fileURL, options: .atomic)
+            try JSONEncoder().encode(Array(records.values)).write(whole: fileURL)
         } catch {
             NSLog("TransferLedger: save failed: \(error)")
         }
@@ -334,7 +334,7 @@ public enum TransferFiles {
         _ = try EngineFolder.url(job.file, in: folder, making: true)
         try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
-        try fm.moveItem(at: staged, to: destination)
+        try staged.move(to: destination)
         let size = (try? fm.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? nil
         ledger.update(job.id) {
             $0.phase = .finished

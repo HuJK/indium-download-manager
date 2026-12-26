@@ -105,7 +105,7 @@ final class PreludeTests: XCTestCase {
         let value = try await host.evaluate("""
         new Promise((resolve) => {
           const order = [];
-          setTimeout(() => order.push('t30'), 30);
+          setTimeout(() => order.push('late'), 90); // Windows wakes a thread every 16 ms
           setTimeout(() => order.push('t0a'), 0);
           const cancelled = setTimeout(() => order.push('cancelled'), 5);
           setTimeout(() => order.push('t0b'), 0);
@@ -115,10 +115,10 @@ final class PreludeTests: XCTestCase {
           queueMicrotask(() => order.push('micro'));
           Promise.resolve().then(() => order.push('promise'));
           order.push('sync');
-          setTimeout(() => resolve(order), 60);
+          setTimeout(() => resolve(order), 140);
         })
         """)
-        XCTAssertEqual(value, ["sync", "micro", "promise", "t0a", "t0b", "iv", "iv", "t30"])
+        XCTAssertEqual(value, ["sync", "micro", "promise", "t0a", "t0b", "iv", "iv", "late"])
     }
 
     func testAsyncAwait() async throws {

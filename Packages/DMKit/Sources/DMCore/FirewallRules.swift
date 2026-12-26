@@ -8,7 +8,11 @@ import Musl
 #elseif canImport(Android)
 import Android
 #elseif canImport(WinSDK)
-import WinSDK
+// Only what is used: it has a UUID, too.
+import var WinSDK.AF_INET6
+import struct WinSDK.in6_addr
+import func WinSDK.inet_ntop
+import func WinSDK.inet_pton
 #endif
 
 /// An IPv4 or IPv6 address, 4 or 16 bytes in network order. An IPv4 address mapped into IPv6

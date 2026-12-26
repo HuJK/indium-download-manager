@@ -8,77 +8,31 @@ import XCTest
 /// this Mac asks it from its network address, which is not loopback.
 @MainActor
 final class LinuxFirewallTests: XCTestCase {
-    private static let program = """
-    package main
+    private static let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 
-    import ("fmt"; "net"; "os")
 
-    func main() {
-    \ttcp, err := net.Listen("tcp4", "0.0.0.0:"+os.Args[1])
-    \tif err != nil { fmt.Println("tcp", err); os.Exit(1) }
-    \tudp, err := net.ListenPacket("udp4", "0.0.0.0:"+os.Args[1])
-    \tif err != nil { fmt.Println("udp", err); os.Exit(1) }
-    \tfmt.Println("ready")
-    \tgo func() {
-    \t\tbuffer := make([]byte, 100)
-    \t\tfor {
-    \t\t\tn, from, err := udp.ReadFrom(buffer)
-    \t\t\tif err != nil { return }
-    \t\t\tudp.WriteTo(buffer[:n], from)
-    \t\t}
-    \t}()
-    \tfor {
-    \t\tconn, err := tcp.Accept()
-    \t\tif err != nil { fmt.Println("accept", err); return }
-    \t\tconn.Write([]byte("hi"))
-    \t\tconn.Close()
-    \t}
-    }
-    """
-
-    private func run(_ tool: String, _ arguments: [String], in folder: URL, _ more: [String: String] = [:]) throws -> Int32 {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [tool] + arguments
-        process.currentDirectoryURL = folder
-        var env = ProcessInfo.processInfo.environment.merging(more) { $1 }
-        env["PATH"] = (env["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/go/bin:/usr/local/bin"
-        process.environment = env
-        try process.run()
-        process.waitUntilExit()
-        return process.terminationStatus
-    }
-
-    /// This Mac's own address on its network.
-    private func networkAddress() -> String? {
+    /// This computer's own address on its network.
+    private func networkAddress() async -> String? {
+        #if os(Windows)
+        return (try? await Firewall.lookUp(ProcessInfo.processInfo.environment["COMPUTERNAME"] ?? ""))?.first { $0.bytes.count == 4 && $0.bytes[0] != 127 }?.description
+        #else
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0 else { return nil }
         defer { freeifaddrs(list) }
         var next = list
         while let item = next?.pointee {
             defer { next = item.ifa_next }
-            guard let address = item.ifa_addr, address.pointee.sa_family == UInt8(AF_INET), String(cString: item.ifa_name).hasPrefix("en") else { continue }
+            guard let address = item.ifa_addr, address.pointee.sa_family == UInt8(AF_INET), ["en", "eth", "wl"].contains(where: String(cString: item.ifa_name).hasPrefix) else { continue }
             let bytes = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { withUnsafeBytes(of: $0.pointee.sin_addr) { Array($0) } }
             return IPAddress(bytes: bytes)?.description
         }
         return nil
+        #endif
     }
 
     /// What the program answers, nil for nothing within a second and a half.
     private nonisolated func ask(_ host: String, _ port: UInt16, udp: Bool) -> String? {
-        let fd = socket(AF_INET, udp ? SOCK_DGRAM : SOCK_STREAM, 0)
-        defer { close(fd) }
-        var wait = timeval(tv_sec: 1, tv_usec: 500_000), address = sockaddr_in()
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = port.bigEndian
-        inet_pton(AF_INET, host, &address.sin_addr)
-        let connected = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, 16) } }
-        guard connected == 0 else { return nil }
-        if udp { send(fd, "hi", 2, 0) }
-        var buffer = [UInt8](repeating: 0, count: 16)
-        let count = recv(fd, &buffer, 16, 0)
-        return count > 0 ? String(decoding: buffer[..<count], as: UTF8.self) : nil
+        askOnce(udp ? Data("hi".utf8) : Data(), host: host, port: port, tcp: !udp, seconds: 1.5).map { String(decoding: $0, as: UTF8.self) }
     }
 
     /// The program, listening for TCP and UDP on `port` in a container of its own; what stops it.
@@ -87,28 +41,27 @@ final class LinuxFirewallTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let image = root.appendingPathComponent("image")
         for dir in ["etc", "tmp", "bin"] { try FileManager.default.createDirectory(at: image.appendingPathComponent(dir), withIntermediateDirectories: true) }
-        try Data(Self.program.utf8).write(to: root.appendingPathComponent("main.go"))
-        let built = try run("go", ["build", "-o", "image/bin/listen", "main.go"], in: root,
-                            ["GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0", "GO111MODULE": "off", "GOFLAGS": ""])
-        guard built == 0 else { throw XCTSkip("Go missing?") }
-        XCTAssertEqual(try run("tar", ["-czf", "image.tar.gz", "-C", "image", "."], in: root, ["COPYFILE_DISABLE": "1"]), 0)
-        let archive = root.appendingPathComponent("image.tar.gz"), (size, sha) = try LinuxImageStore.digest(archive)
+        try Guests.program(Self.sources.appendingPathComponent("listen"), to: image.appendingPathComponent("bin/listen"))
+        let archive = root.appendingPathComponent("image.tar.gz")
+        try Guests.pack(image, to: archive)
+        let (size, sha) = try LinuxImageStore.digest(archive)
         let environment = LinuxEnvironment(folder: LinuxDaemonEngineTests.environmentFolder,
                                            catalog: LinuxImageCatalog([LinuxImage(name: "alpine:3.22.8", url: archive, sha256: sha, size: size)]))
         let guest = try await environment.open(key: key, image: "alpine:3.22.8")
 
         let backend = environment.backend
         let container = try XCTUnwrap(backend.allocate())
-        let output = Pipe(), fd = output.fileHandleForWriting.fileDescriptor
+        let output = try OutputPipe()
         _ = try await backend.run {
-            try backend.start(container, network: [.tcp, .udp, .listen, .anyHost], root: guest, argv: ["/bin/listen", "\(port)"], env: ["PATH=/bin"], output: fd)
+            try backend.start(container, network: [.tcp, .udp, .listen, .anyHost], root: guest, argv: ["/bin/listen", "\(port)"], env: ["PATH=/bin"], output: output.writer)
         }
+        output.closeWriter()
         let stop = {
             backend.signal(container, 9)
             backend.release(container)
             Firewall.shared.apply(FirewallRules())
         }
-        let said = await Task.detached { String(decoding: output.fileHandleForReading.availableData, as: UTF8.self) }.value
+        let said = await Task.detached { String(decoding: output.read() ?? Data(), as: UTF8.self) }.value
         guard said == "ready\n" else {
             stop()
             XCTFail(said)
@@ -123,7 +76,7 @@ final class LinuxFirewallTests: XCTestCase {
     }
 
     func testOnlyNamedPeersReachAListener() async throws {
-        guard let mine = networkAddress() else { throw XCTSkip("no network address") }
+        guard let mine = await networkAddress() else { throw XCTSkip("no network address") }
         let port = UInt16.random(in: 20000..<40000)
         let stop = try await listening("fw", on: port)
         defer { stop() }
@@ -146,6 +99,7 @@ final class LinuxFirewallTests: XCTestCase {
         XCTAssertEqual(result, [true, true], "a rule for another port")
     }
 
+    #if canImport(Darwin)
     /// iOS takes sockets back while the app is suspended (TN2277). Here the test does it to the program's listener
     /// and its UDP socket: the numbers stay, the ports go. After the backend put them back the program answers again,
     /// without having noticed (Go waits for them in epoll, which the fork registers again).
@@ -201,33 +155,7 @@ final class LinuxFirewallTests: XCTestCase {
         _ = fcntl(fd, F_SETFD, descriptor)
         close(useless)
     }
-
-    private static let caller = """
-    package main
-
-    import ("fmt"; "net"; "os"; "syscall"; "time"; "strconv")
-
-    func main() {
-    \tfor _, line := range os.Args[1:] {
-    \t\tvar mark int
-    \t\tvar target string
-    \t\tfmt.Sscanf(line, "%d,%s", &mark, &target)
-    \t\tdialer := net.Dialer{Timeout: 5 * time.Second, Resolver: &net.Resolver{PreferGo: true}}
-    \t\tset := func(_, _ string, c syscall.RawConn) error {
-    \t\t\treturn c.Control(func(fd uintptr) { if mark != 0 { syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, 36, mark) } })
-    \t\t}
-    \t\tdialer.Control = set
-    \t\tdialer.Resolver.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-    \t\t\tinner := net.Dialer{Control: set}
-    \t\t\treturn inner.DialContext(ctx, network, address)
-    \t\t}
-    \t\tconn, err := dialer.Dial("tcp4", target)
-    \t\tif err == nil { conn.Close() }
-    \t\tfmt.Print(strconv.FormatBool(err == nil), " ")
-    \t}
-    \tfmt.Println()
-    }
-    """
+    #endif
 
     /// A container is held to its plugin's rules, by name and by address, and a socket marked with a task to that
     /// task's as well.
@@ -237,12 +165,10 @@ final class LinuxFirewallTests: XCTestCase {
         let image = root.appendingPathComponent("image")
         for dir in ["etc", "tmp", "bin"] { try FileManager.default.createDirectory(at: image.appendingPathComponent(dir), withIntermediateDirectories: true) }
         try Data("nameserver 192.0.2.53\n".utf8).write(to: image.appendingPathComponent("etc/resolv.conf"))
-        try Data(Self.caller.replacingOccurrences(of: "import (", with: "import (\"context\"; ").utf8).write(to: root.appendingPathComponent("main.go"))
-        let built = try run("go", ["build", "-o", "image/bin/call", "main.go"], in: root,
-                            ["GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0", "GO111MODULE": "off", "GOFLAGS": ""])
-        guard built == 0 else { throw XCTSkip("Go missing?") }
-        XCTAssertEqual(try run("tar", ["-czf", "image.tar.gz", "-C", "image", "."], in: root, ["COPYFILE_DISABLE": "1"]), 0)
-        let archive = root.appendingPathComponent("image.tar.gz"), (size, sha) = try LinuxImageStore.digest(archive)
+        try Guests.program(Self.sources.appendingPathComponent("call"), to: image.appendingPathComponent("bin/call"))
+        let archive = root.appendingPathComponent("image.tar.gz")
+        try Guests.pack(image, to: archive)
+        let (size, sha) = try LinuxImageStore.digest(archive)
         let environment = LinuxEnvironment(folder: LinuxDaemonEngineTests.environmentFolder,
                                            catalog: LinuxImageCatalog([LinuxImage(name: "alpine:3.22.8", url: archive, sha256: sha, size: size)]))
         let guest = try await environment.open(key: "scope", image: "alpine:3.22.8")
@@ -254,13 +180,18 @@ final class LinuxFirewallTests: XCTestCase {
             backend.setPolicy(rules, for: container)
             let mark = try XCTUnwrap(backend.mark(task, for: container))
             defer { backend.forget(mark: mark) }
-            let output = Pipe(), fd = output.fileHandleForWriting.fileDescriptor
+            let output = try OutputPipe()
+            defer { output.closeWriter() }
             let words = targets.map { "\($0.hasPrefix("+") ? Int(mark) : 0)," + $0.drop { $0 == "+" } }
             _ = try await backend.run {
-                try backend.start(container, network: [.tcp, .udp, .anyHost], root: guest, argv: ["/bin/call"] + words, env: ["PATH=/bin"], output: fd)
+                try backend.start(container, network: [.tcp, .udp, .anyHost], root: guest, argv: ["/bin/call"] + words, env: ["PATH=/bin"], output: output.writer)
             }
-            try output.fileHandleForWriting.close()
-            let said = await Task.detached { String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) }.value
+            output.closeWriter()
+            let said = await Task.detached {
+                var said = Data()
+                while let more = output.read() { said += more }
+                return String(decoding: said, as: UTF8.self)
+            }.value
             return said.split(separator: " ").filter { $0 != "\n" }.map { $0 == "true" }
         }
         guard try await call(FirewallRules(), ["example.com:80", "1.1.1.1:80"]) == [true, true] else { throw XCTSkip("no internet") }

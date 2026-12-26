@@ -84,7 +84,7 @@ final class CertificateStore {
         let file = file(pluginID)
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(exceptions).write(to: file, options: .atomic)
+            try JSONEncoder().encode(exceptions).write(whole: file)
         } catch { NSLog("[certificates] cannot save: \(error)") }
     }
 

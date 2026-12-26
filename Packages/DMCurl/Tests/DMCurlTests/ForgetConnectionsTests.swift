@@ -1,10 +1,8 @@
 import DMCore
 import DMCurl
+import DMTestSupport
 import Foundation
 import XCTest
-#if canImport(Glibc)
-import Glibc
-#endif
 
 /// After the app was suspended, connections kept for reuse are not used again (iOS may have taken them back), and
 /// what is running goes on.
@@ -67,7 +65,7 @@ final class ForgetConnectionsTests: XCTestCase {
 private final class KeepAliveServer: @unchecked Sendable {
     static let slowSize = 64 * 1024
     let port: UInt16
-    private let listener: Int32
+    private let listener: TestSocket
     private let slow: Bool
     private let lock = NSLock()
     private var accepted = 0, ended = 0, stopped = false
@@ -77,48 +75,33 @@ private final class KeepAliveServer: @unchecked Sendable {
 
     init(slow: Bool = false) throws {
         self.slow = slow
-        #if canImport(Darwin)
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        #else
-        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
-        #endif
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
-        guard bound == 0, listen(fd, 16) == 0 else { throw POSIXError(.EADDRINUSE) }
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) } }
-        listener = fd
-        port = UInt16(bigEndian: address.sin_port)
+        (listener, port) = try TestSocket.listening()
         Thread { [self] in acceptLoop() }.start()
     }
 
     func stop() {
         lock.withLock { stopped = true }
-        shutdown(listener, Int32(SHUT_RDWR))
-        close(listener)
+        listener.shutDown()
+        listener.close()
     }
 
     private func acceptLoop() {
         while true {
-            let client = accept(listener, nil, nil)
-            guard client >= 0, !lock.withLock({ stopped }) else { return }
+            guard let client = listener.accepted(), !lock.withLock({ stopped }) else { return }
             lock.withLock { accepted += 1 }
             Thread { [self] in serve(client) }.start()
         }
     }
 
-    private func serve(_ client: Int32) {
+    private func serve(_ client: TestSocket) {
         defer {
-            close(client)
+            client.close()
             lock.withLock { ended += 1 }
         }
-        var buffer = [UInt8](repeating: 0, count: 4096), pending = Data()
+        var pending = Data()
         while true {
-            let count = recv(client, &buffer, buffer.count, 0)
-            guard count > 0 else { return }
-            pending.append(contentsOf: buffer[..<count])
+            guard let data = client.read(4096) else { return }
+            pending.append(data)
             while let end = pending.range(of: Data("\r\n\r\n".utf8)) {
                 pending.removeSubrange(..<end.upperBound)
                 let body = slow ? Data(repeating: 0x61, count: Self.slowSize) : Data("hi".utf8)
@@ -135,7 +118,7 @@ private final class KeepAliveServer: @unchecked Sendable {
         }
     }
 
-    private func put(_ client: Int32, _ data: Data) -> Bool {
-        data.withUnsafeBytes { send(client, $0.baseAddress, $0.count, 0) == $0.count }
+    private func put(_ client: TestSocket, _ data: Data) -> Bool {
+        data.withUnsafeBytes { client.write($0) == $0.count }
     }
 }

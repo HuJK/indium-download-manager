@@ -3,6 +3,11 @@ import DMCore
 @testable import DMLinux
 import Foundation
 import XCTest
+#if canImport(Glibc)
+import Glibc
+// An enumeration there.
+private let SOCK_STREAM = Int32(Glibc.SOCK_STREAM.rawValue), SOCK_DGRAM = Int32(Glibc.SOCK_DGRAM.rawValue)
+#endif
 
 /// The containers' name server, asked over its own loopback sockets.
 final class LinuxNameServerTests: XCTestCase {
@@ -19,31 +24,10 @@ final class LinuxNameServerTests: XCTestCase {
 
     private func ask(_ data: Data, tcp: Bool = false, v6: Bool = false) throws -> Data {
         let ports = try XCTUnwrap(server.ports)
-        let fd = socket(v6 ? AF_INET6 : AF_INET, tcp ? SOCK_STREAM : SOCK_DGRAM, 0)
-        defer { close(fd) }
-        var wait = timeval(tv_sec: 12, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
-        let connected: Int32
-        if v6 {
-            var address = sockaddr_in6()
-            address.sin6_family = sa_family_t(AF_INET6)
-            address.sin6_addr = in6addr_loopback
-            address.sin6_port = (tcp ? ports.tcp6 : ports.udp6).bigEndian
-            connected = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, 28) } }
-        } else {
-            var address = sockaddr_in()
-            address.sin_family = sa_family_t(AF_INET)
-            address.sin_addr.s_addr = UInt32(0x7f00_0001).bigEndian
-            address.sin_port = (tcp ? ports.tcp4 : ports.udp4).bigEndian
-            connected = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, 16) } }
-        }
-        XCTAssertEqual(connected, 0)
+        let port = tcp ? (v6 ? ports.tcp6 : ports.tcp4) : (v6 ? ports.udp6 : ports.udp4)
         let out = tcp ? Data([UInt8(data.count >> 8), UInt8(data.count & 0xff)]) + data : data
-        XCTAssertEqual(out.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }, out.count)
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        let count = recv(fd, &buffer, 4096, 0)
-        guard count > 0 else { throw LinuxError(5, "no answer") }
-        return Data(buffer[(tcp ? 2 : 0)..<count])
+        guard let answer = askOnce(out, port: port, tcp: tcp, v6: v6, seconds: 12) else { throw LinuxError(5, "no answer") }
+        return tcp ? Data(answer.dropFirst(2)) : answer
     }
 
     func testADroppedNameDoesNotExist() throws {
@@ -95,6 +79,23 @@ final class LinuxNameServerTests: XCTestCase {
         XCTAssertEqual([UInt8](try ask(Data([9, 9, 0x28, 0, 0, 1, 0, 0, 0, 0, 0, 0])))[3] & 0x0f, 4)
         XCTAssertNil(DNSMessage.malformed(Data([9, 9, 0x81, 0, 0, 1, 0, 0, 0, 0, 0, 0])))
         XCTAssertNil(DNSMessage.Question(Data([9, 9, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 0x0c, 0, 1, 0, 1])), "a pointer in a question")
+    }
+
+    /// What a server answered: whole names in it, without the aliases on the way, and nothing made of what is broken.
+    func testAnotherServersAnswer() throws {
+        func name(_ labels: String) -> [UInt8] { labels.split(separator: ".").flatMap { [UInt8($0.utf8.count)] + Array($0.utf8) } + [0] }
+        func record(_ type: UInt8, _ data: [UInt8]) -> [UInt8] { [0xc0, 12, 0, type, 0, 1, 0, 1, 0x51, 0x80, 0, UInt8(data.count)] + data }
+        var head = [UInt8](query("example.com", type: 15))
+        (head[2], head[3], head[7]) = (0x81, 0x80, 3)
+        let message = head + record(5, name("mail.example.com")) + record(15, [0, 10, 4] + Array("mail".utf8) + [0xc0, 12]) + record(16, [2, 0x68, 0x69])
+        XCTAssertEqual(DNSMessage.records(of: 15, in: message), [.init(type: 15, ttl: 86400, data: Data([0, 10] + name("mail.example.com")))])
+        XCTAssertEqual(DNSMessage.records(of: 16, in: message)?.map(\.data), [Data([2, 0x68, 0x69])])
+        XCTAssertEqual(DNSMessage.records(of: DNSMessage.anyType, in: message)?.map(\.type), [5, 15, 16])
+        XCTAssertNil(DNSMessage.records(of: 15, in: [UInt8](query("example.com", type: 15))), "a question")
+        for length in 0..<message.count { XCTAssertNil(DNSMessage.records(of: 15, in: Array(message.prefix(length))), "\(length) bytes") }
+        var round = message
+        round[head.count + 1] = UInt8(head.count) // a name that points at itself
+        XCTAssertNil(DNSMessage.records(of: 15, in: round))
     }
 
     func testAnAnswerTooLongIsCutShort() throws {

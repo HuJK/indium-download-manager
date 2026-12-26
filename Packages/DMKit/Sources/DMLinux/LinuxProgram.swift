@@ -251,7 +251,9 @@ package final class LinuxProgram: Program {
         }
         self.root = root
         guard !isOver else { throw over }
-        let writer = output()
+        let output = try output()
+        // Also when it does not start: whoever reads waits for the end.
+        defer { output.closeWriter() }
         let env = [
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8",
             "INDIUM_PROTOCOL=0", "INDIUM_PORT=\(port)",
@@ -264,11 +266,11 @@ package final class LinuxProgram: Program {
         let flags = area.devices?.contains(PluginArea.video) == true ? networkFlags.union(.video) : networkFlags
         try await backend.run {
             try backend.mount(data, in: root, at: "/indium/data")
-            let pid = try backend.start(number, for: label, network: flags, root: root, argv: argv, env: env, output: writer.fileDescriptor)
+            let pid = try backend.start(number, for: label, network: flags, root: root, argv: argv, env: env, output: output.writer)
             logger(.info, "started \(initPath) (pid \(pid))")
         }
         // The container holds its own copy of the write end.
-        try? writer.close()
+        output.closeWriter()
         let channel = try await LinuxChannel.connect(number, port: port, timeout: Self.timeout) { [weak self] in await self?.mayConnect ?? false }
         guard !isOver, !hasExited else {
             channel.close()
@@ -297,13 +299,11 @@ package final class LinuxProgram: Program {
     }
 
     /// What it prints goes to the plugin's log, line by line.
-    private func output() -> FileHandle {
-        let pipe = Pipe(), reader = pipe.fileHandleForReading, logger = logger
+    private func output() throws -> OutputPipe {
+        let pipe = try OutputPipe(), logger = logger
         Thread.detachNewThread {
             var pending = Data()
-            while true {
-                let chunk = reader.availableData
-                if chunk.isEmpty { break }
+            while let chunk = pipe.read() {
                 pending.append(chunk)
                 while let newline = pending.firstIndex(of: 0x0A) {
                     let line = String(decoding: pending[pending.startIndex..<newline], as: UTF8.self)
@@ -313,7 +313,7 @@ package final class LinuxProgram: Program {
             }
             if !pending.isEmpty { logger.plugin(.info, String(decoding: pending, as: UTF8.self)) }
         }
-        return pipe.fileHandleForWriting
+        return pipe
     }
 
     private func withTimeout<T: Sendable>(_ seconds: TimeInterval, _ message: String,

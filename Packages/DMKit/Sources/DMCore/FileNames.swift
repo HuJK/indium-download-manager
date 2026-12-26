@@ -130,7 +130,7 @@ public struct StorageLayout: Sendable {
                 if !known.contains(String(id)) { try? fm.removeItem(at: folder.appendingPathComponent(name)) }
             }
         }
-        for folder in [staging.appendingPathComponent("tasks"), staging.appendingPathComponent("subtasks"), staging, staging.deletingLastPathComponent()] { rmdir(folder.path) }
+        for folder in [staging.appendingPathComponent("tasks"), staging.appendingPathComponent("subtasks"), staging, staging.deletingLastPathComponent()] { folder.removeIfEmpty() }
     }
 
     /// The folder picked for a task.
@@ -142,10 +142,10 @@ public struct StorageLayout: Sendable {
     /// Deletes what a task has saved: its folder, or its files.
     public func removeFiles(of task: DownloadTask) {
         if task.kind == .folder, let folder = task.folderName {
-            try? FileManager.default.removeItem(at: directory(for: task).appendingPathComponent(folder))
+            directory(for: task).appendingPathComponent(folder).discard()
         } else {
             for case let saved? in task.entries.map(\.savedPath) {
-                try? FileManager.default.removeItem(at: root(for: task).appendingPathComponent(saved))
+                root(for: task).appendingPathComponent(saved).discard()
             }
         }
     }

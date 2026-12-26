@@ -43,7 +43,7 @@ extension TarArchive {
         for entry in entries {
             let target = root.appendingPathComponent(entry.path, isDirectory: entry.kind == .directory).standardizedFileURL
             // read() already rejected unsafe paths; this guards against future changes there.
-            guard target.path.hasPrefix(root.path + "/") else { throw MarketError.unsafePath(entry.path) }
+            guard target.isInside(root) else { throw MarketError.unsafePath(entry.path) }
             do {
                 switch entry.kind {
                 case .directory:

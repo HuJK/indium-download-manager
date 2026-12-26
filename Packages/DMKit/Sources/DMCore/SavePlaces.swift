@@ -15,7 +15,11 @@ public final class SavePlaces: @unchecked Sendable {
     /// Where unfinished files are, inside the place.
     static let unfinished = ".indium"
     /// A path nothing can be made at: what is asked of a place that is not there fails.
+    #if os(Windows)
+    static let nowhere = URL(fileURLWithPath: "C:/<not connected>", isDirectory: true)
+    #else
     static let nowhere = URL(fileURLWithPath: "/dev/null/not-connected", isDirectory: true)
+    #endif
     /// How long a place that was not there is taken not to be, before it is looked for again.
     static let patience: TimeInterval = 2
 
@@ -113,7 +117,7 @@ public final class SavePlaces: @unchecked Sendable {
     private func save() {
         guard let file else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(places).write(to: file, options: .atomic)
+        try? JSONEncoder().encode(places).write(whole: file)
     }
 
     #if canImport(Darwin)
@@ -203,8 +207,7 @@ extension StorageLayout {
 
     /// What can still be written to the disk a folder is on.
     static func room(at folder: URL) -> Int64? {
-        var place = folder
-        while !FileManager.default.fileExists(atPath: place.path), place.path != "/" { place.deleteLastPathComponent() }
+        let place = folder.nearestThere
         #if canImport(Darwin)
         // The system makes room on its own disk for what matters; for others this is 0.
         let values = try? place.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])

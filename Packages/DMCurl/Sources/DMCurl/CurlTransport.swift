@@ -5,6 +5,8 @@ import Foundation
 import Glibc
 #elseif canImport(Android)
 import Android
+#elseif canImport(WinSDK)
+import WinSDK
 #endif
 
 /// `HTTPTransport` on libcurl: the HTTP client of Android, Windows and Linux, and on Apple platforms the one for
@@ -167,6 +169,13 @@ final class CurlTransfer: @unchecked Sendable {
 
     deinit { errorBuffer.deallocate() }
 
+    /// curl's CURL_SOCKET_BAD.
+    #if os(Windows)
+    static let noSocket = INVALID_SOCKET
+    #else
+    static let noSocket: curl_socket_t = -1
+    #endif
+
     /// A socket for this address, unless the firewall refuses it. A proxy is asked about by its own name.
     func open(_ address: UnsafePointer<curl_sockaddr>) -> curl_socket_t {
         let family = address.pointee.family
@@ -178,11 +187,11 @@ final class CurlTransfer: @unchecked Sendable {
         default: nil
         }
         // No local sockets: a name is all they have.
-        guard let place else { return -1 }
+        guard let place else { return Self.noSocket }
         let name = request.connection?.proxyEndpoint?.host ?? request.url.host ?? ""
         guard connects(place.0, place.1, name, request.policy) else {
             refused = FirewallError(layer: 3, target: "\(name):\(place.1)")
-            return -1
+            return Self.noSocket
         }
         return socket(family, address.pointee.socktype, address.pointee.protocol)
     }
@@ -269,7 +278,7 @@ final class CurlLoop: @unchecked Sendable {
         _ = Self.globalInit
         self.options = options
         multi = curl_multi_init()
-        _ = dm_curl_multi_setopt_long(multi, CURLMOPT_MAX_HOST_CONNECTIONS, options.maxConnectionsPerHost)
+        _ = dm_curl_multi_setopt_long(multi, CURLMOPT_MAX_HOST_CONNECTIONS, CLong(options.maxConnectionsPerHost))
         let thread = Thread { [self] in run() }
         thread.name = "DMCurl"
         thread.start()
@@ -362,6 +371,14 @@ final class CurlLoop: @unchecked Sendable {
         }
     }
 
+    #if os(Linux)
+    /// The system's certificates, where the libcurl we brought looks for none: Debian's and Arch's place, Fedora's, SUSE's, Alpine's.
+    private static let systemBundle = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"]
+        .first { FileManager.default.fileExists(atPath: $0) }
+    #else
+    private static let systemBundle: String? = nil
+    #endif
+
     private func start(_ transfer: CurlTransfer) {
         if transfer.cancelled {
             transfer.finish(CancellationError())
@@ -409,7 +426,7 @@ final class CurlLoop: @unchecked Sendable {
 
     private func configure(_ easy: UnsafeMutableRawPointer, for transfer: CurlTransfer) {
         let request = transfer.request
-        func set(_ option: CURLoption, _ value: Int) { _ = dm_curl_setopt_long(easy, option, value) }
+        func set(_ option: CURLoption, _ value: Int) { _ = dm_curl_setopt_long(easy, option, CLong(value)) }
         func set(_ option: CURLoption, _ value: String) { _ = value.withCString { dm_curl_setopt_ptr(easy, option, $0) } }
 
         set(CURLOPT_URL, request.url.absoluteString)
@@ -422,14 +439,15 @@ final class CurlLoop: @unchecked Sendable {
         // fails a connected transfer that receives nothing for `timeout` seconds (`checkIdle`).
         set(CURLOPT_CONNECTTIMEOUT, max(1, Int(request.timeout.rounded(.up))))
         _ = dm_curl_setopt_ptr(easy, CURLOPT_ERRORBUFFER, transfer.errorBuffer)
-        if let caBundle = options.caBundle { set(CURLOPT_CAINFO, caBundle) } else { _ = dm_curl_use_system_trust(easy) }
+        if let caBundle = options.caBundle ?? Self.systemBundle { set(CURLOPT_CAINFO, caBundle) } else { _ = dm_curl_use_system_trust(easy) }
         let connection = request.connection ?? ConnectionOptions()
         switch connection.proxy {
         case ConnectionOptions.noProxy?: set(CURLOPT_PROXY, "")
         case let proxy?: set(CURLOPT_PROXY, proxy)
         case nil: if let proxy = options.systemProxy?(request.url) { set(CURLOPT_PROXY, proxy) }
         }
-        if connection.skipVerify {
+        if let key = request.onlyKey { set(CURLOPT_PINNEDPUBLICKEY, "sha256//" + key.base64EncodedString()) }
+        if connection.skipVerify || request.onlyKey != nil {
             set(CURLOPT_SSL_VERIFYPEER, 0)
             set(CURLOPT_SSL_VERIFYHOST, 0)
         }
@@ -474,7 +492,7 @@ final class CurlLoop: @unchecked Sendable {
         _ = dm_curl_setopt_ptr(easy, CURLOPT_WRITEDATA, context)
         _ = dm_curl_setopt_ptr(easy, CURLOPT_HEADERDATA, context)
         _ = dm_curl_setopt_opensocket(easy, { context, _, address in
-            guard let context, let address else { return -1 }
+            guard let context, let address else { return CurlTransfer.noSocket }
             return Unmanaged<CurlTransfer>.fromOpaque(context).takeUnretainedValue().open(address)
         }, context)
         let cancel = cancelAction(transfer)

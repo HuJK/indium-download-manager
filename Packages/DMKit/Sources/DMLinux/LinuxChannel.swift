@@ -3,6 +3,26 @@ import DMRuntime
 import Foundation
 #if canImport(Glibc)
 import Glibc
+#elseif canImport(WinSDK)
+import WinSDK
+#endif
+
+// The connection's descriptor in each system's words. Outside the class: there the names are its own.
+#if os(Windows)
+// The library gives a SOCKET as an int; Windows keeps them small enough for it.
+private func readSome(_ fd: Int32, _ chunk: inout [UInt8]) -> Int {
+    chunk.withUnsafeMutableBytes { Int(recv(SOCKET(fd), $0.baseAddress!.assumingMemoryBound(to: CChar.self), Int32($0.count), 0)) }
+}
+private func writeSome(_ fd: Int32, _ bytes: UnsafeRawPointer, _ count: Int) -> Int {
+    Int(send(SOCKET(fd), bytes.assumingMemoryBound(to: CChar.self), Int32(min(count, 1 << 20)), 0))
+}
+private func shutDown(_ fd: Int32) { _ = shutdown(SOCKET(fd), SD_BOTH) }
+private func closeSocket(_ fd: Int32) { _ = closesocket(SOCKET(fd)) }
+#else
+private func readSome(_ fd: Int32, _ chunk: inout [UInt8]) -> Int { read(fd, &chunk, chunk.count) }
+private func writeSome(_ fd: Int32, _ bytes: UnsafeRawPointer, _ count: Int) -> Int { write(fd, bytes, count) }
+private func shutDown(_ fd: Int32) { _ = shutdown(fd, Int32(SHUT_RDWR)) }
+private func closeSocket(_ fd: Int32) { _ = close(fd) }
 #endif
 
 /// The line protocol between the app and a Linux daemon: one JSON object per line, both ways, over a vsock connection to the
@@ -38,7 +58,7 @@ final class LinuxChannel: @unchecked Sendable {
             var buffer = Data()
             var chunk = [UInt8](repeating: 0, count: 65536)
             reading: while true {
-                let n = read(fd, &chunk, chunk.count)
+                let n = readSome(fd, &chunk)
                 if n <= 0 { break }
                 buffer.append(contentsOf: chunk[0..<n])
                 while let newline = buffer.firstIndex(of: 0x0A) {
@@ -50,9 +70,9 @@ final class LinuxChannel: @unchecked Sendable {
                 if buffer.count > Self.maxLine { break reading }
             }
             lock.withLock { closed = true }
-            shutdown(fd, Int32(SHUT_RDWR))
+            shutDown(fd)
             // Writes queued before this point finish first.
-            writes.async { [fd] in Foundation.close(fd) }
+            writes.async { [fd] in closeSocket(fd) }
             DispatchQueue.main.async { MainActor.assumeIsolated { ended() } }
         }
         thread.name = "indium.linux.channel.read"
@@ -67,7 +87,7 @@ final class LinuxChannel: @unchecked Sendable {
             data.withUnsafeBytes { raw in
                 var offset = 0
                 while offset < raw.count {
-                    let n = write(fd, raw.baseAddress! + offset, raw.count - offset)
+                    let n = writeSome(fd, raw.baseAddress! + offset, raw.count - offset)
                     if n <= 0 { return }
                     offset += n
                 }
@@ -81,7 +101,7 @@ final class LinuxChannel: @unchecked Sendable {
             return (!closed, reading)
         }
         guard first else { return }
-        shutdown(fd, Int32(SHUT_RDWR))
-        if !reader { writes.async { [fd] in Foundation.close(fd) } }
+        shutDown(fd)
+        if !reader { writes.async { [fd] in closeSocket(fd) } }
     }
 }

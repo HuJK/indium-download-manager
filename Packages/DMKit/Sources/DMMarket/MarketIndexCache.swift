@@ -1,3 +1,4 @@
+import DMCore
 import Foundation
 
 /// The last verified index of each market, on disk. The app shows it before (or without) a fetch
@@ -18,7 +19,7 @@ public struct MarketIndexCache: Sendable {
         guard let file = file(for: index.market.id) else { throw MarketError.invalidIndex("invalid market id") }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try index.encoded().write(to: file, options: .atomic)
+            try index.encoded().write(whole: file)
         } catch {
             throw MarketError.fileSystem("Cannot write \(file.path): \(error.localizedDescription)")
         }

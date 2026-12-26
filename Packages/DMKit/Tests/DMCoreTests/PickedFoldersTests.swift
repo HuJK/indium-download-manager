@@ -1,4 +1,5 @@
 @testable import DMCore
+import DMTestSupport
 import XCTest
 
 /// Folders the user gave to plug-ins: which question they answer, for how long, and what for.
@@ -59,9 +60,8 @@ final class PickedFoldersTests: XCTestCase {
 
     /// To be read only, nothing is written there, not even to try.
     func testAFolderThatCanOnlyBeRead() throws {
-        guard getuid() != 0 else { throw XCTSkip("root can write everywhere") }
-        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: music.path)
-        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: music.path) }
+        guard try setReadOnly(music, true) else { throw XCTSkip("root can write everywhere") }
+        defer { _ = try? setReadOnly(music, false) }
         let all = PickedFolders(in: nil)
         XCTAssertNoThrow(try all.add(music, plugin: "p", task: nil, question: "in", writing: false))
         XCTAssertThrowsError(try all.add(music, plugin: "p", task: nil, question: "out", writing: true))

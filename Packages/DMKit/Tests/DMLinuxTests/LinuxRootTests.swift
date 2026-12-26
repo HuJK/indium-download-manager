@@ -13,6 +13,11 @@ import XCTest
 final class LinuxRootTests: XCTestCase {
     private var root: URL!
     private let fm = FileManager.default
+    #if os(Windows)
+    private let python = "python"
+    #else
+    private let python = "python3"
+    #endif
 
     override func setUpWithError() throws {
         guard LinuxBackend.isAvailable else { throw XCTSkip("no Linux backend on this platform") }
@@ -25,30 +30,18 @@ final class LinuxRootTests: XCTestCase {
     private static let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("files")
 
     @discardableResult
-    private func run(_ words: [String], in folder: URL, _ environment: [String: String] = [:]) throws -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = words
-        process.currentDirectoryURL = folder
-        process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }.merging(["COPYFILE_DISABLE": "1"]) { $1 }
-        process.environment?["PATH", default: "/usr/bin:/bin"] += ":/opt/homebrew/bin:/usr/local/go/bin"
-        try process.run()
-        process.waitUntilExit()
-        return process.terminationStatus == 0
-    }
+    private func run(_ words: [String], in folder: URL, _ environment: [String: String] = [:]) throws -> Bool { try Guests.run(words, in: folder, environment) }
 
     /// The program for the container, in `folder`/bin.
     private func program(into folder: URL) throws {
-        let out = folder.appendingPathComponent("bin/files").path
-        guard try run(["go", "build", "-o", out, "."], in: Self.source, ["GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"]) else {
-            throw XCTSkip("the test program did not build (Go missing?)")
-        }
+        try fm.createDirectory(at: folder.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try Guests.program(Self.source, to: folder.appendingPathComponent("bin/files"))
     }
 
     /// An archive of a folder, all of it root's.
     private func pack(_ folder: URL, as name: String) throws -> URL {
         let archive = root.appendingPathComponent(name)
-        XCTAssertTrue(try run(["tar", "--no-xattrs", "--uid", "0", "--gid", "0", "-czf", archive.path, "-C", folder.path, "."], in: root))
+        try Guests.pack(folder, to: archive)
         return archive
     }
 
@@ -62,20 +55,29 @@ final class LinuxRootTests: XCTestCase {
     private func say(_ words: [String], in guest: String, _ backend: LinuxBackend, _ meanwhile: (Int32) async throws -> Void = { _ in }) async throws -> String {
         let number = try XCTUnwrap(backend.allocate())
         defer { backend.release(number) }
-        let output = Pipe(), fd = output.fileHandleForWriting.fileDescriptor
-        _ = try await backend.run { try backend.start(number, network: [], root: guest, argv: words, env: ["PATH=/bin", "GOMAXPROCS=1"], output: fd) }
-        try output.fileHandleForWriting.close()
+        let output = try OutputPipe()
+        defer { output.closeWriter() }
+        _ = try await backend.run { try backend.start(number, network: [], root: guest, argv: words, env: ["PATH=/bin", "GOMAXPROCS=1"], output: output.writer) }
+        output.closeWriter()
         try await meanwhile(number)
-        return await Task.detached { String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) }.value
+        return await Task.detached {
+            var said = Data()
+            while let more = output.read() { said += more }
+            return String(decoding: said, as: UTF8.self)
+        }.value
     }
 
     /// 2000 operations picked by a seed, on files of two layers, and everything there is once the root was closed and opened
     /// again. What a real Linux said is in `files/linux.txt` (`files/record.sh`).
     func testFilesAreAsOnLinux() async throws {
+        #if os(Windows)
+        // The library's own test does it there (../../../../Linux/test/ilx_test.c, seeds).
+        throw XCTSkip("the files these begin with have modes, which nothing keeps on Windows")
+        #endif
         let base = root.appendingPathComponent("base"), over = root.appendingPathComponent("over")
         for folder in [base, over] { try fm.createDirectory(at: folder.appendingPathComponent("bin"), withIntermediateDirectories: true) }
         try program(into: base)
-        guard try run(["go", "run", ".", "tree", base.appendingPathComponent("w").path], in: Self.source) else { throw XCTSkip("Go missing?") }
+        guard try Guests.runHere(Self.source, ["tree", base.appendingPathComponent("w").path]) else { throw XCTSkip("Go missing?") }
         // Every other file is in the upper layer, and below it is something else of that name.
         let names = try fm.subpathsOfDirectory(atPath: base.appendingPathComponent("w").path).sorted()
         for (i, name) in names.enumerated() {
@@ -133,11 +135,17 @@ final class LinuxRootTests: XCTestCase {
         let environment = try environment(pack(base, as: "base.tar.gz")), backend = environment.backend
         var guest = try await environment.open(key: "cut", image: "alpine:3.22.8", overlay: nil)
         try backend.mount(folder, in: guest, at: "/user")
-        for (path, owner) in [("/big", "0:0"), ("/user/big", "\(getuid()):\(getgid())")] {
+        var places = [("/big", "0:0"), ("/user/big", hostOwner)]
+        #if os(Windows)
+        places.removeLast() // Windows refuses to cut a file that is mapped, and so does the program's `truncate` in the user's folder.
+        #endif
+        for (path, owner) in places {
             let said = try await say(["/bin/files", "beyond", path], in: guest, backend)
             XCTAssertEqual(said, "ok 0 0\nand goes on: 100644 \(owner) 100000 links 1 true\n", path)
         }
+        #if !os(Windows)
         XCTAssertEqual(try fm.attributesOfItem(atPath: folder.appendingPathComponent("big").path)[.size] as? Int, 100_000)
+        #endif
 
         // The app is ended while a file is cut for the guest, but not yet on the host: what the store has then is copied.
         let copy = root.appendingPathComponent("copy"), linux = root.appendingPathComponent("Linux")
@@ -219,7 +227,7 @@ final class LinuxRootTests: XCTestCase {
         add('f'); add('g',type=tarfile.LNKTYPE,linkname='f'); add('h',type=tarfile.LNKTYPE,linkname='/nowhere'); add('f',mode=0o4755,uid=7,gid=8)
         t.close()
         """
-        XCTAssertTrue(try run(["python3", "-I", "-c", escape], in: root))
+        XCTAssertTrue(try run([python, "-I", "-c", escape], in: root))
         let environment = try environment(pack(base, as: "base.tar.gz")), backend = environment.backend
         let guest = try await environment.open(key: "archives", image: "alpine:3.22.8", overlay: root.appendingPathComponent("x.tar"))
         let said = try await say(["/bin/files", "state", "/"], in: guest, backend)
@@ -247,21 +255,23 @@ final class LinuxRootTests: XCTestCase {
         defer { try? fm.removeItem(at: shared) }
         for folder in [base, shared, others] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
         try program(into: base)
-        try fm.createSymbolicLink(atPath: shared.appendingPathComponent("old").path, withDestinationPath: others.path)
+        // Not every disk has links.
+        try? fm.createSymbolicLink(atPath: shared.appendingPathComponent("old").path, withDestinationPath: others.path)
         let environment = try environment(pack(base, as: "base.tar.gz")), backend = environment.backend
         let guest = try await environment.open(key: "names", image: "alpine:3.22.8")
         try await backend.run { try backend.mount(shared, in: guest, at: "/indium/tasks/1") }
         let names = ["a:b", "caf\u{e9}", "aux.txt", String(repeating: "n", count: 256), String(repeating: "\u{4e2d}", count: 85)]
         var said = try await say(["/bin/files", "names", "/indium/tasks/1"] + names, in: guest, backend)
         let can = FolderAbilities(of: shared)
-        XCTAssertEqual(said, can.reserved ? "22;ok;22;36;ok;" : "22;ok;ok;36;ok;")
+        let taken = [!can.forbidden.contains(":"), true, !can.reserved]
+        XCTAssertEqual(said, taken.map { $0 ? "ok;" : "22;" }.joined() + "36;ok;")
         said = try await say(["/bin/files", "names", "/tmp"] + names, in: guest, backend)
         XCTAssertEqual(said, "ok;ok;ok;36;ok;", "the root takes all that Linux does")
-        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: shared.path).map(\.precomposedStringWithCanonicalMapping)), Set([1, can.reserved ? 1 : 2, 4].map { names[$0] }))
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: shared.path).map(\.precomposedStringWithCanonicalMapping)), Set([0, 1, 2].filter { taken[$0] }.map { names[$0] } + [names[4]]))
 
         said = try await say(["/bin/files", "abilities", "/indium/tasks/1"], in: guest, backend)
         func bit(_ yes: Bool) -> Int { yes ? 1 : 0 }
-        XCTAssertEqual(said, "case_sensitive=\(bit(can.caseSensitive)) forbidden=\(can.forbidden) max_file=\(can.maxFile ?? 0) max_name=255 mode=direct names=utf8 normalized=1 "
+        XCTAssertEqual(said, "case_sensitive=\(bit(can.caseSensitive)) forbidden=\(can.forbidden) max_file=\(can.maxFile ?? 0) max_name=255 mode=direct names=utf8 normalized=\(bit(can.normalized)) "
             + "permissions=\(bit(can.permissions)) reserved=\(bit(can.reserved)) sparse=\(bit(can.sparse)) type=\(can.type)\n")
         said = try await say(["/bin/files", "abilities", "/tmp"], in: guest, backend)
         XCTAssertEqual(said, "case_sensitive=1 forbidden= max_file=0 max_name=255 mode=escape names=bytes normalized=0 permissions=1 reserved=0 sparse=1 type=indium\n")
@@ -333,9 +343,7 @@ final class LinuxRootTests: XCTestCase {
             }
             throw CocoaError(.fileNoSuchFile)
         }()
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        try handle.write(contentsOf: Data(word.utf8))
-        let answer = await Task.detached { String(decoding: handle.readDataToEndOfFile(), as: UTF8.self) }.value
+        let answer = try await Task.detached { try talk(fd, word) }.value
         XCTAssertEqual(String(answer.dropFirst()), " heard \(word); same cid true, port 7310, from 2, taken true, others 104 104 104 104 104 ")
     }
 

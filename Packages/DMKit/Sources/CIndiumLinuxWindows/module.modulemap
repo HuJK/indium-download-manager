@@ -1,0 +1,5 @@
+module CIndiumLinux [system] {
+    header "shim.h"
+    link "indium_linux"
+    export *
+}

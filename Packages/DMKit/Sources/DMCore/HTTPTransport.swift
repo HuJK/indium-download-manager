@@ -35,6 +35,9 @@ public struct HTTPRequest: Sendable {
     public var policy: NetworkPolicy?
     /// Only for a transport that can (`ConnectionTransport`).
     public var connection: ConnectionOptions?
+    /// The hash (SHA-256) of the only public key (SubjectPublicKeyInfo) to accept for HTTPS, whoever vouches for it: that of the
+    /// app's own proxy. For a transport that can, too.
+    public var onlyKey: Data?
 
     public init(url: URL, method: String = "GET", headers: [HTTPHeader] = [], body: Data? = nil,
                 timeout: TimeInterval = 60, policy: NetworkPolicy? = nil, connection: ConnectionOptions? = nil) {
@@ -96,7 +99,7 @@ public struct HTTPResponse: Sendable {
     }
 
     /// `filename*=UTF-8''...` wins over `filename="..."`.
-    static func filename(fromContentDisposition value: String) -> String? {
+    public static func filename(fromContentDisposition value: String) -> String? {
         var plain: String?
         for part in value.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) {
             guard let eq = part.firstIndex(of: "=") else { continue }

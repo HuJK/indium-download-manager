@@ -44,11 +44,11 @@ enum BrowserScripts {
     static func sources(for plugin: InstalledPlugin, channel: Channel?, menu: Bool = false)
         -> [(script: PluginPageScript, source: String, atEnd: Bool)] {
         let world = world(for: plugin)
-        let root = plugin.directory.standardizedFileURL.path + "/"
+        let root = plugin.directory.standardizedFileURL
         func file(_ relative: String) -> URL? {
             let file = plugin.directory.appendingPathComponent(relative).standardizedFileURL
             // Only files inside the plugin's own folder.
-            return file.path.hasPrefix(root) ? file : nil
+            return file.isInside(root) ? file : nil
         }
         func read(_ relative: String) -> String? { file(relative).flatMap { try? String(contentsOf: $0, encoding: .utf8) } }
         let prelude = plugin.manifest.userscript.map { info in

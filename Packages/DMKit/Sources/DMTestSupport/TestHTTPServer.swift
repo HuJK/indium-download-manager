@@ -1,9 +1,4 @@
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
 
 /// A tiny HTTP/1.1 server on 127.0.0.1 for tests of real transports (one thread per connection,
 /// `Connection: close`). Port 0 is used, so it never collides with other servers on the machine.
@@ -38,7 +33,7 @@ public final class TestHTTPServer: @unchecked Sendable {
     }
 
     public let port: UInt16
-    private let listener: Int32
+    private let listener: TestSocket
     private let handler: @Sendable (Request) -> Reply
     private let lock = NSLock()
     private var stopped = false
@@ -52,31 +47,7 @@ public final class TestHTTPServer: @unchecked Sendable {
 
     public init(handler: @escaping @Sendable (Request) -> Reply) throws {
         self.handler = handler
-        #if canImport(Darwin)
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        #else
-        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
-        #endif
-        guard fd >= 0 else { throw POSIXError(.EIO) }
-        var yes: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let bound = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        guard bound == 0, listen(fd, 64) == 0 else {
-            close(fd)
-            throw POSIXError(.EADDRINUSE)
-        }
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
-        }
-        listener = fd
-        port = UInt16(bigEndian: addr.sin_port)
+        (listener, port) = try TestSocket.listening()
         let thread = Thread { [weak self] in self?.acceptLoop() }
         thread.start()
     }
@@ -89,39 +60,32 @@ public final class TestHTTPServer: @unchecked Sendable {
             return !stopped
         }
         if first {
-            shutdown(listener, Int32(SHUT_RDWR))
-            close(listener)
+            listener.shutDown()
+            listener.close()
         }
     }
 
     private func acceptLoop() {
         while true {
-            let client = accept(listener, nil, nil)
-            if client < 0 {
+            guard let client = listener.accepted() else {
                 if lock.withLock({ stopped }) { return }
                 continue
             }
             let thread = Thread { [weak self] in
                 self?.serve(client)
-                close(client)
+                client.close()
             }
             thread.start()
         }
     }
 
-    private func serve(_ client: Int32) {
-        #if canImport(Darwin)
-        var one: Int32 = 1
-        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-        #endif
+    private func serve(_ client: TestSocket) {
         var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 65536)
         let separator = Data("\r\n\r\n".utf8)
         var headerEnd: Range<Data.Index>?
         while headerEnd == nil {
-            let n = recv(client, &chunk, chunk.count, 0)
-            if n <= 0 { return }
-            buffer.append(chunk, count: n)
+            guard let data = client.read() else { return }
+            buffer.append(data)
             headerEnd = buffer.range(of: separator)
         }
         guard let end = headerEnd, let head = String(data: buffer[..<end.lowerBound], encoding: .utf8) else { return }
@@ -136,9 +100,8 @@ public final class TestHTTPServer: @unchecked Sendable {
         var body = Data(buffer[end.upperBound...])
         let length = Int(headers["content-length"] ?? "0") ?? 0
         while body.count < length {
-            let n = recv(client, &chunk, chunk.count, 0)
-            if n <= 0 { break }
-            body.append(chunk, count: n)
+            guard let data = client.read() else { break }
+            body.append(data)
         }
         let request = Request(method: String(requestLine[0]), path: String(requestLine[1]), headers: headers, body: body)
         lock.withLock { seen.append(request) }
@@ -168,16 +131,11 @@ public final class TestHTTPServer: @unchecked Sendable {
         }
     }
 
-    private func send(_ client: Int32, _ data: Data) -> Bool {
+    private func send(_ client: TestSocket, _ data: Data) -> Bool {
         data.withUnsafeBytes { raw -> Bool in
             var offset = 0
             while offset < raw.count {
-                #if canImport(Darwin)
-                let n = Darwin.send(client, raw.baseAddress! + offset, min(raw.count - offset, 64 << 10), 0)
-                #else
-                let n = Glibc.send(client, raw.baseAddress! + offset, min(raw.count - offset, 64 << 10), Int32(MSG_NOSIGNAL))
-                #endif
-                if n <= 0 { return false }
+                guard let n = client.write(UnsafeRawBufferPointer(rebasing: raw[offset ..< min(offset + (64 << 10), raw.count)])) else { return false }
                 offset += n
                 lock.withLock { sent += n }
             }

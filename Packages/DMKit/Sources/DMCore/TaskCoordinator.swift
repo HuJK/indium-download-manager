@@ -817,7 +817,7 @@ extension TaskCoordinator {
         let place = self.folder(for: named), fm = FileManager.default
         do {
             try fm.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: working.path) { try fm.moveItem(at: working, to: place) } else {
+            if fm.fileExists(atPath: working.path) { try working.move(to: place) } else {
                 try fm.createDirectory(at: place, withIntermediateDirectories: true)
             }
         } catch { return nil } // stays where it is; asked again at the end

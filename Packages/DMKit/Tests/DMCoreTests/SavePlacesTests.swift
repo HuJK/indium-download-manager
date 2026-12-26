@@ -226,9 +226,10 @@ final class SavePlacesTests: XCTestCase {
         XCTAssertEqual(SavePlaces(file: layout.supportRoot.appendingPathComponent("places.json")).all, [])
 
         let locked = root.appendingPathComponent("locked")
-        try fm.createDirectory(at: locked, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o555])
+        try fm.createDirectory(at: locked, withIntermediateDirectories: true)
         // Nothing is locked for root.
-        if getuid() != 0 { XCTAssertThrowsError(try later.add(locked)) }
+        if try setReadOnly(locked, true) { XCTAssertThrowsError(try later.add(locked)) }
+        try setReadOnly(locked, false)
     }
 
     /// Its task was deleted while the disk was away. What another device left there is not this app's.

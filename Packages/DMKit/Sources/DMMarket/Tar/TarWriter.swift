@@ -1,3 +1,4 @@
+import DMCore
 import Foundation
 
 extension TarArchive {
@@ -35,47 +36,33 @@ extension TarArchive {
     /// Archives every regular file and directory under `directory` (the directory itself is the root).
     /// `.git` and `.DS_Store` are skipped; symbolic links and special files are rejected.
     public static func pack(directory: URL) throws -> Data {
-        let fm = FileManager.default
-        let rootPath = directory.path
-        guard let walker = fm.enumerator(atPath: rootPath) else {
-            throw MarketError.fileSystem("Cannot read directory \(rootPath)")
-        }
         var entries: [Entry] = []
-        while let relative = walker.nextObject() as? String {
-            let fullPath = (rootPath as NSString).appendingPathComponent(relative)
-            let name = (relative as NSString).lastPathComponent
-            let attributes: [FileAttributeKey: Any]
-            do {
-                attributes = try fm.attributesOfItem(atPath: fullPath)  // lstat: does not follow links
-            } catch {
-                throw MarketError.fileSystem("Cannot read \(fullPath): \(error.localizedDescription)")
+        do {
+            try directory.walk { path, kind in
+                let name = (path as NSString).lastPathComponent
+                if name == ".git" || name == ".DS_Store" { return false }
+                switch kind {
+                case .folder: entries.append(.directory(path))
+                case .file: entries.append(try file(path, in: directory))
+                case .link: throw MarketError.unsupportedEntry(path: path, type: "symbolic link")
+                case .other: throw MarketError.unsupportedEntry(path: path, type: "special file")
+                }
+                return true
             }
-            let type = attributes[.type] as? FileAttributeType
-            if name == ".git" || name == ".DS_Store" {
-                if type == .typeDirectory { walker.skipDescendants() }
-                continue
-            }
-            switch type {
-            case .typeDirectory?:
-                entries.append(.directory(relative))
-            case .typeRegular?:
-                let permissions = (attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0o644
-                let data = try readFile(fullPath)
-                entries.append(.file(relative, data, executable: permissions & 0o111 != 0))
-            case .typeSymbolicLink?:
-                throw MarketError.unsupportedEntry(path: relative, type: "symbolic link")
-            default:
-                throw MarketError.unsupportedEntry(path: relative, type: "special file")
-            }
+        } catch let error as MarketError { throw error } catch {
+            throw MarketError.fileSystem("Cannot read directory \(directory.path): \(error.localizedDescription)")
         }
         return try write(entries)
     }
 
-    private static func readFile(_ path: String) throws -> Data {
+    private static func file(_ path: String, in directory: URL) throws -> Entry {
+        let url = directory.appendingPathComponent(path)
         do {
-            return try Data(contentsOf: URL(fileURLWithPath: path))
+            // (Windows knows nothing of this: there no file is a program by itself.)
+            let permissions = (try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0o644
+            return .file(path, try Data(contentsOf: url), executable: permissions & 0o111 != 0)
         } catch {
-            throw MarketError.fileSystem("Cannot read \(path): \(error.localizedDescription)")
+            throw MarketError.fileSystem("Cannot read \(url.path): \(error.localizedDescription)")
         }
     }
 }

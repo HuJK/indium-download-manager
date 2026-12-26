@@ -1,5 +1,6 @@
 @testable import DMLinux
 import Foundation
+import DMTestSupport
 import XCTest
 
 /// The container of the probe's daemon: a static executable (needs Go), with a few folders in the place of Alpine, so that
@@ -31,11 +32,12 @@ enum LinuxProbe {
 
     private static func run(_ tool: String, _ arguments: [String], in folder: URL) throws -> Bool {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [tool] + arguments
+        guard process.set(tool, arguments) else { throw XCTSkip("\(tool) is needed") }
         process.currentDirectoryURL = folder
         process.environment = ProcessInfo.processInfo.environment.merging(["CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "arm64", "COPYFILE_DISABLE": "1"]) { $1 }
+        #if !os(Windows)
         process.environment?["PATH", default: "/usr/bin:/bin"] += ":/opt/homebrew/bin:/usr/local/go/bin"
+        #endif
         try process.run()
         process.waitUntilExit()
         return process.terminationStatus == 0

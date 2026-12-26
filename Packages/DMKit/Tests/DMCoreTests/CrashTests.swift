@@ -1,7 +1,11 @@
-#if !os(Windows)
 import DMCore
 import Foundation
 import XCTest
+
+#if os(Windows)
+// It has none; the recorder writes the numbers that Linux has.
+private let SIGBUS: Int32 = 7, SIGTRAP: Int32 = 5
+#endif
 
 /// What is known at the next launch of how the app ended.
 final class CrashTests: XCTestCase {
@@ -14,12 +18,18 @@ final class CrashTests: XCTestCase {
 
     override func tearDown() { try? FileManager.default.removeItem(at: folder) }
 
+    #if os(Windows)
+    private let program = "crash-probe.exe"
+    #else
+    private let program = "crash-probe"
+    #endif
+
     /// Runs the probe. The signal it ended with (0: by itself), and what it left.
     private func end(_ how: String) throws -> (signal: Int32, report: CrashReport?) {
         let products = Bundle(for: Self.self).bundleURL.pathExtension == "xctest" ? Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
             : URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
         let process = Process(), file = folder.appendingPathComponent(how)
-        process.executableURL = products.appendingPathComponent("crash-probe")
+        process.executableURL = products.appendingPathComponent(program)
         process.arguments = [file.path, how]
         process.standardError = FileHandle.nullDevice
         // Swift's own way to tell of a crash, on Linux, goes on after a signal that was sent.
@@ -27,7 +37,12 @@ final class CrashTests: XCTestCase {
         try process.run()
         process.waitUntilExit()
         let report = CrashReport(try String(contentsOf: file, encoding: .utf8))
+        #if os(Windows)
+        // It ends with a number of the system's.
+        return (process.terminationReason == .uncaughtSignal || process.terminationStatus == 3 ? report?.signal ?? -1 : 0, report)
+        #else
         return (process.terminationReason == .uncaughtSignal ? process.terminationStatus : 0, report)
+        #endif
     }
 
     private let task = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
@@ -45,6 +60,8 @@ final class CrashTests: XCTestCase {
         XCTAssertLessThan(abs(r.date.timeIntervalSinceNow), 30)
         #if canImport(Darwin)
         XCTAssertTrue(r.frames.contains { $0.image == "crash-probe" && $0.build.count == 32 }, r.text)
+        #elseif os(Windows)
+        XCTAssertTrue(r.frames.contains { $0.image == "crash-probe.exe" && $0.build.count > 8 }, r.text)
         #else
         XCTAssertTrue(r.frames.contains { $0.image == "program" }, r.text)
         #endif
@@ -91,6 +108,7 @@ final class CrashTests: XCTestCase {
         }
     }
 
+    #if !os(Windows)
     func testWhatIsSentFromOutsideStillEndsIt() throws {
         let (signal, report) = try end("sent")
         XCTAssertEqual(signal, SIGSEGV)
@@ -100,6 +118,7 @@ final class CrashTests: XCTestCase {
         XCTAssertNotNil(aborted.report)
         XCTAssertNil(try end("fine").report)
     }
+    #endif
 
     /// MetricKit's JSON.
     func testTheSystemsReport() {
@@ -125,4 +144,3 @@ final class CrashTests: XCTestCase {
         XCTAssertNil(CrashReport("about Indium 1\n"))
     }
 }
-#endif

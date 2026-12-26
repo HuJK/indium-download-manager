@@ -340,6 +340,8 @@ public struct EngineCases {
             f.engine.start(task.id)
         }
         try await f.waitUntil("two of each arrive") { store in look(store); return asked("a").count >= 2 && asked("b").count >= 2 }
+        // The last of them came after it was looked.
+        look(f.store)
         try expectEqual(most, ["a": 2, "b": 2])
         f.engine.priority(one.id, [WantedFile(entry: one.entries[4].id, path: "4.txt", rank: 1)])
         try await f.waitUntil("all of them end", seconds: 15) { store in look(store); return [one, two].allSatisfy { store.task($0.id)?.state == .completed } }

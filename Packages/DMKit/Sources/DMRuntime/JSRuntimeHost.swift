@@ -229,7 +229,8 @@ enum Prelude {
 
     static func source(_ name: String) throws -> String {
         if let cached = cache.object(forKey: name as NSString) { return cached as String }
-        guard let url = Bundle.module.url(forResource: name, withExtension: "js", subdirectory: "JS")
+        guard let url = Bundle.app.url(forResource: name, withExtension: "js", subdirectory: "JS")
+                ?? Bundle.module.url(forResource: name, withExtension: "js", subdirectory: "JS")
                 ?? Bundle.module.url(forResource: name, withExtension: "js") else {
             throw JSRuntimeError.setupFailed("missing bundled \(name).js")
         }

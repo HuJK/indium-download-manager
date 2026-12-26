@@ -191,7 +191,7 @@ public final class JSONFileKeyValueStore: KeyValueStore, @unchecked Sendable {
             change(&next)
             guard next != values else { return }
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(next).write(to: fileURL, options: .atomic)
+            try JSONEncoder().encode(next).write(whole: fileURL)
             values = next
         }
     }

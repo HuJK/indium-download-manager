@@ -103,9 +103,20 @@ public final class Firewall: @unchecked Sendable {
         }
     }
 
+    #if os(Windows)
+    /// Windows looks nothing up, and has no sockets, before a program says that it uses them.
+    package static let beginSockets: Void = {
+        var about = WSADATA()
+        _ = WSAStartup(0x0202, &about)
+    }()
+    #endif
+
     package static func lookUp(_ host: String) async throws -> [IPAddress] {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                #if os(Windows)
+                Self.beginSockets
+                #endif
                 var hints = addrinfo()
                 #if canImport(Glibc)
                 hints.ai_socktype = Int32(SOCK_STREAM.rawValue)

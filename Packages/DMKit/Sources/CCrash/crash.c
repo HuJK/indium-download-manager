@@ -3,17 +3,7 @@
 #endif
 #include "CCrash.h"
 
-#if defined(_WIN32)
-
-int indium_crash_begin(const char *path, const char *about) { (void) path, (void) about; return 0; }
-void indium_crash_enter(const char *text, indium_crash_label *before) { (void) text; if (before != NULL) before->text[0] = 0; }
-void indium_crash_leave(const indium_crash_label *before) { (void) before; }
-void indium_crash_group(int number, const char *text) { (void) number, (void) text; }
-void indium_crash_ask(int (*whose)(void)) { (void) whose; }
-void indium_crash_note(const char *text) { (void) text; }
-size_t indium_crash_running(char *out, size_t size) { if (size > 0) out[0] = 0; return 0; }
-
-#else
+#if !defined(_WIN32) // crash_windows.c
 
 #include <errno.h>
 #include <fcntl.h>

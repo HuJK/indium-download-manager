@@ -38,7 +38,14 @@ final class URLSessionTransportTests: XCTestCase {
         try await cases().idleTimeout()
         #endif
     }
-    func testConnectionRefused() async throws { try await cases().connectionRefused() }
+    func testConnectionRefused() async throws {
+        #if os(Windows)
+        // It does not hear there that nobody listens, and waits a minute. CurlTransport is what the app has there.
+        throw XCTSkip("FoundationNetworking does not see a refused connection on Windows")
+        #else
+        try await cases().connectionRefused()
+        #endif
+    }
 }
 
 final class HTTPRedirectRulesTests: XCTestCase {

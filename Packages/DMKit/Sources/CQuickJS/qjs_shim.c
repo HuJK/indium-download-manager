@@ -3,6 +3,12 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <time.h>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <realtimeapiset.h>
+#pragma comment(lib, "mincore.lib")
+#endif
 
 typedef struct {
     _Atomic uint64_t deadline_ns;
@@ -17,6 +23,11 @@ static qjs_rt_state *state_of(JSRuntime *rt) {
 uint64_t qjs_now_ns(void) {
 #if defined(__APPLE__)
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#elif defined(_WIN32)
+    // Stands still while the computer sleeps, as the others do.
+    ULONGLONG now = 0;
+    QueryUnbiasedInterruptTimePrecise(&now);
+    return now * 100;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);

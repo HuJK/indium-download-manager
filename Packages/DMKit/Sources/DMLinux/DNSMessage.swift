@@ -1,7 +1,7 @@
 import Foundation
 
 /// The little of the DNS message format (RFC 1035) a forwarding name server needs: read one question,
-/// write its answers.
+/// write its answers, and read those of another server.
 enum DNSMessage {
     static let anyType: UInt16 = 255
 
@@ -96,6 +96,63 @@ enum DNSMessage {
         out[6] = UInt8(count >> 8)
         out[7] = UInt8(count & 0xff)
         return out
+    }
+
+    /// The records of a type (`anyType`: all) in a server's answer, whole: a name in one no longer points into the message.
+    /// Aliases on the way are left out, as the answer is given for the name that was asked. Nil: not an answer.
+    static func records(of type: UInt16, in message: [UInt8]) -> [Record]? {
+        guard message.count >= 12, message[2] & 0x80 != 0 else { return nil }
+        func number(_ at: Int) -> Int? { at + 2 <= message.count ? Int(message[at]) << 8 | Int(message[at + 1]) : nil }
+        /// The name at a place, and where it ends there.
+        func name(_ start: Int) -> (Data, Int)? {
+            var out = Data(), at = start, end: Int?
+            while at < message.count {
+                let length = Int(message[at])
+                if length == 0 { return (out + [0], end ?? at + 1) }
+                if length & 0xc0 == 0xc0 {
+                    // Only ever back, or it would never end.
+                    guard let to = number(at), to & 0x3fff < at else { return nil }
+                    end = end ?? at + 2
+                    at = to & 0x3fff
+                } else {
+                    guard length <= 63, at + 1 + length <= message.count, out.count + length + 2 <= 255 else { return nil }
+                    out.append(contentsOf: message[at...at + length])
+                    at += 1 + length
+                }
+            }
+            return nil
+        }
+        guard let questions = number(4), let answers = number(6) else { return nil }
+        var at = 12, found: [Record] = []
+        for _ in 0..<questions {
+            guard let (_, end) = name(at) else { return nil }
+            at = end + 4
+        }
+        for _ in 0..<answers {
+            guard let (_, head) = name(at), let kind = number(head), let high = number(head + 4), let low = number(head + 6),
+                  let length = number(head + 8), head + 10 + length <= message.count else { return nil }
+            let start = head + 10, end = start + length
+            at = end
+            guard type == anyType || kind == Int(type) else { continue }
+            // How many bytes there are before the names, and how many names.
+            let (before, names) = switch kind {
+            case 2, 5, 12, 39: (0, 1) // NS, CNAME, PTR, DNAME
+            case 15: (2, 1) // MX
+            case 33: (6, 1) // SRV
+            case 6: (0, 2) // SOA
+            default: (length, 0)
+            }
+            guard before <= length else { return nil }
+            var data = Data(message[start..<start + before]), next = start + before
+            for _ in 0..<names {
+                guard let (whole, after) = name(next), after <= end else { return nil }
+                data.append(whole)
+                next = after
+            }
+            data.append(contentsOf: message[next..<end])
+            found.append(Record(type: UInt16(kind), ttl: UInt32(high) << 16 | UInt32(low), data: data))
+        }
+        return found
     }
 
     /// The answer to something that is not a question we read; nil when it has no id to answer to, or is an answer itself.

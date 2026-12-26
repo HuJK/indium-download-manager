@@ -131,7 +131,7 @@ extension TaskCoordinator {
         case .app, .refused:
             guard let from, let to else { break }
             try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.moveItem(at: from, to: to)
+            try from.move(to: to)
             removeEmptyFolders(from.deletingLastPathComponent(), depth: entry.path.split(separator: "/").count)
         }
         store.update(task.id) { task in

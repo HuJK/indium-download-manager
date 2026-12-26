@@ -28,10 +28,10 @@ final class MarketService {
     @ObservationIgnored private let client: MarketClient
     @ObservationIgnored private let cache: MarketIndexCache
 
-    init(layout: StorageLayout, plugins: PluginRegistry) {
+    init(layout: StorageLayout, plugins: PluginRegistry, transport: any HTTPTransport = URLSessionTransport.shared) {
         self.layout = layout
         self.plugins = plugins
-        client = MarketClient(stateStore: JSONFileKeyValueStore(fileURL: layout.marketStateFile))
+        client = MarketClient(transport: transport, stateStore: JSONFileKeyValueStore(fileURL: layout.marketStateFile))
         cache = MarketIndexCache(directory: layout.marketIndexesDir)
         list = SourceList(presets: OfficialSource.presets(for: BuildFlavor.current),
                           file: BuildFlavor.current.canManageSources ? layout.marketSourcesFile : nil)
@@ -153,7 +153,7 @@ final class MarketService {
         if !FileManager.default.fileExists(atPath: file.path) {
             guard let data = try? await client.icon(offer.entry, list: offer.source.indexURL) else { return nil }
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: file, options: .atomic)
+            try? data.write(whole: file)
         }
         return FileManager.default.fileExists(atPath: file.path) ? file : nil
     }
@@ -326,7 +326,7 @@ final class MarketService {
     func finish(_ prepared: Prepared) throws {
         defer { discard(prepared) }
         let plugin = try plugins.install(from: prepared.folder, namespace: prepared.source.id, reviewed: prepared.reviewed)
-        try JSONEncoder().encode(prepared.release).write(to: releaseFile(plugin.id), options: .atomic)
+        try JSONEncoder().encode(prepared.release).write(whole: releaseFile(plugin.id))
     }
 
     // MARK: Where a plugin comes from (plan section 15, how a plugin is published)

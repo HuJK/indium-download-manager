@@ -100,11 +100,10 @@ protocol FilePlaying: AnyObject {
 /// The texts that come with the core.
 enum CoreText {
     static func script(_ name: String) -> String {
+        var url = Bundle.app.url(forResource: name, withExtension: "js")
         #if SWIFT_PACKAGE
-        let bundle = Bundle.module
-        #else
-        let bundle = Bundle.main
+        url = url ?? Bundle.module.url(forResource: name, withExtension: "js")
         #endif
-        return bundle.url(forResource: name, withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        return url.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
     }
 }

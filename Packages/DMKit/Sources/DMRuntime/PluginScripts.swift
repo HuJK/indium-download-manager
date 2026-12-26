@@ -96,7 +96,7 @@ enum PluginScripts {
     static func source(_ directory: URL, _ entry: String) throws -> String {
         let root = directory.standardizedFileURL
         let url = root.appendingPathComponent(entry).standardizedFileURL
-        guard url.path.hasPrefix(root.path.hasSuffix("/") ? root.path : root.path + "/") else {
+        guard url.isInside(root) else {
             throw JSRuntimeError.setupFailed("script \(entry) is outside the plugin folder")
         }
         do {

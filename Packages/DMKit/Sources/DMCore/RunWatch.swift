@@ -75,7 +75,7 @@ public final class RunWatch {
         save()
     }
 
-    private func save() { try? JSONEncoder().encode(run).write(to: state, options: .atomic) }
+    private func save() { try? JSONEncoder().encode(run).write(whole: state) }
 
     public nonisolated static var boot: Int { Int(Date().timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime) }
 }

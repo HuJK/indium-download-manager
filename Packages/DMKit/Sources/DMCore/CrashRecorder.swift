@@ -34,6 +34,11 @@ public enum CrashRecorder {
         guard error == 0 else { throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO) }
     }
 
+    #if os(Windows)
+    /// After another part of the program came that wants to know of crashes, too (Java).
+    public static func again() { indium_crash_again() }
+    #endif
+
     /// Does the work under its label, on this thread.
     public static func run<T>(_ label: RunLabel?, _ work: () throws -> T) rethrows -> T {
         guard let label else { return try work() }

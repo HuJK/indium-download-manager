@@ -4,6 +4,9 @@ import DMLinux
 import DMTestSupport
 @testable import DMWasm
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 
 /// The same plug-in in every environment (Probe/README.md), and the same answers from each: what the interface
@@ -165,11 +168,14 @@ final class ProgramTests: XCTestCase {
     func testACompiledComponentIsKept() throws {
         let file = Self.probe.appendingPathComponent("wasm/probe-task.wasm"), kept = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).cwasm")
         defer { try? FileManager.default.removeItem(at: kept) }
-        let first = try WasmModule(file, cache: kept)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
-        // (Read from there: the component itself is not looked at.)
-        let second = try WasmModule(file.deletingLastPathComponent().appendingPathComponent("not there"), cache: kept)
-        XCTAssertEqual(first.functions, second.functions)
+        // (Windows lets nobody write to a file whose code is in use.)
+        do {
+            let first = try WasmModule(file, cache: kept)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
+            // (Read from there: the component itself is not looked at.)
+            let second = try WasmModule(file.deletingLastPathComponent().appendingPathComponent("not there"), cache: kept)
+            XCTAssertEqual(first.functions, second.functions)
+        }
         try Data("damaged".utf8).write(to: kept)
         XCTAssertTrue(try WasmModule(file, cache: kept).has("engine.start"))
     }
@@ -184,6 +190,7 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["local_two"])
     }
 
+    #if canImport(Darwin)
     private static var threads: [String] {
         var list: thread_act_array_t?, count: mach_msg_type_number_t = 0
         guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return [] }
@@ -193,6 +200,10 @@ final class ProgramTests: XCTestCase {
             return String(cString: name)
         }
     }
+    #else
+    // Nobody tells their names there.
+    private static let threads: [String] = []
+    #endif
 
     // MARK: What is wanted
 
@@ -326,8 +337,13 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(folder, .object(["text": .string("hello there"), "size": .number(11), "old": .bool(false), "outside": .bool(true)]))
         // The folder is seen as it is from both sides: a name the disk would change is refused, and what is reported is there.
         let names = try await run("names")
+        #if os(Windows)
+        let forbidden = "\"*:<>?\\|", reserved = true
+        #else
+        let forbidden = ":", reserved = false
+        #endif
         XCTAssertEqual(names.engineState, .object(["colon": .bool(true), "own": .string("direct"), "mode": .string("direct"), "names": .string("utf8"),
-                                             "forbidden": .string(":"), "reserved": .bool(false), "maxName": .number(255)]), names.entries.first?.error ?? "")
+                                             "forbidden": .string(forbidden), "reserved": .bool(reserved), "maxName": .number(255)]), names.entries.first?.error ?? "")
         XCTAssertEqual(names.entries.map { [$0.path, $0.name] }, [[".config", "a.txt"], ["", "b.txt"]])
         for (entry, text) in zip(names.entries, ["dot", "one"]) {
             let place = layout.destination(for: entry, in: names, fallbackName: "?")

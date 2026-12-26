@@ -4,7 +4,7 @@
 // A thread says whose work it does (a label). What happens in the end needs no memory and takes no lock: a few lines into a file that is
 // open already. Then everything goes on as without this, so that the system's own report is the same.
 //
-// Apple platforms, Linux and Android; elsewhere these do nothing.
+// Apple platforms, Linux, Android and Windows.
 
 #ifndef INDIUM_CCRASH_H
 #define INDIUM_CCRASH_H
@@ -22,6 +22,11 @@ typedef struct { char text[INDIUM_CRASH_LABEL]; } indium_crash_label;
 /// Once, before anything else runs: empties `path` and writes there when the time comes. `about` is the first line of it.
 /// 0, or an errno.
 int indium_crash_begin(const char *path, const char *about);
+
+#if defined(_WIN32)
+/// Another part of the program (Java) may have put itself in this one's place meanwhile: it comes first again, and tells the other.
+void indium_crash_again(void);
+#endif
 
 /// The calling thread does this work from now on; one line of text. `before` gets what it did until now, for `leave`; NULL: it does nothing else as
 /// long as it lives.

@@ -1,5 +1,7 @@
 @testable import DMMarket
+import DMTestSupport
 import Foundation
+import XCTest
 
 /// A git repository with a signing key of its own.
 struct GitAuthor {
@@ -15,7 +17,13 @@ struct GitAuthor {
     init(in directory: URL) throws {
         self.directory = directory
         let keyFile = directory.appendingPathComponent("key")
+        #if os(Windows)
+        // Foundation loses an argument there that is empty.
+        try Data("@ssh-keygen -q -t ed25519 -N \"\" -C release -f key".utf8).write(to: directory.appendingPathComponent("make-key.cmd"))
+        _ = try Self.run("cmd", ["/c", "make-key.cmd"], in: directory)
+        #else
         _ = try Self.run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "release", "-f", keyFile.path], in: directory)
+        #endif
         key = try AuthorKey(openSSH: try String(contentsOf: directory.appendingPathComponent("key.pub"), encoding: .utf8))
         printedFingerprint = try String(Self.run("ssh-keygen", ["-lf", keyFile.path + ".pub"], in: directory).split(separator: " ")[1])
         _ = try Self.run("git", ["init", "-q", "repo"], in: directory)
@@ -32,8 +40,7 @@ struct GitAuthor {
 
     static func run(_ tool: String, _ arguments: [String], in directory: URL) throws -> String {
         let process = Process(), output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [tool] + arguments
+        guard process.set(tool, arguments) else { throw XCTSkip("no \(tool) on this computer") }
         process.currentDirectoryURL = directory
         process.standardOutput = output
         var environment = ProcessInfo.processInfo.environment

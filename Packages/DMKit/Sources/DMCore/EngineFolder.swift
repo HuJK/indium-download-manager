@@ -13,6 +13,10 @@ public enum EngineFolder {
         guard !path.hasPrefix("/"), !parts.isEmpty, !path.contains("\0"), !path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..") else {
             throw EngineContractError.pathOutsideTaskFolder(path)
         }
+        #if os(Windows)
+        // There a "\\" separates names, and what follows a ":" is another file behind the one of that name.
+        guard !path.contains(where: { $0 == "\\" || $0 == ":" }) else { throw EngineContractError.pathOutsideTaskFolder(path) }
+        #endif
         return parts
     }
 
@@ -25,9 +29,9 @@ public enum EngineFolder {
         lazy var abilities = FolderAbilities(of: folder)
         for part in try parts(path) {
             url.appendPathComponent(part)
-            let type = type(of: url)
-            if type == S_IFLNK { throw EngineContractError.pathOutsideTaskFolder(path) }
-            if making, type == nil { try abilities.check(part) }
+            let kind = FileKind(at: url)
+            if kind == .link { throw EngineContractError.pathOutsideTaskFolder(path) }
+            if making, kind == nil { try abilities.check(part) }
         }
         return url
     }
@@ -35,21 +39,15 @@ public enum EngineFolder {
     /// A file an engine made at `path`: there, and a file.
     public static func file(_ path: String, in folder: URL) throws -> URL? {
         let url = try url(path, in: folder)
-        return type(of: url) == S_IFREG ? url : nil
+        return FileKind(at: url) == .file ? url : nil
     }
 
     /// Takes away the links an engine left there, before one runs in it again (one may be from a version
     /// that let it make them).
     public static func removeLinks(in folder: URL) {
-        guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { return }
-        for case let url as URL in walker where (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
-            try? FileManager.default.removeItem(at: url)
+        try? folder.walk(all: false) { path, kind in
+            if kind == .link { try? FileManager.default.removeItem(at: folder.appendingPathComponent(path)) }
+            return true
         }
-    }
-
-    /// What is there itself, not what a link leads to; nil when there is nothing.
-    private static func type(of url: URL) -> mode_t? {
-        var info = stat()
-        return lstat(url.path, &info) == 0 ? info.st_mode & S_IFMT : nil
     }
 }

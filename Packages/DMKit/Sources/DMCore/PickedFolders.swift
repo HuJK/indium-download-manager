@@ -66,7 +66,7 @@ public final class PickedFolders: @unchecked Sendable {
             change(&folders)
             if folders != old, let file {
                 try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? JSONEncoder().encode(folders).write(to: file, options: .atomic)
+                try? JSONEncoder().encode(folders).write(whole: file)
             }
             return Set(folders.map(\.place))
         }

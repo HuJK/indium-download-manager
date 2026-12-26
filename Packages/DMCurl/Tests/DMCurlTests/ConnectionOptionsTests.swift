@@ -38,7 +38,7 @@ final class ConnectionOptionsTests: XCTestCase {
         XCTAssertEqual(asked.all, ["127.0.0.1 127.0.0.1:\(proxy.port)"], "the one connection there is goes to the proxy")
     }
 
-    #if !canImport(Darwin)
+    #if !canImport(Darwin) && !os(Windows) && !HAS_OWN_CURL
     /// The system's libcurl cannot: it says so, and does not go out as itself.
     func testWithoutTheChangedLibcurlThereIsNoFingerprint() async throws {
         do {
@@ -170,34 +170,22 @@ private final class OneShotServer: @unchecked Sendable {
     }
 
     init(_ talk: @escaping @Sendable (_ read: (Int) -> Data?, _ write: (Data) -> Void) -> String) throws {
-        #if canImport(Glibc)
-        let listener = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
-        #else
-        let listener = socket(AF_INET, SOCK_STREAM, 0)
-        #endif
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let bound = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, length) == 0 && listen(listener, 1) == 0 && getsockname(listener, $0, &length) == 0 }
-        }
-        guard bound else { throw POSIXError(.EADDRINUSE) }
-        port = UInt16(bigEndian: address.sin_port)
+        let (listener, port) = try TestSocket.listening()
+        self.port = port
         DispatchQueue.global().async { [self] in
-            let peer = accept(listener, nil, nil)
-            close(listener)
-            found = talk({ count in
-                var data = Data()
-                while data.count < count {
-                    var buffer = [UInt8](repeating: 0, count: count - data.count)
-                    let got = recv(peer, &buffer, buffer.count, 0)
-                    guard got > 0 else { return nil }
-                    data += buffer[..<got]
-                }
-                return data
-            }, { data in data.withUnsafeBytes { _ = send(peer, $0.baseAddress, $0.count, 0) } })
-            close(peer)
+            let peer = listener.accepted()
+            listener.close()
+            found = peer.map { peer in
+                talk({ count in
+                    var data = Data()
+                    while data.count < count {
+                        guard let more = peer.read(count - data.count) else { return nil }
+                        data += more
+                    }
+                    return data
+                }, { data in data.withUnsafeBytes { _ = peer.write($0) } })
+            }
+            peer?.close()
             done.signal()
         }
     }

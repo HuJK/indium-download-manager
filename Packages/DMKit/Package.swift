@@ -25,14 +25,42 @@ let cryptoExtras: Target.Dependency = .product(
 // CryptoKit on Apple platforms and swift-crypto, which has the same API, elsewhere.
 // The iOS app (XcodeGen project one level up) links DMCore, DMRuntime, DMMarket and DMApple.
 // DMLinux runs daemon plugins in the Linux environment: on Apple platforms through the ish-arm64
-// fork, a prebuilt library (Binaries/, made by ../../Linux/build.sh); elsewhere it has no backend.
+// fork, a prebuilt library (Binaries/, made by ../../Linux/build.sh); elsewhere through the same as a shared library, and
+// without one it has no backend.
 
 /// ../../Wasm/build.sh makes it, for Apple platforms (it is large, and not in the repository). Without it the rest builds:
 /// the core, market-tool and their tests.
 #if os(macOS)
 let hasWasm = FileManager.default.fileExists(atPath: Context.packageDirectory + "/Binaries/IndiumWasm.xcframework")
+let wasmLibrary = Target.binaryTarget(name: "CIndiumWasm", path: "Binaries/IndiumWasm.xcframework"), wasmSettings: [LinkerSetting] = []
+#elseif os(Windows)
+// A DLL (../../Windows/scripts/build-wasm.sh).
+let hasWasm = FileManager.default.fileExists(atPath: Context.packageDirectory + "/Binaries/windows-x64/indium_wasm.lib")
+let wasmLibrary = Target.systemLibrary(name: "CIndiumWasm", path: "Sources/CIndiumWasmWindows")
+let wasmSettings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/windows-x64"])]
 #else
 let hasWasm = false
+let wasmLibrary = Target.systemLibrary(name: "CIndiumWasm"), wasmSettings: [LinkerSetting] = []
+#endif
+
+/// The Linux environment's library. Apple's is an xcframework in the repository. Windows has a DLL (../../Linux/build.sh
+/// windows-x64), which has to be found next to the program that runs; Linux a shared library in the folder INDIUM_RUNTIME.
+/// Without it the rest builds.
+#if os(Windows)
+let libraries = Context.packageDirectory + "/Binaries/windows-x64"
+let hasLinux = FileManager.default.fileExists(atPath: libraries + "/indium_linux.lib")
+let linuxLibrary: [Target] = [.target(name: "CNameLookup")] + (hasLinux ? [.systemLibrary(name: "CIndiumLinux", path: "Sources/CIndiumLinuxWindows")] : [])
+let linuxDependencies: [Target.Dependency] = ["CNameLookup"] + (hasLinux ? ["CIndiumLinux"] : [])
+let linuxSettings: [LinkerSetting] = hasLinux ? [.unsafeFlags(["-L" + libraries])] : []
+#elseif os(Linux)
+let runtime = Context.environment["INDIUM_RUNTIME"]
+let linuxLibrary: [Target] = runtime == nil ? [] : [.systemLibrary(name: "CIndiumLinux")]
+let linuxDependencies: [Target.Dependency] = runtime == nil ? [] : ["CIndiumLinux"]
+let linuxSettings: [LinkerSetting] = runtime.map { [.unsafeFlags(["-L" + $0])] } ?? []
+#else
+let linuxLibrary: [Target] = [.binaryTarget(name: "CIndiumLinux", path: "Binaries/IndiumLinux.xcframework")]
+let linuxDependencies: [Target.Dependency] = [.target(name: "CIndiumLinux", condition: .when(platforms: [.iOS, .macOS]))]
+let linuxSettings: [LinkerSetting] = []
 #endif
 
 let package = Package(
@@ -53,12 +81,14 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.0.0"),
     ],
-    targets: [
+    targets: linuxLibrary + [
         // The L3 firewall's rule table, asked from C by the Linux environment and libtorrent.
         .target(name: "CFirewall"),
         // What native code was doing when it ended the app.
         .target(name: "CCrash"),
-        .target(name: "DMCore", dependencies: ["CFirewall", "CCrash"]),
+        // System calls that Swift's own C library modules leave out.
+        .target(name: "CSystem"),
+        .target(name: "DMCore", dependencies: ["CFirewall", "CCrash", "CSystem"]),
         .target(
             name: "CQuickJS",
             path: "Sources/CQuickJS",
@@ -81,22 +111,18 @@ let package = Package(
         // What the local proxy of web pages reads, asks and keeps; how it connects is each platform's.
         .target(name: "DMSniff", dependencies: ["DMCore"]),
         .target(name: "DMMarket", dependencies: ["DMCore", crypto]),
-        .binaryTarget(name: "CIndiumLinux", path: "Binaries/IndiumLinux.xcframework"),
-        .target(name: "DMLinux", dependencies: [
-            "CFirewall", "DMCore", "DMRuntime", crypto,
-            .target(name: "CIndiumLinux", condition: .when(platforms: [.iOS, .macOS])),
-        ]),
+        .target(name: "DMLinux", dependencies: ["CFirewall", "DMCore", "DMRuntime", crypto] + linuxDependencies, linkerSettings: linuxSettings),
         .executableTarget(name: "market-tool", dependencies: ["DMMarket", "DMCore", crypto]),
         .target(name: "DMTestSupport", dependencies: ["DMCore", "DMRuntime", "DMWeb"]),
         // Ends as native code ends the app, for CrashTests.
         .executableTarget(name: "crash-probe", dependencies: ["DMCore"], path: "Tests/CrashProbe"),
         .testTarget(name: "DMCoreTests", dependencies: ["DMCore", "DMTestSupport", "crash-probe"]),
         .testTarget(name: "DMRuntimeTests", dependencies: ["DMRuntime", "DMCore", "DMTestSupport", crypto], exclude: ["Fixtures"]),
-        .testTarget(name: "DMMarketTests", dependencies: ["DMMarket", "DMCore"]),
-        .testTarget(name: "DMLinuxTests", dependencies: ["DMLinux", "DMRuntime", "DMCore", "DMTestSupport", crypto], exclude: ["asker", "files", "jail"]),
+        .testTarget(name: "DMMarketTests", dependencies: ["DMMarket", "DMCore", "DMTestSupport"]),
+        .testTarget(name: "DMLinuxTests", dependencies: ["DMLinux", "DMRuntime", "DMCore", "DMTestSupport", crypto], exclude: ["asker", "call", "files", "jail", "listen"]),
     ] + (hasWasm ? [
-        .binaryTarget(name: "CIndiumWasm", path: "Binaries/IndiumWasm.xcframework"),
-        .target(name: "DMWasm", dependencies: ["DMCore", "DMRuntime", "CIndiumWasm"]),
+        wasmLibrary,
+        .target(name: "DMWasm", dependencies: ["DMCore", "DMRuntime", "CIndiumWasm"], linkerSettings: wasmSettings),
         // One plug-in in every environment, and the same answers from each.
         .testTarget(name: "ProgramTests", dependencies: ["DMCore", "DMRuntime", "DMWasm", "DMLinux", "DMTestSupport"], exclude: ["Probe"]),
     ] : [])

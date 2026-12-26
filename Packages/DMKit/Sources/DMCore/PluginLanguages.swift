@@ -148,7 +148,7 @@ public struct PluginTexts: Codable, Hashable, Sendable {
 extension PluginManifest {
     /// The plugin as this user reads it: every text the app draws, in one of the plugin's languages.
     /// Nothing but texts changes. `textLanguage` says which one it became.
-    public func localized(for preferred: [String] = Locale.preferredLanguages) -> PluginManifest {
+    public func localized(for preferred: [String] = Locale.appLanguages) -> PluginManifest {
         var manifest = self
         let chosen = LanguageTag.choose(for: preferred, source: language, fallback: defaultLanguage,
                                         translated: (locales ?? [:]).keys.sorted())

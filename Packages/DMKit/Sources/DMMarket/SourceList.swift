@@ -1,3 +1,4 @@
+import DMCore
 import Foundation
 
 /// One line of the user's list of update sources (user decision 2026-12-22): where plugins are installed
@@ -81,7 +82,7 @@ public struct SourceList: Sendable {
     private func save() {
         guard let file else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(File(sources: sources, formerKeys: formerKeys)).write(to: file, options: .atomic)
+        try? JSONEncoder().encode(File(sources: sources, formerKeys: formerKeys)).write(whole: file)
     }
 
     public func source(_ id: String) -> UpdateSource? { sources.first { $0.id == id } }

@@ -24,7 +24,7 @@ public struct InstalledPlugin: Identifiable, Hashable, Sendable {
     public var installedAt = Date.distantPast
 
     /// What the user reads, best first (BCP 47); `manifest.textLanguage` is what the plugin's texts are in.
-    public var languages: [String] = Locale.preferredLanguages
+    public var languages: [String] = Locale.appLanguages
 
     /// The user's own rules for this plugin (its settings page), asked before what it declared.
     public var userFirewall = FirewallRules()
@@ -119,7 +119,7 @@ public final class PluginRegistry {
     }
 
     public init(layout: StorageLayout, builtinDirectory: URL?, preinstalled: Preinstalled? = nil, secrets: SecretStore? = nil,
-                excludedBuiltins: Set<String> = [], languages: [String] = Locale.preferredLanguages) {
+                excludedBuiltins: Set<String> = [], languages: [String] = Locale.appLanguages) {
         self.languages = languages
         self.layout = layout
         self.builtinDirectory = builtinDirectory
@@ -151,7 +151,7 @@ public final class PluginRegistry {
         }
         guard brought != before else { return }
         try? FileManager.default.createDirectory(at: layout.pluginStateDir, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(brought.sorted()).write(to: record, options: .atomic)
+        try? JSONEncoder().encode(brought.sorted()).write(whole: record)
     }
 
     public func plugin(_ id: String) -> InstalledPlugin? { plugins.first { $0.id == id } }
@@ -295,7 +295,7 @@ public final class PluginRegistry {
             return
         }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(permissions).write(to: file, options: .atomic)
+        try JSONEncoder().encode(permissions).write(whole: file)
     }
 
     /// A market's index as it is now, for the versions installed (keys are plugin ids local to the
@@ -333,7 +333,7 @@ public final class PluginRegistry {
         let first = installedFile("\(namespace)/\(manifest.id)")
         if !fm.fileExists(atPath: first.path) {
             try? fm.createDirectory(at: first.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? JSONEncoder().encode(Date()).write(to: first, options: .atomic)
+            try? JSONEncoder().encode(Date()).write(whole: first)
         }
         reload()
         guard let installed = plugin("\(namespace)/\(manifest.id)") else {
@@ -387,7 +387,7 @@ public final class PluginRegistry {
         guard let manifest = try? PluginManifest.load(from: folder) else { return nil }
         if manifest.isGopeedCompat {
             try? fm.createDirectory(at: probe.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? JSONEncoder().encode(Cached(key: key, manifest: manifest)).write(to: probe, options: .atomic)
+            try? JSONEncoder().encode(Cached(key: key, manifest: manifest)).write(whole: probe)
         }
         return manifest
     }
@@ -453,7 +453,7 @@ public final class PluginRegistry {
         }
         if values.keys.contains(where: { secrets == nil || !secret.contains($0) }) {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(saved).write(to: file, options: .atomic)
+            try JSONEncoder().encode(saved).write(whole: file)
         }
         let after = settingValues(for: id)
         let changed = Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }.sorted()
@@ -490,7 +490,7 @@ public final class PluginRegistry {
         let file = firewallFile(id)
         if rules.isEmpty { try? FileManager.default.removeItem(at: file) } else {
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? JSONEncoder().encode(rules).write(to: file, options: .atomic)
+            try? JSONEncoder().encode(rules).write(whole: file)
         }
         onFirewallChange?(id)
     }
@@ -538,7 +538,7 @@ public final class PluginRegistry {
         var saved = (try? JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: file))) ?? [:]
         saved[key] = value
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(saved).write(to: file, options: .atomic)
+        try? JSONEncoder().encode(saved).write(whole: file)
     }
 
     /// Each plugin's state folder is in it.

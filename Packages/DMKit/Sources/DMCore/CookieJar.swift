@@ -114,7 +114,7 @@ public struct CookieSnapshots: Sendable {
     public func save(_ name: String, from jar: CookieJar) async throws {
         let stored = await jar.allCookies().map(Stored.init)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(stored).write(to: try file(name), options: .atomic)
+        try JSONEncoder().encode(stored).write(whole: try file(name))
     }
 
     /// Replaces every cookie in the jar with the saved ones.

@@ -56,7 +56,7 @@ public final class LogFile {
             if (try? handle.seekToEnd()) != nil, (try? handle.write(contentsOf: data)) != nil { return written += 1 }
         }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? lines.compactMap(Self.encoded).reduce(Data(), +).write(to: file, options: .atomic)
+        try? lines.compactMap(Self.encoded).reduce(Data(), +).write(whole: file)
         written = lines.count
     }
 

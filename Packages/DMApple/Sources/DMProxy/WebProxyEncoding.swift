@@ -9,8 +9,8 @@ import zlib
 /// Undoes one content coding (`gzip`, `deflate`, `br`) as the body arrives: zlib for the first
 /// two, which says where the compressed data ends (a gzip body may hold several members), and
 /// the Compression framework for Brotli.
-final class WebProxyContentDecoder {
-    enum Failure: Error { case corrupt }
+final class WebProxyContentDecoder: WebProxyContentDecoding {
+    typealias Failure = WebProxyContentCoding.Corrupt
 
     private enum Format { case gzip, deflate, brotli }
 
@@ -48,7 +48,7 @@ final class WebProxyContentDecoder {
     func finish() throws -> Data {
         let out = try drain(finishing: true)
         // The data stopped short of its end (an empty body is no file either way).
-        if !ended, open || !pending.isEmpty { throw Failure.corrupt }
+        if !ended, open || !pending.isEmpty { throw Failure() }
         return out
     }
 
@@ -72,7 +72,7 @@ final class WebProxyContentDecoder {
             if !open {
                 guard let bits = try windowBits() else { return out }
                 guard inflateInit2_(&zlib, bits, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
-                    throw Failure.corrupt
+                    throw Failure()
                 }
                 open = true
             }
@@ -122,7 +122,7 @@ final class WebProxyContentDecoder {
                 case Z_STREAM_END: memberEnded = true
                 case Z_OK: break
                 case Z_BUF_ERROR where zlib.avail_in == 0: break // needs more input
-                default: throw Failure.corrupt
+                default: throw Failure()
                 }
             } while !memberEnded && (zlib.avail_in > 0 || zlib.avail_out == 0)
             return Int(zlib.avail_in)
@@ -134,7 +134,7 @@ final class WebProxyContentDecoder {
     private func decodeBrotli(finishing: Bool) throws -> Data {
         if !open {
             guard compression_stream_init(&brotli, COMPRESSION_STREAM_DECODE, COMPRESSION_BROTLI) == COMPRESSION_STATUS_OK else {
-                throw Failure.corrupt
+                throw Failure()
             }
             open = true
         }
@@ -162,11 +162,11 @@ final class WebProxyContentDecoder {
                 case COMPRESSION_STATUS_OK:
                     // More input to take, or output that did not fit yet.
                     if brotli.dst_size > 0, brotli.src_size == 0 || (brotli.src_size == before && produced == 0) {
-                        if finishing { throw Failure.corrupt } // the data stopped short
+                        if finishing { throw Failure() } // the data stopped short
                         return
                     }
                 default:
-                    throw Failure.corrupt
+                    throw Failure()
                 }
             }
         }

@@ -224,12 +224,12 @@ public final class StreamEngine: DownloadEngine {
             var left = [folder.appendingPathComponent(Self.work)]
             // The film as far as it came. A finished one has been put in its place.
             if let plan = task.engineState.flatMap({ try? Self.decode($0) }) { left.append(folder.appendingPathComponent(plan.output)) }
-            left.forEach { try? FileManager.default.removeItem(at: $0) }
+            left.forEach { $0.discard() }
             // What was still being written.
-            if let closing { Task { await closing.value; left.forEach { try? FileManager.default.removeItem(at: $0) } } }
+            if let closing { Task { await closing.value; left.forEach { $0.discard() } } }
             if deleteFiles, let root = coordinator.layout?.root(for: task) {
                 for case let saved? in task.entries.map(\.savedPath) {
-                    try? FileManager.default.removeItem(at: root.appendingPathComponent(saved))
+                    root.appendingPathComponent(saved).discard()
                 }
             }
         }

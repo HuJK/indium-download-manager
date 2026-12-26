@@ -191,25 +191,11 @@ final class LinuxDaemonEngineTests: XCTestCase {
         for folder in [dir, pack.appendingPathComponent("opt")] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         try Data(#"""
         { "id": "asker", "name": "Asker", "version": "1", "type": "daemon",
-          "runtime": { "env": "linux", "image": "alpine:3.22.8", "overlay": "overlay.zip", "init": "/opt/asker", "port": 7311,
+          "runtime": { "env": "linux", "image": "alpine:3.22.8", "overlay": "overlay.tar", "init": "/opt/asker", "port": 7311,
                        "accepts": { "urls": ["*://a.test/*"] }, "parameters": ["url", "firewall", { "file": ["list"] }], "permissions": { "web": { "navigate": ["a.test"] } } } }
         """#.utf8).write(to: dir.appendingPathComponent("plugin.json"))
-        func run(_ tool: String, _ arguments: [String], in folder: URL) throws -> Bool {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = [tool] + arguments
-            process.currentDirectoryURL = folder
-            process.environment = ProcessInfo.processInfo.environment.merging(["CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "arm64"]) { $1 }
-            process.environment?["PATH", default: "/usr/bin:/bin"] += ":/opt/homebrew/bin:/usr/local/go/bin"
-            try process.run()
-            process.waitUntilExit()
-            return process.terminationStatus == 0
-        }
-        guard try run("go", ["build", "-o", pack.appendingPathComponent("opt/asker").path, "."],
-                      in: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("asker")) else {
-            throw XCTSkip("the test program did not build (Go missing?)")
-        }
-        XCTAssertTrue(try run("zip", ["-qr", dir.appendingPathComponent("overlay.zip").path, "opt"], in: pack))
+        try Guests.program(URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("asker"), to: pack.appendingPathComponent("opt/asker"))
+        try Guests.pack(pack, ["opt"], to: dir.appendingPathComponent("overlay.tar"))
         return try registry.install(from: dir, namespace: "local")
     }
 
@@ -239,22 +225,10 @@ final class LinuxDaemonEngineTests: XCTestCase {
         let host = root.appendingPathComponent("host"), pack = root.appendingPathComponent("pack")
         for folder in [host, pack.appendingPathComponent("etc")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
         try Data("the app's".utf8).write(to: host.appendingPathComponent("secret.txt"))
-        let build = Process()
-        build.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        build.arguments = ["go", "build", "-o", pack.appendingPathComponent("jail").path, "."]
-        build.currentDirectoryURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("jail")
-        build.environment = ProcessInfo.processInfo.environment.merging(["CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "arm64"]) { $1 }
-        build.environment?["PATH", default: "/usr/bin"] += ":/opt/homebrew/bin:/usr/local/go/bin"
-        try build.run()
-        build.waitUntilExit()
-        guard build.terminationStatus == 0 else { throw XCTSkip("the test program did not build (Go missing?)") }
+        try Guests.program(URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("jail"), to: pack.appendingPathComponent("jail"))
         try Data("the victim's".utf8).write(to: pack.appendingPathComponent("secret.txt"))
         for (who, files) in [("victim", ["jail", "etc", "secret.txt"]), ("attacker", ["jail", "etc"]), ("mover", ["jail", "etc"])] {
-            let tar = Process()
-            tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-            tar.arguments = ["-cf", root.appendingPathComponent(who + ".tar").path, "-C", pack.path] + files
-            try tar.run()
-            tar.waitUntilExit()
+            try Guests.pack(pack, files, to: root.appendingPathComponent(who + ".tar"))
         }
 
         let environment = try makeEnvironment(), backend = environment.backend
@@ -265,7 +239,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
             let number = try XCTUnwrap(backend.allocate())
             let log = root.appendingPathComponent(who + ".log")
             fm.createFile(atPath: log.path, contents: nil)
-            let output = try FileHandle(forWritingTo: log), archive = root.appendingPathComponent(who + ".tar")
+            let output = try descriptor(writing: log), archive = root.appendingPathComponent(who + ".tar")
             let place = root.appendingPathComponent("storage-" + who), layer = root.appendingPathComponent(who + ".erofs")
             try await backend.run {
                 try fm.createDirectory(at: place, withIntermediateDirectories: true)
@@ -273,8 +247,9 @@ final class LinuxDaemonEngineTests: XCTestCase {
                 try backend.openRoot(guest, store: place, layers: [layer])
                 try backend.mount(data, in: guest, at: "/indium/data")
                 _ = try backend.start(number, network: [], root: guest, argv: ["/jail", who] + arguments, env: ["PATH=/"],
-                                      output: output.fileDescriptor)
+                                      output: output)
             }
+            closeDescriptor(output)
             return (number, data, guest)
         }
         let victim = try await start("victim", [])
@@ -283,11 +258,19 @@ final class LinuxDaemonEngineTests: XCTestCase {
         let mover = try await start("mover", [])
         let log = mover.data.appendingPathComponent("sub/log.txt"), moved = root.appendingPathComponent("moved")
         try await waitUntil("the mover runs") { (try? String(contentsOf: log, encoding: .utf8)) == "before\n" }
+        #if os(Windows)
+        // Windows moves no folder while something in it is open. The app is told so, and names it when the program is done.
+        XCTAssertThrowsError(try fm.moveItem(at: mover.data, to: moved))
+        try Data("go".utf8).write(to: mover.data.appendingPathComponent("go"))
+        try await waitUntil("the mover is done") { backend.count(mover.number) == 0 }
+        try fm.moveItem(at: mover.data, to: moved)
+        #else
         try fm.moveItem(at: mover.data, to: moved)
         try await backend.run { try backend.moved(moved, in: mover.root, at: "/indium/data") }
         try Data("go".utf8).write(to: moved.appendingPathComponent("go"))
         try await waitUntil("the mover is done") { backend.count(mover.number) == 0 }
-        XCTAssertEqual(try fm.subpathsOfDirectory(atPath: moved.path).sorted(), ["also.txt", "go", "sub", "sub/log.txt", "sub/new.txt"])
+        #endif
+        XCTAssertEqual(try fm.subpathsOfDirectory(atPath: moved.path).map { $0.replacingOccurrences(of: "\\", with: "/") }.sorted(), ["also.txt", "go", "sub", "sub/log.txt", "sub/new.txt"])
         XCTAssertEqual(try String(contentsOf: moved.appendingPathComponent("sub/log.txt"), encoding: .utf8), "before\nafter\n")
         XCTAssertFalse(fm.fileExists(atPath: mover.data.path))
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("mover.log"), encoding: .utf8), "/indium/data /indium/data/sub/log.txt\n")
@@ -332,15 +315,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
         let dir = root.appendingPathComponent("src/linux-fetch")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: sample.appendingPathComponent("plugin.json"), to: dir.appendingPathComponent("plugin.json"))
-        let build = Process()
-        build.executableURL = URL(fileURLWithPath: "/bin/bash")
-        build.arguments = [sample.appendingPathComponent("build.sh").path, dir.appendingPathComponent("overlay.zip").path]
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = (env["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/go/bin:/usr/local/bin"
-        build.environment = env
-        try build.run()
-        build.waitUntilExit()
-        guard build.terminationStatus == 0 else { throw XCTSkip("the sample's daemon did not build (Go missing?)") }
+        try Guests.overlay(of: sample, to: dir.appendingPathComponent("overlay.zip"))
         return try registry.install(from: dir, namespace: "local")
     }
 
@@ -353,12 +328,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
         }
         try Data("test\n".utf8).write(to: base.appendingPathComponent("etc/alpine-release"))
         let archive = root.appendingPathComponent("image.tar.gz")
-        let tar = Process()
-        tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        tar.arguments = ["-czf", archive.path, "-C", base.path, "."]
-        tar.environment = ["COPYFILE_DISABLE": "1"]
-        try tar.run()
-        tar.waitUntilExit()
+        try Guests.pack(base, to: archive)
         let (size, sha) = try LinuxImageStore.digest(archive)
         return LinuxEnvironment(folder: Self.environmentFolder,
                                 catalog: LinuxImageCatalog([LinuxImage(name: "alpine:3.22.8", url: archive, sha256: sha, size: size)]))

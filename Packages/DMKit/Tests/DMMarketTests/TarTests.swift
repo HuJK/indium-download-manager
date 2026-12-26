@@ -48,9 +48,11 @@ final class TarTests: XCTestCase {
         let target = try makeTemporaryDirectory()
         try TarArchive.extract(packed, to: target)
         XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent(longPath)), Data("long".utf8))
+        #if !os(Windows) // there are no modes
         XCTAssertTrue(fm.isExecutableFile(atPath: target.appendingPathComponent("bin/run.sh").path))
         let mode = try fm.attributesOfItem(atPath: target.appendingPathComponent("manifest.json").path)[.posixPermissions] as? Int
         XCTAssertEqual(mode, 0o644, "modes are normalised, not copied")
+        #endif
         // Re-packing the extracted tree reproduces the same bytes.
         XCTAssertEqual(try TarArchive.pack(directory: target), packed)
     }

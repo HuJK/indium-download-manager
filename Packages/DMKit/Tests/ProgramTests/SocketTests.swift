@@ -136,8 +136,7 @@ final class SocketTests: XCTestCase {
     static func untrusted(in folder: URL) throws -> (port: Int, process: Process) {
         func run(_ arguments: [String]) throws -> Process {
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
-            process.arguments = arguments
+            guard process.set("openssl", arguments) else { throw XCTSkip("openssl is needed") }
             process.currentDirectoryURL = folder
             (process.standardOutput, process.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice)
             process.standardInput = Pipe()

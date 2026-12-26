@@ -41,7 +41,15 @@ public final class LinuxBackend: @unchecked Sendable {
     /// first program; without the right to do so they are interpreted all the same. iOS lets no app do so.
     public static var translates: Bool {
         get { getenv("ISH_JIT").map { String(cString: $0) } == "1" }
-        set { setenv("ISH_JIT", newValue ? "1" : "0", 1) }
+        set { Self.tell(newValue) }
+    }
+
+    private static func tell(_ translates: Bool) {
+        #if os(Windows)
+        _ = _putenv_s("ISH_JIT", translates ? "1" : "0")
+        #else
+        setenv("ISH_JIT", translates ? "1" : "0", 1)
+        #endif
     }
 
     private let queue = DispatchQueue(label: "indium.linux.backend", qos: .userInitiated)
@@ -73,7 +81,7 @@ public final class LinuxBackend: @unchecked Sendable {
         if lock.withLock({ booted }) { return }
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         Self.answerMounts()
-        setenv("ISH_JIT", "0", 0) // unless `translates`
+        if getenv("ISH_JIT") == nil { Self.tell(false) }
         _ = try Self.check(ilx_boot(temporary.path, { _, container, _, status in
             LinuxBackend.shared.exited(container, status)
         }, nil))

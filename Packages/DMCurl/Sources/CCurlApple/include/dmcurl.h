@@ -1,10 +1,17 @@
 #ifndef DM_CURL_SHIM_H
 #define DM_CURL_SHIM_H
 
-// Apple: Vendor/IndiumCurl.xcframework (scripts/build-curl.sh), libcurl as changed by curl-impersonate. Elsewhere the
+// Apple: Vendor/IndiumCurl.xcframework (scripts/build-curl.sh), libcurl as changed by curl-impersonate. Windows: the same
+// (Windows/scripts/build-curl.sh). Linux: the same, with names of its own (LinuxApp/scripts/build-curl.sh), or without it the
 // system's libcurl, which can do everything but take on a browser's fingerprint.
 #if defined(__APPLE__)
 #include <IndiumCurl/curl.h>
+#define DM_CURL_IMPERSONATE 1
+#elif defined(_WIN32)
+#include <indiumcurl/curl.h>
+#define DM_CURL_IMPERSONATE 1
+#elif __has_include(<indiumcurl/names.h>)
+#include <indiumcurl/names.h>
 #define DM_CURL_IMPERSONATE 1
 #else
 #include <curl/curl.h>
