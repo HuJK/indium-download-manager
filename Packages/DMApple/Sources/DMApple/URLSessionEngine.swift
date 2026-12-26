@@ -16,7 +16,6 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
     var session: URLSession!
     private let lock = NSLock()
     private var pausing = Set<UUID>()        // entries we cancelled to pause
-    private var isQuitting = false           // what ends now goes on at the next start
     private var httpFailures = [UUID: Int]() // entries whose response was an HTTP error
     /// Responses the web area's proxy took over, by entry (`adopt`, plan section 10 takeover by the proxy).
     @MainActor var adopted: [UUID: AdoptedTransfer] = [:]
@@ -238,20 +237,6 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
         }
     }
 
-    /// The app ends, and its downloads with it: on a computer they stop when its user quits. What there is of them is kept,
-    /// and they stay as they are: the next start goes on with them (`reconcile`).
-    public func quit() async {
-        lock.withLock { isQuitting = true }
-        await withTaskGroup(of: Void.self) { group in
-            for case let download as URLSessionDownloadTask in await session.allTasks {
-                group.addTask { [self] in
-                    let data = await download.cancelByProducingResumeData()
-                    if let data, let ids = ids(download) { try? writeResumeData(data, for: ids.entry) }
-                }
-            }
-        }
-    }
-
     @MainActor
     public func cancel(_ taskID: UUID, deleteFiles: Bool) {
         let task = store.task(taskID)
@@ -449,7 +434,6 @@ extension URLSessionEngine: URLSessionDownloadDelegate {
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if error != nil, lock.withLock({ isQuitting }) { return }
         guard let ids = ids(task) else { return provisionalEnded(task, error: error) }
         // A provisional download that became this entry is the entry's own from now on.
         if let id = Self.provisionalID(task) { attachments.remove(id) }

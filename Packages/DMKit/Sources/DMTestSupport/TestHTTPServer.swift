@@ -20,15 +20,18 @@ public final class TestHTTPServer: @unchecked Sendable {
         public var stallSeconds: Double = 0
         /// Bytes a second; nil: as fast as it goes.
         public var rate: Int?
+        /// The connection ends after so many body bytes.
+        public var cutAfter: Int?
 
         public init(status: Int = 200, headers: [(String, String)] = [], body: Data = Data(),
-             stallAfter: Int? = nil, stallSeconds: Double = 0, rate: Int? = nil) {
+             stallAfter: Int? = nil, stallSeconds: Double = 0, rate: Int? = nil, cutAfter: Int? = nil) {
             self.status = status
             self.headers = headers
             self.body = body
             self.stallAfter = stallAfter
             self.stallSeconds = stallSeconds
             self.rate = rate
+            self.cutAfter = cutAfter
         }
     }
 
@@ -125,7 +128,11 @@ public final class TestHTTPServer: @unchecked Sendable {
         out += "Connection: close\r\n\r\n"
         guard send(client, Data(out.utf8)) else { return }
         if request.method == "HEAD" { return }
-        if let stallAfter = reply.stallAfter, stallAfter < reply.body.count {
+        if let cutAfter = reply.cutAfter {
+            _ = send(client, reply.body.prefix(cutAfter))
+            // What has just come is lost with the connection where the system's own HTTP is the client.
+            Thread.sleep(forTimeInterval: 0.2)
+        } else if let stallAfter = reply.stallAfter, stallAfter < reply.body.count {
             guard send(client, reply.body.prefix(stallAfter)) else { return }
             Thread.sleep(forTimeInterval: reply.stallSeconds)
             _ = send(client, reply.body.dropFirst(stallAfter))

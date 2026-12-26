@@ -351,6 +351,7 @@ final class AppModel {
     /// The app, or the device, slept while nobody looked.
     func wokeUp() {
         socketsMayBeTakenBack()
+        coordinator.reconnect()
         pluginService.resumeLinux(afterSuspension: true)
     }
 

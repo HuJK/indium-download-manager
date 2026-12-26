@@ -29,8 +29,10 @@ final class ApplePlatform: Platform {
     private let proxyCredential = WebProxyCredential()
     private let reports = SystemReports()
     /// They go on while the app is not running, each in a session of its own.
+    #if os(iOS)
     private weak var fileEngine: URLSessionEngine?
     private weak var transferService: BackgroundTransferService?
+    #endif
 
     var systemName: String { System.name }
     var resources: URL? { Bundle.main.resourceURL }
@@ -98,6 +100,8 @@ final class ApplePlatform: Platform {
 
     // MARK: Transfers and media
 
+    #if os(iOS)
+    /// The system downloads, also while the app is suspended.
     func files(_ store: TaskStore, _ layout: StorageLayout) -> any WebFileEngine {
         let engine = URLSessionEngine(store: store, layout: layout, identifier: Self.id + ".downloads")
         engine.transport = curl
@@ -119,13 +123,23 @@ final class ApplePlatform: Platform {
         default: done()
         }
     }
-
-    /// The user quits the app, and its downloads with it: the sessions would go on without it.
-    func quit() async {
-        async let files: Void? = fileEngine?.quit()
-        async let transfers: Void? = transferService?.quit()
-        _ = await (files, transfers)
+    #else
+    /// The app downloads by itself. A session in the background goes on without it, and the Mac's system puts such downloads
+    /// off, for minutes, whenever the app is behind others and there is much to do.
+    func files(_ store: TaskStore, _ layout: StorageLayout) -> any WebFileEngine {
+        let web = URLSessionTransport { configuration in
+            // Without a network it waits for one.
+            configuration.waitsForConnectivity = true
+        }
+        return HTTPDownloadEngine(store: store, layout: layout, transport: FirewallTransport(web, byAddress: FirewallTunnelTransport()))
     }
+
+    func transfers(_ ledger: TransferLedger, _ layout: StorageLayout) -> any TransferService {
+        let service = HTTPTransferService(ledger: ledger, transport: curl, stagingDir: layout.stagingDir)
+        Task { service.resumeUnfinished() }
+        return service
+    }
+    #endif
 
     func makePlayer(_ model: AppModel) -> any FilePlaying { FilePlayer(model) }
 
