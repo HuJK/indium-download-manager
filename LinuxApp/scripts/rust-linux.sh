@@ -29,5 +29,5 @@ library() { # its name, the static library, the names to be seen, more words for
     rsync -a "$archive" "$LINUX:$home/build/rust-$cpu/"
     # shellcheck disable=SC2046
     ssh -o BatchMode=yes "$LINUX" "cd '$home/build/rust-$cpu' && g++ -shared -s -o $name.so -Wl,-soname,$name.so -Wl,-z,defs -Wl,-Bsymbolic -Wl,--gc-sections -Wl,--version-script=$name.exports $(printf -- '-Wl,-u,%s ' $names) \
-        $(basename "$archive") $* -static-libstdc++ -static-libgcc -lpthread -ldl -lm && ! strings -a $name.so | grep -F -m3 -e '$HOME' -e '$scratch' && cp $name.so '$home/media/lib/' && ls -la '$home/media/lib/$name.so'"
+        $(basename "$archive") $* -static-libstdc++ -static-libgcc -lpthread -ldl -lm && ! strings -a $name.so | grep -F -m3 -e '$HOME' -e '$scratch' && install -m 755 $name.so '$home/media/lib/' && ls -la '$home/media/lib/$name.so'"
 }
