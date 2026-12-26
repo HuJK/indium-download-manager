@@ -536,7 +536,12 @@ final class AppModel {
     func askNewTask(_ request: NewTaskRequest) async -> [UUID] {
         var request = request
         return await withCheckedContinuation { (reply: CheckedContinuation<[UUID], Never>) in
-            request.onClose = { reply.resume(returning: $0) }
+            // The first answer counts: a plug-in's window that goes answers for the form in it, which closes a moment later.
+            var waiting: CheckedContinuation? = reply
+            request.onClose = {
+                waiting?.resume(returning: $0)
+                waiting = nil
+            }
             presentNewTask(request)
         }
     }
