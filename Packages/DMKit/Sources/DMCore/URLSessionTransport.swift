@@ -107,6 +107,10 @@ public final class URLSessionTransport: NSObject, HTTPTransport, @unchecked Send
             kind = .tls
         case .badServerResponse, .unsupportedURL, .badURL, .cannotParseResponse:
             kind = .invalidResponse
+        #if canImport(FoundationNetworking)
+        // A connection that breaks off in the middle has no name of its own there.
+        case .unknown: kind = .cannotConnect
+        #endif
         default:
             kind = .other
         }
