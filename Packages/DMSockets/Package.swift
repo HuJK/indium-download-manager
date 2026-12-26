@@ -6,7 +6,8 @@ import PackageDescription
 // Network and Security of Apple's. Linux uses the system's OpenSSL, zlib and Brotli; Android has CTLS in its libindiumcurl.so,
 // with the BoringSSL and the Brotli that are in there (Android/scripts/build-curl.sh).
 // - CTLS:      TLS and content codings as state machines: bytes go in, bytes come out
-// - DMSockets: the connections (SocketLink) and what the proxy asks of a platform (SocketProxyNetwork)
+// - DMSockets: the connections (SocketLink), what the proxy asks of a platform (SocketProxyNetwork), and the one proxy for all of an app's
+//              web views, where there can be no more (Crossing)
 #if os(Windows)
 // CTLS is a DLL there (Windows/scripts/build-tls.sh).
 let tls: [Target] = [.systemLibrary(name: "CTLS", path: "Sources/CTLSWindows")]
@@ -31,11 +32,11 @@ let package = Package(
     ],
     targets: tls + [
         .target(name: "DMSockets", dependencies: [
-            "CTLS", .product(name: "DMCore", package: "DMKit"), .product(name: "DMSniff", package: "DMKit"), .product(name: "Crypto", package: "swift-crypto"),
+            "CTLS", .product(name: "DMCore", package: "DMKit"), .product(name: "DMSniff", package: "DMKit"), .product(name: "DMWeb", package: "DMKit"), .product(name: "Crypto", package: "swift-crypto"),
         ], linkerSettings: settings),
         .testTarget(name: "DMSocketsTests", dependencies: [
             "DMSockets", .product(name: "DMCurl", package: "DMCurl"), .product(name: "DMCore", package: "DMKit"),
-            .product(name: "DMSniff", package: "DMKit"), .product(name: "DMTestSupport", package: "DMKit"),
+            .product(name: "DMSniff", package: "DMKit"), .product(name: "DMWeb", package: "DMKit"), .product(name: "DMTestSupport", package: "DMKit"),
         ]),
     ]
 )

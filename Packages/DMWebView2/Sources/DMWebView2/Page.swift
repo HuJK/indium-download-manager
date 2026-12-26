@@ -1,6 +1,7 @@
 import CWebView2
 import DMCore
 import DMRuntime
+import DMSockets
 import DMWeb
 import Foundation
 #if canImport(FoundationNetworking)

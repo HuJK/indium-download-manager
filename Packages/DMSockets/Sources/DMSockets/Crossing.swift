@@ -5,15 +5,18 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// The proxy all web views of the app have. Android has one for the whole app, and it is the profiles that are to have
-/// different ways: they say who they are, and this sends each on by its own (`WebRoute`), which may change at any time.
-/// What goes straight is only passed on, TLS and all: the site sees the web view itself.
-final class Crossing: @unchecked Sendable {
+/// The proxy that all web views of the app have. Android has one for the whole app, and WebView2 takes one when its processes begin, for
+/// good; it is the profiles that are to have different ways: they say who they are, and this sends each on by its own (`WebRoute`), which
+/// may change at any time. What goes straight is only passed on, TLS and all: the site sees the web view itself.
+public final class Crossing: @unchecked Sendable {
     /// Who a profile is, and how the web view knows who asks.
-    let credential = WebProxyCredential()
-    let realm = UUID().uuidString
-    /// A page load that came to nothing, which was answered with 204 (`WebProxyServer.cameToNothing`); by the profile's number.
-    var cameToNothing: (@Sendable (WebProxyRequest, URLError.Code?) -> Void)?
+    public let credential = WebProxyCredential()
+    public let realm = UUID().uuidString
+    /// The field of an answer that says why there is none (`URLError.Code`): what a page gets while nobody hears `cameToNothing`.
+    public static let failure = "x-indium-failure"
+    /// Hears of a page load that came to nothing, which is answered with 204 then (`WebProxyServer.cameToNothing`); by the profile's
+    /// number. Set before `start`.
+    public var cameToNothing: (@Sendable (WebProxyRequest, URLError.Code?) -> Void)?
 
     private let network: any WebProxyNetwork
     private let lock = NSLock()
@@ -22,17 +25,17 @@ final class Crossing: @unchecked Sendable {
     /// Why a tunnel did not come about: the web view does not say.
     private var failures: [(profile: Int, authority: WebProxyAuthority, code: URLError.Code)] = []
 
-    init(_ network: any WebProxyNetwork) { self.network = network }
+    public init(_ network: any WebProxyNetwork) { self.network = network }
 
-    func start(failed: @escaping @Sendable () -> Void) async throws -> UInt16 {
+    public func start(failed: @escaping @Sendable () -> Void) async throws -> UInt16 {
         let listener = try await network.listen({ [weak self] in self?.accept($0) }, failed: failed)
         lock.withLock { self.listener = listener }
         return listener.port
     }
 
-    func set(_ route: WebRoute, for profile: Int) { lock.withLock { routes[profile] = route } }
+    public func set(_ route: WebRoute, for profile: Int) { lock.withLock { routes[profile] = route } }
 
-    func failure(_ profile: Int, host: String, port: Int) -> URLError.Code? {
+    public func failure(_ profile: Int, host: String, port: Int) -> URLError.Code? {
         let authority = WebProxyAuthority(host: host.lowercased(), port: port)
         return lock.withLock { failures.last { $0.profile == profile && $0.authority == authority }?.code }
     }
@@ -61,7 +64,8 @@ final class Crossing: @unchecked Sendable {
         while let head = try await client.head() {
             let isTunnel = head.method == "CONNECT"
             guard let profile = credential.uid(authorization: head.field("Proxy-Authorization")) else {
-                // A web view asks without it first. What it sent along goes, too: it comes again.
+                // A web view asks without it first. What it sent along goes, too: it comes again. (Edge asks some things for itself: it never
+                // says who it is, and gets nothing.)
                 var body = WebProxyBodyDecoder(isTunnel ? .none : .of(request: head))
                 while !body.finished {
                     if client.buffer.isEmpty { guard try await client.fill() else { return client.close() } }
@@ -126,8 +130,11 @@ final class Crossing: @unchecked Sendable {
         head.fields.removeAll { ["proxy-authorization", "proxy-connection", "connection"].contains($0.name.lowercased()) }
         let server: WebProxyStream
         do { server = try await open(authority, profile) } catch {
+            guard let cameToNothing else {
+                return client.writeThenClose(Self.answer(502, [.init(Self.failure, "\(reason(error).rawValue)"), .init("Connection", "close")]))
+            }
             let request = WebProxyRequest(uid: profile, url: whole, method: head.method, fields: head.fields)
-            guard request.navigation, let cameToNothing else { return client.close() }
+            guard request.navigation else { return client.close() }
             cameToNothing(request, reason(error))
             return client.writeThenClose(WebProxyHead.response(status: 204, fields: [.init("Connection", "close")]).serialized)
         }
