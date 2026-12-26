@@ -89,6 +89,7 @@ object AndroidSystem {
      * since the core, like every program in it, knows files by their paths only.
      */
     fun path(tree: Uri): String? {
+        DownloadsProvider.path(tree)?.let { return it }
         if (tree.authority != "com.android.externalstorage.documents") return null
         val (volume, path) = DocumentsContract.getTreeDocumentId(tree).split(':', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
         val root = when (volume) {
