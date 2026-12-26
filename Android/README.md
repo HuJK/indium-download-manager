@@ -189,6 +189,6 @@ WebView 夠用，不需要 Cefrium。接口是 `DMWeb` 的 `WebEngine`、`WebPag
 - 發佈版沒有正式簽名（用除錯金鑰簽過，全新安裝和蓋過舊版都開得起來）。APK 約 139 MB，壓縮後約 60 MB。
 - 沒有在真手機上跑過。模擬器的 NAT 撐不住 uTP，BitTorrent 的 UDP 傳輸要在真機上確認；ed2k 在 NAT 後面，別人連不進來。
 - ed2k 沒有實際下載過檔案（測試裡兩個引擎之間有）。
-- `.emulecollection` 檔要從 app 裡的「打開檔案」開；系統不認得它的類型。
+- `.emulecollection`：系統不認得這個類型，app 看的是檔名。別的 app 給的位址裡沒有檔名時（例如系統「檔案」的「下載」分類），要從 Indium 的「打開檔案」開。
 - `Packages/Ed2kKit/patch` 和 `Packages/NativeGate` 改過，Apple 的 ed2k 還沒有用新的重編。
 - 上架用的精簡版（沒有 BitTorrent、ed2k，有內購）。

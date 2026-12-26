@@ -51,6 +51,18 @@
                 <data android:scheme="content" />
                 <data android:mimeType="application/x-bittorrent" />
             </intent-filter>
+            <!-- The system knows no type for these: by the name, where the other app's address has it. A pattern stops at the first dot,
+                 so there is one for each dot in a path; Android 12 has the suffix. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:host="*" android:mimeType="*/*" />
+                <data android:pathSuffix=".emulecollection" />
+                <data android:pathPattern=".*\\.emulecollection" />
+                <data android:pathPattern=".*\\..*\\.emulecollection" />
+                <data android:pathPattern=".*\\..*\\..*\\.emulecollection" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.emulecollection" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
