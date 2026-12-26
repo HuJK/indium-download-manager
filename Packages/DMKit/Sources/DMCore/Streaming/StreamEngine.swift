@@ -670,7 +670,7 @@ public final class StreamEngine: DownloadEngine {
             guard key.count == 16 else { throw StreamError.badKey }
             let data = try tools.decryptAES128CBC(try Data(contentsOf: segment), key: key, iv: part.iv ?? Data(count: 16))
             segment = work.appendingPathComponent("clear")
-            try data.write(to: segment)
+            try data.write(quickly: segment)
         }
         guard let size = try fm.attributesOfItem(atPath: segment.path)[.size] as? Int64, size > 0 else { return nil }
         let map = part.map.map(folder.appendingPathComponent)
@@ -684,11 +684,11 @@ public final class StreamEngine: DownloadEngine {
         var input = segment
         if let map {
             input = work.appendingPathComponent("whole")
-            try (Data(contentsOf: map) + Data(contentsOf: segment)).write(to: input)
+            try (Data(contentsOf: map) + Data(contentsOf: segment)).write(quickly: input)
         } else if let start = Self.transportStart(head), start > 0 {
             // Something was put before it (a picture's head, so that it passes for one).
             input = work.appendingPathComponent("whole")
-            try Data(contentsOf: segment).dropFirst(start).write(to: input)
+            try Data(contentsOf: segment).dropFirst(start).write(quickly: input)
         }
         let output = work.appendingPathComponent("segment.mp4")
         try? fm.removeItem(at: output)

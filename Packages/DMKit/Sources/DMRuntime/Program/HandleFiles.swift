@@ -73,9 +73,9 @@ package final class HandleFiles: @unchecked Sendable {
         let url = try inside(folder, args["path"]?.stringValue ?? "", making: true), offset = args["offset"]?.doubleValue
         try Self.telling {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard let offset else { return try data.write(to: url) }
+            guard let offset else { return try data.write(quickly: url) }
             guard let place = UInt64(exactly: offset) else { throw JSHostError.typeError("the offset is a whole number") }
-            if !FileManager.default.fileExists(atPath: url.path) { try Data().write(to: url) }
+            if !FileManager.default.fileExists(atPath: url.path) { try Data().write(quickly: url) }
             let handle = try FileHandle(forWritingTo: url)
             defer { try? handle.close() }
             try handle.seek(toOffset: place)

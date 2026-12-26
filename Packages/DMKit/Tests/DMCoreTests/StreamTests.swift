@@ -578,7 +578,7 @@ final class StreamEngineTests: XCTestCase {
         try serve(playlist(6, "r")) { if $0.path.hasSuffix("s4.ts") { gate.wait() } }
         engine.concurrency = 1
         let id = add("/r/p.m3u8"), entry = try XCTUnwrap(store.task(id)?.entries.first?.id)
-        try await wait("four segments") { self.asked.last == "s4.ts" && (try? Clip.frames(self.engine.readable(id, entry, from: 0)!.file).count) == 8 }
+        try await wait("four segments") { self.asked.last == "s4.ts" && self.engine.readable(id, entry, from: 0).flatMap { try? Clip.frames($0.file).count } == 8 }
         // They are in the film a moment before the engine knows it, and takes the last one away.
         let last = layout.stagingDir.appendingPathComponent("tasks/\(id.uuidString)/stream-parts/media/000003")
         try await wait("the fourth is taken away") { !FileManager.default.fileExists(atPath: last.path) }
