@@ -331,15 +331,23 @@ static void write_frames(const CONTEXT *from, int skip) {
     }
 }
 
-// False: another one tells already.
+// False: it is this one that tells, and something went wrong here.
 static bool first(void) {
     DWORD me = GetCurrentThreadId();
-    unsigned long nobody = 0;
-    if (atomic_compare_exchange_strong(&ending, &nobody, me))
+    unsigned long other = 0;
+    if (atomic_compare_exchange_strong(&ending, &other, me))
         return true;
-    // It ends all. Unless it is this one, and something went wrong here.
-    while (nobody != me)
+    if (other == me)
+        return false;
+    // Another one tells already, and ends all. But Swift's own way to tell of a crash, which this thread may have come through,
+    // stops all others and leaves them so: it is let go on.
+    HANDLE it = OpenThread(THREAD_SUSPEND_RESUME, FALSE, other);
+    for (int i = 0; i < 30; i++) {
         Sleep(1000);
+        if (it != NULL)
+            ResumeThread(it);
+    }
+    TerminateProcess(GetCurrentProcess(), 3);
     return false;
 }
 
