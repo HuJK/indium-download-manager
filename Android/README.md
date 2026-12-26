@@ -25,22 +25,44 @@
 | `test-web.sh` | Mac | 在 app 裡跑共用的網頁引擎測試 |
 | `setup-linux.sh` | 開發機 | 裝工具鏈，每個下載都核對簽章或雜湊 |
 | `build-core.sh` | 開發機 | 編一個套件的 Android 版和測試 |
+| `build-libraries.sh` | 開發機 | 依序編下面全部的函式庫，沒變的不重編 |
 | `build-curl.sh` | 開發機 | `libindiumcurl.so`：libcurl，加上本機代理用的 TLS 和解壓縮（`Packages/DMSockets/Sources/CTLS`，用裡面的 BoringSSL） |
 | `build-ffmpeg.sh` | 開發機 | `libindiumffmpeg.so`：ffmpeg、ffprobe |
 | `build-libtorrent.sh` | 開發機 | `libindiumtorrent.so`：libtorrent、OpenSSL、C 橋接 |
 | `build-wasm.sh` | 開發機 | `libindium_wasm.so`：Wasmtime（`Wasm/host`） |
 | `build-ed2k.sh` | 開發機 | `libindiumed2k.so`：njMule，和 Apple 版同一個 commit、同一份修改 |
 | `rust.sh` | 開發機 | 上面兩個共用的編譯設定 |
+| `build-runtime.sh` | 開發機 | `libindium_linux.so`（Linux 環境）、`libindium_media.so`（它的影片裝置） |
 | `rust-licenses.py` | 開發機 | 收集只有 Android 才用到的 Rust 套件的授權 |
 | `test-linux.sh` | 開發機 | 同一份測試在 Linux 上跑 |
 | `build-library.sh` | 開發機 | 編 `libIndium.so`（`Core/`），連同上面的函式庫放好 |
 | `build-app.sh` | 開發機 | 編 `libIndium.so` 和 APK |
 | `symbols.py` | Mac | 從 Lucide 產生圖示（`ui/Symbols.kt`） |
 
-- Rust 1.100.1 裝在開發機的 `rust/`，crate 在 `cargo/`，版本都照 `Cargo.lock`。
-- 原始碼用 `rsync` 傳到開發機的 `src/`。開發機的位址放在 `.scratch/machines`（`LINUX=…`），不進 git。
-- FFmpeg 和 libtorrent 的來源壓縮檔要先放在開發機的 `downloads/media`、`downloads/torrent`，腳本不下載。
-- `libindium_linux.so`、`libindium_media.so` 用 `Linux/build.sh android-arm64` 和 `Packages/DMMedia/build-platform.sh android-arm64` 編，放在開發機的 `runtime/arm64-v8a/lib`。合併進來的修改動到它們的原始碼時要重編，不然影片裝置的測試會失敗。
+### 從頭編
+
+開發機上所有東西都在一個資料夾裡（`INDIUM_HOME`），原始碼在它的 `src/`。
+
+1. 把 repo 傳過去（在 Mac 上）。開發機的位址放在 `.scratch/machines`（`LINUX=…`），不進 git。
+
+   ```bash
+   rsync -a --delete --exclude .git --exclude .scratch --exclude Vendor --exclude '.build*' --exclude Android/app/build ./ "$LINUX:<INDIUM_HOME>/src/"
+   ```
+2. 用 apt 裝系統套件（清單在 `setup-linux.sh` 開頭），再跑 `setup-linux.sh`。
+3. 放好腳本不會自己下載的原始碼：
+
+   | 放在 | 內容 | 版本和網址在 |
+   |---|---|---|
+   | `downloads/media` | FFmpeg、LAME、libvpx、Opus、dav1d、OpenH264、Kvazaar | `scripts/build-ffmpeg.sh`、`Packages/DMMedia/build-platform.sh` |
+   | `downloads/torrent` | libtorrent、Boost、OpenSSL | `scripts/libtorrent-source.sh` |
+   | `downloads/sqlite` | `sqlite3.c`、`sqlite3.h` | SQLite 的 amalgamation，用的是 3.50.6 |
+   | `ish-arm64` | Linux 環境的核心（自己的 fork） | 和 Apple 版的函式庫同一個 commit，現在是 `0e693111` |
+
+4. `build-libraries.sh`，再 `build-app.sh arm64 debug` 或 `release`。
+
+- libcurl 的原始碼、Rust 的 crate、Swift 和 Gradle 的套件會自己下載，版本都釘住了。
+- 合併進來的修改動到 `Linux/`、`Packages/DMMedia/Bridge` 時要重跑 `build-runtime.sh`，不然影片裝置的測試會失敗。
+- 發佈版的 APK 沒有簽名；要裝到模擬器上試，用 `apksigner` 加除錯金鑰。
 
 ## 測試（2026-12-27，`merge` 的 `7760efb` 之後）
 

@@ -1,6 +1,6 @@
 # Source this in bash after env-linux.sh: Rust code for Android (build-wasm.sh, build-ed2k.sh). Rust and the crates it fetched
 # are in $INDIUM_HOME/rust and $INDIUM_HOME/cargo.
-export RUSTUP_HOME="$INDIUM_HOME/rust" CARGO_HOME="$INDIUM_HOME/cargo" RUSTUP_TOOLCHAIN=1.100.1
+export RUSTUP_HOME="$INDIUM_HOME/rust" CARGO_HOME="$INDIUM_HOME/cargo" RUSTUP_TOOLCHAIN="$RUST_VERSION"
 export PATH="$CARGO_HOME/bin:$PATH"
 API="${ANDROID_MIN:-29}" BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin" WORK="$INDIUM_HOME/build/rust"
 mkdir -p "$WORK"
