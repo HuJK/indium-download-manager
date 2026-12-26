@@ -144,15 +144,28 @@ fn failed(refusal: Refusal) -> wasmtime_wasi_http::Error {
 
 /// TLS with the system's own judgement of certificates.
 pub fn tls() -> Result<Arc<rustls::ClientConfig>, String> {
-    use rustls_platform_verifier::BuilderVerifierExt as _;
     static CONFIG: LazyLock<Result<Arc<rustls::ClientConfig>, String>> = LazyLock::new(|| {
         // (Deprecated for having no post-quantum key exchange; the other one is several times as large.)
         #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let builder = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().map_err(|e| e.to_string())?;
-        Ok(Arc::new(builder.with_platform_verifier().map_err(|e| e.to_string())?.with_no_client_auth()))
+        #[cfg(target_os = "android")]
+        let builder = builder.with_root_certificates(trusted()?);
+        #[cfg(not(target_os = "android"))]
+        let builder = rustls_platform_verifier::BuilderVerifierExt::with_platform_verifier(builder).map_err(|e| e.to_string())?;
+        Ok(Arc::new(builder.with_no_client_auth()))
     });
     CONFIG.clone()
+}
+
+/// The certificates the system trusts, one to a file: in a part that is updated by itself since Android 14.
+#[cfg(target_os = "android")]
+fn trusted() -> Result<rustls::RootCertStore, String> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject as _};
+    let folder = ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"].into_iter().find_map(|path| std::fs::read_dir(path).ok());
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(folder.into_iter().flatten().flatten().filter_map(|file| CertificateDer::from_pem_file(file.path()).ok()));
+    if roots.is_empty() { Err("the system's certificates cannot be read".into()) } else { Ok(roots) }
 }
 
 /// `wasi:tls`.
