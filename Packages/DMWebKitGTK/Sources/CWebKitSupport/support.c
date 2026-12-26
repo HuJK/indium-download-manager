@@ -110,12 +110,45 @@ static gboolean frame_event(GtkWidget *frame, GdkEvent *event, gpointer none) {
     return TRUE;
 }
 
+/// The window had each key before the page did. What the page does not use WebKit hands on, a moment later, as the same event, to the
+/// window again: a shortcut would count twice, and Ctrl as held if it comes back after it was let go. Such a key is only for the page
+/// (which wants it back), and so is one that an input method hands on again.
+static gboolean window_event(GtkWidget *window, GdkEvent *event, gpointer none) {
+    (void) none;
+    static struct { guint32 time; guint16 code; GdkEventType type; } known[32];
+    static unsigned next;
+    if (event->type != GDK_KEY_PRESS && event->type != GDK_KEY_RELEASE)
+        return FALSE;
+    for (unsigned i = 0; i < G_N_ELEMENTS(known); i++)
+        if (known[i].time == event->key.time && known[i].code == event->key.hardware_keycode && known[i].type == event->type) {
+            gtk_window_propagate_key_event(GTK_WINDOW(window), &event->key);
+            return TRUE;
+        }
+    if (WEBKIT_IS_WEB_VIEW(gtk_window_get_focus(GTK_WINDOW(window)))) {
+        known[next].time = event->key.time;
+        known[next].code = event->key.hardware_keycode;
+        known[next].type = event->type;
+        next = (next + 1) % G_N_ELEMENTS(known);
+    }
+    return FALSE;
+}
+
+static void frame_moved(GtkWidget *frame, GtkWidget *before, gpointer none) {
+    (void) before, (void) none;
+    GtkWidget *window = gtk_widget_get_toplevel(frame);
+    if (!GTK_IS_WINDOW(window) || g_object_get_data(G_OBJECT(window), "indium-keys") != NULL)
+        return;
+    g_object_set_data(G_OBJECT(window), "indium-keys", window);
+    g_signal_connect(window, "event", G_CALLBACK(window_event), NULL);
+}
+
 GtkWidget *indium_view_frame(void) {
     GtkWidget *frame = gtk_event_box_new();
     g_signal_connect_after(frame, "realize", G_CALLBACK(frame_realized), NULL);
     g_signal_connect_after(frame, "map", G_CALLBACK(frame_placed), NULL);
     g_signal_connect(frame, "event", G_CALLBACK(frame_event), NULL);
     g_signal_connect_after(frame, "size-allocate", G_CALLBACK(frame_sized), NULL);
+    g_signal_connect(frame, "hierarchy-changed", G_CALLBACK(frame_moved), NULL);
     return g_object_ref_sink(frame);
 }
 

@@ -71,13 +71,18 @@ static void press(xkb_keysym_t symbol, uint32_t held) {
 }
 
 static void press_named(char *name) {
-    uint32_t held = 0;
-    for (char *plus; (plus = strchr(name, '+')) != NULL && plus[1] != 0; name = plus + 1) {
+    uint32_t held = 0, keys[3], count = 0;
+    for (char *plus; (plus = strchr(name, '+')) != NULL && plus[1] != 0 && count < 3; name = plus + 1) {
         *plus = 0;
-        const char *real = strcmp(name, "ctrl") == 0 ? XKB_MOD_NAME_CTRL : strcmp(name, "alt") == 0 ? XKB_MOD_NAME_ALT : XKB_MOD_NAME_SHIFT;
-        held |= 1u << xkb_keymap_mod_get_index(keymap, real);
+        int is_ctrl = strcmp(name, "ctrl") == 0, is_alt = strcmp(name, "alt") == 0;
+        held |= 1u << xkb_keymap_mod_get_index(keymap, is_ctrl ? XKB_MOD_NAME_CTRL : is_alt ? XKB_MOD_NAME_ALT : XKB_MOD_NAME_SHIFT);
+        // As a real keyboard has it: the window library knows what is held from these keys.
+        keys[count] = is_ctrl ? KEY_LEFTCTRL : is_alt ? KEY_LEFTALT : KEY_LEFTSHIFT;
+        wl_proxy_marshal(keyboard, 1, now(), keys[count++], 1u);
     }
     press(xkb_keysym_from_name(name, XKB_KEYSYM_NO_FLAGS), held);
+    while (count > 0)
+        wl_proxy_marshal(keyboard, 1, now(), keys[--count], 0u);
 }
 
 int main(int count, char **words) {

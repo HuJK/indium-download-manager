@@ -209,6 +209,59 @@ final class EngineTests: XCTestCase {
         page.close()
     }
 
+    /// What the page does not use of the keys WebKit hands on to the window, which had them before: a shortcut would count twice, and
+    /// Ctrl as held if it came back after it was let go.
+    func testKeysCountOnce() async throws {
+        final class Heard: @unchecked Sendable {
+            private let lock = NSLock()
+            private var lines: [String] = []
+            var all: [String] { lock.withLock { lines } }
+            func add(_ line: String) { lock.withLock { lines.append(line) } }
+        }
+        let page = try await open("/keys"), id = try XCTUnwrap((page as? WebKitGTKPage)?.id), heard = Heard()
+        _ = try await page.call("window.seen = []; onkeydown = (event) => seen.push(event.key); return 0", [:], in: .page, frame: nil)
+        nonisolated(unsafe) var window: UnsafeMutablePointer<GtkWidget>?
+        func press(_ keys: [(down: Bool, value: Int32, code: UInt16, state: UInt32)]) {
+            Gtk.run {
+                for key in keys {
+                    let event = gdk_event_new(key.down ? GDK_KEY_PRESS : GDK_KEY_RELEASE)!
+                    event.pointee.key.window = gtk_widget_get_window(window)
+                    g_object_ref(UnsafeMutableRawPointer(event.pointee.key.window))
+                    event.pointee.key.time = UInt32(truncatingIfNeeded: Int(ProcessInfo.processInfo.systemUptime * 1000))
+                    (event.pointee.key.keyval, event.pointee.key.hardware_keycode, event.pointee.key.state) = (guint(key.value), key.code, GdkModifierType(rawValue: key.state).rawValue)
+                    gdk_event_set_device(event, gdk_seat_get_keyboard(gdk_display_get_default_seat(gdk_display_get_default())))
+                    gtk_main_do_event(event)
+                    gdk_event_free(event)
+                }
+            }
+        }
+        Gtk.run {
+            window = gtk_window_new(GTK_WINDOW_TOPLEVEL)
+            let frame = PageCore.show(id)!.assumingMemoryBound(to: GtkWidget.self)
+            let hears: @convention(c) (gpointer, UnsafeMutablePointer<GdkEventKey>, gpointer) -> gboolean = { _, event, heard in
+                Unmanaged<Heard>.fromOpaque(heard).takeUnretainedValue().add((event.pointee.type == GDK_KEY_PRESS ? "down " : "up ") + String(cString: gdk_keyval_name(event.pointee.keyval)))
+                return 0
+            }
+            for signal in ["key-press-event", "key-release-event"] { Gtk.connect(window!, signal, heard, unsafeBitCast(hears, to: Gtk.Handler.self)) }
+            gtk_container_add(UnsafeMutableRawPointer(window!).assumingMemoryBound(to: GtkContainer.self), frame)
+            gtk_widget_show_all(window)
+            gtk_widget_grab_focus(gtk_bin_get_child(UnsafeMutableRawPointer(frame).assumingMemoryBound(to: GtkBin.self)))
+        }
+        // Let go before the page has said anything.
+        press([(true, GDK_KEY_Control_L, 37, 0), (true, GDK_KEY_t, 28, 4), (false, GDK_KEY_t, 28, 4), (false, GDK_KEY_Control_L, 37, 4)])
+        try await Task.sleep(nanoseconds: 700_000_000)
+        XCTAssertEqual(heard.all, ["down Control_L", "down t", "up t", "up Control_L"])
+        // The page hears each once, also the one after those that came back.
+        press([(true, GDK_KEY_x, 53, 0), (false, GDK_KEY_x, 53, 0)])
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let seen = try await page.call("return seen.join(' ')", [:], in: .page, frame: nil)
+        XCTAssertEqual(seen, "Control t x")
+        XCTAssertEqual(heard.all.suffix(2), ["down x", "up x"])
+        withExtendedLifetime(heard) { page.close() }
+        Gtk.run { gtk_widget_destroy(window) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+    }
+
     /// The local proxy's own certificates are good for all that a page loads, and only for that.
     func testLocalProxy() async throws {
         final class Handler: WebProxyHandler {
