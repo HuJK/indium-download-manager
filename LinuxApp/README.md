@@ -14,12 +14,35 @@ Linux 自己的程式碼：
 | `LinuxApp/desktop` | 桌面檔（連結、`.torrent`、`.emulecollection` 的關聯）、AppArmor 設定檔、`.tar.xz` 的啟動腳本（缺系統套件時說要裝哪個） |
 | `LinuxApp/native/xml.c` | `libindiumxml.so`：核心讀 XML 用，裡面是我們自己編的 libxml2 |
 
+## 從頭建一次
+
+要一台 Mac（Rust 的部分在上面交叉編譯）和一台 x64 的 Linux 開發機（Ubuntu 24.04）。開發機上的建置腳本都不連網，要用的東西先準備好：
+
+1. Mac 上：`$INDIUM_LINUX_SCRATCH/machines` 寫一行 `LINUX=使用者@主機`。開發機上的資料夾是 `INDIUM_LINUX_HOME`（到了開發機叫 `INDIUM_HOME`，預設 `/root/indium/linux`），可以是空的。
+2. 開發機上：Swift 6.4.4 的工具鏈放在 `INDIUM_HOME` 旁邊的 `swift/`，或用 `SWIFT_HOME` 指定。
+3. iSH 的分支（連同 `deps/dynarmic`）傳到 `$INDIUM_HOME/build/ish`，指令在 `build-environment.sh` 開頭。
+4. Mac 上的兩支 Rust 腳本第一次會自己抓套件和 njMule 的原始碼；抓過之後加 `CARGO_ARGS=--offline` 就不連網。
+5. `on-linux.sh sources.sh` 列出還缺什麼：壓縮檔、Kotlin 編譯器、Swift 套件、畫面的函式庫（用 Gradle，路徑是 `GRADLE`）、系統套件。`on-linux.sh sources.sh fetch` 下載前四樣。
+
+然後照這個順序。同一行的可以同時跑，但先用 `on-linux.sh` 傳一次原始碼，再直接在開發機上開，不然會同時傳好幾次：
+
+| 順序 | 腳本 | 在哪裡 |
+|---|---|---|
+| 1 | `build-xml.sh` | 開發機 |
+| 2 | `build-curl.sh`、`build-ffmpeg.sh`、`build-libtorrent.sh`、`build-devices.sh`、`build-environment.sh` | 開發機 |
+| 2 | `build-wasm.sh`、`build-ed2k.sh`（一支跑完再跑另一支；要的 Rust 見「函式庫」） | Mac |
+| 3 | `screens.sh`；`core.sh`（只為了測試，打包會自己編一份最佳化的） | 開發機 |
+| 4 | `package.sh`，再來 `flatpak.sh`（GNOME 執行環境要先裝，指令在腳本開頭） | 開發機 |
+
+少了哪個函式庫還是編得過，只是沒有那個功能，所以第 3 步之前要確定第 2 步全部做完。
+
 ## 腳本（`LinuxApp/scripts/`）
 
 在 Mac 上用 `on-linux.sh 名稱 [參數]` 把 worktree 傳到開發機再跑；`guests.sh`、`test-mac.sh`、`build-wasm.sh`、`build-ed2k.sh` 直接在 Mac 跑。
 
 | 腳本 | 做什麼 |
 |---|---|
+| `sources.sh [fetch]` | 建置要用的東西在不在、對不對；`fetch` 會下載缺的 |
 | `test.sh [套件] [程式/類別]` | DMKit、DMCurl、DMSockets、DMMedia、TorrentKit、Ed2kKit、DMApp 的編譯和測試；不下載東西 |
 | `web.sh [項目]` | 網頁引擎的測試，每項一個虛擬螢幕 |
 | `desktop.sh` | `linux.c` 的測試，用自己的 D-Bus、金鑰圈、螢幕和假的桌面服務 |
@@ -56,7 +79,7 @@ Linux 自己的程式碼：
   介面庫的文件說它在 Linux 只支援 Wayland；X11 是我們自己補的（`CWebKitSupport/support.c`）。Wayland 下 Compose 在網頁上面，不用這些。
 - 網頁程序關在沙盒裡（bubblewrap），看不到使用者的檔案和網路。系統不給用時照舊不關：Ubuntu 24.04 只准有名字的程式用，
   所以 `.deb` 附了 AppArmor 設定檔；用 `.tar.xz` 的人在 Ubuntu 上沒有沙盒。
-- 測過的版本：Ubuntu 24.04 的 2.52 和 GNOME 51 執行環境裡的 2.54，`web.sh` 那 17 項都過。
+- 測過的版本：Ubuntu 24.04 的 2.52（`web.sh` 全過）和 GNOME 51 執行環境裡的 2.54（合併前的 17 項）。
 
 ## 安裝檔
 

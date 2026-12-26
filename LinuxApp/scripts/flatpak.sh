@@ -25,5 +25,7 @@ flatpak build-finish "$work/app" --command=indium "${permissions[@]}" > "$work/l
 flatpak build-export --disable-sandbox "$work/repo" "$work/app" stable > "$work/log" 2>&1 || { cat "$work/log"; exit 1; }
 file="$out/indium-$version-$(uname -m).flatpak"; rm -f "$file"
 flatpak build-bundle "$work/repo" "$file" "$id" stable --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak --user install -y --noninteractive --reinstall --bundle "$file" > "$work/log" 2>&1 || flatpak --user install -y --noninteractive --bundle "$file" > "$work/log" 2>&1 || { cat "$work/log"; exit 1; }
+# (The runtime is there. Without --no-deps it asks Flathub for it.)
+install() { flatpak --user install -y --noninteractive --no-deps "$@" --bundle "$file" > "$work/log" 2>&1; }
+install --reinstall || install || { cat "$work/log"; exit 1; }
 ls -la "$file" | awk '{print $5, $9}'; flatpak --user info "$id" | grep -E 'Version|Installed|Runtime|Branch'
