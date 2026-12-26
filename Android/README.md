@@ -84,7 +84,7 @@ iPhone 完整版、iPhone 精簡版、Mac 完整版都編得過。Linux arm64 �
 - `INDIUM_ONLINE=1` 多測一個真的網站，`INDIUM_TRANSLATE=1` 讓插件編成機器碼跑（app 就是這樣）。
 - 網頁引擎的共用測試在 WebView 149（Android 17）12 個全過；WebView 133（Android 16）過 11 個，沒過的是「腳本各有自己的環境」，見下面。
 - 五組測試同時跑時模擬器很擠，和時間有關的測試偶爾會失敗，單獨重跑會過。Linux 上也有：`testDeletingATaskTakesItsRecordAndParts` 大約六次一次。
-- macOS 的 `testAQuestionThatIsTakenBackLeavesNothing`（TorrentKit）卡住過一次，之後完整跑三輪、單獨跑六次都過，原因沒查出來。
+- macOS 的 `testAQuestionThatIsTakenBackLeavesNothing`（TorrentKit）在 2026-12-26 卡住過一次，原因沒查出來：之後同樣的情境跑了約一千次都沒再發生。現在它 30 秒沒有答案就會失敗，並印出在等什麼。
 
 ## App
 

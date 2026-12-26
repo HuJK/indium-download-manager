@@ -448,8 +448,15 @@ final class TorrentEngineTests: XCTestCase {
         XCTAssertEqual(client.incoming.count, 1)
         first.cancel()
         // At once, while the first one is leaving; and two at a time.
-        async let one = client.coordinator.workOut(EngineOffer(request))
-        async let two = client.coordinator.workOut(EngineOffer(request))
+        let one = Task { try await client.coordinator.workOut(EngineOffer(request)) }, two = Task { try await client.coordinator.workOut(EngineOffer(request)) }
+        // It stood still once, for minutes, and nobody knows why: the next time it says what it waits for.
+        let late = Task { @MainActor in
+            try await Task.sleep(nanoseconds: 30_000_000_000)
+            XCTFail("no answer: \(client.engine.openQuestions), the seeder: \(String(describing: seeder.session.status(seeder.torrent)))")
+            one.cancel()
+            two.cancel()
+        }
+        defer { late.cancel() }
         do { _ = try await first.value; XCTFail("it was taken back") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
         let asking = Task { @MainActor in
             while !Task.isCancelled {
@@ -458,7 +465,7 @@ final class TorrentEngineTests: XCTestCase {
             }
         }
         defer { asking.cancel() }
-        let answers = try await [one, two]
+        let answers = try await [one.value, two.value]
         for plan in answers { XCTAssertEqual(plan.answer.files?.count, 2) }
         XCTAssertEqual(client.incoming, [])
     }
