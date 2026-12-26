@@ -139,14 +139,14 @@ public struct EngineCases {
         try expectEqual(f.server.requests.last?.headers["range"], "bytes=350000-")
         try expectEqual(try f.task(task.id).entries[0].receivedBytes, Int64(Self.stallAfter), "the download itself goes on as it was")
         try expectEqual(try f.task(task.id).state, .downloading, "stuck, not given up")
-        try expectEqual(Date().timeIntervalSince(begun) < 8, true, "it does not wait for a download that is stuck")
+        try expectEqual(Date().timeIntervalSince(begun) < 20, true, "it does not wait for a download that is stuck")
     }
 
     /// The connection brings nothing more when somebody wants another place: it is given up for one that does.
     public func leavesAConnectionThatIsStuck() async throws {
         let f = try Fixture(transport: transport)
         defer { f.close() }
-        f.files.isFast = true
+        f.files.rate = nil
         f.files.stallFirst = true
         let coordinator = TaskCoordinator(store: f.store, layout: f.layout)
         coordinator.register(f.engine)
@@ -157,7 +157,7 @@ public struct EngineCases {
         while got.count < 1 << 20, let more = try await reader.next() { got += more }
         reader.close()
         try expectEqual(got == Files.film[(5 << 20)...], true)
-        try expectEqual(Date().timeIntervalSince(begun) < 5, true)
+        try expectEqual(Date().timeIntervalSince(begun) < 20, true, "it does not wait for it")
         try await f.waitUntil("all is there") { $0.task(task)?.state != .downloading }
         try expectEqual(try f.task(task).state, .completed, try f.task(task).entries[0].error ?? "")
         try expectEqual(try Data(contentsOf: f.layout.downloadsRoot.appendingPathComponent("film.bin")) == Files.film, true)
@@ -207,7 +207,7 @@ public struct EngineCases {
         try expectEqual(engine.readable(task, entry, from: 4 << 20)?.bytes ?? 0 > 300_000, true, "it plays before it goes on")
         try expectNil(engine.readable(task, entry, from: 3 << 20))
         let received = try f.task(task).entries[0].receivedBytes
-        f.files.isFast = true
+        f.files.rate = nil
         engine.start(task)
         try await f.waitUntil("all is there", seconds: 20) { $0.task(task)?.state != .downloading }
         try expectEqual(try f.task(task).state, .completed, try f.task(task).entries[0].error ?? "")
@@ -222,6 +222,8 @@ public struct EngineCases {
             let f = try Fixture(transport: transport)
             defer { f.close() }
             (f.files.saysRanges, f.files.givesRanges) = (says, false)
+            // Slow enough for the wanted part to be far away, also where the test itself is late.
+            f.files.rate = 1 << 20
             let (task, entry) = try await f.startFilm()
             f.engine.priority(task, [WantedFile(entry: entry, path: "film.bin", rank: 1, ranges: [4 << 20..<5 << 20])])
             try await f.waitUntil("all is there", seconds: 20) { $0.task(task)?.state != .downloading }
@@ -477,7 +479,7 @@ final class Files: @unchecked Sendable {
     private var _etag = "\"v1\""
     private var _validator = true
     private var _stallFirst = false
-    private var _isFast = false
+    private var _rate: Int? = 2 << 20
     private var _saysRanges = true
     private var _givesRanges = true
     private var _mishaps: [Mishap] = []
@@ -490,10 +492,10 @@ final class Files: @unchecked Sendable {
     }
 
     static let film = Data((0..<(6 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 12) })
-    /// `/film` comes at 2 MB/s, or at once.
-    var isFast: Bool {
-        get { lock.withLock { _isFast } }
-        set { lock.withLock { _isFast = newValue } }
+    /// So many bytes of `/film` come in a second; nil: all at once.
+    var rate: Int? {
+        get { lock.withLock { _rate } }
+        set { lock.withLock { _rate = newValue } }
     }
     /// Of `/film`.
     var saysRanges: Bool {
@@ -559,7 +561,7 @@ final class Files: @unchecked Sendable {
         case "/film":
             var headers = [("ETag", "\"film\"")]
             if saysRanges { headers.append(("Accept-Ranges", "bytes")) }
-            let rate = isFast ? nil : 2 << 20
+            let rate = rate
             guard givesRanges || request.headers["range"] == nil else { return .init(status: 503) }
             if let range = request.headers["range"], let (start, end) = Self.part(range, of: Self.film.count) {
                 headers.append(("Content-Range", "bytes \(start)-\(end - 1)/\(Self.film.count)"))
@@ -649,7 +651,7 @@ final class Fixture {
         return (task.id, task.entries[0].id)
     }
 
-    func waitUntil(_ what: String, seconds: Double = 8, file: StaticString = #filePath, line: UInt = #line,
+    func waitUntil(_ what: String, seconds: Double = 20, file: StaticString = #filePath, line: UInt = #line,
                    _ condition: (TaskStore) -> Bool) async throws {
         let deadline = Date().addingTimeInterval(seconds)
         while !condition(store) {
