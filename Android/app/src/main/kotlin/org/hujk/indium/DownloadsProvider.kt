@@ -22,6 +22,8 @@ class DownloadsProvider : DocumentsProvider() {
         private val authority get() = AndroidSystem.app.packageName + ".documents"
 
         fun address(file: File): Uri = DocumentsContract.buildDocumentUri(authority, id(file, root(AndroidSystem.app)))
+        /** Of a folder in here that the user picked in the system's window; null: it is somebody else's. */
+        fun path(tree: Uri): String? = if (tree.authority == authority) File(root(AndroidSystem.app), DocumentsContract.getTreeDocumentId(tree)).canonicalPath else null
         private fun id(file: File, root: File) = TOP + file.canonicalFile.relativeTo(root.canonicalFile).path
     }
 
