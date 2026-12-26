@@ -21,6 +21,8 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 | `build-wasm.sh` | Mac | 編 Wasmtime：`indium_wasm.dll`，27 MB |
 | `build-ed2k.sh` | Mac | 編 njMule 的引擎（Rust）：`indiumed2k.dll`，9.8 MB |
 | `build-tls.sh` | Mac | 本機代理的加密（OpenSSL、zlib、Brotli）：`indiumtls.dll`，6 MB。要先跑過 `build-torrent.sh` 和 `build-ffmpeg.sh` |
+| `Linux/build.sh windows-x64` | Mac | 編 Linux 環境：`indium_linux.dll`，6.9 MB。`WORK` 用預設的（放在 repo 外面，檔案裡會留下這台電腦的路徑） |
+| `Packages/DMMedia/build-platform.sh windows-x64` | Mac | 編容器裡的 `/dev/video*`：`indium_media.dll`，15 MB，和檢查顯示卡的 `videotest.exe` |
 | `get-webview2.sh` | Mac | 從 WebView2 的 SDK 取出標頭檔和 `WebView2Loader.dll`（195 KB）；引擎本身是 Windows 內建的 |
 | `licenses.py` | Mac | 只有 Windows 版才有的 Rust 套件的授權聲明 |
 | `test-mac.sh` | Mac | DMKit 的 macOS 測試，四組同時跑 |
@@ -31,16 +33,20 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 | `setup.ps1` | 開發機 | 裝工具，每個下載都先核對雜湊或簽章 |
 | 其他 `.ps1` | 開發機 | 上面那些用到的 |
 
+編好的 DLL 在 `Packages/*/Binaries/windows-x64`，不進 git（`.gitignore`）；新的 checkout 要先跑過上面那些腳本，或從編過的地方複製過來。
+
 開發機上的東西都在 `C:\indium`。位址放在 `/Volumes/DATA/scratch/indium-windows/machines`（`WINDOWS=使用者@位址`），不進 git。
 
-## 進度（2026-12-26）
+## 進度（2026-12-27）
+
+Windows 是和 Linux、Android 合併之後重跑的；另外兩欄是合併之前的。
 
 | | Windows x64 | macOS | Linux x86_64 |
 |---|---|---|---|
-| DMKit（含 WASM 插件） | 590 個，略過 26 | 590 個，略過 17 | 536 個，略過 29（沒有 WASM） |
-| DMCurl | 37 個，略過 1 | 38 個，略過 1 | 這次沒跑 |
+| DMKit（含 WASM 插件） | 595 個，略過 26 | 590 個，略過 17 | 536 個，略過 29（沒有 WASM） |
+| DMCurl | 38 個，略過 1 | 38 個，略過 1 | 這次沒跑 |
 | TorrentKit | 32 個，略過 1 | 33 個，略過 1 | 這次沒跑 |
-| DMMedia | 16 個 | 22 個 | 這次沒跑 |
+| DMMedia | 18 個 | 22 個 | 這次沒跑 |
 | Ed2kKit | 8 個 | 8 個，略過 1 | 這次沒跑 |
 | DMSockets（本機代理） | 16 個，略過 1 | 不適用 | 16 個，略過 1 |
 | DMWebView2（網頁） | 8 個 | 不適用 | 不適用 |
@@ -53,7 +59,7 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 - **libcurl** 和 iOS 同一份（curl-impersonate 加 BoringSSL），用 Swift 附的 clang 編，`indiumcurl.dll` 2.9 MB。瀏覽器指紋的測試也過。
   zlib 1.4 是另外加的，Windows 沒有。
 - **Linux 環境接好了**：插件的容器在 Windows 上透過 app 的核心啟動、下載、照防火牆規則擋連線（按名稱、按位址、按任務，進和出都測過）。
-  函式庫是 `Packages/DMKit/Binaries/windows-x64/indium_linux.dll`（從 `indium-runtime-kit` 來的，6.9 MB，還沒決定要不要進 git）。
+  函式庫是 `Packages/DMKit/Binaries/windows-x64/indium_linux.dll`。
   沒有它，其他部分照樣編得過。
 - **BitTorrent**：在 Windows 上用磁力連結抓真的種子、選檔案、做種都測過，中文檔名也對。檔案和連線都要先過 app 的門
   （`Packages/NativeGate/gate_windows.cpp`）：核心會拒絕路徑上的 junction 和符號連結，每個連線先問防火牆。
@@ -63,13 +69,15 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 - **ed2k**：在 Windows 上兩個 ed2k 程式互傳檔案測過（只在同一台電腦內，沒有連上公開的網路）。它的檔案和連線也都過 app 的門。
 - **本機代理**（`Packages/DMSockets`，Linux 線寫的）搬過來了。憑證可不可信是問 Windows 的，實際問過公開網站：
   可信、過期、名稱不符、自簽都答對（`INDIUM_NETWORK_TESTS=1` 才跑）。
-- **網頁**：和其他平台同一套測試（`WebPortCases`，11 項）全過。用真的程式測過：開插件的瀏覽器、Google、開新分頁、
+- **網頁**：和其他平台同一套測試（`WebPortCases`，12 項）全過。用真的程式測過：開插件的瀏覽器、Google、開新分頁、
   點檔案跳出「新增下載」、連不上和憑證有問題的說明。
 - **播放器**：和 Linux 線同一個，一部 H.264 加 AAC 的影片從頭播到完。
 - **WASM 環境**：同一個插件用 Rust、Go、JavaScript 寫的，答案都和 Mac 一樣。電腦上直接編成機器碼跑，不是解譯。
 - **FFmpeg**：合併、換容器、轉檔都能用。沒有系統的編碼器可用，H.264 用 OpenH264、HEVC 用 Kvazaar、AV1 解碼用 dav1d，和 Linux 版一樣。
-  容器裡的 `/dev/video0`、`/dev/video1` 也通了。FFmpeg 自己的 DASH 讀取沒有編進去（要 libxml2）；app 自己下載 DASH 不靠它。
+  容器裡的 `/dev/video0`、`/dev/video1` 也通了：有顯示卡時用 Direct3D 11 解碼、Media Foundation 編碼，沒有就用軟體。
+  開發機沒有顯示卡，**硬體解碼和編碼還沒跑過**（有顯示卡的電腦跑 `videotest.exe` 就知道）；Media Foundation 只用 Windows 的軟體編碼器試過 H.264。FFmpeg 自己的 DASH 讀取沒有編進去（要 libxml2）；app 自己下載 DASH 不靠它。
 - **閃退紀錄**：`CCrash/crash_windows.c`。記憶體錯誤、程式庫自己放棄、堆疊爆掉都會記下是哪個插件，下次開啟讀得到。
+  兩條執行緒同時當掉時，Swift 自己的回溯會把正在寫紀錄的那條暫停，程式有時就停住不結束（31 次裡遇到 4 次）；現在另一條會叫醒它。
 - 容器問的名稱由系統的 `DnsQuery` 查（`CNameLookup`），所以 VPN 和名稱規則都算數。沒見過的紀錄類型（例如 HTTPS）回答「沒有」。
 
 Windows 上略過的：大部分是沒有 `website/`（另一個 repo）；其餘是要 `python3` 這個名稱、不在 repo 裡的擴充、POSIX 的 shell 指令，
@@ -117,7 +125,7 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
 
 - 畫面和 app 的部分見 `Desktop/README.md`。
 - 程式沒有簽章，SmartScreen 會警告。arm64 還沒編。
-- 新加的 DLL（`Packages/*/Binaries/windows-x64`，共約 100 MB；WebView2 的標頭檔 3 MB 也是）還沒決定要不要進 git。
+- 編好的 DLL（約 100 MB）以後放在哪裡給別人拿，還沒決定。
 
 已知但還沒驗證的：閃退紀錄在 Java 也在同一個程式裡的時候沒有實際當過一次（各種當法是用獨立的小程式測的）。
 
