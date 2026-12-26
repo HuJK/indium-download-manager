@@ -395,8 +395,7 @@ final class RichBrowser {
             (tab.url ?? tab.restoreURL).flatMap { $0.scheme == "about" && $0.absoluteString != "about:blank" ? nil : $0 }
                 .map { Saved.Tab(url: $0.absoluteString, title: tab.title) }
         }, active: tabs.firstIndex { $0.id == activeID }, mse: recordsMedia, fullscreen: detectsFullscreen)
-        try? FileManager.default.createDirectory(at: savedFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(saved).write(whole: savedFile)
+        Records.shared.keep(saved, in: savedFile)
     }
 
     /// Tabs come back without a web view; each loads when it is first shown.

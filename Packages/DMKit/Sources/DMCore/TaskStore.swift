@@ -110,13 +110,8 @@ public final class TaskStore {
     public func saveNow() {
         saveScheduled = false
         do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let file = StoredTasks(version: Self.fileVersion, tasks: tasks, subtasks: subtasks)
-            try Self.encoder.encode(file).write(whole: fileURL)
-        } catch {
-            NSLog("TaskStore: save failed: \(error)")
-        }
+            Records.shared.keep(data: try Self.encoder.encode(StoredTasks(version: Self.fileVersion, tasks: tasks, subtasks: subtasks)), in: fileURL)
+        } catch { NSLog("TaskStore: save failed: \(error)") }
     }
 
     /// Reads the file. One that cannot be read is moved aside rather than overwritten by the next save.

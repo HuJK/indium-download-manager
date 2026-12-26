@@ -116,8 +116,7 @@ public final class SavePlaces: @unchecked Sendable {
 
     private func save() {
         guard let file else { return }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(places).write(whole: file)
+        Records.shared.keep(places, in: file)
     }
 
     #if canImport(Darwin)

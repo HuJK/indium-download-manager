@@ -156,12 +156,7 @@ public final class TransferLedger {
 
     public func save() {
         guard let fileURL else { return }
-        do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(Array(records.values)).write(whole: fileURL)
-        } catch {
-            NSLog("TransferLedger: save failed: \(error)")
-        }
+        Records.shared.keep(Array(records.values), in: fileURL)
     }
 }
 

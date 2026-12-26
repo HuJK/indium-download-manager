@@ -256,14 +256,13 @@ final class ProtectedSecrets: SecretStore {
     }
 
     func secret(_ key: String) -> String? {
-        (try? Data(contentsOf: file(key))).flatMap { protect($0, decrypt: true) }.flatMap { String(data: $0, encoding: .utf8) }
+        Records.shared.data(file(key)).flatMap { protect($0, decrypt: true) }.flatMap { String(data: $0, encoding: .utf8) }
     }
 
     func setSecret(_ key: String, _ value: String?) {
-        guard let value else { return _ = try? FileManager.default.removeItem(at: file(key)) }
+        guard let value else { return Records.shared.remove(file(key)) }
         guard let data = protect(Data(value.utf8), decrypt: false) else { return }
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? data.write(whole: file(key))
+        Records.shared.keep(data: data, in: file(key))
     }
 }
 
