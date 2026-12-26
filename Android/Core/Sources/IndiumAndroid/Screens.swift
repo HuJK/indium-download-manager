@@ -94,13 +94,7 @@ struct HomeScreen: Encodable {
         listed = all.filter(shell.taskFilter.has).map(\.id.uuidString)
         opensFiles = !model.fileEndings.isEmpty
         (banner, bannerTappable) = (shell.overlay.banner, shell.overlay.bannerTappable)
-        notice = model.crashNotice.map { notice in
-            switch notice.what {
-            case .plugin(let plugin): Notice(title: L("\"\(plugin.manifest.name)\" Was Turned Off"), text: L("The app closed unexpectedly while it was running."), action: L("Turn On"))
-            case .engine(let name): Notice(title: L("Downloads Were Paused"), text: L("The app closed unexpectedly while \(name) was running."))
-            case .repeated: Notice(title: L("Downloads Were Paused"), text: L("The app closed unexpectedly twice in a row."))
-            }
-        }
+        notice = model.notice.map { Notice(title: $0.title, text: $0.text, action: $0.action) }
     }
 }
 

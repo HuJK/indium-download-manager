@@ -12,21 +12,30 @@ public final class URLSessionTransport: NSObject, HTTPTransport, @unchecked Send
 
     private final class Transfer: @unchecked Sendable {
         var head: CheckedContinuation<HTTPResponse, Error>?
-        let body: AsyncThrowingStream<Data, Error>.Continuation
-        let bodyStream: AsyncThrowingStream<Data, Error>
+        let body: BodyBuffer
 
-        init(head: CheckedContinuation<HTTPResponse, Error>) {
+        init(head: CheckedContinuation<HTTPResponse, Error>, _ task: URLSessionTask, holds: Bool) {
             self.head = head
-            (bodyStream, body) = AsyncThrowingStream<Data, Error>.makeStream()
+            #if canImport(FoundationNetworking)
+            // Its tasks do not go on reliably once they are suspended; nothing large comes this way there.
+            body = BodyBuffer(left: { task.cancel() })
+            #else
+            body = BodyBuffer(hold: { if holds { $0 ? task.suspend() : task.resume() } }, left: { task.cancel() })
+            #endif
         }
     }
 
     private var session: URLSession!
     private let lock = NSLock()
     private var transfers: [Int: Transfer] = [:]
+    private let holds: Bool
 
-    /// - Parameter configure: last-chance changes to the configuration (tests install URLProtocol stubs).
-    public init(configure: ((URLSessionConfiguration) -> Void)? = nil) {
+    /// - Parameters:
+    ///   - holds: for large files: the server waits while nobody reads. The system counts that as idle time, so the reader
+    ///     must come back before the request's timeout.
+    ///   - configure: last-chance changes to the configuration (tests install URLProtocol stubs).
+    public init(holds: Bool = false, configure: ((URLSessionConfiguration) -> Void)? = nil) {
+        self.holds = holds
         super.init()
         let config = URLSessionConfiguration.ephemeral
         // Cookies travel only as explicit Cookie headers; nothing is cached.
@@ -46,10 +55,7 @@ public final class URLSessionTransport: NSObject, HTTPTransport, @unchecked Send
         let task = session.dataTask(with: Self.urlRequest(request))
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let transfer = Transfer(head: continuation)
-                transfer.body.onTermination = { reason in
-                    if case .cancelled = reason { task.cancel() }
-                }
+                let transfer = Transfer(head: continuation, task, holds: holds)
                 lock.withLock { transfers[task.taskIdentifier] = transfer }
                 task.resume()
                 // Cancelled before it was in the list.
@@ -75,7 +81,7 @@ public final class URLSessionTransport: NSObject, HTTPTransport, @unchecked Send
         }
         guard let transfer else { return }
         head?.resume(throwing: failure ?? HTTPTransportError(.invalidResponse, "no HTTP response"))
-        transfer.body.finish(throwing: failure)
+        transfer.body.finish(failure)
     }
 
     static func urlRequest(_ request: HTTPRequest) -> URLRequest {
@@ -107,6 +113,10 @@ public final class URLSessionTransport: NSObject, HTTPTransport, @unchecked Send
             kind = .tls
         case .badServerResponse, .unsupportedURL, .badURL, .cannotParseResponse:
             kind = .invalidResponse
+        #if canImport(FoundationNetworking)
+        // A connection that breaks off in the middle has no name of its own there.
+        case .unknown: kind = .cannotConnect
+        #endif
         default:
             kind = .other
         }
@@ -138,7 +148,7 @@ extension URLSessionTransport: URLSessionDataDelegate {
             url: dataTask.originalRequest?.url ?? http.url ?? URL(string: "about:blank")!,
             status: http.statusCode, headers: headers,
             expectedLength: http.expectedContentLength >= 0 ? http.expectedContentLength : nil,
-            body: HTTPBody(transfer.bodyStream, cancel: { dataTask.cancel() }))
+            body: HTTPBody(transfer.body, cancel: { dataTask.cancel() }))
         let head = lock.withLock { () -> CheckedContinuation<HTTPResponse, Error>? in
             defer { transfer.head = nil }
             return transfer.head
@@ -148,7 +158,7 @@ extension URLSessionTransport: URLSessionDataDelegate {
     }
 
     public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        transfer(dataTask)?.body.yield(data)
+        transfer(dataTask)?.body.add(data)
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

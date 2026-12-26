@@ -601,6 +601,18 @@ final class TransferTests: XCTestCase {
         XCTAssertThrowsError(try coordinator.engine(UUID(), transfer: TransferOrder(request: request, file: "a")))
     }
 
+    func testAPartWrittenQuicklyIsAllThereIsInItsFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), file = folder.appendingPathComponent("a")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for text in ["longer", "new", ""] {
+            try Data(text.utf8).write(quickly: file)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), text)
+        }
+        XCTAssertThrowsError(try Data().write(quickly: folder)) { XCTAssertTrue($0 is CocoaError, "\($0)") }
+        XCTAssertThrowsError(try Data().write(quickly: folder.appendingPathComponent("nothing/a"))) { XCTAssertTrue($0 is CocoaError, "\($0)") }
+    }
+
     /// A link in the task's folder, however it came there: the app neither writes nor takes a file through it.
     func testALinkInTheTaskFolderLeadsNowhere() async throws {
         let t = task("", engine: engine.ref)

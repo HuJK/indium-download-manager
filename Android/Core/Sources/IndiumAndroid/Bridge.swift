@@ -132,8 +132,7 @@ private final class SavedSettings {
         let now = now
         guard now != saved else { return }
         do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try PropertyListSerialization.data(fromPropertyList: now, format: .xml, options: 0).write(to: file, options: .atomic)
+            Records.shared.keep(data: try PropertyListSerialization.data(fromPropertyList: now, format: .xml, options: 0), in: file)
             saved = now
         } catch { Kotlin.log("the settings cannot be saved: \(error)", error: true) }
     }

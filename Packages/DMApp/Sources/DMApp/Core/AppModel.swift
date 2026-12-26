@@ -141,9 +141,9 @@ final class AppModel {
     @ObservationIgnored let userscriptInstaller = UserscriptInstaller()
     #endif
 
-    /// How the app ended the last time, and what that changed.
+    /// How the app ended the last time.
     @ObservationIgnored let lastRun: RunWatch
-    var crashNotice: CrashNotice?
+    var notice: AppNotice?
     /// What the app has to say that belongs to no plug-in.
     let log: LogFile
 
@@ -184,7 +184,7 @@ final class AppModel {
             excludedBuiltins: Set((BuildFlavor.hasBitTorrent ? [] : ["libtorrent"]) + (BuildFlavor.hasEd2k ? [] : ["ed2k"])))
         self.plugins = plugins
         let settled = Self.settle(lastRun, plugins, store, log)
-        crashNotice = settled.notice
+        notice = settled.notice
         certificates = CertificateStore { plugins.stateFile("certificates.json", for: $0) }
         let blobs = GopeedBlobRegistry(directory: FileManager.default.temporaryDirectory
             .appendingPathComponent("PluginBlobs", isDirectory: true))
@@ -322,6 +322,7 @@ final class AppModel {
         try? FileManager.default.createDirectory(at: layout.downloadsRoot, withIntermediateDirectories: true)
         // Tasks that were waiting for a slot when the app last ended.
         coordinator.pumpQueue()
+        Records.shared.onTrouble = { [weak self] why in Task { @MainActor in self?.notice = AppNotice(what: .unsaved(why)) } }
         player = platform.makePlayer(self)
         lastRun.onScreen(true)
     }
@@ -351,6 +352,7 @@ final class AppModel {
     /// The app, or the device, slept while nobody looked.
     func wokeUp() {
         socketsMayBeTakenBack()
+        coordinator.reconnect()
         pluginService.resumeLinux(afterSuspension: true)
     }
 

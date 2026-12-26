@@ -39,6 +39,7 @@ final class URLSessionTransportTests: XCTestCase {
         try await cases().idleTimeout()
         #endif
     }
+    func testASlowReaderHoldsTheConnection() async throws { try await TransportCases(transport: URLSessionTransport(holds: true), server: server).aSlowReaderHoldsTheConnection(idle: 10) }
     func testConnectionRefused() async throws {
         #if os(Windows)
         // It does not hear there that nobody listens, and waits a minute. CurlTransport is what the app has there.

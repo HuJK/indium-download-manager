@@ -1,6 +1,8 @@
 import Foundation
 #if canImport(Android)
 import Android
+#elseif canImport(Glibc)
+import Glibc
 #endif
 
 /// The folder an engine works in, seen from the app. A plugin's code is not trusted: it may leave a
@@ -52,5 +54,22 @@ public enum EngineFolder {
             if kind == .link { try? FileManager.default.removeItem(at: folder.appendingPathComponent(path)) }
             return true
         }
+    }
+}
+
+package extension Data {
+    /// A part of something, or what a plugin writes: there for everybody at once, on the disk when the system gets to it. Foundation
+    /// waits for the disk on Linux and Android after every `write(to:)`, a second each time while others keep it busy.
+    func write(quickly file: URL) throws {
+        #if canImport(Glibc) || canImport(Android)
+        let opened = open(file.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o666)
+        if opened >= 0 {
+            let handle = FileHandle(fileDescriptor: opened, closeOnDealloc: true)
+            try handle.write(contentsOf: self)
+            return try handle.close()
+        }
+        // (That says why not.)
+        #endif
+        try write(to: file)
     }
 }

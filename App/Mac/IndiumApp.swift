@@ -67,15 +67,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: L("Cancel")).keyEquivalent = "\u{1b}"
             guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
         }
+        Self.shell.quits()
         Task {
-            Self.shell.quits()
-            // The system does not wait for long either.
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await AppModel.shared.apple.quit() }
-                group.addTask { try? await Task.sleep(for: .seconds(4)) }
-                await group.next()
-                group.cancelAll()
-            }
+            // Where the downloads are is written a moment later.
+            try? await Task.sleep(for: .milliseconds(300))
+            AppModel.shared.store.saveNow()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

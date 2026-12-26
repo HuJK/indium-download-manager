@@ -150,8 +150,7 @@ public final class PluginRegistry {
             } catch { NSLog("[plugins] \(id) cannot be installed: \(error)") }
         }
         guard brought != before else { return }
-        try? FileManager.default.createDirectory(at: layout.pluginStateDir, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(brought.sorted()).write(whole: record)
+        Records.shared.keep(brought.sorted(), in: record)
     }
 
     public func plugin(_ id: String) -> InstalledPlugin? { plugins.first { $0.id == id } }
@@ -488,10 +487,7 @@ public final class PluginRegistry {
         plugins[i].userFirewall = rules
         policy(of: id).current = plugins[i].networkPolicy
         let file = firewallFile(id)
-        if rules.isEmpty { try? FileManager.default.removeItem(at: file) } else {
-            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? JSONEncoder().encode(rules).write(whole: file)
-        }
+        if rules.isEmpty { Records.shared.remove(file) } else { Records.shared.keep(rules, in: file) }
         onFirewallChange?(id)
     }
 
@@ -529,16 +525,15 @@ public final class PluginRegistry {
     /// The user's choices about a plugin that are not its settings (e.g. "confirm every download").
     public func preference(_ key: String, for id: String) -> JSONValue? {
         let file = stateDir(id).appendingPathComponent("preferences.json")
-        let saved = (try? JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: file))) ?? [:]
+        let saved = Records.shared.data(file).flatMap { try? JSONDecoder().decode([String: JSONValue].self, from: $0) } ?? [:]
         return saved[key]
     }
 
     public func setPreference(_ key: String, _ value: JSONValue?, for id: String) {
         let file = stateDir(id).appendingPathComponent("preferences.json")
-        var saved = (try? JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: file))) ?? [:]
+        var saved = Records.shared.data(file).flatMap { try? JSONDecoder().decode([String: JSONValue].self, from: $0) } ?? [:]
         saved[key] = value
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(saved).write(whole: file)
+        Records.shared.keep(saved, in: file)
     }
 
     /// Each plugin's state folder is in it.
@@ -554,14 +549,13 @@ public final class PluginRegistry {
         if let existing = existingWebDataStoreID(for: id) { return existing }
         let new = UUID()
         let file = stateDir(id).appendingPathComponent("webstore-id")
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? new.uuidString.write(to: file, atomically: true, encoding: .utf8)
+        Records.shared.keep(data: Data(new.uuidString.utf8), in: file)
         return new
     }
 
     private func existingWebDataStoreID(for id: String) -> UUID? {
         let file = stateDir(id).appendingPathComponent("webstore-id")
-        return (try? String(contentsOf: file, encoding: .utf8)).flatMap { UUID(uuidString: $0) }
+        return Records.shared.data(file).flatMap { UUID(uuidString: String(decoding: $0, as: UTF8.self)) }
     }
 
     static func isValidComponent(_ s: String) -> Bool {

@@ -69,7 +69,7 @@ public enum TransferEvent: Hashable, Sendable {
     case failed(id: UUID, file: String, message: String)
 }
 
-/// Fetches delegated transfers. One per platform: a background URLSession on Apple platforms
+/// Fetches delegated transfers. One per platform: a background URLSession on iPhones and iPads
 /// (DMApple), `HTTPTransferService` (any `HTTPTransport`, foreground) elsewhere and in tests.
 @MainActor
 public protocol TransferService: AnyObject {
@@ -92,12 +92,15 @@ public protocol TransferService: AnyObject {
     func needsForeground(taskID: UUID) -> Bool
     func enterBackground()
     func enterForeground()
+    /// The computer slept: what was connected before is not any more.
+    func reconnect()
 }
 
 extension TransferService {
     public func needsForeground(taskID: UUID) -> Bool { false }
     public func enterBackground() {}
     public func enterForeground() {}
+    public func reconnect() {}
 }
 
 /// The transfer records, kept in one JSON file so an engine learns how its transfers went even when
@@ -153,12 +156,7 @@ public final class TransferLedger {
 
     public func save() {
         guard let fileURL else { return }
-        do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(Array(records.values)).write(whole: fileURL)
-        } catch {
-            NSLog("TransferLedger: save failed: \(error)")
-        }
+        Records.shared.keep(Array(records.values), in: fileURL)
     }
 }
 
@@ -174,7 +172,7 @@ public final class HTTPTransferService: TransferService {
     /// Where a transfer's file is until it is whole.
     private let staging: (TransferJob) -> URL
     private let timeout: TimeInterval
-    private var running: [UUID: (token: UUID, work: Task<Void, Never>)] = [:]
+    private var running: [UUID: (token: UUID, parts: FileParts, work: Task<Void, Never>)] = [:]
     /// Told to stop, and maybe still writing: the next one for the same file waits.
     private var stopping: [UUID: Task<Void, Never>] = [:]
 
@@ -205,10 +203,11 @@ public final class HTTPTransferService: TransferService {
 
     private func launch(_ job: TransferJob) {
         let partial = file(job, "part"), resume = file(job, "resume")
-        let work = Job(request: job.sentRequest, parts: FileParts(partial, record: resume), transport: transport, timeout: timeout,
-                       policy: resolvePolicy?(job))
+        let parts = FileParts(partial, record: resume)
+        let work = Job(request: job.sentRequest, parts: parts, transport: transport, timeout: timeout, policy: resolvePolicy?(job))
         let id = job.id, token = UUID(), previous = stopping.removeValue(forKey: id)
-        running[id] = (token, Task { [weak self] in
+        parts.begins()
+        running[id] = (token, parts, Task { [weak self] in
             await previous?.value
             let outcome = await work.run { [weak self] received, expected in
                 Task { @MainActor [weak self] in self?.progress(id, token, received, expected) }
@@ -293,6 +292,11 @@ public final class HTTPTransferService: TransferService {
     }
 
     public func enterForeground() { resumeUnfinished() }
+
+    public func reconnect() {
+        running.filter { $0.value.parts.isQuiet }.keys.forEach(stop)
+        resumeUnfinished()
+    }
 }
 
 /// Two services as one: `outside` has the transfers of tasks that save outside the app's own space, `own` the others.
@@ -317,6 +321,7 @@ public final class TransfersByPlace: TransferService {
     public func forget(taskID: UUID) { both.forEach { $0.forget(taskID: taskID) } }
     public func needsForeground(taskID: UUID) -> Bool { both.contains { $0.needsForeground(taskID: taskID) } }
     public func enterBackground() { both.forEach { $0.enterBackground() } }
+    public func reconnect() { both.forEach { $0.reconnect() } }
     public func enterForeground() { both.forEach { $0.enterForeground() } }
 }
 

@@ -231,6 +231,78 @@ public struct EngineCases {
         }
     }
 
+    /// The connection breaks off in the middle, and again; then the server is busy for a moment. The file goes on where it was
+    /// each time, and nobody has to do anything.
+    public func goesOnAfterALostConnection() async throws {
+        let f = try Fixture(transport: transport)
+        defer { f.close() }
+        f.files.mishaps = [.cut(100_000), .cut(80_000), .status(503)]
+        let task = DownloadTask(title: "r.bin", kind: .file, engine: .http, entries: [TaskEntry(name: "r.bin", request: f.request("/file"))])
+        f.store.add(task)
+        var states = Set<TaskState>(), troubles = Set<String>()
+        f.engine.start(task.id)
+        try await f.waitUntil("the entry ends", seconds: 20) { store in
+            guard let entry = store.task(task.id)?.entries.first else { return false }
+            states.insert(entry.state)
+            if entry.state == .downloading, let error = entry.error { troubles.insert(error) }
+            return entry.state != .downloading
+        }
+        let done = try f.task(task.id)
+        try expectEqual(done.state, .completed, done.entries[0].error ?? "")
+        try expectNil(done.entries[0].error)
+        try expectEqual(states, [.downloading, .completed], "it was at it all the time")
+        try expectEqual(troubles.contains("HTTP 503") && troubles.count >= 2, true, "it says why nothing comes: \(troubles)")
+        try expectEqual(try Data(contentsOf: f.layout.downloadsRoot.appendingPathComponent("r.bin")) == Self.payload, true)
+        try expectEqual(f.server.requests.map { $0.headers["range"] ?? "-" }, ["-", "bytes=100000-", "bytes=180000-", "bytes=180000-"])
+    }
+
+    /// The server cannot go on in the middle: the file begins again, twice at most.
+    public func beginsAgainOnlySoOften() async throws {
+        for cuts in [2, 3] {
+            let f = try Fixture(transport: transport)
+            defer { f.close() }
+            f.files.validator = false
+            f.files.mishaps = Array(repeating: .cut(100_000), count: cuts)
+            let task = DownloadTask(title: "r.bin", kind: .file, engine: .http, entries: [TaskEntry(name: "r.bin", request: f.request("/file"))])
+            f.store.add(task)
+            f.engine.start(task.id)
+            try await f.waitUntil("the entry ends", seconds: 20) { $0.task(task.id)?.state != .downloading }
+            try expectEqual(try f.task(task.id).state, cuts == 2 ? .completed : .failed, "\(cuts)")
+            try expectEqual(f.server.requests.map { $0.headers["range"] ?? "-" }, ["-", "-", "-"])
+        }
+    }
+
+    /// Nothing ever came from there: that is said at once.
+    public func saysAtOnceThatNobodyIsThere() async throws {
+        let f = try Fixture(transport: transport)
+        defer { f.close() }
+        let task = DownloadTask(title: "r.bin", kind: .file, engine: .http, entries: [TaskEntry(name: "r.bin", request: f.request("/file"))])
+        f.server.stop()
+        f.store.add(task)
+        let begun = Date()
+        f.engine.start(task.id)
+        try await f.waitUntil("the entry ends") { $0.task(task.id)?.state != .downloading }
+        try expectEqual(try f.task(task.id).state, .failed)
+        try expectEqual(Date().timeIntervalSince(begun) < 5, true)
+    }
+
+    /// The computer slept: the connection is there by its name only, and nothing says so.
+    public func asksAgainAfterASleep() async throws {
+        let f = try Fixture(transport: transport)
+        defer { f.close() }
+        f.files.stallFirst = true
+        let task = try await f.startStalled()
+        f.engine.reconnect()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try expectEqual(f.server.requests.count, 1, "something came a moment ago")
+        try await Task.sleep(nanoseconds: 5_000_000_000)
+        f.engine.reconnect()
+        try await f.waitUntil("the entry ends") { $0.task(task.id)?.state != .downloading }
+        try expectEqual(try f.task(task.id).state, .completed, try f.task(task.id).entries[0].error ?? "")
+        try expectEqual(try Data(contentsOf: f.layout.downloadsRoot.appendingPathComponent("r.bin")) == Self.payload, true)
+        try expectEqual(f.server.requests.map { $0.headers["range"] ?? "-" }, ["-", "bytes=\(Self.stallAfter)-"])
+    }
+
     public func changedFileStartsOver() async throws {
         let f = try Fixture(transport: transport)
         defer { f.close() }
@@ -408,6 +480,14 @@ final class Files: @unchecked Sendable {
     private var _isFast = false
     private var _saysRanges = true
     private var _givesRanges = true
+    private var _mishaps: [Mishap] = []
+
+    enum Mishap { case cut(Int), status(Int) }
+    /// What becomes of the next answers for `/file`.
+    var mishaps: [Mishap] {
+        get { lock.withLock { _mishaps } }
+        set { lock.withLock { _mishaps = newValue } }
+    }
 
     static let film = Data((0..<(6 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 12) })
     /// `/film` comes at 2 MB/s, or at once.
@@ -461,15 +541,21 @@ final class Files: @unchecked Sendable {
             let etag = self.etag
             var headers: [(String, String)] = [("Accept-Ranges", "bytes")]
             if validator { headers.append(("ETag", etag)) }
+            var cut: Int?
+            switch lock.withLock({ _mishaps.isEmpty ? nil : _mishaps.removeFirst() }) {
+            case .cut(let bytes): cut = bytes
+            case .status(let status): return .init(status: status)
+            case nil: break
+            }
             if let range = request.headers["range"], range.hasPrefix("bytes="), request.headers["if-range"].map({ $0 == etag }) ?? true,
                let (start, end) = Self.part(range, of: payload.count) {
                 headers.append(("Content-Range", "bytes \(start)-\(end - 1)/\(payload.count)"))
-                return .init(status: 206, headers: headers, body: payload.subdata(in: start..<end))
+                return .init(status: 206, headers: headers, body: payload.subdata(in: start..<end), cutAfter: cut)
             }
             if request.headers["range"] == nil, takeStall() {
                 return .init(headers: headers, body: payload, stallAfter: EngineCases.stallAfter, stallSeconds: 30)
             }
-            return .init(headers: headers, body: payload)
+            return .init(headers: headers, body: payload, cutAfter: cut)
         case "/film":
             var headers = [("ETag", "\"film\"")]
             if saysRanges { headers.append(("Accept-Ranges", "bytes")) }

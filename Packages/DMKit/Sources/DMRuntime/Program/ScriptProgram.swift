@@ -193,7 +193,7 @@ struct EngineFiles {
                 try handle.seekToEnd()
                 try handle.write(contentsOf: data)
             } else {
-                try data.write(to: url)
+                try data.write(quickly: url)
             }
             return .null
         case "read":

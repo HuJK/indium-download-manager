@@ -2,7 +2,7 @@
 
 開源的 iOS 下載管理器，目前是 v0.3（開發中的下一版是 0.4）。以 [GNU GPL 第 3 版](LICENSE) 授權，另外允許經由 App Store 這類商店發佈（[LICENSE.APPSTORE.md](LICENSE.APPSTORE.md)）、允許插件用任何授權（[LICENSE.PLUGINS.md](LICENSE.PLUGINS.md)）。功能重點：
 
-- **背景下載**：用 URLSession，App 不在前景時也會繼續下載。
+- **背景下載**：iPhone、iPad 上用 URLSession，App 不在前景時也會繼續下載。斷線、睡眠之後自己接著抓。
 - **插件**：插件只能從有審核的插件目錄安裝。
 - **內建瀏覽器**：在網頁上登入後直接下載，cookie 和 UA 會一起交給下載器。
 
@@ -384,7 +384,7 @@ python3 -I scripts/check-ascii.py
   - 映像檔只有 Alpine 3.22.8；白名單寫在 App 裡，還沒放進插件目錄索引。
   - 實機上沒有多播的 entitlement，iOS 本身會擋多播，防火牆放行 5353 也送不出去。
   - 容器沒有記憶體、CPU 上限。容器看不到別的容器的程式，也不能掛載資料夾；但所有容器在同一個行程裡，模擬器本身的漏洞仍可能突破隔離。
-  - 用的 ish-arm64 分支（GPLv3）公開在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/0e6931119c6d119a599a1b3c83b8890e43f4f6eb) 的 `indium/platform-linux`，改了分支要一起更新這個連結。
+  - 用的 ish-arm64 分支（GPLv3）公開在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/96eba68d14b0c25b24a2bc5c5372212fd58ae9cb) 的 `indium/platform-linux`，改了分支要一起更新這個連結。
 - **ed2k**：只能在前景下載；只收檔案連結，不收伺服器連結和搜尋。
 - **BitTorrent**：
   - 只能在前景下載和做種。
@@ -499,7 +499,7 @@ Experiments/         規劃用的小實驗，不屬於 App
 - FFmpeg 9.1 用 LGPL 2.1 的組合，做成獨立的動態 framework，和 libvpx（BSD）、Opus（BSD）、LAME（LGPL 2）一起；改了哪些地方、怎麼編，都在 `Packages/DMMedia/Bridge` 和 `scripts/build-ffmpeg.sh`。
 - libcurl 是 curl-impersonate（MIT）改過的 curl，加上 BoringSSL（Apache License 2.0）、nghttp2（MIT）、Brotli（MIT）、Zstandard（BSD）。
 - ed2k 引擎是 njMule（GPL 第 3 版或更新的版本），只有完整版有；改動在 `Packages/Ed2kKit/patch`。
-- Linux 環境用 iSH 的 ish-arm64 分支（GPLv3，另附 `LICENSE.IOS` 允許經由 App Store 發佈）；分支的原始碼在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/0e6931119c6d119a599a1b3c83b8890e43f4f6eb)，repo 裡的 `Packages/DMKit/Binaries` 就是從那個 commit 編出來的（`Linux/build.sh`，用 `ISH_SRC` 指定位置）。
+- Linux 環境用 iSH 的 ish-arm64 分支（GPLv3，另附 `LICENSE.IOS` 允許經由 App Store 發佈）；分支的原始碼在 [HuJK/ish-arm64](https://github.com/HuJK/ish-arm64/tree/96eba68d14b0c25b24a2bc5c5372212fd58ae9cb)，repo 裡的 `Packages/DMKit/Binaries` 就是從那個 commit 編出來的（`Linux/build.sh`，用 `ISH_SRC` 指定位置）。
 - WASM 環境用 Wasmtime（Apache License 2.0 加 LLVM 例外）、rustls、Tokio 和它們用到的 Rust 函式庫（MIT、Apache License 2.0、BSD、ISC 等），
   版本固定在 `Wasm/host/Cargo.lock`，授權文字由 `Wasm/licenses.py` 收集。
 - Gopeed 擴充的程式碼不在本 repo 裡。相容層是依照 Gopeed 公開的 API 自己實作的，沒有使用 Gopeed 的程式碼（Gopeed 採 GPLv3）。

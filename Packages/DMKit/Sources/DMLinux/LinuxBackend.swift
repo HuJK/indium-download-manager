@@ -59,6 +59,8 @@ public final class LinuxBackend: @unchecked Sendable {
     private var policies: [Int32: NetworkPolicy] = [:]
     private var marks: [UInt32: Marked] = [:]
     private var exits: [Int32: @Sendable (Int32) -> Void] = [:]
+    /// Roots being closed.
+    private var closing: [String: Task<Void, Never>] = [:]
 
     private init() {}
 
@@ -195,6 +197,20 @@ public final class LinuxBackend: @unchecked Sendable {
         let handler = lock.withLock { exits[number] }
         handler?(status)
     }
+
+    /// Closes what is at `root` by `work`, after what is being closed there already. Whoever opens it waits for all of that:
+    /// the mounts are the process's, whichever `LinuxEnvironment` asks.
+    func close(_ root: String, _ work: @escaping @Sendable () async -> Void) {
+        lock.withLock {
+            let before = closing[root]
+            closing[root] = Task.detached {
+                await before?.value
+                await work()
+            }
+        }
+    }
+
+    func waitUntilClosed(_ root: String) async { await lock.withLock { closing[root] }?.value }
 
     // MARK: Calls (on the queue)
 
