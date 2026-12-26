@@ -149,7 +149,8 @@ public struct MediaConversion: Hashable, Sendable {
         "mp4": ("h264", "aac"), "mov": ("h264", "aac"), "mkv": ("h264", "aac"), "mpegts": ("h264", "aac"), "ts": ("h264", "aac"), "webm": ("vp9", "opus"),
         "mp3": (nil, "mp3"), "m4a": (nil, "aac"), "aac": (nil, "aac"), "opus": (nil, "opus"), "ogg": (nil, "opus"), "flac": (nil, "flac"), "wav": (nil, "pcm_s16le"),
     ]
-    static let encoders = ["h264": "h264_videotoolbox", "hevc": "hevc_videotoolbox", "h265": "hevc_videotoolbox", "vp8": "libvpx", "vp9": "libvpx-vp9",
+    /// Where there is only one (h264, hevc: the system's), FFmpeg finds it by the codec's name.
+    static let encoders = ["h265": "hevc", "vp8": "libvpx", "vp9": "libvpx-vp9",
                            "mp3": "libmp3lame", "opus": "libopus"]
 }
 
@@ -169,7 +170,7 @@ extension MediaCore {
         let found = try await streams(names[0], in: folder, log: log)
         // A cover picture is a stream as well, and not the film.
         let film = found.streams.first { $0.codec_type == "video" && $0.disposition?["attached_pic"] != 1 }, sound = found.streams.first { $0.codec_type == "audio" }
-        var job = MediaJob(["-hwaccel", "videotoolbox", "-i", names[0]], in: folder, log: log, progress: progress)
+        var job = MediaJob(["-hwaccel", "auto", "-i", names[0]], in: folder, log: log, progress: progress)
         if let codec = usual.video.map({ wanted.video ?? $0 }), let film {
             job.arguments += ["-map", "0:V:0"]
             if codec == "copy" || (codec == film.codec_name && wanted.videoBitrate == nil) {

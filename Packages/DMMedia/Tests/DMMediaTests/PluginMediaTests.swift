@@ -55,7 +55,7 @@ final class PluginMediaTests: XCTestCase {
         let plugin = try install(#"{ "id": "film", "name": "F", "version": "1", "type": "task", "engine": { "env": "js", "entry": "engine.js" } }"#, ["engine.js": Data("""
         indium.engine.onStart(async (start) => {
           const name = start.files[0].name, seen = [];
-          await indium.ffmpeg([\(Self.film), '-c:v', 'h264_videotoolbox', '-c:a', 'aac', name], { onProgress: (p) => seen.push(p) });
+          await indium.ffmpeg([\(Self.film), '-c:v', 'h264', '-c:a', 'aac', name], { onProgress: (p) => seen.push(p) });
           const { streams, format } = await indium.ffprobe(name);
           const refused = [];
           for (const args of [['-i', '\(root.path)/secret.txt', 'x.txt'], ['-i', '../../../secret.txt', 'x.txt'], ['-i', 'https://elsewhere.test/a.mp4', 'x.mp4'], ['-i', 'tcp://127.0.0.1:9', 'x.mp4']]) {
@@ -88,7 +88,7 @@ final class PluginMediaTests: XCTestCase {
 
     func testConversionsKeepWhatIsRightAlready() async throws {
         let core = FFmpeg(), folder = root!
-        try await core.run(MediaJob(["-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=2", "-f", "lavfi", "-i", "sine=duration=2", "-c:v", "hevc_videotoolbox", "-c:a", "aac", "a.mkv"], in: folder))
+        try await core.run(MediaJob(["-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=2", "-f", "lavfi", "-i", "sine=duration=2", "-c:v", "hevc", "-c:a", "aac", "a.mkv"], in: folder))
         for (wanted, codecs) in [(MediaConversion(format: "mp4"), ["h264", "aac"]), (MediaConversion(format: "mp4", video: "hevc"), ["hevc", "aac"]), (MediaConversion(format: "webm", video: "vp8", audio: "opus"), ["vp8", "opus"]),
                                  (MediaConversion(format: "mp3"), ["mp3"]), (MediaConversion(format: "m4a", audio: "alac"), ["alac"]), (MediaConversion(format: "mkv", video: "copy", audio: "copy"), ["hevc", "aac"])] {
             let output = folder.appendingPathComponent("out-\(codecs.joined()).\(wanted.format)")

@@ -131,7 +131,7 @@
 //     Media: await indium.ffmpeg([arguments], { onProgress({ seconds, bytes, speed, frame }), signal, credentials })
 //              what anybody would write after `ffmpeg` (FFmpeg 9.1, LGPL). Names are of the task's folder, and nothing
 //              else can be opened; web addresses go where the firewall lets them. Rejects with what FFmpeg complained of.
-//              h264_videotoolbox and hevc_videotoolbox encode; libvpx, libvpx-vp9, libopus, libmp3lame, aac too.
+//              h264 and hevc encode with the system's encoder; libvpx, libvpx-vp9, libopus, libmp3lame, aac too.
 //            await indium.ffprobe("file") -> { streams, format, chapters }, or ([arguments]) -> its JSON.
 //     Task folder: indium.fs.writeText(path, text), appendText, readText(path), writeBase64, appendBase64,
 //                  readBase64(path, offset?, length?) (a piece: at most 16 MB), size(path), exists(path),

@@ -1,0 +1,6 @@
+module IndiumMedia {
+    header "../../Bridge/indiummedia.h"
+    link "indiumffmpeg"
+    link "indium_media"
+    export *
+}

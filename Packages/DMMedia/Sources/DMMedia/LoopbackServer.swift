@@ -1,22 +1,13 @@
+#if canImport(Network)
 import Foundation
 import Network
 
 /// Gives files to the system's player over loopback: it takes the pieces of a stream from an address only. Nobody else
 /// knows the word every path begins with.
 final class LoopbackServer: @unchecked Sendable {
-    struct Answer: Sendable {
-        var status = 200
-        var type = "application/octet-stream"
-        var body = Data()
-        /// The body of a segment that is not there yet (nil: it does not come).
-        var later: (@Sendable () async -> Data?)?
-    }
+    typealias Answer = LoopbackAnswer
 
-    /// Sent every second until a segment is there: the system's player gives one up that is silent for a few seconds.
-    /// An empty box; nobody reads it.
-    private static let patience = Data([0, 0, 0, 8]) + Data("free".utf8)
-
-    let word = (0..<4).map { _ in String(UInt64.random(in: .min ... .max), radix: 36) }.joined()
+    let word = LoopbackAnswer.word()
     private let answer: @Sendable (String) async -> Answer
     private let queue = DispatchQueue(label: "indium.player-server")
     // On `queue`.
@@ -105,13 +96,13 @@ final class LoopbackServer: @unchecked Sendable {
             await withCheckedContinuation { done in connection.send(content: data, completion: .contentProcessed { done.resume(returning: $0 == nil) }) }
         }
         func chunk(_ data: Data) -> Data { Data((String(data.count, radix: 16) + "\r\n").utf8) + data + Data("\r\n".utf8) }
-        guard await give(Data("HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nTransfer-Encoding: chunked\r\nCache-Control: no-store\r\n\r\n".utf8) + chunk(Self.patience)) else { return connection.cancel() }
+        guard await give(Data("HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nTransfer-Encoding: chunked\r\nCache-Control: no-store\r\n\r\n".utf8) + chunk(Answer.patience)) else { return connection.cancel() }
         let coming = Task { await later() }
         let waiting = Task {
             while true {
                 try await Task.sleep(nanoseconds: 1_000_000_000)
                 // The player went elsewhere.
-                guard await give(chunk(Self.patience)) else { return coming.cancel() }
+                guard await give(chunk(Answer.patience)) else { return coming.cancel() }
             }
         }
         let body = await coming.value
@@ -121,3 +112,4 @@ final class LoopbackServer: @unchecked Sendable {
         read(connection, rest)
     }
 }
+#endif

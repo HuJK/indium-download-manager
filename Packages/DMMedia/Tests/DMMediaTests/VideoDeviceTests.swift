@@ -1,6 +1,7 @@
 import DMCore
 @testable import DMLinux
 import DMMedia
+import DMTestSupport
 import Foundation
 import XCTest
 
@@ -17,7 +18,7 @@ final class VideoDeviceTests: XCTestCase {
         root = fm.temporaryDirectory.appendingPathComponent("video-\(UUID().uuidString)")
         let base = root.appendingPathComponent("base"), archive = root.appendingPathComponent("base.tar.gz")
         for folder in [host, base.appendingPathComponent("bin")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("video")
+        let source = sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("video")
         guard try run(["go", "build", "-o", base.appendingPathComponent("bin/video").path, "."], in: source) else { throw XCTSkip("the test program did not build (Go missing?)") }
         XCTAssertTrue(try run(["tar", "--no-xattrs", "-czf", archive.path, "-C", base.path, "."], in: root))
         let (size, sha) = try LinuxImageStore.digest(archive)
@@ -28,7 +29,7 @@ final class VideoDeviceTests: XCTestCase {
 
     private func run(_ words: [String], in folder: URL) throws -> Bool {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.executableURL = envProgram
         process.arguments = words
         process.currentDirectoryURL = folder
         process.environment = ProcessInfo.processInfo.environment.merging(["GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0", "COPYFILE_DISABLE": "1"]) { $1 }
@@ -55,8 +56,14 @@ final class VideoDeviceTests: XCTestCase {
         return said.split(separator: "\n").map(String.init)
     }
 
+    /// Pictures that depend on later ones. Android's encoders make none.
+    #if canImport(Darwin)
+    private static let reordered = ["-bf", "2"]
+    #else
+    private static let reordered: [String] = []
+    #endif
     private func film(_ name: String, _ size: String, _ codec: String, seconds: Int = 1) async throws {
-        try await core.run(MediaJob(["-f", "lavfi", "-i", "testsrc2=size=\(size):rate=25:duration=\(seconds)", "-c:v", "\(codec)_videotoolbox", "-b:v", "1M", "-bf", "2", "-g", "12",
+        try await core.run(MediaJob(["-f", "lavfi", "-i", "testsrc2=size=\(size):rate=25:duration=\(seconds)", "-c:v", codec, "-b:v", "1M"] + Self.reordered + ["-g", "12",
                                      "-bsf:v", "\(codec)_metadata=aud=insert", name], in: host))
     }
 

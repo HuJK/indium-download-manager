@@ -19,6 +19,29 @@ change("configure", ('https_protocol_select="tls_protocol"', 'https_protocol_sel
 change("libavformat/protocols.c", ("extern const URLProtocol ff_http_protocol;\n", "extern const URLProtocol ff_http_protocol;\nextern const URLProtocol ff_indium_protocol;\n", 1))
 change("libavformat/Makefile", ("OBJS-$(CONFIG_HTTP_PROTOCOL) ", "OBJS-$(CONFIG_INDIUM_PROTOCOL) += indium.o\nOBJS-$(CONFIG_HTTP_PROTOCOL) ", 1))
 
+# For the head of a file, Android's encoder is given a picture that nobody sees, and its end. The system's own encoders do not
+# forget that end, neither emptied nor stopped, and end the film with it: the film gets an encoder of its own.
+change("libavcodec/mediacodecenc.c",
+       # Not every phone's takes the other layout; what comes in it is turned into this one.
+       ("    AV_PIX_FMT_YUV420P,\n    AV_PIX_FMT_NV12,\n", "    AV_PIX_FMT_NV12,\n", 1),
+       ("    int eof_sent;\n", "    int eof_sent;\n    int again;\n", 1),
+       ("        s->eof_sent = 0;\n        ff_AMediaCodec_flush(s->codec);", "        s->eof_sent = 0;\n        s->again = 1;", 1),
+       ("    ret = mediacodec_generate_extradata(avctx);\n", """    ret = mediacodec_generate_extradata(avctx);
+    if (ret >= 0 && s->again) {
+        s->extradata_size = 0;
+        ff_AMediaCodec_stop(s->codec);
+        ff_AMediaCodec_delete(s->codec);
+        s->codec = s->name ? ff_AMediaCodec_createCodecByName(s->name, s->use_ndk_codec) : ff_AMediaCodec_createEncoderByType(codec_mime, s->use_ndk_codec);
+        if (!s->codec) {
+            ret = AVERROR_EXTERNAL;
+            goto bailout;
+        }
+        ret = ff_AMediaCodec_configure(s->codec, format, s->window, NULL, ff_AMediaCodec_getConfigureFlagEncode(s->codec));
+        if (!ret)
+            ret = ff_AMediaCodec_start(s->codec);
+    }
+""", 1))
+
 # The app's signals and its terminal are not the tool's. It is stopped from the outside instead.
 REGISTER = """
 extern void indium_media_register(const char *tool, int (*run)(int, char **), void (*stop)(void), void *inside);
@@ -26,6 +49,11 @@ extern void indium_media_register(const char *tool, int (*run)(int, char **), vo
 __attribute__((constructor)) static void indium_begin(void) { indium_media_register("%s", main, %s, &%s); }
 """
 ffmpeg = (root / "fftools/ffmpeg.c").read_text(encoding="utf-8")
+# An app has these threads already, and is ended when somebody sets them up again.
+BINDER = "    android_binder_threadpool_init_if_required();\n"
+if ffmpeg.count(BINDER) != 1:
+    sys.exit("fftools/ffmpeg.c: the threads for Android's binder are set up elsewhere")
+ffmpeg = ffmpeg.replace(BINDER, "")
 begin = ffmpeg.index("void term_init(void)\n{")
 end = ffmpeg.index("\n}\n", begin)
 handler = ffmpeg.index("static void\nsigterm_handler(int sig)")
