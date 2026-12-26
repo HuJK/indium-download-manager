@@ -42,7 +42,7 @@
 - FFmpeg 和 libtorrent 的來源壓縮檔要先放在開發機的 `downloads/media`、`downloads/torrent`，腳本不下載。
 - `libindium_linux.so`、`libindium_media.so` 用 `Linux/build.sh android-arm64` 和 `Packages/DMMedia/build-platform.sh android-arm64` 編，放在開發機的 `runtime/arm64-v8a/lib`。合併進來的修改動到它們的原始碼時要重編，不然影片裝置的測試會失敗。
 
-## 測試（2026-12-27，`merge` 的 `1ef17c0` 之後）
+## 測試（2026-12-27，`merge` 的 `7760efb` 之後）
 
 Swift 6.4.4，NDK r30。Android 的數字是 Android 16；失敗都是 0。
 
@@ -53,7 +53,7 @@ Swift 6.4.4，NDK r30。Android 的數字是 Android 16；失敗都是 0。
 | DMMedia（FFmpeg、影片裝置） | 22 個（12-26） | 沒有函式庫 | 19 個 |
 | TorrentKit | 33 個，略過 1（12-26） | 沒有函式庫 | 27 個 |
 | Ed2kKit | 8 個，略過 1（12-26） | 沒有函式庫 | 8 個，略過 1 |
-| DMSockets（本機代理） | 在 DMApple 裡 | 21 個，略過 1 | 21 個，略過 3 |
+| DMSockets（本機代理） | 在 DMApple 裡 | 23 個，略過 1 | 23 個，略過 3 |
 | DMApple | 123 個，略過 8（12-26） | | |
 
 iPhone 完整版、iPhone 精簡版、Mac 完整版都編得過。Linux arm64 這次沒有重跑。
@@ -88,7 +88,8 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 - **橋接只有兩個函式**：`Core.receive`（Kotlin 到 Swift）和 `Core.call`（Swift 到 Kotlin），名稱加 JSON。不用 swift-java。
 - **Android 的主執行緒就是 Swift 的主執行緒**：libdispatch 的主佇列接在 `Looper` 上（`Core/Sources/CIndiumAndroid/bridge.c`）。
 - **每個畫面是一個值**（`Screens.swift`）。讀到的東西變了就重算，內容不同才送出去。
-- **設定、外掛、提問這類一列一列的頁面由 Swift 描述**（`Pages/Form.swift`：群組、列、動作），Kotlin 只有一份畫法（`ui/Form.kt`）。加一頁不用動 Kotlin。
+- **設定、外掛、提問這類一列一列的頁面由 Swift 描述**（群組、列、動作），Kotlin 只有一份畫法（`ui/Form.kt`）。加一頁不用動 Kotlin。
+  頁面和桌面版共用，在 `Packages/DMApp/Sources/DMApp/Rows`；手機自己的只有設定的第一頁、選資料夾和頁面開在哪裡（`Core/…/Pages`）。
 - **背景下載**：Android 14 起用使用者發起的資料傳輸工作，更舊的用 dataSync 前景服務。app 在畫面上而且有東西在下載時才申請。
 - **檔案存在 app 自己的空間**，系統的「檔案」app 裡有一個 Indium（`DownloadsProvider`），和 iOS 一樣。目前唯讀。
 - **選 app 外面的資料夾時，才要求「所有檔案的存取權」**。核心、libtorrent、FFmpeg 和容器都只認路徑，系統給的 `content:` 位址它們用不了。
@@ -108,7 +109,7 @@ WebView 夠用，不需要 Cefrium。接口是 `DMWeb` 的 `WebEngine`、`WebPag
 
 - **本機代理是五個平台共用的**：`WebProxyServer` 在 `DMSniff`，平台只要給連線和 TLS（`WebProxyNetwork`）。Apple 用 Network.framework；Windows、Linux、Android 用 `Packages/DMSockets`，前兩個配 OpenSSL，Android 配 libcurl 裡的 BoringSSL。網站的憑證能不能信任，Android 要問 Java，所以 `SocketProxyNetwork` 可以帶一個 `trust` 去問。
 - **每個外掛一份 Profile**。兩個外掛同時開同一個網域，cookie（含 HttpOnly）、localStorage、IndexedDB、Cache Storage、HTTP 快取和 BroadcastChannel 都互相看不到；清掉一個不影響另一個。共用測試的 `profiles apart`，WebView 133、149 和 WebKit 都過。
-- **WebView 的代理是整個 app 一個**。`Crossing` 用代理的帳號密碼分辨是哪個外掛的頁面。
+- **WebView 的代理是整個 app 一個**。`Crossing`（在 `DMSockets`，和 Windows 版共用）用代理的帳號密碼分辨是哪個外掛的頁面。
 - 憑證：WebView 只多信任代理自己的金鑰（`OwnCertificates.kt`）；網站自己的憑證由代理檢查，警告頁和 iPhone 一樣。
 - 被接手下載的頁面請求，代理回 204，Chromium 就會留在原本的頁面。
 - **腳本隔離**：新版 WebView（`JS_INJECTION_IN_FRAME_AND_WORLD`）才有，149 版測過。舊版上，腳本會和頁面在同一個環境裡跑。
@@ -117,11 +118,10 @@ WebView 夠用，不需要 Cefrium。接口是 `DMWeb` 的 `WebEngine`、`WebPag
 
 ## 播放器
 
-`Core/…/FilePlayer.swift` 決定播什麼、下一個是什麼、出錯怎麼辦；`app/…/FilmPlayer.kt` 播，`PlayerActivity.kt` 是視窗，`ui/Player.kt` 是控制列。
+共用的 `FilePlayer`（`Packages/DMApp/Sources/DMApp/Rows`）決定播什麼、下一個是什麼、出錯怎麼辦，`Core/…/FilmWindow.swift` 轉給 Kotlin；`app/…/FilmPlayer.kt` 播，`PlayerActivity.kt` 是視窗，`ui/Player.kt` 是控制列。
 
 - 檔案從本機的一個位址給播放器（`DMMedia` 的 `FileStream`、`MediaStream`、`GrowingMovie`），還沒下載到的部分會等，也會請引擎先抓。
 - **播放器讀不了才用 FFmpeg 轉**。Media3 自己能讀 MKV、WebM、TS、AVI 等；裝置沒有解碼器的音軌（例如 AC-3）會轉成 AAC。
-- 和桌面版（`Desktop/Core/…/Player/FilePlayer.swift`）的播放順序是同一套邏輯，各有一份。合回 `main` 時應該收成一份。
 
 ## 函式庫
 

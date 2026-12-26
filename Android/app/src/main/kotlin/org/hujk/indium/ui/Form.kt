@@ -27,7 +27,7 @@ import zone.ien.hig.section.LazySectionScope
 import zone.ien.hig.*
 import java.io.File
 
-// Pages that Swift describes (Pages/Form.swift): rows of a few kinds, in the iPhone's look.
+// Pages that Swift describes (Packages/DMApp, Rows/Form.swift): rows of a few kinds, in the iPhone's look.
 
 /** Does what a name stands for on a page. */
 private class Deeds(val page: String) {
@@ -37,13 +37,10 @@ private class Deeds(val page: String) {
     /** What a button does: some ask first. */
     fun press(action: JSONObject) = when {
         action.has("confirm") || action.has("ask") -> question = action
-        action.has("folder") -> picksFolder?.invoke(action.getString("folder") == "path") { act(action.text("act"), it) } ?: Unit
         action.isOn("paste") -> act(action.text("act"), AndroidSystem.clipboard())
         else -> act(action.text("act"))
     }
 }
-/** The system's own window for a folder: the activity has it. The first value: to work in it, by its path. */
-var picksFolder: ((Boolean, (String) -> Unit) -> Unit)? = null
 
 /** What a row asked before it does something. */
 @Composable
@@ -241,7 +238,7 @@ private fun ColumnScope.WebPart(web: JSONObject, deeds: Deeds) {
             if (web.isOn("loading")) Box(Modifier.fillMaxWidth(web.optDouble("progress").toFloat().coerceIn(0f, 1f)).fillMaxHeight().background(colors.accent))
         }
     }
-    WebView(if (web.isNull("page")) null else web.getInt("page"), Modifier.weight(1f).fillMaxWidth())
+    WebView(web.text("page")?.toInt(), Modifier.weight(1f).fillMaxWidth())
 }
 
 /** A long text, as it is. */

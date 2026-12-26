@@ -3,7 +3,10 @@ import DMCore
 import Foundation
 
 /// What Android's side of the app does for this one (`Core.call` in Kotlin). A name, and values as JSON both ways.
-enum Kotlin {
+enum Kotlin: TopicScreens {
+    static let pause = Duration.zero
+    static func show(_ name: String, _ data: Data) { free(indium_call("show/" + name, String(decoding: data, as: UTF8.self))) }
+
     @discardableResult
     static func ask(_ name: String, _ values: [String: JSONValue] = [:]) -> JSONValue? {
         guard let json = try? JSONEncoder().encode(values), let answer = indium_call(name, String(decoding: json, as: UTF8.self)) else { return nil }
@@ -28,8 +31,4 @@ enum Kotlin {
     static func answered(_ number: Int, _ value: JSONValue?) { waiting.removeValue(forKey: number)?.resume(returning: value) }
 
     static func log(_ text: String, error: Bool = false) { indium_log(error ? 6 : 4, text) }
-}
-
-extension JSONValue {
-    var intValue: Int? { numberValue.flatMap { Int(exactly: $0) } }
 }
