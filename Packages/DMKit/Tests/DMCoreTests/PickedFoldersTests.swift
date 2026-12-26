@@ -1,5 +1,8 @@
 @testable import DMCore
 import XCTest
+#if canImport(Android)
+import Android
+#endif
 
 /// Folders the user gave to plug-ins: which question they answer, for how long, and what for.
 final class PickedFoldersTests: XCTestCase {
@@ -14,6 +17,9 @@ final class PickedFoldersTests: XCTestCase {
 
     override func tearDown() { try? fm.removeItem(at: root) }
 
+    /// The disk's name comes first where the temporary folder is not on the system's own.
+    private func ownName(_ name: String) -> String { String(name.split(separator: "\u{203A}").last ?? "").trimmingCharacters(in: .whitespaces) }
+
     func testTheSameQuestionGetsTheSameFolder() throws {
         let store = root.appendingPathComponent("Support"), task = UUID(), all = PickedFolders(in: store)
         let first = try all.add(music, plugin: "p", task: task, question: "out", writing: true)
@@ -22,17 +28,17 @@ final class PickedFoldersTests: XCTestCase {
         let later = PickedFolders(in: store)
         XCTAssertEqual(later.known(plugin: "p", task: task, question: "out", writing: true), first)
         XCTAssertEqual(later.url(first.id)?.resolvingSymlinksInPath().path, music.resolvingSymlinksInPath().path)
-        XCTAssertEqual(later.name(first), "Music")
+        XCTAssertEqual(ownName(later.name(first)), "Music")
         // Another question, another plug-in, or one that may not do so much, is asked again.
         XCTAssertNil(later.known(plugin: "p", task: task, question: "in", writing: false))
         XCTAssertNil(later.known(plugin: "q", task: task, question: "out", writing: false))
         XCTAssertNil(later.known(plugin: "p", task: nil, question: "out", writing: true))
-        XCTAssertEqual(later.known(plugin: "p", task: nil, question: "out", writing: false).map(later.name), "Films")
+        XCTAssertEqual(later.known(plugin: "p", task: nil, question: "out", writing: false).map { ownName(later.name($0)) }, "Films")
         // The user picked another one for it.
         let second = try later.add(films, plugin: "p", task: task, question: "out", writing: true)
         XCTAssertNotEqual(first.id, second.id)
         XCTAssertNil(later.folder(first.id))
-        XCTAssertEqual(later.places.all.map(\.name), ["Films"], "nothing is kept of what nobody has")
+        XCTAssertEqual(later.places.all.map { ownName($0.name) }, ["Films"], "nothing is kept of what nobody has")
     }
 
     @MainActor

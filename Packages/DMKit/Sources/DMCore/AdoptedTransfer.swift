@@ -7,13 +7,15 @@ import Foundation
 public final class AdoptedTransfer: @unchecked Sendable {
     public let taskID: UUID
     public let entryID: UUID
-    let file: URL
     private let lock = NSLock()
+    private var place: URL
+    var file: URL { lock.withLock { place } }
     private var handle: FileHandle?
     private var cancelAction: (@Sendable () -> Void)?
     private var cancelled = false
     private var lastReport = Date.distantPast
-    public private(set) var received: Int64 = 0
+    private var count: Int64 = 0
+    public var received: Int64 { lock.withLock { count } }
     /// The engine's: how much there is now, and the end. Set before anything arrives.
     public var arrived: @Sendable (AdoptedTransfer, Int64) -> Void = { _, _ in }
     public var ended: @Sendable (AdoptedTransfer, Int64, (any Error)?) -> Void = { _, _, _ in }
@@ -21,7 +23,7 @@ public final class AdoptedTransfer: @unchecked Sendable {
     public init(taskID: UUID, entryID: UUID, file: URL) throws {
         self.taskID = taskID
         self.entryID = entryID
-        self.file = file
+        place = file
         FileManager.default.createFile(atPath: file.path, contents: nil)
         handle = try FileHandle(forWritingTo: file)
     }
@@ -40,19 +42,33 @@ public final class AdoptedTransfer: @unchecked Sendable {
         let report: Int64? = lock.withLock {
             guard let handle else { return nil }
             do { try handle.write(contentsOf: data) } catch { return nil }
-            received += Int64(data.count)
+            count += Int64(data.count)
             guard Date().timeIntervalSince(lastReport) > 0.25 else { return nil }
             lastReport = Date()
-            return received
+            return count
         }
         if let report { arrived(self, report) }
+    }
+
+    /// The file goes elsewhere, also while it grows. (Windows moves no file that is open.)
+    func move(to new: URL) throws {
+        try lock.withLock {
+            let isOpen = handle != nil
+            try? handle?.close()
+            try? FileManager.default.removeItem(at: new)
+            try FileManager.default.moveItem(at: place, to: new)
+            place = new
+            guard isOpen else { return }
+            handle = try FileHandle(forWritingTo: new)
+            try handle?.seekToEnd()
+        }
     }
 
     public func finish(_ error: (any Error)?) {
         let total: Int64 = lock.withLock {
             try? handle?.close()
             handle = nil
-            return received
+            return count
         }
         ended(self, total, error)
     }

@@ -2,7 +2,9 @@
 import CIndiumLinux
 import DMCore
 import Foundation
-import dnssd
+#if canImport(Android)
+import Android
+#endif
 
 /// The name server the Linux environment's containers get (Settings > Firewall, L4): the emulator sends what
 /// they ask on port 53, whichever server they meant, to these loopback sockets. A name the L4 rules
@@ -53,6 +55,16 @@ final class LinuxNameServer: @unchecked Sendable {
         ilx_set_name_server(found[0], found[1], found[2], found[3])
     }
 
+    // The system's, under other names than this class's own.
+    #if canImport(Darwin)
+    private static let begin = Darwin.listen, silent: Int32 = 0
+    private let next = Darwin.accept
+    #else
+    /// A client that went away is no signal.
+    private static let begin = Android.listen, silent = Int32(MSG_NOSIGNAL)
+    private let next: (Int32, UnsafeMutablePointer<sockaddr>?, UnsafeMutablePointer<socklen_t>?) -> Int32 = { Android.accept($0, $1, $2) }
+    #endif
+
     private static func listen(_ family: Int32, _ type: Int32) -> Int32? {
         let fd = socket(family, type, 0)
         guard fd >= 0 else { return nil }
@@ -60,7 +72,9 @@ final class LinuxNameServer: @unchecked Sendable {
         var result: Int32
         if family == AF_INET {
             var address = sockaddr_in()
+            #if canImport(Darwin)
             address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            #endif
             address.sin_family = sa_family_t(AF_INET)
             address.sin_addr.s_addr = UInt32(0x7f00_0001).bigEndian
             result = withUnsafePointer(to: &address) {
@@ -68,14 +82,16 @@ final class LinuxNameServer: @unchecked Sendable {
             }
         } else {
             var address = sockaddr_in6()
+            #if canImport(Darwin)
             address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            #endif
             address.sin6_family = sa_family_t(AF_INET6)
             address.sin6_addr = in6addr_loopback
             result = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) }
             }
         }
-        if result == 0, type == SOCK_STREAM { result = Darwin.listen(fd, 16) }
+        if result == 0, type == SOCK_STREAM { result = begin(fd, 16) }
         if result != 0 {
             close(fd)
             return nil
@@ -116,7 +132,7 @@ final class LinuxNameServer: @unchecked Sendable {
                     guard self.sources.contains(where: { Int32($0.handle) == fd }) else { return }
                     _ = reply.withUnsafeBytes { bytes in
                         withUnsafePointer(to: &peer) {
-                            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes.baseAddress, bytes.count, 0, $0, size) }
+                            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes.baseAddress!, bytes.count, 0, $0, size) }
                         }
                     }
                 }
@@ -126,14 +142,17 @@ final class LinuxNameServer: @unchecked Sendable {
 
     private func accept(_ listener: Int32) {
         while true {
-            let fd = Darwin.accept(listener, nil, nil)
+            let fd = next(listener, nil, nil)
             if fd < 0 {
                 if ![EAGAIN, EINTR, ECONNABORTED].contains(errno) { open() }
                 return
             }
             _ = fcntl(fd, F_SETFL, 0)
-            var one: Int32 = 1, wait = timeval(tv_sec: 15, tv_usec: 0)
+            #if canImport(Darwin)
+            var one: Int32 = 1
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            #endif
+            var wait = timeval(tv_sec: 15, tv_usec: 0)
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
             Thread.detachNewThread { Self.serve(fd) }
         }
@@ -161,7 +180,7 @@ final class LinuxNameServer: @unchecked Sendable {
             done.wait()
             guard let reply = box.data else { return }
             let out = Data([UInt8(reply.count >> 8), UInt8(reply.count & 0xff)]) + reply
-            guard out.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, 0) }) == out.count else { return }
+            guard out.withUnsafeBytes({ send(fd, $0.baseAddress!, $0.count, silent) }) == out.count else { return }
         }
     }
 
@@ -203,70 +222,6 @@ final class LinuxNameServer: @unchecked Sendable {
             }
             reply(DNSMessage.reply(to: question, code: code, records: records, limit: limit))
         }
-    }
-}
-
-/// One question to the system's resolver (mDNSResponder), which knows VPNs, DNS profiles and caches.
-private final class SystemLookup: @unchecked Sendable {
-    private static let queue = DispatchQueue(label: "indium.linux.lookup", qos: .userInitiated)
-
-    private let question: DNSMessage.Question
-    /// Asked over mDNS, where nobody says that a name does not exist: silence means it does not.
-    /// Programs add the machine's own domain (`.local`) to names that were not found, so this must be short.
-    private let multicast: Bool
-    private let done: @Sendable (DNSMessage.Code, [DNSMessage.Record]) -> Void
-    private var service: DNSServiceRef?
-    private var records: [DNSMessage.Record] = []
-    /// Kept while the system may still call back.
-    private var keep: SystemLookup?
-
-    private init(_ question: DNSMessage.Question, _ multicast: Bool, _ done: @escaping @Sendable (DNSMessage.Code, [DNSMessage.Record]) -> Void) {
-        self.question = question
-        self.multicast = multicast
-        self.done = done
-    }
-
-    static func run(_ question: DNSMessage.Question, multicast: Bool, _ done: @escaping @Sendable (DNSMessage.Code, [DNSMessage.Record]) -> Void) {
-        queue.async { SystemLookup(question, multicast, done).start() }
-    }
-
-    private func start() {
-        // ReturnIntermediates: also says when there is no such name or record, instead of waiting for one.
-        let error = DNSServiceQueryRecord(
-            &service, DNSServiceFlags(kDNSServiceFlagsReturnIntermediates), 0, question.escapedName + ".", question.type, question.class,
-            { _, flags, _, error, _, type, _, length, data, ttl, context in
-                Unmanaged<SystemLookup>.fromOpaque(context!).takeUnretainedValue()
-                    .answered(flags, error, type, data.map { Data(bytes: $0, count: Int(length)) } ?? Data(), ttl)
-            }, Unmanaged.passUnretained(self).toOpaque())
-        guard error == kDNSServiceErr_NoError, let service else { return done(.failed, []) }
-        keep = self
-        DNSServiceSetDispatchQueue(service, Self.queue)
-        Self.queue.asyncAfter(deadline: .now() + (multicast ? 2 : 10)) { [weak self] in
-            guard let self else { return }
-            self.finish(self.multicast ? .noSuchName : .failed)
-        }
-    }
-
-    private func answered(_ flags: DNSServiceFlags, _ error: DNSServiceErrorType, _ type: UInt16, _ data: Data, _ ttl: UInt32) {
-        switch Int(error) {
-        case kDNSServiceErr_NoError: break
-        case kDNSServiceErr_NoSuchRecord: return finish(.none)
-        case kDNSServiceErr_NoSuchName: return finish(.noSuchName)
-        default: return finish(.failed)
-        }
-        // An alias on the way to the answer: the answer is given for the name that was asked.
-        if type == question.type || question.type == DNSMessage.anyType {
-            if flags & DNSServiceFlags(kDNSServiceFlagsAdd) != 0 { records.append(.init(type: type, ttl: ttl, data: data)) }
-        }
-        if flags & DNSServiceFlags(kDNSServiceFlagsMoreComing) == 0, !records.isEmpty { finish(.none) }
-    }
-
-    private func finish(_ code: DNSMessage.Code) {
-        guard let service else { return }
-        self.service = nil
-        DNSServiceRefDeallocate(service)
-        done(records.isEmpty ? code : .none, records)
-        keep = nil
     }
 }
 #endif

@@ -46,7 +46,8 @@ final class CrashTests: XCTestCase {
         #if canImport(Darwin)
         XCTAssertTrue(r.frames.contains { $0.image == "crash-probe" && $0.build.count == 32 }, r.text)
         #else
-        XCTAssertTrue(r.frames.contains { $0.image == "program" }, r.text)
+        // Linux has no name for the program itself, Android has its file's.
+        XCTAssertTrue(r.frames.contains { ["program", "crash-probe"].contains($0.image) }, r.text)
         #endif
         XCTAssertTrue(r.text.contains("in wasm market/broken 11111111"), r.text)
     }

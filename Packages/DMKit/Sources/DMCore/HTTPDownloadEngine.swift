@@ -18,11 +18,11 @@ public class HTTPDownloadEngine: DownloadEngine {
     /// Same limit as URLSession.
     public nonisolated static let maxRedirects = 16
 
-    private let store: TaskStore
-    private let layout: StorageLayout
-    private let transport: any HTTPTransport
+    let store: TaskStore
+    let layout: StorageLayout
+    let transport: any HTTPTransport
     private let maxPerHost: Int
-    private let timeout: TimeInterval
+    let timeout: TimeInterval
 
     private struct Run {
         let token = UUID()
@@ -45,7 +45,13 @@ public class HTTPDownloadEngine: DownloadEngine {
     private var cookieHeaders: [UUID: String] = [:]
     /// Downloads that were stopped but may still be closing their file, by entry id. A new run of the
     /// entry, or removing its partial file, waits for them.
-    private var stopping: [UUID: Task<Void, Never>] = [:]
+    var stopping: [UUID: Task<Void, Never>] = [:]
+    /// Files whose bytes come from somewhere else (`HTTPDownloadEngine+Web`), by entry id.
+    var adopted: [UUID: AdoptedTransfer] = [:]
+    /// ... and those that were stopped and have not ended yet.
+    var leaving: [ObjectIdentifier: (entry: UUID, end: AsyncStream<Void>.Continuation)] = [:]
+    /// Downloads no task holds yet, by their id.
+    var provisionals: [UUID: Provisional] = [:]
 
     /// - Parameters:
     ///   - ref: the engine id tasks use; `builtin/http`.
@@ -147,7 +153,7 @@ public class HTTPDownloadEngine: DownloadEngine {
         return bytes > 0 ? ReadablePart(file: parts.file, bytes: bytes) : nil
     }
 
-    private func parts(_ entryID: UUID) -> FileParts {
+    func parts(_ entryID: UUID) -> FileParts {
         if let known = parts[entryID] { return known }
         let made = FileParts(partialFile(entryID), record: layout.resumeDataFile(for: entryID))
         parts[entryID] = made
@@ -192,11 +198,11 @@ public class HTTPDownloadEngine: DownloadEngine {
     // MARK: Scheduling
 
     private func isActive(_ entryID: UUID) -> Bool {
-        running[entryID] != nil || waiting.contains { $0.entryID == entryID }
+        running[entryID] != nil || adopted[entryID] != nil || waiting.contains { $0.entryID == entryID }
     }
 
     /// Queues the download.
-    private func begin(_ task: DownloadTask, _ entry: TaskEntry) {
+    func begin(_ task: DownloadTask, _ entry: TaskEntry) {
         if entry.request.isBlob {
             store.updateEntry(task: task.id, entry: entry.id) {
                 $0.state = .failed
@@ -209,7 +215,13 @@ public class HTTPDownloadEngine: DownloadEngine {
             store.updateEntry(task: task.id, entry: entry.id) { ($0.state, $0.error) = (.failed, DiskObstacle.gone(name).message) }
             return
         }
-        guard running[entry.id] == nil, !waiting.contains(where: { $0.entryID == entry.id }) else { return }
+        guard !isActive(entry.id) else { return }
+        if parts(entry.id).isOnce {
+            store.updateEntry(task: task.id, entry: entry.id) {
+                ($0.state, $0.error) = (.failed, L("The download was interrupted and this file can't be resumed. Go back to the page and download again"))
+            }
+            return dropPartial(entry.id)
+        }
         store.updateEntry(task: task.id, entry: entry.id) {
             $0.state = .downloading
             $0.error = nil
@@ -288,6 +300,10 @@ public class HTTPDownloadEngine: DownloadEngine {
                     if self?.stopping[id] == work { self?.stopping[id] = nil }
                 }
             }
+            if let transfer = adopted.removeValue(forKey: id) {
+                stopped.insert(id)
+                stopping[id] = leave(transfer, of: id)
+            }
             if drop { dropPartial(id) }
         }
         return stopped
@@ -313,7 +329,7 @@ public class HTTPDownloadEngine: DownloadEngine {
         }
         switch outcome {
         case .finished(let staged, let suggestedName):
-            parts[entryID] = nil
+            forget(entryID)
             store.placeFinishedFile(taskID: taskID, entryID: entryID, staged: staged,
                                     suggestedName: suggestedName, layout: layout)
         case .failed(let message):
@@ -340,13 +356,16 @@ public class HTTPDownloadEngine: DownloadEngine {
 
     // MARK: Files
 
-    private func partialFile(_ entryID: UUID) -> URL {
+    /// Its file goes to its place.
+    func forget(_ entryID: UUID) { parts[entryID] = nil }
+
+    func partialFile(_ entryID: UUID) -> URL {
         (store.taskID(holding: entryID).flatMap { store.task($0) }.map(layout.staging) ?? layout.stagingDir).appendingPathComponent("\(entryID.uuidString).part")
     }
 
     /// The partial file and its resume record belong to one request; a changed request starts over.
     /// Waits for a download that is still closing the file.
-    private func dropPartial(_ entryID: UUID) {
+    func dropPartial(_ entryID: UUID) {
         let files = [parts[entryID]?.file ?? partialFile(entryID), layout.resumeDataFile(for: entryID)]
         parts[entryID] = nil
         let remove = { for file in files { try? FileManager.default.removeItem(at: file) } }
@@ -373,6 +392,8 @@ final class FileParts: @unchecked Sendable {
         var size: Int64?
         var parts: [[Int64]]?
         var name: String?
+        /// Nobody can ask for it a second time: a form's answer, which came from its page.
+        var once: Bool?
     }
 
     let file: URL
@@ -446,6 +467,16 @@ final class FileParts: @unchecked Sendable {
     private func startOver() {
         (here, size, record, gives) = (Parts(), nil, nil, nil)
         for file in [file, recordFile] { try? FileManager.default.removeItem(at: file) }
+    }
+
+    var isOnce: Bool { lock.withLock { record?.once == true } }
+
+    /// So much is here from the start on, written by somebody else.
+    func grew(to end: Int64) {
+        lock.withLock {
+            if end > 0 { here.add(0..<end) }
+            (place, lastNews) = (end, Date())
+        }
     }
 
     func begins() { lock.withLock { (lastNews, gives) = (Date(), nil) } }
@@ -570,7 +601,7 @@ struct Job: Sendable {
         if let part {
             let isLast = part.upperBound >= parts.expected ?? 0
             http.setHeader("Range", "bytes=\(part.lowerBound)-" + (isLast ? "" : "\(part.upperBound - 1)"))
-            if let validator { http.setHeader("If-Range", validator) }
+            if let validator, !validator.isEmpty { http.setHeader("If-Range", validator) }
         }
         return try await transport.send(http, followingRedirects: HTTPDownloadEngine.maxRedirects) { _ in }.0
     }

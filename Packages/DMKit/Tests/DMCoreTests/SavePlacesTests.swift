@@ -1,6 +1,9 @@
 @testable import DMCore
 import DMTestSupport
 import XCTest
+#if canImport(Android)
+import Android
+#endif
 
 /// Downloads to a folder outside the app's own space, as on an external disk. TEST_DISK: a folder on a real one, to try it there.
 @MainActor

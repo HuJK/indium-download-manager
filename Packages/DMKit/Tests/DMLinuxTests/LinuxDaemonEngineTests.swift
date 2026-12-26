@@ -3,6 +3,9 @@ import DMCore
 import DMRuntime
 import DMTestSupport
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 import XCTest
 
 /// Daemon plugins in the Linux environment (plan section 13): the sample plugin's container is
@@ -196,7 +199,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
         """#.utf8).write(to: dir.appendingPathComponent("plugin.json"))
         func run(_ tool: String, _ arguments: [String], in folder: URL) throws -> Bool {
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.executableURL = envProgram
             process.arguments = [tool] + arguments
             process.currentDirectoryURL = folder
             process.environment = ProcessInfo.processInfo.environment.merging(["CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "arm64"]) { $1 }
@@ -206,7 +209,7 @@ final class LinuxDaemonEngineTests: XCTestCase {
             return process.terminationStatus == 0
         }
         guard try run("go", ["build", "-o", pack.appendingPathComponent("opt/asker").path, "."],
-                      in: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("asker")) else {
+                      in: sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("asker")) else {
             throw XCTSkip("the test program did not build (Go missing?)")
         }
         XCTAssertTrue(try run("zip", ["-qr", dir.appendingPathComponent("overlay.zip").path, "opt"], in: pack))
@@ -240,9 +243,9 @@ final class LinuxDaemonEngineTests: XCTestCase {
         for folder in [host, pack.appendingPathComponent("etc")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
         try Data("the app's".utf8).write(to: host.appendingPathComponent("secret.txt"))
         let build = Process()
-        build.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        build.executableURL = envProgram
         build.arguments = ["go", "build", "-o", pack.appendingPathComponent("jail").path, "."]
-        build.currentDirectoryURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("jail")
+        build.currentDirectoryURL = sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("jail")
         build.environment = ProcessInfo.processInfo.environment.merging(["CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "arm64"]) { $1 }
         build.environment?["PATH", default: "/usr/bin"] += ":/opt/homebrew/bin:/usr/local/go/bin"
         try build.run()
@@ -251,8 +254,8 @@ final class LinuxDaemonEngineTests: XCTestCase {
         try Data("the victim's".utf8).write(to: pack.appendingPathComponent("secret.txt"))
         for (who, files) in [("victim", ["jail", "etc", "secret.txt"]), ("attacker", ["jail", "etc"]), ("mover", ["jail", "etc"])] {
             let tar = Process()
-            tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-            tar.arguments = ["-cf", root.appendingPathComponent(who + ".tar").path, "-C", pack.path] + files
+            tar.executableURL = envProgram
+            tar.arguments = ["tar", "-cf", root.appendingPathComponent(who + ".tar").path, "-C", pack.path] + files
             try tar.run()
             tar.waitUntilExit()
         }
@@ -327,14 +330,14 @@ final class LinuxDaemonEngineTests: XCTestCase {
 
     /// The sample with its overlay built from source (needs Go).
     private func installSample() throws -> InstalledPlugin {
-        let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let sample = sourceFile(#filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../Samples/indium-plugin-linux-fetch").standardizedFileURL
         let dir = root.appendingPathComponent("src/linux-fetch")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: sample.appendingPathComponent("plugin.json"), to: dir.appendingPathComponent("plugin.json"))
         let build = Process()
-        build.executableURL = URL(fileURLWithPath: "/bin/bash")
-        build.arguments = [sample.appendingPathComponent("build.sh").path, dir.appendingPathComponent("overlay.zip").path]
+        build.executableURL = envProgram
+        build.arguments = ["bash", sample.appendingPathComponent("build.sh").path, dir.appendingPathComponent("overlay.zip").path]
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = (env["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/go/bin:/usr/local/bin"
         build.environment = env
@@ -354,9 +357,9 @@ final class LinuxDaemonEngineTests: XCTestCase {
         try Data("test\n".utf8).write(to: base.appendingPathComponent("etc/alpine-release"))
         let archive = root.appendingPathComponent("image.tar.gz")
         let tar = Process()
-        tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        tar.arguments = ["-czf", archive.path, "-C", base.path, "."]
-        tar.environment = ["COPYFILE_DISABLE": "1"]
+        tar.executableURL = envProgram
+        tar.arguments = ["tar", "-czf", archive.path, "-C", base.path, "."]
+        tar.environment = ProcessInfo.processInfo.environment.merging(["COPYFILE_DISABLE": "1"]) { $1 }
         try tar.run()
         tar.waitUntilExit()
         let (size, sha) = try LinuxImageStore.digest(archive)

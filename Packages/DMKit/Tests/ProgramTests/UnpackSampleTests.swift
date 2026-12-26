@@ -18,7 +18,7 @@ final class UnpackSampleTests: XCTestCase {
     private var server: TestHTTPServer!
     private var engine: PluginTaskEngine!
     private let logs = ProgramTests.Lines()
-    static let sample = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../Samples/indium-plugin-unpack").standardizedFileURL
+    static let sample = sourceFile(#filePath).appendingPathComponent("../../../../../Samples/indium-plugin-unpack").standardizedFileURL
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("unpack-\(UUID().uuidString)")
@@ -81,8 +81,7 @@ final class UnpackSampleTests: XCTestCase {
     func testItCanBePausedWhileItUnpacks() async throws {
         let big = root.appendingPathComponent("big")
         try FileManager.default.createDirectory(at: big, withIntermediateDirectories: true)
-        var noise = Data(count: 8 << 20)
-        noise.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }
+        var noise = (0..<(1 << 20)).map { _ in UInt64.random(in: 0...(.max)) }.withUnsafeBytes { Data($0) }
         // Compiled code is through with what cannot be packed before anybody sees it at work.
         if Engines.translate { noise = noise.base64EncodedData().prefix(8 << 20) }
         for i in 0..<10 { try noise.write(to: big.appendingPathComponent("\(i).bin")) }
@@ -117,10 +116,11 @@ final class UnpackSampleTests: XCTestCase {
 
     private func run(_ command: [String], in folder: URL) throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = command
+        guard process.set(command[0], Array(command.dropFirst())) else { throw XCTSkip("\(command[0]) is needed") }
         process.currentDirectoryURL = folder
+        #if !os(Windows) && !os(Android)
         process.environment = ["PATH": "/usr/bin:/bin", "COPYFILE_DISABLE": "1"]
+        #endif
         try process.run()
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)

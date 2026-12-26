@@ -7,6 +7,9 @@ import Glibc
 import Android
 #endif
 
+/// Outside the class: there `close` is its own.
+private func closeSocket(_ fd: Int32) { _ = close(fd) }
+
 /// The line protocol between the app and a Linux daemon: one JSON object per line, both ways, over a vsock connection to the
 /// port the plugin declared. Only the app can open one, and a port is the container's own (plan section 13).
 final class LinuxChannel: @unchecked Sendable {
@@ -54,7 +57,7 @@ final class LinuxChannel: @unchecked Sendable {
             lock.withLock { closed = true }
             shutdown(fd, Int32(SHUT_RDWR))
             // Writes queued before this point finish first.
-            writes.async { [fd] in Foundation.close(fd) }
+            writes.async { [fd] in closeSocket(fd) }
             DispatchQueue.main.async { MainActor.assumeIsolated { ended() } }
         }
         thread.name = "indium.linux.channel.read"
@@ -84,6 +87,6 @@ final class LinuxChannel: @unchecked Sendable {
         }
         guard first else { return }
         shutdown(fd, Int32(SHUT_RDWR))
-        if !reader { writes.async { [fd] in Foundation.close(fd) } }
+        if !reader { writes.async { [fd] in closeSocket(fd) } }
     }
 }

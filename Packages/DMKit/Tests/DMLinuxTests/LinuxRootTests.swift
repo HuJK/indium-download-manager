@@ -7,6 +7,9 @@ import DMCore
 @testable import DMLinux
 import DMTestSupport
 import XCTest
+#if canImport(Android)
+import Android
+#endif
 
 /// A container's root: what is written over the image, what an update leaves, and that all of it is as on Linux.
 /// The program inside is `files` (needs Go).
@@ -22,12 +25,12 @@ final class LinuxRootTests: XCTestCase {
 
     override func tearDown() { if let root { try? fm.removeItem(at: root) } }
 
-    private static let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("files")
+    private static let source = sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("files")
 
     @discardableResult
     private func run(_ words: [String], in folder: URL, _ environment: [String: String] = [:]) throws -> Bool {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.executableURL = envProgram
         process.arguments = words
         process.currentDirectoryURL = folder
         process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }.merging(["COPYFILE_DISABLE": "1"]) { $1 }
@@ -219,7 +222,7 @@ final class LinuxRootTests: XCTestCase {
         add('f'); add('g',type=tarfile.LNKTYPE,linkname='f'); add('h',type=tarfile.LNKTYPE,linkname='/nowhere'); add('f',mode=0o4755,uid=7,gid=8)
         t.close()
         """
-        XCTAssertTrue(try run(["python3", "-I", "-c", escape], in: root))
+        guard try run(["python3", "-I", "-c", escape], in: root) else { throw XCTSkip("no python3") }
         let environment = try environment(pack(base, as: "base.tar.gz")), backend = environment.backend
         let guest = try await environment.open(key: "archives", image: "alpine:3.22.8", overlay: root.appendingPathComponent("x.tar"))
         let said = try await say(["/bin/files", "state", "/"], in: guest, backend)
@@ -254,14 +257,14 @@ final class LinuxRootTests: XCTestCase {
         let names = ["a:b", "caf\u{e9}", "aux.txt", String(repeating: "n", count: 256), String(repeating: "\u{4e2d}", count: 85)]
         var said = try await say(["/bin/files", "names", "/indium/tasks/1"] + names, in: guest, backend)
         let can = FolderAbilities(of: shared)
-        XCTAssertEqual(said, can.reserved ? "22;ok;22;36;ok;" : "22;ok;ok;36;ok;")
+        XCTAssertEqual(said, "\(can.forbidden.contains(":") ? "22" : "ok");ok;\(can.reserved ? "22" : "ok");36;ok;")
         said = try await say(["/bin/files", "names", "/tmp"] + names, in: guest, backend)
         XCTAssertEqual(said, "ok;ok;ok;36;ok;", "the root takes all that Linux does")
-        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: shared.path).map(\.precomposedStringWithCanonicalMapping)), Set([1, can.reserved ? 1 : 2, 4].map { names[$0] }))
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: shared.path).map(\.precomposedStringWithCanonicalMapping)), Set([can.forbidden.contains(":") ? 1 : 0, 1, can.reserved ? 1 : 2, 4].map { names[$0].precomposedStringWithCanonicalMapping }))
 
         said = try await say(["/bin/files", "abilities", "/indium/tasks/1"], in: guest, backend)
         func bit(_ yes: Bool) -> Int { yes ? 1 : 0 }
-        XCTAssertEqual(said, "case_sensitive=\(bit(can.caseSensitive)) forbidden=\(can.forbidden) max_file=\(can.maxFile ?? 0) max_name=255 mode=direct names=utf8 normalized=1 "
+        XCTAssertEqual(said, "case_sensitive=\(bit(can.caseSensitive)) forbidden=\(can.forbidden) max_file=\(can.maxFile ?? 0) max_name=255 mode=direct names=utf8 normalized=\(bit(can.normalized)) "
             + "permissions=\(bit(can.permissions)) reserved=\(bit(can.reserved)) sparse=\(bit(can.sparse)) type=\(can.type)\n")
         said = try await say(["/bin/files", "abilities", "/tmp"], in: guest, backend)
         XCTAssertEqual(said, "case_sensitive=1 forbidden= max_file=0 max_name=255 mode=escape names=bytes normalized=0 permissions=1 reserved=0 sparse=1 type=indium\n")

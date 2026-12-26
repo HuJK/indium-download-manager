@@ -433,7 +433,8 @@ final class CurlLoop: @unchecked Sendable {
         case let proxy?: set(CURLOPT_PROXY, proxy)
         case nil: if let proxy = options.systemProxy?(request.url) { set(CURLOPT_PROXY, proxy) }
         }
-        if connection.skipVerify {
+        if let key = request.onlyKey { set(CURLOPT_PINNEDPUBLICKEY, "sha256//" + key.base64EncodedString()) }
+        if connection.skipVerify || request.onlyKey != nil {
             set(CURLOPT_SSL_VERIFYPEER, 0)
             set(CURLOPT_SSL_VERIFYHOST, 0)
         }

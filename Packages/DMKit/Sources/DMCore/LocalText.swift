@@ -1,5 +1,16 @@
 import Foundation
 
+extension Bundle {
+    /// The app's own files, and its texts. Set once, before anything else, where the system has no such folder for a program
+    /// (Android: they are in the package file, and the app unpacks them).
+    public nonisolated(unsafe) static var app = Bundle.main
+}
+
+extension Locale {
+    /// The languages the user reads, best first. Set together with `Bundle.app`, where Foundation cannot tell.
+    public nonisolated(unsafe) static var appLanguages = Locale.preferredLanguages
+}
+
 /// A text the user sees, written in English in the code. The English is the key: `L("Install \(name)")` looks up
 /// "Install %@" in the app's string table, the same as SwiftUI does with the literals it is given. Where there is
 /// no table (tests, tools, other platforms for now) the English itself is shown. `scripts/check-localization.py`
@@ -61,7 +72,7 @@ public struct LocalText: ExpressibleByStringInterpolation, Sendable {
 
     /// The text in the app's language.
     var string: String {
-        let format = Bundle.main.localizedString(forKey: key, value: Self.original(of: key), table: nil)
+        let format = Bundle.app.localizedString(forKey: key, value: Self.original(of: key), table: nil)
         guard !arguments.isEmpty else { return format }
         #if canImport(Darwin)
         // Only the system's formatting knows the plural forms of the string catalog.

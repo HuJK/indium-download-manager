@@ -185,7 +185,7 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
     }
 
     /// The entry as this user reads it.
-    public func localized(for preferred: [String] = Locale.preferredLanguages) -> MarketEntry {
+    public func localized(for preferred: [String] = Locale.appLanguages) -> MarketEntry {
         guard let chosen = LanguageTag.choose(for: preferred, source: language, fallback: defaultLanguage,
                                               translated: (locales ?? [:]).keys.sorted()), let texts = locales?[chosen] else { return self }
         var entry = self

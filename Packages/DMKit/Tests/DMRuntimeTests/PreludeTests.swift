@@ -1,5 +1,6 @@
 import DMCore
 @testable import DMRuntime
+import DMTestSupport
 import XCTest
 
 final class PreludeTests: XCTestCase {
@@ -165,7 +166,7 @@ final class PreludeTests: XCTestCase {
 
     /// The same as in Node.js: Fixtures/crypto.
     func testSubtleIsAsElsewhere() async throws {
-        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/crypto")
+        let folder = sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/crypto")
         let expected = try JSONDecoder().decode([String].self, from: Data(contentsOf: folder.appendingPathComponent("expected.json")))
         let value = try await host.evaluate(try String(contentsOf: folder.appendingPathComponent("subtle.js"), encoding: .utf8))
         let said = (value.arrayValue ?? []).map { $0.stringValue ?? "" }

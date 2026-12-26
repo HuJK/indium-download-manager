@@ -11,3 +11,7 @@ public func sourceFile(_ path: String) -> URL {
     guard file.path.hasPrefix(top.path + "/") else { return file }
     return URL(fileURLWithPath: copy).appendingPathComponent(String(file.path.dropFirst(top.path.count + 1)))
 }
+
+/// What starts the programs a test needs (go, tar), by their names. Android keeps it elsewhere, and has them from
+/// Android/scripts/test-tools.sh.
+public let envProgram = URL(fileURLWithPath: ["/usr/bin/env", "/system/bin/env"].first { FileManager.default.fileExists(atPath: $0) } ?? "/usr/bin/env")

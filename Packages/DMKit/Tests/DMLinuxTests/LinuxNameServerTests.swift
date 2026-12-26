@@ -2,6 +2,9 @@
 import DMCore
 @testable import DMLinux
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 import XCTest
 
 /// The containers' name server, asked over its own loopback sockets.
@@ -39,7 +42,7 @@ final class LinuxNameServerTests: XCTestCase {
         }
         XCTAssertEqual(connected, 0)
         let out = tcp ? Data([UInt8(data.count >> 8), UInt8(data.count & 0xff)]) + data : data
-        XCTAssertEqual(out.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }, out.count)
+        XCTAssertEqual(out.withUnsafeBytes { send(fd, $0.baseAddress!, $0.count, 0) }, out.count)
         var buffer = [UInt8](repeating: 0, count: 4096)
         let count = recv(fd, &buffer, 4096, 0)
         guard count > 0 else { throw LinuxError(5, "no answer") }

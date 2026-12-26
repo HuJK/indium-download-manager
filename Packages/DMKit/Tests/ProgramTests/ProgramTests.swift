@@ -4,6 +4,9 @@ import DMLinux
 import DMTestSupport
 @testable import DMWasm
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 
 /// The same plug-in in every environment (Probe/README.md), and the same answers from each: what the interface
@@ -30,7 +33,7 @@ final class ProgramTests: XCTestCase {
     private var operations: OperationLogicHost!
     private let user = User(), logs = Lines(), jar = Jar(), media = Media()
     private var pages: [Page] = []
-    static let probe = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Probe")
+    static let probe = sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("Probe")
 
     func testAScript() async throws { try await everything(.script) }
     func testAScriptDaemon() async throws { try await everything(.scriptDaemon) }
@@ -165,11 +168,14 @@ final class ProgramTests: XCTestCase {
     func testACompiledComponentIsKept() throws {
         let file = Self.probe.appendingPathComponent("wasm/probe-task.wasm"), kept = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).cwasm")
         defer { try? FileManager.default.removeItem(at: kept) }
-        let first = try WasmModule(file, cache: kept)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
-        // (Read from there: the component itself is not looked at.)
-        let second = try WasmModule(file.deletingLastPathComponent().appendingPathComponent("not there"), cache: kept)
-        XCTAssertEqual(first.functions, second.functions)
+        // (Windows lets nobody write to a file whose code is in use.)
+        do {
+            let first = try WasmModule(file, cache: kept)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
+            // (Read from there: the component itself is not looked at.)
+            let second = try WasmModule(file.deletingLastPathComponent().appendingPathComponent("not there"), cache: kept)
+            XCTAssertEqual(first.functions, second.functions)
+        }
         try Data("damaged".utf8).write(to: kept)
         XCTAssertTrue(try WasmModule(file, cache: kept).has("engine.start"))
     }
@@ -184,6 +190,7 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["local_two"])
     }
 
+    #if canImport(Darwin)
     private static var threads: [String] {
         var list: thread_act_array_t?, count: mach_msg_type_number_t = 0
         guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return [] }
@@ -193,6 +200,10 @@ final class ProgramTests: XCTestCase {
             return String(cString: name)
         }
     }
+    #else
+    // Nobody tells their names there.
+    private static let threads: [String] = []
+    #endif
 
     // MARK: What is wanted
 
@@ -215,8 +226,12 @@ final class ProgramTests: XCTestCase {
     /// While it runs it is known whose threads its are, and not a moment longer.
     private func label(_ kind: Kind) async throws {
         let engine = try XCTUnwrap(engine as? PluginDaemonEngine), id = engine.ref.id
-        let mine = CrashRecorder.running.filter { $0.plugin == id }
-        XCTAssertEqual(Set(mine.map(\.engine)), [kind == .linux ? "linux" : kind == .scriptDaemon ? "js" : "wasm"])
+        #if !os(Windows)
+        // (Nothing is recorded there yet: CCrash.)
+        // (Nor of the test before, whose program may take a moment to end.)
+        let own = kind == .linux ? "linux" : kind == .scriptDaemon ? "js" : "wasm"
+        try await wait("only \(own)") { Set(CrashRecorder.running.filter { $0.plugin == id }.map(\.engine)) == [own] }
+        #endif
         engine.shutDown()
         try await wait("no longer") { !CrashRecorder.running.contains { $0.plugin == id } }
     }
@@ -274,9 +289,11 @@ final class ProgramTests: XCTestCase {
         }
         defer { user.picks = nil }
         let done = try await result("handles")
+        // "Work", with its disk's name before it where the temporary folder is not on the system's own.
+        let one = PickedFolders(in: nil), shown = one.name(try one.add(work, plugin: "", task: nil, question: "", writing: false))
         XCTAssertEqual(done, try written(#"""
         {
-          "about": ["folder", "Work", true, false], "same": true, "mode": "direct",
+          "about": ["folder", "\#(shown)", true, false], "same": true, "mode": "direct",
           "list": [["a.txt", false, 5], ["sub", true, null]], "part": "ee", "written": "onetwo",
           "errors": ["NotFoundError", "TypeError", "TypeError", "InvalidModificationError", null, "NotAllowedError", "NotAllowedError"],
           "mounted": { "read": "onetwo", "moved": true, "back": "from inside", "missing": true, "look": "look", "write": true, "remove": true },
@@ -326,8 +343,15 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(folder, .object(["text": .string("hello there"), "size": .number(11), "old": .bool(false), "outside": .bool(true)]))
         // The folder is seen as it is from both sides: a name the disk would change is refused, and what is reported is there.
         let names = try await run("names")
-        XCTAssertEqual(names.engineState, .object(["colon": .bool(true), "own": .string("direct"), "mode": .string("direct"), "names": .string("utf8"),
-                                             "forbidden": .string(":"), "reserved": .bool(false), "maxName": .number(255)]), names.entries.first?.error ?? "")
+        #if os(Windows)
+        let forbidden = "\"*:<>?\\|", reserved = true
+        #elseif canImport(Darwin)
+        let forbidden = ":", reserved = false
+        #else
+        let forbidden = "", reserved = false
+        #endif
+        XCTAssertEqual(names.engineState, .object(["colon": .bool(forbidden.contains(":")), "own": .string("direct"), "mode": .string("direct"), "names": .string("utf8"),
+                                             "forbidden": .string(forbidden), "reserved": .bool(reserved), "maxName": .number(255)]), names.entries.first?.error ?? "")
         XCTAssertEqual(names.entries.map { [$0.path, $0.name] }, [[".config", "a.txt"], ["", "b.txt"]])
         for (entry, text) in zip(names.entries, ["dot", "one"]) {
             let place = layout.destination(for: entry, in: names, fallbackName: "?")

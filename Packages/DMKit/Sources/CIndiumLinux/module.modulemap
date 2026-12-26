@@ -1,0 +1,5 @@
+module CIndiumLinux {
+    header "../../../../Linux/include/indium_linux.h"
+    link "indium_linux"
+    export *
+}

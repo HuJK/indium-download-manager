@@ -24,7 +24,7 @@ public struct InstalledPlugin: Identifiable, Hashable, Sendable {
     public var installedAt = Date.distantPast
 
     /// What the user reads, best first (BCP 47); `manifest.textLanguage` is what the plugin's texts are in.
-    public var languages: [String] = Locale.preferredLanguages
+    public var languages: [String] = Locale.appLanguages
 
     /// The user's own rules for this plugin (its settings page), asked before what it declared.
     public var userFirewall = FirewallRules()
@@ -119,7 +119,7 @@ public final class PluginRegistry {
     }
 
     public init(layout: StorageLayout, builtinDirectory: URL?, preinstalled: Preinstalled? = nil, secrets: SecretStore? = nil,
-                excludedBuiltins: Set<String> = [], languages: [String] = Locale.preferredLanguages) {
+                excludedBuiltins: Set<String> = [], languages: [String] = Locale.appLanguages) {
         self.languages = languages
         self.layout = layout
         self.builtinDirectory = builtinDirectory

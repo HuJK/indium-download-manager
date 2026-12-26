@@ -1,0 +1,6 @@
+// libindium_wasm.so (made by Android/scripts/build-wasm.sh). Its folder goes to the build as `-Xlinker -L...`.
+module CIndiumWasm {
+    header "../../../../Wasm/include/indium_wasm.h"
+    link "indium_wasm"
+    export *
+}

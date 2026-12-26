@@ -1,6 +1,10 @@
 import DMCore
 @testable import DMLinux
+import DMTestSupport
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 import XCTest
 
 #if canImport(CIndiumLinux)
@@ -38,7 +42,7 @@ final class LinuxFirewallTests: XCTestCase {
 
     private func run(_ tool: String, _ arguments: [String], in folder: URL, _ more: [String: String] = [:]) throws -> Int32 {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.executableURL = envProgram
         process.arguments = [tool] + arguments
         process.currentDirectoryURL = folder
         var env = ProcessInfo.processInfo.environment.merging(more) { $1 }
@@ -57,7 +61,7 @@ final class LinuxFirewallTests: XCTestCase {
         var next = list
         while let item = next?.pointee {
             defer { next = item.ifa_next }
-            guard let address = item.ifa_addr, address.pointee.sa_family == UInt8(AF_INET), String(cString: item.ifa_name).hasPrefix("en") else { continue }
+            guard let address = item.ifa_addr, address.pointee.sa_family == UInt8(AF_INET), String(cString: item.ifa_name!).hasPrefix("en") else { continue }
             let bytes = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { withUnsafeBytes(of: $0.pointee.sin_addr) { Array($0) } }
             return IPAddress(bytes: bytes)?.description
         }

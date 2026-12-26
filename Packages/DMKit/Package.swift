@@ -25,14 +25,20 @@ let cryptoExtras: Target.Dependency = .product(
 // CryptoKit on Apple platforms and swift-crypto, which has the same API, elsewhere.
 // The iOS app (XcodeGen project one level up) links DMCore, DMRuntime, DMMarket and DMApple.
 // DMLinux runs daemon plugins in the Linux environment: on Apple platforms through the ish-arm64
-// fork, a prebuilt library (Binaries/, made by ../../Linux/build.sh); elsewhere it has no backend.
+// fork, a prebuilt library (Binaries/, made by ../../Linux/build.sh); on Android through the same in libindium_linux.so,
+// whose folder goes to the build as `-Xlinker -L...`; elsewhere it has no backend.
 
 /// ../../Wasm/build.sh makes it, for Apple platforms (it is large, and not in the repository). Without it the rest builds:
 /// the core, market-tool and their tests.
 #if os(macOS)
 let hasWasm = FileManager.default.fileExists(atPath: Context.packageDirectory + "/Binaries/IndiumWasm.xcframework")
+let wasm: Target = .binaryTarget(name: "CIndiumWasm", path: "Binaries/IndiumWasm.xcframework")
+let linux: Target = .binaryTarget(name: "CIndiumLinux", path: "Binaries/IndiumLinux.xcframework")
 #else
-let hasWasm = false
+// Android (Android/scripts/build-wasm.sh): a shared library in one of the folders INDIUM_LIBRARIES names.
+let hasWasm = (Context.environment["INDIUM_LIBRARIES"] ?? "").split(separator: ":").contains { FileManager.default.fileExists(atPath: "\($0)/libindium_wasm.so") }
+let wasm: Target = .systemLibrary(name: "CIndiumWasm")
+let linux: Target = .systemLibrary(name: "CIndiumLinux")
 #endif
 
 let package = Package(
@@ -81,10 +87,13 @@ let package = Package(
         // What the local proxy of web pages reads, asks and keeps; how it connects is each platform's.
         .target(name: "DMSniff", dependencies: ["DMCore"]),
         .target(name: "DMMarket", dependencies: ["DMCore", crypto]),
-        .binaryTarget(name: "CIndiumLinux", path: "Binaries/IndiumLinux.xcframework"),
+        linux,
+        // The system's resolver, where DMLinux cannot ask it from Swift.
+        .target(name: "CLookup", linkerSettings: [.linkedLibrary("android", .when(platforms: [.android]))]),
         .target(name: "DMLinux", dependencies: [
             "CFirewall", "DMCore", "DMRuntime", crypto,
-            .target(name: "CIndiumLinux", condition: .when(platforms: [.iOS, .macOS])),
+            .target(name: "CIndiumLinux", condition: .when(platforms: [.iOS, .macOS, .android])),
+            .target(name: "CLookup", condition: .when(platforms: [.android])),
         ]),
         .executableTarget(name: "market-tool", dependencies: ["DMMarket", "DMCore", crypto]),
         .target(name: "DMTestSupport", dependencies: ["DMCore", "DMRuntime", "DMWeb"]),
@@ -95,7 +104,7 @@ let package = Package(
         .testTarget(name: "DMMarketTests", dependencies: ["DMMarket", "DMCore"]),
         .testTarget(name: "DMLinuxTests", dependencies: ["DMLinux", "DMRuntime", "DMCore", "DMTestSupport", crypto], exclude: ["asker", "files", "jail"]),
     ] + (hasWasm ? [
-        .binaryTarget(name: "CIndiumWasm", path: "Binaries/IndiumWasm.xcframework"),
+        wasm,
         .target(name: "DMWasm", dependencies: ["DMCore", "DMRuntime", "CIndiumWasm"]),
         // One plug-in in every environment, and the same answers from each.
         .testTarget(name: "ProgramTests", dependencies: ["DMCore", "DMRuntime", "DMWasm", "DMLinux", "DMTestSupport"], exclude: ["Probe"]),

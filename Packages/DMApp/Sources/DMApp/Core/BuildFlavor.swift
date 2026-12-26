@@ -1,3 +1,4 @@
+import DMLinux
 import Foundation
 import DMCore
 
@@ -13,7 +14,7 @@ enum BuildFlavor: String {
     #endif
 
     /// The name under the icon ("Indium SE" or "Indium", project.yml). The Files app names the app's folder after it.
-    static let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Indium"
+    static let appName = Bundle.app.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Indium"
 
     var displayName: String {
         switch self {
@@ -54,13 +55,20 @@ enum BuildFlavor: String {
 
     /// Runtime environments this build can run. The market hides plugins that need others.
     /// Both builds keep the WASM and Linux environments (user, 2026-12-20).
-    var supportedEnvs: Set<String> { ["js", "wasm", "linux"] }
+    var supportedEnvs: Set<String> {
+        var all: Set<String> = ["js"]
+        #if canImport(DMWasm)
+        all.insert("wasm")
+        #endif
+        if LinuxBackend.isAvailable { all.insert("linux") }
+        return all
+    }
 
     /// The firewall rules that come first and cannot be removed: one in the App Store build (nothing
     /// goes to ports 5353 and 49152), none in the full build (user decision 2026-12-22).
     var fixedFirewallRules: [FirewallRules.Packet] { self == .store ? [.appStore] : [] }
 
     static var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        Bundle.app.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 }

@@ -1,6 +1,9 @@
 // crash-probe <file> <how>: ends as native code would end the app.
 import DMCore
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 let words = CommandLine.arguments
 try CrashRecorder.begin(file: URL(fileURLWithPath: words[1]), about: "probe 1")

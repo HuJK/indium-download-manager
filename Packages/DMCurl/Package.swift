@@ -5,7 +5,7 @@ import PackageDescription
 // On Android, Windows and Linux it is the HTTP client; Windows and Linux use the system's libcurl. On Apple platforms it
 // does what URLSession cannot (a proxy of its own, a browser's fingerprint, any certificate) with a libcurl changed for
 // that: run scripts/build-curl.sh once to make Vendor/IndiumCurl.xcframework. Android has the same libcurl, made by
-// Android/scripts/build-curl.sh; its folder goes to the build as `-Xcc -I…/include -Xlinker -L…/lib`.
+// Android/scripts/build-curl.sh; its folder goes to the build as `-Xcc -I.../include -Xlinker -L.../lib`.
 #if os(macOS)
 let curl: [Target] = [
     .binaryTarget(name: "IndiumCurl", path: "../../Vendor/IndiumCurl.xcframework"),

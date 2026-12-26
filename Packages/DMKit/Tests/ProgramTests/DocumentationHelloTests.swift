@@ -13,7 +13,7 @@ import XCTest
 final class DocumentationHelloTests: XCTestCase {
     override class func setUp() { Engines.chosen }
 
-    private static let site = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../website/site").standardizedFileURL
+    private static let site = sourceFile(#filePath).appendingPathComponent("../../../../../website/site").standardizedFileURL
     private var root: URL!
     private var folder: URL!
     private let logs = ProgramTests.Lines()
@@ -59,6 +59,9 @@ final class DocumentationHelloTests: XCTestCase {
     }
 
     private func shell(_ script: String) throws -> (status: Int32, output: String) {
+        #if os(Windows)
+        throw XCTSkip("the documentation's commands are for a POSIX shell")
+        #endif
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", script]

@@ -98,6 +98,65 @@ enum DNSMessage {
         return out
     }
 
+    /// What a whole answer says: its code, and its records of the type that was asked for. Names inside of them are written
+    /// out, because they may point back into the message. Nil when it cannot be read.
+    static func answers(in message: Data, to question: Question) -> (Code, [Record])? {
+        let bytes = [UInt8](message)
+        guard bytes.count >= 12, bytes[2] & 0x80 != 0 else { return nil }
+        func number(_ at: Int) -> Int { Int(bytes[at]) << 8 | Int(bytes[at + 1]) }
+        /// The labels of a name, and where it ends.
+        func name(_ start: Int) -> (labels: [UInt8], end: Int)? {
+            var labels: [UInt8] = [], at = start, end: Int?
+            while at < bytes.count, labels.count < 256 {
+                let length = Int(bytes[at])
+                switch length {
+                case 0: return (labels + [0], end ?? at + 1)
+                case 0xc0...:
+                    // Only backwards: no name can go round in circles.
+                    guard at + 1 < bytes.count, number(at) & 0x3fff < at else { return nil }
+                    end = end ?? at + 2
+                    at = number(at) & 0x3fff
+                case ..<64:
+                    guard at + 1 + length <= bytes.count else { return nil }
+                    labels += bytes[at...(at + length)]
+                    at += 1 + length
+                default: return nil
+                }
+            }
+            return nil
+        }
+        /// How many bytes stand before the names in a record, and how many names there are.
+        let named: [Int: (before: Int, names: Int)] = [2: (0, 1), 5: (0, 1), 6: (0, 2), 12: (0, 1), 15: (2, 1), 33: (6, 1)]
+        var at = 12
+        for _ in 0..<number(4) {
+            guard let (_, end) = name(at), end + 4 <= bytes.count else { return nil }
+            at = end + 4
+        }
+        var records: [Record] = []
+        for _ in 0..<number(6) {
+            guard let (_, head) = name(at), head + 10 <= bytes.count else { return nil }
+            let type = number(head), data = head + 10, end = data + number(head + 8)
+            guard end <= bytes.count else { return nil }
+            at = end
+            // An alias on the way to the answer: the answer is given for the name that was asked.
+            guard type == Int(question.type) || question.type == anyType else { continue }
+            var out = Array(bytes[data..<end])
+            if let (before, count) = named[type] {
+                guard data + before <= end else { return nil }
+                out = Array(bytes[data..<(data + before)])
+                var next = data + before
+                for _ in 0..<count {
+                    guard let (labels, after) = name(next), after <= end else { return nil }
+                    out += labels
+                    next = after
+                }
+                out += bytes[next..<end]
+            }
+            records.append(Record(type: UInt16(type), ttl: UInt32(number(head + 4)) << 16 | UInt32(number(head + 6)), data: Data(out)))
+        }
+        return (Code(rawValue: bytes[3] & 0x0f) ?? .failed, records)
+    }
+
     /// The answer to something that is not a question we read; nil when it has no id to answer to, or is an answer itself.
     static func malformed(_ message: Data) -> Data? {
         let bytes = [UInt8](message.prefix(12))
