@@ -1,5 +1,6 @@
 import DMCore
 @testable import DMLinux
+import DMTestSupport
 import Foundation
 import XCTest
 
