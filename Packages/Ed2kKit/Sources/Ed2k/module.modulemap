@@ -1,0 +1,6 @@
+// Android: libindiumed2k.so (made by Android/scripts/build-ed2k.sh). Its folder goes to the build as `-Xlinker -L...`.
+module Ed2k {
+    header "../../Bridge/ed2kbridge.h"
+    link "indiumed2k"
+    export *
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lets the app decide per file which peers njMule may reach. Every place must be found exactly once, or nothing is written."""
+"""Lets the app decide per file which peers njMule may reach, and has it work on Android. Every place must be found exactly once, or nothing is written."""
 import sys, pathlib, shutil
 src = pathlib.Path(sys.argv[1]); here = pathlib.Path(__file__).parent
 D, U = "download/download_manager.rs", "upload/upload_manager.rs"
@@ -22,6 +22,9 @@ PLACES = [
  # A client that wants a file from us.
  (U, "        if self.is_banned(ip, now) {\n            return;\n        }\n        let holds_slot = ",
      "        if self.is_banned(ip, now) || !crate::security::task_rules::allows(&file, std::net::SocketAddr::new(ip, port)) {\n            return;\n        }\n        let holds_slot = "),
+ # Android's own judge of certificates is Java's, and has to be begun from there: the roots that come with njMule are used.
+ ("net/http_route.rs", "    let provider = Arc::new(rustls::crypto::ring::default_provider());\n    match rustls",
+     "    let provider = Arc::new(rustls::crypto::ring::default_provider());\n    if cfg!(target_os = \"android\") {\n        return bundled_tls_client_config(provider);\n    }\n    match rustls"),
 ]
 texts = {}
 for name, old, new in PLACES:

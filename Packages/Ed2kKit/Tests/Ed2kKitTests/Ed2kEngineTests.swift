@@ -1,5 +1,7 @@
 import CFirewall
+#if canImport(CommonCrypto)
 import CommonCrypto
+#endif
 import DMCore
 import XCTest
 @testable import Ed2kKit
@@ -36,8 +38,7 @@ final class Ed2kEngineTests: XCTestCase {
     }
 
     private func link(_ data: Data, _ name: String) -> String {
-        var hash = [UInt8](repeating: 0, count: 16)
-        _ = data.withUnsafeBytes { CC_MD4($0.baseAddress, CC_LONG(data.count), &hash) } // under 9.28 MB: one part
+        let hash = md4(data) // under 9.28 MB: one part
         return "ed2k://|file|\(name)|\(data.count)|\(hash.map { String(format: "%02X", $0) }.joined())|/"
     }
 
@@ -280,3 +281,33 @@ final class Ed2kEngineTests: XCTestCase {
         }
     }
 }
+
+#if canImport(CommonCrypto)
+private func md4(_ data: Data) -> [UInt8] {
+    var hash = [UInt8](repeating: 0, count: 16)
+    _ = data.withUnsafeBytes { CC_MD4($0.baseAddress, CC_LONG(data.count), &hash) }
+    return hash
+}
+#else
+/// RFC 1320: no library has it any more.
+private func md4(_ data: Data) -> [UInt8] {
+    var state: [UInt32] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
+    let bytes = [UInt8](data) + [0x80] + [UInt8](repeating: 0, count: (119 - data.count % 64) % 64) + (0..<8).map { UInt8(truncatingIfNeeded: (data.count * 8) >> ($0 * 8)) }
+    let order: [[Int]] = [Array(0..<16), [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15], [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]]
+    let turns: [[UInt32]] = [[3, 7, 11, 19], [3, 5, 9, 13], [3, 9, 11, 15]], plus: [UInt32] = [0, 0x5a827999, 0x6ed9eba1]
+    for block in stride(from: 0, to: bytes.count, by: 64) {
+        let words = (0..<16).map { i in (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[block + i * 4 + $1]) << UInt32($1 * 8) } }
+        var now = state
+        for round in 0..<3 {
+            for (step, word) in order[round].enumerated() {
+                let (b, c, d) = (now[1], now[2], now[3])
+                let mixed = round == 0 ? (b & c) | (~b & d) : round == 1 ? (b & c) | (b & d) | (c & d) : b ^ c ^ d
+                let sum = now[0] &+ mixed &+ words[word] &+ plus[round], by = turns[round][step % 4]
+                now = [d, (sum << by) | (sum >> (32 - by)), b, c]
+            }
+        }
+        state = zip(state, now).map { $0 &+ $1 }
+    }
+    return state.flatMap { word in (0..<4).map { UInt8(truncatingIfNeeded: word >> UInt32($0 * 8)) } }
+}
+#endif
