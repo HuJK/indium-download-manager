@@ -94,6 +94,22 @@ final class ReviewedPermissionsTests: XCTestCase {
         XCTAssertEqual(try registry.install(from: source, namespace: "local").manifest.permissions.network, hosts(["*"]))
     }
 
+    /// A folder beside it whose name begins as its own does is not inside of it.
+    func testAConversionReadsOnlyTheExtensionsOwnFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("gopeed-\(UUID().uuidString)"), own = root.appendingPathComponent("ext"), other = root.appendingPathComponent("ext-other")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for folder in [own, other] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        func convert(_ entry: String) throws -> PluginManifest {
+            try Data(#"{"name":"x","author":"y","title":"X","version":"1","scripts":[{"event":"onResolve","match":{"urls":["*://a.com/*"]},"entry":"\#(entry)"}]}"#.utf8).write(to: own.appendingPathComponent("manifest.json"))
+            return try GopeedConversion.convert(directory: own, record: nil)
+        }
+        let script = Data("gopeed.runtime.webview.open()".utf8)
+        try script.write(to: other.appendingPathComponent("i.js"))
+        XCTAssertNotEqual(try convert("../ext-other/i.js").permissions.navigate, hosts(["*"]))
+        try script.write(to: own.appendingPathComponent("i.js"))
+        XCTAssertEqual(try convert("i.js").permissions.navigate, hosts(["*"]))
+    }
+
     func testAConvertedExtensionIsHeldByItsHosts() {
         var manifest = GopeedConversion.convert(GopeedManifestSummary(name: "x", author: "y", title: "X", version: "1", scripts: [
             .init(event: "onResolve", match: .init(urls: ["*://a.com/*"]), entry: "i.js"),

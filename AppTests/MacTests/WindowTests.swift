@@ -117,6 +117,19 @@ final class WindowTests: XCTestCase {
         try await Stage.shoot(Stage.main, "main")
     }
 
+    /// A plug-in's window that closes answers for the form over it, and the form closes a moment later: that is one answer.
+    func testTheFormGoesWithItsWindow() async throws {
+        let request = NewTaskRequest(subject: .links(try site("file.bin?gone").absoluteString))
+        let asked = Task { await model.askNewTask(request) }
+        try await Stage.until("the form") { self.shell.overlay.newTask != nil && Stage.main?.attachedSheet != nil }
+        shell.overlay.end()
+        let made = await asked.value
+        XCTAssertEqual(made, [])
+        try await Stage.until("the form goes") { Stage.main?.attachedSheet == nil }
+        try await Stage.rest()
+        XCTAssertTrue(model.store.tasks.isEmpty)
+    }
+
     func testBrowser() async throws {
         let plugin = try XCTUnwrap(model.plugins.plugins.first { $0.id.hasSuffix("/webdownload") })
         model.run(plugin)

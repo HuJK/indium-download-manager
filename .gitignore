@@ -36,8 +36,9 @@ Samples/dev-server/www/media/
 Samples/dev-server/.devkey
 Samples/dev-server/.devkey-author*
 
-# Built by Wasm/build.sh
-Packages/DMKit/Binaries/IndiumWasm.xcframework/
+# Built by the scripts of each platform (Wasm/build.sh, Windows/scripts, ...). Only the Linux environment's library for Apple is kept.
+Packages/*/Binaries/*
+!Packages/DMKit/Binaries/IndiumLinux.xcframework/
 
 # Built by scripts/build-libtorrent.sh (libtorrent xcframework, source cache)
 Vendor/
