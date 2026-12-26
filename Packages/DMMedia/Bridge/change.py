@@ -19,6 +19,27 @@ change("configure", ('https_protocol_select="tls_protocol"', 'https_protocol_sel
 change("libavformat/protocols.c", ("extern const URLProtocol ff_http_protocol;\n", "extern const URLProtocol ff_http_protocol;\nextern const URLProtocol ff_indium_protocol;\n", 1))
 change("libavformat/Makefile", ("OBJS-$(CONFIG_HTTP_PROTOCOL) ", "OBJS-$(CONFIG_INDIUM_PROTOCOL) += indium.o\nOBJS-$(CONFIG_HTTP_PROTOCOL) ", 1))
 
+# Apple's decoder is asked for pictures of the size that is to be seen, and gives them from the first column and line: what a
+# stream cuts off on the left or above would be seen, and as much be missing on the other side. Such a stream is decoded without it.
+change("libavcodec/videotoolbox.c",
+       ("    vtctx->logctx = avctx;\n", """    vtctx->logctx = avctx;
+
+#if CONFIG_H264_VIDEOTOOLBOX_HWACCEL
+    if (avctx->codec_id == AV_CODEC_ID_H264) {
+        const H264Context *h = avctx->priv_data;
+        if (h->crop_left || h->crop_top)
+            return AVERROR(ENOSYS);
+    }
+#endif
+#if CONFIG_HEVC_VIDEOTOOLBOX_HWACCEL
+    if (avctx->codec_id == AV_CODEC_ID_HEVC) {
+        const HEVCSPS *sps = ((const HEVCContext *)avctx->priv_data)->layers[0].sps;
+        if (sps && (sps->output_window.left_offset || sps->output_window.top_offset))
+            return AVERROR(ENOSYS);
+    }
+#endif
+""", 1))
+
 # The app's signals and its terminal are not the tool's. It is stopped from the outside instead.
 REGISTER = """
 extern void indium_media_register(const char *tool, int (*run)(int, char **), void (*stop)(void), void *inside);

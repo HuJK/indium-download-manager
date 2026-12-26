@@ -110,9 +110,38 @@ final class VideoDeviceTests: XCTestCase {
         try join(["a.h264", "b.h264"], as: "mix.h264")
         let wanted = try await pictures("a.h264") + pictures("b.h264")
         defer { unsetenv("INDIUM_VIDEO_LOSES_HARDWARE") }
-        for packet in ["0", "17", "24", "55"] {
+        // The last: when nothing more comes, and it is to give the rest.
+        for packet in ["0", "17", "24", "55", "\(UInt64.max)"] {
             setenv("INDIUM_VIDEO_LOSES_HARDWARE", packet, 1)
             check(try await video("decode", "H264", "/host/mix.h264"), wanted, "lost at \(packet)")
+        }
+    }
+
+    /// The same while it encodes: every picture is in what came out, and the stream begins anew where another went on.
+    func testEncodesOnWithoutTheHardware() async throws {
+        defer { unsetenv("INDIUM_VIDEO_LOSES_HARDWARE") }
+        for packet in ["0", "10", "35"] {
+            setenv("INDIUM_VIDEO_LOSES_HARDWARE", packet, 1)
+            for (codec, name) in [("H264", "l.h264"), ("HEVC", "l.hevc")] {
+                let said = try await video("encode", codec, "320", "180", "40", "/host/\(name)")
+                XCTAssertEqual(said.last, "fine", "\(codec), lost at \(packet)")
+                XCTAssertEqual(said.dropLast().map { $0.split(separator: " ")[0] }, (0..<40).map { "\($0)" }, "\(codec), lost at \(packet)")
+                let made = try await pictures(name)
+                XCTAssertEqual(made.count, 40, "\(codec), lost at \(packet)")
+            }
+        }
+    }
+
+    /// Some streams cut off what is on the left and above, too.
+    func testCutsOffOnEverySide() async throws {
+        for codec in ["h264", "hevc"] {
+            try await core.run(MediaJob(["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=1", "-c:v", "\(codec)_videotoolbox", "-b:v", "1M", "-g", "12",
+                                         "-bsf:v", "\(codec)_metadata=aud=insert:crop_left=32:crop_top=16:crop_right=6:crop_bottom=10", "c.\(codec)"], in: host))
+            try await core.run(MediaJob(["-flags", "unaligned", "-i", "c.\(codec)", "-pix_fmt", "yuv420p", "-f", "framemd5", "sums"], in: host))
+            let wanted = try String(contentsOf: host.appendingPathComponent("sums"), encoding: .utf8).split(separator: "\n").filter { !$0.hasPrefix("#") }.compactMap { $0.split(separator: " ").last.map(String.init) }
+            let said = try await video("decode", codec == "h264" ? "H264" : "HEVC", "/host/c.\(codec)")
+            check(said, wanted, codec)
+            XCTAssertEqual(said.filter { $0.contains(" 602x342 ") }.count, wanted.count, codec)
         }
     }
 

@@ -149,6 +149,7 @@ static const struct setting encoder_settings[] = {
 
 #define NUMBERS 256  // how many may be inside a codec at once
 #define MAX_EVENTS 8
+#define MAX_ASKED 200  // how often a codec is asked whether it has something now, two seconds in all
 
 struct session {
     bool encoder;
@@ -693,8 +694,21 @@ static void *run(void *argument) {
     pthread_setname_np(pthread_self(), "indium.video");
 #endif
     pthread_mutex_lock(&s->lock);
-    while (!s->closing)
-        if (!step(s)) pthread_cond_wait(&s->work, &s->lock);
+    for (int asked = 0; !s->closing;) {
+        if (step(s)) {
+            asked = 0;
+        } else if (s->codec && !s->has_made && (asked < MAX_ASKED || s->finishing) && codec_is_busy(s->codec)) {
+            // Less and less often: some of what goes in never comes out.
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_nsec += (1 + asked / 8) * 1000000l;
+            if (asked < MAX_ASKED) asked++;
+            if (until.tv_nsec >= 1000000000l) until.tv_sec++, until.tv_nsec -= 1000000000l;
+            pthread_cond_timedwait(&s->work, &s->lock, &until);
+        } else {
+            pthread_cond_wait(&s->work, &s->lock);
+        }
+    }
     pthread_mutex_unlock(&s->lock);
     return NULL;
 }

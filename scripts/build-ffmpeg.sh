@@ -85,6 +85,8 @@ for source in "${SOURCES[@]}"; do
         mv "$CACHE/$archive.part" "$CACHE/$archive"
     fi
     [[ "$(shasum -a 256 "$CACHE/$archive" | cut -d' ' -f1)" == "$sha" ]] || die "$archive is not the file it should be"
+    # What is changed in it belongs to it.
+    [[ "$name" != ffmpeg ]] || sha="$sha $(shasum -a 256 "$BRIDGE/change.py" | cut -d' ' -f1)"
     if [[ "$(cat "$SRC/$name/.done" 2> /dev/null)" != "$sha" ]]; then
         rm -rf "${SRC:?}/$name"
         mkdir -p "$SRC/$name"
