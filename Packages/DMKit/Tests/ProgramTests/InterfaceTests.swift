@@ -5,6 +5,8 @@ import XCTest
 
 /// Wasm/wit/indium.wit is the one definition: what the app answers, and what it calls, are what is there.
 final class InterfaceTests: XCTestCase {
+    override class func setUp() { Engines.chosen }
+
     /// The one rule of handles: a record with `kind` and `id`, and an interface with the kind's name whose functions all take that
     /// `id` first. An environment to come has all of them with that.
     func testEveryHandleIsOfOneShape() throws {

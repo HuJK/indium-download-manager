@@ -34,6 +34,8 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
         }
     }
     private var runs: [UUID: Run] = [:]
+    /// Told to end, and maybe still at work in their task's folder: the task's next program waits for them.
+    private var leaving: [UUID: any Program] = [:]
     private let places = TaskPlaces()
 
     public init(ref: EngineRef, area: PluginArea, store: TaskStore, environment: ProgramEnvironment = .script,
@@ -146,6 +148,7 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
                 try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 run.program.end(after: 0)
             }
+            leaves(taskID, run.program)
             places.remove(taskID)
         }
         EngineOps.stopped(taskID, reason, store, coordinator)
@@ -209,6 +212,7 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
             self.context().logger(.error, "the program ended: \(why ?? "by itself")")
             self.host?.engine(taskID, state: .failed(why.map { L("The plug-in's engine stopped: \($0)") } ?? L("The plug-in's engine ended before the task was finished")))
         }
+        setup.previous = leaving[taskID]
         run.program = environment.start(setup)
         run.calls.program = run.program
         run.seat = desk?.seat(.task(taskID), plugin: context.plugin, area: area, files: run.calls.files) { [weak run, timeout] event, done in
@@ -222,8 +226,19 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
     }
 
     private func endRun(_ taskID: UUID) {
-        runs.removeValue(forKey: taskID)?.end()
+        if let run = runs.removeValue(forKey: taskID) {
+            run.end()
+            leaves(taskID, run.program)
+        }
         places.remove(taskID)
+    }
+
+    private func leaves(_ taskID: UUID, _ program: any Program) {
+        leaving[taskID] = program
+        Task {
+            await program.gone()
+            if leaving[taskID] === program { leaving[taskID] = nil }
+        }
     }
 }
 

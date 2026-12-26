@@ -5,6 +5,7 @@ import DMMarket
 
 struct PluginsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(PageState.self) private var pages
     @State private var settingsFor: InstalledPlugin?
     /// The Manage Plug-ins page is open.
     @State private var managing = false
@@ -47,7 +48,7 @@ struct PluginsView: View {
             .task { await model.refreshAllAccounts() }
             .task { await model.markets.refreshIfOld() }
             // A directory page's install link.
-            .task(id: model.marketFocus) { if model.marketFocus != nil { managing = true } }
+            .task(id: pages.marketFocus) { if pages.marketFocus != nil { managing = true } }
         }
     }
 }
@@ -181,28 +182,28 @@ struct PluginIcon: View {
 struct OfferIcon: View {
     @Environment(AppModel.self) private var model
     let offer: PluginOffer
-    @State private var picture: UIImage?
+    @State private var picture: PlatformImage?
 
     var body: some View {
         IconTile(picture: picture, symbol: "puzzlepiece.extension")
-            .task(id: offer.entry.icon) { picture = await model.markets.icon(offer) }
+            .task(id: offer.entry.icon) { picture = await model.markets.icon(offer).flatMap(PluginPicture.of) }
     }
 }
 
 private struct IconTile: View {
-    let picture: UIImage?
+    let picture: PlatformImage?
     let symbol: String
 
     var body: some View {
         Group {
             if let picture {
-                Image(uiImage: picture).resizable().scaledToFit()
+                Image(platform: picture).resizable().scaledToFit()
             } else {
                 Image(systemName: symbol).font(.title2).foregroundStyle(.blue)
             }
         }
         .frame(width: 40, height: 40)
-        .background(Color(.secondarySystemBackground))
+        .background(Color.raised)
         .clipShape(RoundedRectangle(cornerRadius: 9))
     }
 }
@@ -210,9 +211,9 @@ private struct IconTile: View {
 /// Plugin authors' pictures, as small as they are shown: a small file can hold a huge picture.
 @MainActor
 enum PluginPicture {
-    private static let known = NSCache<NSString, UIImage>()
+    private static let known = NSCache<NSString, PlatformImage>()
 
-    static func of(_ file: URL) -> UIImage? {
+    static func of(_ file: URL) -> PlatformImage? {
         let changed = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
         let key = "\(file.path) \(changed?.timeIntervalSince1970 ?? 0)" as NSString
         if let picture = known.object(forKey: key) { return picture }
@@ -223,7 +224,7 @@ enum PluginPicture {
               let small = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                   kCGImageSourceThumbnailMaxPixelSize: 160] as CFDictionary) else { return nil }
-        let picture = UIImage(cgImage: small)
+        let picture = PlatformImage.of(small)
         known.setObject(picture, forKey: key)
         return picture
     }

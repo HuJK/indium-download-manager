@@ -41,7 +41,7 @@ struct PluginSettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            GroupedForm {
                 if let failure { Section { Text(failure).foregroundStyle(.red) } }
                 if let warning = model.markets.revocationMessage(plugin) {
                     Section {
@@ -185,7 +185,7 @@ struct PluginSettingsView: View {
                 }
             }
             .interactiveDismissDisabled(!draft.isEmpty)
-            .sheet(item: $login) { LoginView(request: $0).environment(model) }
+            .signsIn($login)
             #if !STORE_BUILD
             .sheet(item: $reviewing) { UserscriptInstallView(request: $0).environment(model) }
             #endif
@@ -199,13 +199,11 @@ struct PluginSettingsView: View {
             ForEach(folders) { folder in
                 let name = model.pluginService.desk.folders?.name(folder) ?? ""
                 LabeledContent { FolderAccess(writable: folder.writable) } label: { Label(name, systemImage: "folder") }
-                    .swipeActions(allowsFullSwipe: false) {
-                        Button {
-                            deletion = Deletion(title: L("Take back access to \"\(name)\"?"), button: L("Take Back Access")) {
-                                model.pluginService.desk.folders?.takeBack(folder.id)
-                                loadFolders()
-                            }
-                        } label: { Label("Take Back Access", systemImage: "folder.badge.minus").labelStyle(.iconOnly) }.tint(.red)
+                    .deletes("Take Back Access", "folder.badge.minus") {
+                        deletion = Deletion(title: L("Take back access to \"\(name)\"?"), button: L("Take Back Access")) {
+                            model.pluginService.desk.folders?.takeBack(folder.id)
+                            loadFolders()
+                        }
                     }
             }
         }
@@ -315,6 +313,7 @@ struct PluginFieldsSection: View {
             SecureField(field.title, text: Binding(
                 get: { value(field)?.displayString ?? "" },
                 set: { set(field, .string($0)) }), prompt: noPrompt)
+            .labelsHidden()
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
         case .account:
@@ -348,11 +347,13 @@ struct PluginFieldsSection: View {
             TextField(field.title, text: Binding(
                 get: { value(field)?.displayString ?? "" },
                 set: { set(field, Double($0).map(JSONValue.number) ?? .string($0)) }), prompt: noPrompt)
+            .labelsHidden()
             .keyboardType(.decimalPad)
         case .string:
             TextField(field.title, text: Binding(
                 get: { value(field)?.displayString ?? "" },
                 set: { set(field, .string($0)) }), prompt: noPrompt, axis: .vertical)
+            .labelsHidden()
             .lineLimit(1...6)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()

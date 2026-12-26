@@ -92,9 +92,7 @@ public struct CookieSnapshots: Sendable {
             expires = cookie.expiresDate
             secure = cookie.isSecure
             httpOnly = cookie.isHTTPOnly
-            #if canImport(Darwin)
-            sameSite = cookie.sameSitePolicy?.rawValue
-            #endif
+            sameSite = cookie.sameSite
         }
 
         var cookie: HTTPCookie? {
@@ -102,9 +100,7 @@ public struct CookieSnapshots: Sendable {
             if let expires { properties[.expires] = expires }
             if secure { properties[.secure] = "TRUE" }
             if httpOnly { properties[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
-            #if canImport(Darwin)
-            if let sameSite { properties[.sameSitePolicy] = sameSite }
-            #endif
+            if let sameSite { properties[HTTPCookie.sameSiteKey] = sameSite }
             return HTTPCookie(properties: properties)
         }
     }
@@ -138,4 +134,12 @@ public struct CookieSnapshots: Sendable {
     public func remove(_ name: String) throws {
         try? FileManager.default.removeItem(at: try file(name))
     }
+}
+
+extension HTTPCookie {
+    static let sameSiteName = "SameSite"
+    public static var sameSiteKey: HTTPCookiePropertyKey { HTTPCookiePropertyKey(sameSiteName) }
+
+    /// `strict` or `lax`, or nil. Foundation outside Apple's systems does not keep it.
+    public var sameSite: String? { (properties?[Self.sameSiteKey] as? String)?.lowercased() }
 }

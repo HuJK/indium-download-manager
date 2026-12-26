@@ -9,6 +9,8 @@ import XCTest
 /// folder. (After a change of its source, build it again as its README says.)
 @MainActor
 final class UnpackSampleTests: XCTestCase {
+    override class func setUp() { Engines.chosen }
+
     private var root: URL!
     private var layout: StorageLayout!
     private var store: TaskStore!
@@ -81,6 +83,8 @@ final class UnpackSampleTests: XCTestCase {
         try FileManager.default.createDirectory(at: big, withIntermediateDirectories: true)
         var noise = Data(count: 8 << 20)
         noise.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }
+        // Compiled code is through with what cannot be packed before anybody sees it at work.
+        if Engines.translate { noise = noise.base64EncodedData().prefix(8 << 20) }
         for i in 0..<10 { try noise.write(to: big.appendingPathComponent("\(i).bin")) }
         try run(["tar", "-czf", root.appendingPathComponent("served/big.tar.gz").path, "."], in: big)
         let id = try await coordinator.make("\(server.baseURL)/big.tar.gz")

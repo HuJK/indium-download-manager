@@ -8,6 +8,8 @@ import XCTest
 /// `indium.net`: the sockets of scripts (WinterTC's `connect`, and what goes beyond it).
 @MainActor
 final class SocketTests: XCTestCase {
+    override class func setUp() { Engines.chosen }
+
     private var root: URL!
     private var server: TestHTTPServer!
     static let body = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })

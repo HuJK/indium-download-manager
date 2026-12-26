@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds ./host, which runs WebAssembly plug-ins (Wasmtime behind a C interface), into
 # Packages/DMKit/Binaries/IndiumWasm.xcframework: macOS (for DMKit's tests), the iOS simulator and iOS devices, all arm64.
-# All of them have the interpreter: iOS lets no app make code while it runs, and the tests are to run what iOS does.
+# All of them have the interpreter: iOS lets no app make code while it runs, and the tests are to run what iOS does. On a Mac
+# the app may ask for compiled code instead (indium_wasm_translate).
 #
 #   CARGO     cargo to use (default: from PATH), with the targets aarch64-apple-darwin, -ios and -ios-sim
 #   WORK      the build folder (default: ./.build-wasm)

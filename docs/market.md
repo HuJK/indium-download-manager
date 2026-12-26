@@ -365,7 +365,7 @@ App 端的責任（不在 DMMarket 內），以及 v0.3 做到哪裡：
 - 官方市場在 `https://indium-app.github.io/`，分兩份清單，金鑰不同：
   - `store.json`（市場 ID `official`，完整版的更新源裡叫「Indium 官方商店」）：Indium SE 和完整版都有。
   - `full.json`（市場 ID `official-full`，更新源裡叫「Indium 官方商店（延伸）」）：比較難上架 App Store 的插件，只有完整版有。
-  - 兩把正式公鑰在 `App/Services/MarketService.swift` 的 `OfficialMarket`（2026-12-22 產生）；私鑰是 `indium-app/indium-app-website` 的 `signing` 環境裡的 secret。
+  - 兩把正式公鑰在 `Packages/DMApp/Sources/DMApp/Core/Services/MarketService.swift` 的 `OfficialSource`（2026-12-22 產生）；私鑰是 `indium-app/indium-app-website` 的 `signing` 環境裡的 secret。
 - **更新源**（`SourceList`、`UpdateSource`，DMMarket；使用者 2026-12-22 定）：一行一個，像 SideStore。
   - Indium SE 固定只有 `store.json`，沒有設定頁，畫面上也不顯示更新源的名稱。
   - 完整版預裝三條：`store.json`、`full.json`、「未簽名插件」（`local`，沒有網址和公鑰：從資料夾或 `.user.js` 安裝的）。

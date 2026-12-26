@@ -1,5 +1,6 @@
 import Network
 import XCTest
+@testable import DMProxy
 @testable import DMSniff
 import DMTestSupport
 
@@ -104,7 +105,7 @@ final class WebProxyCookieTests: XCTestCase {
         }
         final class Handler: WebProxyHandler, @unchecked Sendable {
             func answer(_ request: WebProxyRequest) async -> WebProxyAnswer? { nil }
-            func proceed(_ request: WebProxyRequest, certificate: Data, error: Int) async -> Bool { false }
+            func proceed(_ request: WebProxyRequest, certificate: Data, error: WebProxyDistrust) async -> Bool { false }
         }
         let handler = Handler()
         let proxy = WebProxyServer(key: try WebProxyKey(), credential: WebProxyCredential(), handler: handler)

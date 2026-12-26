@@ -13,7 +13,7 @@ package final class ScriptProgram: Program {
     }
 
     private let runtime: JSRuntimeHost
-    private let setup: ProgramSetup
+    private var setup: ProgramSetup
     /// Until the scripts are loaded; nil afterwards.
     private var early: [Waiting]? = []
     private var failure: Error?
@@ -29,6 +29,8 @@ package final class ScriptProgram: Program {
                                             connection: setup.connection, folder: setup.isDaemon ? setup.folder : nil)
         EngineFiles.install(runtime, data: setup.isDaemon ? setup.folder : nil, calls: calls, mounts: mounts)
         Task { [runtime] in
+            await setup.previous?.gone()
+            self.setup.previous = nil
             do { try await PluginScripts.load(runtime, setup.context, area: setup.area, timeout: setup.timeout) } catch { self.failure = error }
             let queued = self.early ?? []
             self.early = nil
@@ -96,6 +98,8 @@ package final class ScriptProgram: Program {
         return "/mnt/" + id
     }
     package func unmount(_ id: String) { mounts.remove(id) }
+
+    package func gone() async { await runtime.gone() }
 
     package func end(after grace: TimeInterval) {
         guard !isOver else { return }

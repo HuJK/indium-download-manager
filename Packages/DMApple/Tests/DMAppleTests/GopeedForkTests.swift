@@ -2,7 +2,6 @@ import AVFoundation
 import DMCore
 @testable import DMApple
 import DMRuntime
-import WebKit
 import XCTest
 
 /// Runs the Gopeed extensions forked into the indium-app market, unmodified, against the real
@@ -36,7 +35,7 @@ final class GopeedForkTests: XCTestCase {
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: root)
         for id in usedProfiles {
-            await WebDataStores.remove(id)
+            await WebKitEngine().removeProfile(id)
         }
     }
 

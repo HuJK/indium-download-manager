@@ -41,6 +41,11 @@ unsafe fn json(pointer: *const u8, length: usize) -> Value {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn indium_wasm_translate(on: bool) {
+    instance::translate(on);
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn indium_wasm_load(path: *const c_char, cache: *const c_char, error: *mut *mut c_char) -> *const c_void {
     let path = unsafe { text(path) }.unwrap_or_default();
     let loaded = caught::catch(|| Module::load(Path::new(path), unsafe { text(cache) }.map(Path::new)).map_err(|e| format!("{e:#}")));

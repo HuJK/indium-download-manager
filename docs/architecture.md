@@ -39,16 +39,48 @@
   - `DMLinux`：Linux 環境（`LinuxProgram`、`LinuxEnvironment`），底下是 ish-arm64 分支編成的
     `Binaries/IndiumLinux.xcframework`（`Linux/build.sh` 產生，只有 iOS 和 macOS）
   - `DMMarket`：市場索引、簽章、插件包。簽章在 Apple 上用 CryptoKit，其他平台用 swift-crypto。
+  - `DMSniff`：本機代理的接口（`LocalProxy`）和各平台一樣的部分：HTTP 的讀寫、接手的規則、cookie 的保管區。
   - `DMTestSupport`：只給測試用的本機 HTTP 伺服器，和 HTTP 用戶端接口、下載引擎的共用測試案例（DMKit 和 DMCurl 都跑同一套）。
 - `Packages/DMCurl`：HTTP 用戶端接口的 libcurl 實作（`CurlTransport`）。Android、Windows、Linux 上是主要的 HTTP 用戶端，用系統的 libcurl；
   iOS 上給帶代理、指紋或略過憑證檢查的請求用，連的是 `Vendor/IndiumCurl.xcframework`（見「iOS 上的 libcurl」）。
 - `Packages/DMApple`：Apple 轉接層，用 Apple 的框架實作上面的接口：背景 URLSession 引擎（`URLSessionEngine`）、
-  WKWebView 頁面（`PluginWebPages`）、HLS 用的解密（`AppleStreamTools`）、Keychain（`KeychainSecrets`）。
+  WKWebView 頁面（`PluginWebPages`）、HLS 用的解密（`AppleStreamTools`）、Keychain（`KeychainSecrets`）、本機代理（`DMProxy`）。
+- `Packages/DMApp`：App 裡和平台無關的邏輯，見下面「App 的四層」。
 - `Packages/TorrentKit`：BitTorrent 引擎（libtorrent），見 [TorrentKit/README.md](../Packages/TorrentKit/README.md)。
 - `Packages/DMMedia`：媒體核心，FFmpeg 的 ffmpeg 和 ffprobe（見「媒體核心」）。兩個版本都有。
 - `Packages/Ed2kKit`：ed2k 引擎（njMule 的 `njmule-engine`，Rust），見「ed2k」。只有完整版。
 - `Packages/NativeGate`：自己開檔、自己連線的函式庫和 app 之間的關卡，見「開檔關卡」。
-- `App/`：iOS 介面、WKWebView 插件執行、插件的瀏覽器（`App/Browser`）。
+- `App/`：畫面，和接上 Apple 系統的部分。`UI` 是 iPhone、iPad、Mac 共用的，`iOS`、`Mac` 是各自的，`Apple` 是三個都用的系統功能。
+
+### App 的四層
+
+使用者 2026-12-26 定：一份程式碼要能編出五個平台（iOS、macOS、Android、Windows、Linux），接口照 iOS 的樣子訂；手機和電腦的邏輯分開，因為電腦是多視窗。
+
+```
+ 畫面        App/UI、App/iOS             App/UI、App/Mac
+             ─────────────────────      ─────────────────────
+ 殼          DMApp/Mobile（單視窗）      DMApp/Desktop（多視窗）
+             ─────────────────────────────────────────────────
+ 視窗的零件   DMApp/Window：一個瀏覽器視窗、新建任務的表單、一個詢問
+             ─────────────────────────────────────────────────
+ 核心        DMApp/Core：任務、插件、插件目錄、代理、嗅探、帳號、MSE 錄製
+             ─────────────────────────────────────────────────
+ 平台        Platform（Core/Platform.swift）← App/Apple/ApplePlatform.swift
+```
+
+- **核心**不知道有視窗。要讓使用者看到什麼時交給殼（`Shell`）。
+- **殼**決定東西出現在哪裡：
+
+  | | 手機的殼（iPhone、iPad） | 電腦的殼（Mac） |
+  |---|---|---|
+  | 插件 | 一次一個，全螢幕 | 每個插件自己的視窗，可以同時開 |
+  | 新建任務 | 一次一個，其他的排隊 | 屬於要求它的那個視窗 |
+  | 訊息 | 一條橫幅 | 出現在發生的那個視窗 |
+  | 設定 | 一頁 | 自己的視窗（`⌘,`） |
+  | 下載 | 進背景時暫停，或用背景許可 | 關掉視窗照樣下載，結束 App 才停 |
+
+- **平台**：`Platform` 是一個平台要提供的東西（網頁、代理、下載引擎、金鑰、播放檔案…）。iOS 和 Mac 只是轉交給系統，意思不用轉換。
+- `DMApp` 不 import 任何 Apple 專屬的框架，在 Linux 上編得過（`swift:6.4-noble`）。Apple 的 target 直接編這個資料夾，所以和 `App/` 是同一個 module；iOS 不編 `Desktop`，Mac 不編 `Mobile`。
 
 ## 插件的四區
 
@@ -385,7 +417,7 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
   有背景許可時系統顯示自己的即時動態，這個就收掉（`LiveActivityService.systemShows`），不會有兩個。
   只能在 App 在前景時開始。設定 → 顯示下載進度 → 即時動態可以關掉。App 被暫停時（只剩 URLSession 在背景下載）不會更新，下次被叫醒時才更新。
 
-### 檔案清單和媒體播放器（使用者 2026-12-24 定；`App/UI/FileList.swift`、`App/Player`）
+### 檔案清單和媒體播放器（使用者 2026-12-24 定；`App/UI/FileList.swift`、`App/iOS/PlayerScreen.swift`、`App/Mac/PlayerScreen.swift`）
 
 - **詳細頁**的順序是名稱（標題）、檔案、詳細資訊；分享在右上角。用同一個清單（`FileListSection`，內容由 DMCore 的 `TaskFiles` 算）。
   - 點資料夾進去，點檔案分享，長按有分享、在「檔案」中顯示、重新命名、詳細資訊、刪除；右滑和左滑也有（`FileActions`）。刪除先問（`Deletion`、`asks`）。排序鈕打開後可以拖動。
@@ -433,7 +465,7 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
 
 - 播放器開著時 `BackgroundPermitProvider.isActive` 也是真的（正在播或用子母畫面），只能前景執行的引擎不停。
 
-### 子母畫面（`App/PictureInPicture`）
+### 子母畫面（`App/iOS/PictureInPicture`）
 
 兩個版本都有（使用者 2026-12-24）。背景音訊（`UIBackgroundModes`）是給媒體播放器用的：影片離開 App 會自動浮出來，換下一個檔案時視窗不關
 （換檔時留著上一個的最後一格；把播放器清空，系統會收掉視窗）。另外可以把下載資訊放在子母畫面裡，下面說的是這一個；播放器開著時它讓開。
@@ -579,7 +611,7 @@ URLSession 引擎的細節：
 - 名稱：請求帶的是當時的標題；網站的標題常常晚一點才換（YouTube 開始播時還是「YouTube」），視窗開著時沒動過的欄位跟著換，
   開始之後由引擎補（`RecordingTitles`）：每支影片記住它播放時的標題，任務用最長那支的，所以廣告、播完自動換下一支都不影響。
 
-- 網頁裡的腳本 `App/Browser/MediaSourceScript.js`（網頁自己的 world、文件開始時、所有 frame，開關開著才注入）把
+- 網頁裡的腳本 `Core/Browser/MediaSourceScript.js`（DMApp）（網頁自己的 world、文件開始時、所有 frame，開關開著才注入）把
   `ManagedMediaSource`／`MediaSource` 換成我們的物件。使用者回答前它不發 `sourceopen`，所以什麼都不會播。
   - **取消**：物件背後接上真的，之後全部轉過去；同一個網址不再問。
   - **旁觀**（`watch`，2026-12-25；全螢幕偵測打開時用，`KEEPS`）：一開始背後就是真的 MSE，照常播放，餵進去的資料同時交給 app。影片要進全螢幕時才問（`FullscreenScript.js`）。
@@ -593,7 +625,7 @@ URLSession 引擎的細節：
     不是照順序就會到的（前面 10 秒內），才讓網頁跳過去。網站從上次看到的地方開始播時，前面也這樣補。
   - 一個地方 10 秒沒有東西進來（段落平常就隔很久的，等平常間隔的 4 倍）就先去補別的，最多試 3 次。還是缺的話網頁留著，任務變成「需要處理」，
     列出缺哪一段：「重試」再試一輪，「直接儲存」就這樣存。網頁自己又拿到了，就接著補完。
-  - **範圍**（`Source.settle`；引擎選項在 `App/WebDownload/RecordingRange.swift`）：`from`、`to`、`next`。沒寫 `from` 時，兩小時以內整部，更長的從目前位置前 10 分鐘。
+  - **範圍**（`Source.settle`；引擎選項在 `Core/WebDownload/RecordingRange.swift`）：`from`、`to`、`next`。沒寫 `from` 時，兩小時以內整部，更長的從目前位置前 10 分鐘。
     只用在一分鐘以上的影片，廣告整支存。以整個分段為單位抓，完成時裁到範圍（從前一個關鍵畫面開始；範圍記在檔案旁邊的 `.part`）。
     `to` 到了就完成，網頁不會收到 `ended`，所以不會自己跳下一支。
   - **往前跳**：接手後先跳到範圍的開頭。網頁把位置改到比較後面的地方，那裡就是它給得出的最早的地方。YouTube 的直播會把 `<video>` 直接拉回現場，
@@ -759,7 +791,7 @@ URLSession 引擎的細節：
 
 ### 登入
 
-- **登入視窗**（`App/Accounts/LoginView.swift`）：app 畫的網址列和鎖頭，裡面是真的網站，用插件自己的網站資料。
+- **登入視窗**（`App/UI/LoginView.swift`）：app 畫的網址列和鎖頭，裡面是真的網站，用插件自己的網站資料。
   宣告的 `doneWhenCookie` 出現或換了值就自己關掉；沒宣告時由使用者按「完成」。視窗裡不跑插件的腳本。
 - **什麼時候打開**：設定頁按「登入」；新建任務時引擎的 `onAdd` 回 `indium.needsLogin(...)`，開完自動重試；
   任務等登入（`DownloadTask.needsLogin`）時任務頁的登入按鈕，登入後 `TaskCoordinator.resumeAfterLogin` 讓這些任務繼續。
@@ -1115,7 +1147,9 @@ indium.engine.onPriority(({ files }) => { ... });   // 使用者在播的檔案�
 
 使用者 2026-12-25 定：WASM 用 WASI 0.3（wasip3）的 component，每個平台同一種檔案；底下的 WASI 0.2 也收。執行的是 Wasmtime 52，包在一個 C 介面後面（`Wasm/include/indium_wasm.h`）。
 
-- **iOS 用 Pulley 直譯**（iOS 不讓 app 產生程式碼），其他平台可以用 Cranelift 編譯。Mac 的測試也用 Pulley，和 iOS 一樣。
+- **iPhone、iPad 和 Mac 的 Indium SE 用 Pulley 直譯**（iOS 不讓 app 產生程式碼）。**Mac 完整版用 Cranelift 編成機器碼**（使用者 2026-12-26 定）：
+  App 啟動時呼叫 `WasmEngine.translate()`，要在第一個程式之前。同一份函式庫兩種都有，編好的結果分開存。
+  DMKit 的測試預設用 Pulley，和 iOS 一樣；`INDIUM_TRANSLATE=1` 用機器碼再跑一次，答案要相同。
   不預留位址空間、不靠訊號攔越界（`memory_reservation(0)`、`signals_based_traps(false)`）。
 - **每個實例一條執行緒**，自己的 tokio。`engine.start` 可以一直不回來，其他函式同時叫得動。時鐘每 20 毫秒動一次（epoch），所以無窮迴圈的程式也停得下來。
 - 編譯結果存在 `Caches/IndiumWasm/<插件>/`，檔案沒變就直接讀；Wasmtime 換版本會自己重編。
@@ -1129,10 +1163,10 @@ indium.engine.onPriority(({ files }) => { ... });   // 使用者在播的檔案�
 - **檔案的讀寫當場做完**（`folders.rs` 的 `AtOnce`，加上 `allow_blocking_current_thread`）：Wasmtime 的 0.2 檔案串流第一次讀一定說「還沒準備好」。
   Go 這時會讓 goroutine 等，`componentize-go` 看到全部的 goroutine 都在等，就當作函式做完了，程式當掉（2026-12-26 查到；電腦忙的時候三成，改了以後 60 次都沒有）。
 - **不支援 preview 1**：核心模組會說要用 `wasm32-wasip3` 編。以前的 WasmKit 沒有 `poll_oneoff`，Go 的模組一做垃圾回收就當掉。
-- 速度（iPhone 16 Pro，2026-12-25）：解壓 deflate 2.2 MB/s、sha256 9.1 MB/s；3.4 MB 的模組編譯 1.7 秒。函式庫每個平台約 24 MB，連進 app 只留用得到的。
+- 速度（iPhone 16 Pro，2026-12-25）：解壓 deflate 2.2 MB/s、sha256 9.1 MB/s；3.4 MB 的模組編譯 1.7 秒。Mac 上直譯 2.3、12.3 MB/s，機器碼 65、343 MB/s。函式庫每個平台約 24 MB，連進 app 只留用得到的。
 - **建置**：`Wasm/build.sh` 編 macOS、模擬器、iOS 三份，只露出自己的函式；`Wasm/licenses.py` 產生 `App/Licenses/wasmtime.txt`。
 - **範例**：`Samples/indium-plugin-unpack`（下載後解壓縮，Rust）。下載 zip、tar、tar.gz、gz，解開後照壓縮檔的資料夾放好；
-  擋掉 `..`，解開超過 8 GB 或 10 萬個檔案就停。
+  擋掉 `..`，解開超過 8 GB 或 10 萬個檔案就停。程式隨時可能被結束，所以從哪一步重來都要接得上：壓縮檔已經不在了，就回報資料夾裡解好的檔案。
 
 ### 腳本的底層連線（`indium.net`，`ScriptSockets`；`HostSockets`，DMWasm；`Wasm/host/src/net.rs`）
 
@@ -1356,14 +1390,14 @@ indium.on('download', async (e) => { await indium.tasks.create({ files: [{ ref: 
   代號到分頁關掉前都能用。換頁時送 `navigation`，`state` 是 `committed`。
 - `indium.browser.record("mse", 開關)`、`indium.browser.detect("fullscreen", 開關)`（`web.sniff` 要有 `mse`、`fullscreen`；不給開關只問現在是不是開著，沒設定過是 `null`；瀏覽器記在 `browser.json`）：見「MSE 錄製」。
 
-### 本機代理：接手下載和嗅探（`DMSniff`，DMApple；`WebProxyService`、`RichBrowser+Proxy.swift`，App）
+### 本機代理：接手下載和嗅探（`DMSniff`，DMKit；`DMProxy`，DMApple；`WebProxyService`、`RichBrowser+Proxy.swift`，App）
 
 2026-12-20 起（第 17 節階段 6，第 10 節「代理接手」、「嗅探」）。
 
 - **連線被系統收走**：App 暫停或手機鎖定時，iOS 可能收走監聽的 socket，而且不一定通知監聽器。所以每次回到前景、還有走代理的網頁打不開時，
   `WebProxyService.restartIfDead` 會自己連一次看還有沒有人聽；沒有就重新啟動，再載入那一頁一次。`WebProxyTunnel` 每次使用前也先看。
 - 程式來自 iDroid 的 WebProxyServer（GPL-2.0-or-later，Indium 用 GPLv3），改了什麼寫在
-  `Packages/DMApple/Sources/DMSniff/README.md`。
+  `Packages/DMApple/Sources/DMProxy/README.md`。
 - 哪些插件走代理：`web.downloads` 不是全部 `off`、`web.sniff` 不是空的（`WebPermissions.usesProxy`），
   或 cookie 是託管的（`cookies` 是 `none` 或 `managed`，`WebProxyService.keepsCookies`，2026-12-21 起）。
   - 這些插件的 `WKWebsiteDataStore.proxyConfigurations` 指到 127.0.0.1 上的 HTTP CONNECT 代理，每個插件一組帳號
@@ -1623,6 +1657,9 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 - **分工**：分支只放通用的功能，自己就能編譯使用（`ish` 命令列）。只有 Indium 用的都在 `Linux/bridge/`，從核心的接入點接上：
   檔案系統用 `fs_register()`（容器自己掛的 `indium`），裝置用 `char_devs`，連線的規則用 `sock_policy_hook`。
   分支的測試在 `tests/regress/`（`regress_overlay`、`regress_fifo`、`regress_sock_rules` 也能在真的 Linux 上跑）。
+- **速度**：iPhone、iPad 和 Mac 的 Indium SE 逐段直譯；**Mac 完整版把客體的程式翻成機器碼**（分支的 `-Djit=true`，只有 macOS 那份有編進去）。
+  由 `LinuxBackend.translates` 決定（環境變數 `ISH_JIT`），沒開就是直譯；系統不給可執行的記憶體時也退回直譯。
+  Mac 上 Go 寫的測試程式（2026-12-26）：解壓 deflate 276 → 1244 MB/s、排序 67 → 202 MB/s；sha256 734 → 584 MB/s，這種本來就一個指令做很多事的反而慢一點。
 - **範例**：`Samples/indium-plugin-linux-fetch`（多連線下載，Go）：`mfetch://` 連結用好幾條 Range 連線一起下載，
   自己回整個介面（環境資訊、進度、防火牆測試）。
 
@@ -1696,6 +1733,26 @@ C、C++、Rust 出錯會結束整個 App，攔不住的就記下是誰、在哪�
 - 直拿放不下三欄（寬度不到 1000）時側欄收起，叫出來蓋在上面。
 - 不用 `NavigationSplitView`：它把同一欄裡兩個畫面的標題列併成一條。也不用 `inspector`：直拿時蓋住清單，轉向時會關掉。
 - 別的地方打開下載頁時（連結、插件），篩選回到「全部」，新的任務才看得到。
+
+### Mac 版（`App/Mac`；target `Indium-Mac-Full`、`Indium-Mac-Store`）
+
+macOS 14 起，只有 Apple 晶片。核心和大部分的畫面跟 iPhone 是同一份，視窗是自己的（`DesktopShell`、`Windows`）。
+
+- **主視窗**：左邊側欄（全部、下載中、需要處理、已完成、插件），中間清單，右邊任務的資訊。插件、「打開網頁」、登入、播放器、設定都是自己的視窗。
+- **選單列和右鍵選單**：`TaskCommands` 兩邊共用。空白鍵是快速查看。Dock 圖示顯示進度，下載完或失敗時通知（前景不通知）。
+- **儲存位置**：預設是使用者的「下載項目」，可以換；換到哪裡用 security-scoped bookmark 記。
+- **結束**（`⌘Q`）：有下載在進行時先問。結束時 `URLSessionEngine.quit()` 把每個下載的續傳資料存好，下次打開接著下載。
+- **許可**：
+
+  | | 完整版 | Indium SE |
+  |---|---|---|
+  | 沙盒 | 沒有 | 有（`App/Mac/Store.entitlements`） |
+  | BitTorrent、ed2k | 有 | 沒有 |
+  | 插件的程式 | 編成機器碼 | 直譯 |
+
+  完整版的 `allow-jit` 給 Linux 環境用；WASM 的引擎是先寫好再改成可執行，要另一個 `allow-unsigned-executable-memory`，沒有它一跑就當掉（`App/Mac/Full.entitlements`）。
+- **測試**：`AppTests/MacTests` 在 App 自己裡面跑，用它自己的視窗的畫面認字、送滑鼠事件，不需要輔助使用的權限。資料放在指定的家目錄（`CFFIXED_USER_HOME`），不碰使用者的。
+  `AppTests/MacStoreTests` 在沙盒裡跑。要用固定的憑證簽名：沒有簽名的每次編譯都算另一個 App，macOS 會每次重問權限。
 
 ### 多語言
 

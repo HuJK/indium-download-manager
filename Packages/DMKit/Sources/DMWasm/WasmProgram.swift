@@ -26,13 +26,15 @@ package final class WasmProgram: Program {
         var params: [String: JSHostValue]
     }
 
-    private let setup: ProgramSetup
+    private var setup: ProgramSetup
     private var instance: WasmInstance?
     private var launching: Task<Void, Never>?
     /// Until the instance is there.
     private var early: [Call] = []
     private let answers = ProgramAnswers()
     private var failure: Error?
+    /// Its instance's.
+    private var over: Event?
     /// The app ended it.
     private var isOver = false
 
@@ -47,6 +49,8 @@ package final class WasmProgram: Program {
             guard let entry = setup.area.entry else { throw JSHostError("Error", "the area names no component") }
             let file = try EngineFolder.url(entry, in: context.plugin.directory)
             let module = try await WasmModules.shared.module(file, name: context.plugin.id)
+            await setup.previous?.gone()
+            setup.previous = nil
             guard !isOver else { return }
             var folders: [String: JSHostValue] = [:]
             if let folder = setup.folder {
@@ -64,6 +68,7 @@ package final class WasmProgram: Program {
             instance.returned = { [answers] id, result in answers.settle(id, result) }
             instance.ended = { [weak self] in self?.ended($0) }
             guard instance.start() else { throw JSHostError("Error", "no thread for the component") }
+            over = instance.over
             self.instance = instance
             for call in early { instance.call(call.id, call.method, call.params) }
             early = []
@@ -120,6 +125,11 @@ package final class WasmProgram: Program {
         return path
     }
 
+    package func gone() async {
+        await launching?.value
+        await over?.wait()
+    }
+
     package func end(after grace: TimeInterval) {
         guard !isOver else { return }
         isOver = true
@@ -160,6 +170,8 @@ final class WasmInstance: @unchecked Sendable {
     /// Set before `start`.
     @MainActor var returned: @MainActor (UInt64, Result<JSHostValue, Error>) -> Void = { _, _ in }
     @MainActor var ended: @MainActor (String?) -> Void = { _ in }
+    /// Its thread is through.
+    let over = Event()
 
     private let lock = NSLock()
     private var pointer: UnsafeMutableRawPointer?
@@ -208,6 +220,7 @@ final class WasmInstance: @unchecked Sendable {
             ended: { context, error in
                 let instance = Unmanaged<WasmInstance>.fromOpaque(context!).takeRetainedValue(), text = error.map { String(cString: $0) }
                 instance.leaveAll()
+                instance.over.happened()
                 DispatchQueue.main.async { MainActor.assumeIsolated { instance.ended(text) } }
             })
         return lock.withLock {

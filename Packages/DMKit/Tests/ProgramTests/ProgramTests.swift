@@ -10,6 +10,8 @@ import XCTest
 /// (Wasm/wit/indium.wit) promises.
 @MainActor
 final class ProgramTests: XCTestCase {
+    override class func setUp() { Engines.chosen }
+
     enum Kind: String {
         /// `two`: a component with WASI 0.2 underneath, instead of 0.3. `go`: with both, written in Go.
         case script, scriptDaemon, wasm, wasmDaemon, two, twoDaemon, go, goDaemon, linux

@@ -105,6 +105,16 @@ async fn unpack(task: &str, folder: &str) -> Result<(), Error> {
     // What a stop left half way.
     _ = fs::remove_dir_all(out.folder.join(STAGING));
     let archive = out.folder.join(ARCHIVE);
+    // A program can end at any moment, also between its last step and the app's hearing of it: then all of it is here.
+    if !archive.exists() {
+        let mut files = vec![];
+        list(out.folder, "", &mut files);
+        if !files.is_empty() {
+            report::files(task, &files);
+            report::state(task, &report::TaskStatus::Completed);
+            return Ok(());
+        }
+    }
     if !out.all(&archive, &name).await? {
         return Ok(()); // told to stop
     }
@@ -235,6 +245,19 @@ impl Out<'_> {
         }
         _ = fs::remove_dir_all(self.folder.join(STAGING));
         Ok(placed)
+    }
+}
+
+/// The files of a folder, with their paths in it.
+fn list(folder: &Path, path: &str, files: &mut Vec<report::File>) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let (name, Ok(about)) = (entry.file_name().to_string_lossy().into_owned(), entry.metadata()) else { continue };
+        let path = if path.is_empty() { name } else { format!("{path}/{name}") };
+        if about.is_dir() {
+            list(&entry.path(), &path, files);
+        } else {
+            files.push(report::File { path, size: Some(about.len()), received: Some(about.len()), ready: None, film: None });
+        }
     }
 }
 

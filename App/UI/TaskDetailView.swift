@@ -98,7 +98,7 @@ struct TaskDetailView: View {
                     ToolbarItem(placement: .primaryAction) { ShareLink(item: url) }
                 }
             }
-            .sheet(item: $login) { LoginView(request: $0).environment(model) }
+            .signsIn($login)
             .onAppear { model.pluginService.desk.viewed = taskID }
             .onDisappear { if model.pluginService.desk.viewed == taskID { model.pluginService.desk.viewed = nil } }
         } else {
@@ -134,17 +134,23 @@ private struct TaskFolderRow: View {
     @Environment(AppModel.self) private var model
     let task: DownloadTask
 
-    var body: some View {
-        NavigationLink {
-            SaveFolderPicker(selection: Binding(get: { spot(model.store.task(task.id) ?? task) }, set: move))
-        } label: {
-            LabeledContent("Save In", value: spot(task).name(in: model.layout))
-        }
-    }
+    var body: some View { SaveInRow(selection: Binding(get: { spot(model.store.task(task.id) ?? task) }, set: move)) }
 
     private func spot(_ task: DownloadTask) -> SaveSpot { SaveSpot(outside: task.outside, directory: task.directory) }
 
     private func move(to spot: SaveSpot) {
         do { try model.coordinator.edit(task.id, TaskPlacement(directory: spot.directory, outside: spot.outside)) } catch { model.showBanner(error.localizedDescription) }
+    }
+}
+
+extension View {
+    /// What the links in the list and on a task's page open.
+    func downloadPages() -> some View {
+        navigationDestination(for: DownloadRoute.self) { route in
+            switch route {
+            case .task(let id): TaskDetailView(taskID: id)
+            case .folder(let id, let folder): FileFolderView(owner: id, folder: folder)
+            }
+        }
     }
 }

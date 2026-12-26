@@ -32,6 +32,10 @@ typedef struct {
     void (*ended)(void *context, const char *error);
 } indium_wasm_callbacks;
 
+/// Programs run as code of this computer from now on, not interpreted: many times as fast. Only for an app that may make code
+/// while it runs, and before the first program.
+void indium_wasm_translate(bool on);
+
 /// Reads and compiles a component. `cache`, if not NULL, keeps what was compiled. NULL when it cannot be used: `error`
 /// gets a text to free().
 const void *indium_wasm_load(const char *path, const char *cache, char **error);

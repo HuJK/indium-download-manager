@@ -2,6 +2,7 @@ import DMCore
 import DMMedia
 @testable import DMApple
 import DMRuntime
+import DMWeb
 import DMTestSupport
 import Foundation
 
@@ -14,7 +15,8 @@ final class PluginPipeline {
     let coordinator: TaskCoordinator
     let registry: PluginRegistry
     let blobs: GopeedBlobRegistry
-    let pages = PluginWebPages()
+    let web = WebKitEngine()
+    private(set) lazy var pages = PluginWebPages(web)
     private let urlEngine: URLSessionEngine
     private let transfers: BackgroundTransferService
     private(set) var usedProfiles: [UUID] = []

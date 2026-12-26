@@ -1,7 +1,7 @@
 import DMCore
 @testable import DMApple
 import DMRuntime
-import WebKit
+import DMWeb
 import XCTest
 
 /// `gopeed.runtime.webview` with real WKWebViews against Fixtures/webview-site (python3 serves it).
@@ -15,10 +15,7 @@ final class WebViewTests: XCTestCase {
     override func tearDown() async throws {
         serverInput?.fileHandleForWriting.closeFile()
         server?.terminate()
-        let store = profile
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            WKWebsiteDataStore.remove(forIdentifier: store) { _ in done.resume() }
-        }
+        await WebKitEngine().removeProfile(profile)
         try await super.tearDown()
     }
 
@@ -52,7 +49,7 @@ final class WebViewTests: XCTestCase {
 
         // Both pages were attached hidden; the one the extension left open closed with its runtime.
         try await waitUntil { presenter.removed.count == 2 }
-        XCTAssertEqual(presenter.hidden.count, 2)
+        XCTAssertEqual(hidden, 2)
         XCTAssertTrue(presenter.shown.isEmpty)
     }
 
@@ -87,12 +84,14 @@ final class WebViewTests: XCTestCase {
     // MARK: helpers
 
     private func makePages(_ presenter: RecordingPresenter) -> PluginWebPages {
-        let pages = PluginWebPages()
+        let engine = WebKitEngine(), pages = PluginWebPages(engine)
+        engine.hide = { [weak self] _, _ in self?.hidden += 1 }
         pages.presenter = presenter
         presenterRef = presenter
         return pages
     }
 
+    private var hidden = 0
     /// PluginWebPages holds its presenter weakly.
     private var presenterRef: RecordingPresenter?
 
@@ -149,7 +148,6 @@ final class WebViewTests: XCTestCase {
 @MainActor
 private final class RecordingPresenter: PluginWebPagePresenter {
     var shown: [PluginWebPage] = []
-    var hidden: [PluginWebPage] = []
     var removed: [PluginWebPage] = []
     /// Acts as the user closing a visible page once it has loaded.
     var closeShownPagesAfterLoad = false
@@ -158,13 +156,11 @@ private final class RecordingPresenter: PluginWebPagePresenter {
         shown.append(page)
         guard closeShownPagesAfterLoad else { return }
         Task { @MainActor in
-            while page.webView.isLoading || page.webView.url == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
+            while page.web.isLoading || page.web.url == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
             try? await Task.sleep(nanoseconds: 200_000_000)
             page.close(byUser: true)
         }
     }
-
-    func attachHidden(_ page: PluginWebPage) { hidden.append(page) }
 
     func remove(_ page: PluginWebPage) { removed.append(page) }
 }

@@ -43,6 +43,8 @@ let package = Package(
         .library(name: "CFirewall", targets: ["CFirewall"]),
         .library(name: "DMRuntime", targets: ["DMRuntime"]),
         .library(name: "DMMarket", targets: ["DMMarket"]),
+        .library(name: "DMWeb", targets: ["DMWeb"]),
+        .library(name: "DMSniff", targets: ["DMSniff"]),
         .library(name: "DMLinux", targets: ["DMLinux"]),
         .executable(name: "market-tool", targets: ["market-tool"]),
         // Test helpers shared with ../DMCurl: a local HTTP server and the HTTPTransport cases.
@@ -74,6 +76,10 @@ let package = Package(
             dependencies: ["DMCore", "CQuickJS", crypto, cryptoExtras],
             resources: [.copy("JS")]
         ),
+        // Web pages as every browser engine has them, and what plug-ins do with them.
+        .target(name: "DMWeb", dependencies: ["DMCore", "DMRuntime"]),
+        // What the local proxy of web pages reads, asks and keeps; how it connects is each platform's.
+        .target(name: "DMSniff", dependencies: ["DMCore"]),
         .target(name: "DMMarket", dependencies: ["DMCore", crypto]),
         .binaryTarget(name: "CIndiumLinux", path: "Binaries/IndiumLinux.xcframework"),
         .target(name: "DMLinux", dependencies: [
@@ -81,7 +87,7 @@ let package = Package(
             .target(name: "CIndiumLinux", condition: .when(platforms: [.iOS, .macOS])),
         ]),
         .executableTarget(name: "market-tool", dependencies: ["DMMarket", "DMCore", crypto]),
-        .target(name: "DMTestSupport", dependencies: ["DMCore"]),
+        .target(name: "DMTestSupport", dependencies: ["DMCore", "DMRuntime", "DMWeb"]),
         // Ends as native code ends the app, for CrashTests.
         .executableTarget(name: "crash-probe", dependencies: ["DMCore"], path: "Tests/CrashProbe"),
         .testTarget(name: "DMCoreTests", dependencies: ["DMCore", "DMTestSupport", "crash-probe"]),

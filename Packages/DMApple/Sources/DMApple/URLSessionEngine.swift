@@ -1,19 +1,12 @@
 import DMCore
 import Foundation
 
-/// An answer the app has begun to receive before there was a task (`TaskHandleKind.response`).
-@MainActor
-public protocol ArrivingResponse: TaskHandle {
-    /// The rest of it goes into this entry's file (`adopt`, `attach`).
-    func arrive(in engine: URLSessionEngine, taskID: UUID, entryID: UUID) throws
-}
-
 /// Built-in engine on a background URLSession: keeps downloading while the app is suspended.
 /// Each entry is one URLSessionDownloadTask whose `taskDescription` is "<taskID>|<entryID>".
 /// The entry id is what counts: a download started before an update may name a task id that no
 /// longer holds the entry (old saved tasks were split into groups), so callbacks look the owner up
 /// (`current(_:)`) and pausing or cancelling matches downloads by entry.
-public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendable {
+public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendable {
     public nonisolated let ref = EngineRef.http
     /// Set by the app delegate when iOS relaunches the app for this session's events.
     @MainActor public var backgroundCompletionHandler: (() -> Void)?
@@ -23,6 +16,7 @@ public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendab
     var session: URLSession!
     private let lock = NSLock()
     private var pausing = Set<UUID>()        // entries we cancelled to pause
+    private var isQuitting = false           // what ends now goes on at the next start
     private var httpFailures = [UUID: Int]() // entries whose response was an HTTP error
     /// Responses the web area's proxy took over, by entry (`adopt`, plan section 10 takeover by the proxy).
     @MainActor var adopted: [UUID: AdoptedTransfer] = [:]
@@ -244,6 +238,20 @@ public final class URLSessionEngine: NSObject, DownloadEngine, @unchecked Sendab
         }
     }
 
+    /// The app ends, and its downloads with it: on a computer they stop when its user quits. What there is of them is kept,
+    /// and they stay as they are: the next start goes on with them (`reconcile`).
+    public func quit() async {
+        lock.withLock { isQuitting = true }
+        await withTaskGroup(of: Void.self) { group in
+            for case let download as URLSessionDownloadTask in await session.allTasks {
+                group.addTask { [self] in
+                    let data = await download.cancelByProducingResumeData()
+                    if let data, let ids = ids(download) { try? writeResumeData(data, for: ids.entry) }
+                }
+            }
+        }
+    }
+
     @MainActor
     public func cancel(_ taskID: UUID, deleteFiles: Bool) {
         let task = store.task(taskID)
@@ -421,7 +429,7 @@ extension URLSessionEngine: URLSessionDownloadDelegate {
                                            continued: (downloadTask.response as? HTTPURLResponse)?.statusCode == 206)
             } else {
                 try? FileManager.default.removeItem(at: staged)
-                try FileManager.default.moveItem(at: location, to: staged)
+                try FileManager.default.takeDownload(location, to: staged)
             }
         } catch {
             onMain { [weak self] in self?.fail(ids, error.localizedDescription) }
@@ -441,6 +449,7 @@ extension URLSessionEngine: URLSessionDownloadDelegate {
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if error != nil, lock.withLock({ isQuitting }) { return }
         guard let ids = ids(task) else { return provisionalEnded(task, error: error) }
         // A provisional download that became this entry is the entry's own from now on.
         if let id = Self.provisionalID(task) { attachments.remove(id) }
@@ -478,5 +487,13 @@ extension URLSessionEngine: URLSessionDownloadDelegate {
             self?.backgroundCompletionHandler?()
             self?.backgroundCompletionHandler = nil
         }
+    }
+}
+
+extension FileManager {
+    /// Takes the file a session downloaded. Only its user could read it; on a Mac it goes where every other file may be read.
+    func takeDownload(_ location: URL, to staged: URL) throws {
+        try moveItem(at: location, to: staged)
+        try? setAttributes([.posixPermissions: 0o644], ofItemAtPath: staged.path)
     }
 }

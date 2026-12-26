@@ -2,6 +2,7 @@ import DMCore
 @testable import DMApple
 import DMRuntime
 import DMTestSupport
+import DMWeb
 import WebKit
 import XCTest
 
@@ -10,7 +11,8 @@ import XCTest
 final class ProgramWebPageTests: XCTestCase {
     private var root: URL!
     private var server: TestHTTPServer!
-    private let pages = PluginWebPages()
+    private let engine = WebKitEngine()
+    private lazy var pages = PluginWebPages(engine)
     private var events: [String] = []
 
     override func setUp() async throws {
@@ -44,7 +46,7 @@ final class ProgramWebPageTests: XCTestCase {
     private func open(rules: [FirewallRules] = [], policy: NetworkPolicy = .allowAll) throws -> ProgramWebPage {
         let (_, plugin) = try plugin(area, ["e.js": ""])
         let order = ProgramPageOrder(plugin: plugin, web: plugin.manifest.engine!.permissions.web!, rules: rules)
-        let page = pages.open(order, profile: UUID(), store: .nonPersistent(), agentSuffix: "Version/17.0 Safari/604.1") { policy }
+        let page = pages.open(order, profile: UUID(), data: WebKitProfile(.nonPersistent()), agentSuffix: "Version/17.0 Safari/604.1") { policy }
         page.onEvent = { [weak self] event in
             switch event {
             case .navigation(let state, _): self?.events.append(state)
@@ -155,7 +157,7 @@ final class ProgramWebPageTests: XCTestCase {
         let store = TaskStore(fileURL: layout.tasksFile), coordinator = TaskCoordinator(store: store, layout: layout)
         coordinator.register(HTTPDownloadEngine(store: store, layout: layout, transport: URLSessionTransport.shared))
         let desk = ProgramDesk(coordinator: coordinator)
-        desk.openPage = { [pages] in pages.open($0, profile: UUID(), store: .nonPersistent(), agentSuffix: nil) { .allowAll } }
+        desk.openPage = { [pages] in pages.open($0, profile: UUID(), data: WebKitProfile(.nonPersistent()), agentSuffix: nil) { .allowAll } }
         coordinator.onTaskChange = { desk.taskChanged($0) }
         let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) {
             PluginScriptContext(plugin: plugin, settings: [:], storage: registry.storage(for: plugin.id), logger: PluginLogger { print("[program] \($0.level): \($0.text)") })
@@ -175,29 +177,24 @@ final class ProgramWebPageTests: XCTestCase {
 }
 
 @MainActor
-private final class Saver: NSObject, PluginWebPageDownloads, WKDownloadDelegate {
+private final class Saver: PluginWebPageDownloads {
     var actions: [String] = [], responses: [String] = [], saved: [Data] = [], takes = false
-    private var files: [ObjectIdentifier: URL] = [:]
 
-    func decide(_ action: WKNavigationAction, in webView: WKWebView) async -> WKNavigationActionPolicy {
-        guard action.shouldPerformDownload else { return .allow }
-        actions.append(action.request.url?.scheme ?? "")
+    func decide(_ navigation: WebNavigation, in page: any BrowserPage) async -> WebNavigationAnswer {
+        guard navigation.isDownload else { return .allow }
+        actions.append(navigation.request.url?.scheme ?? "")
         return takes ? .download : .cancel
     }
-    func decide(_ response: WKNavigationResponse, in webView: WKWebView) async -> WKNavigationResponsePolicy {
-        guard (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") != nil else { return .allow }
-        responses.append(response.response.suggestedFilename ?? "")
+    func decide(_ response: WebResponse, in page: any BrowserPage) async -> WebResponseAnswer {
+        guard response.headers["content-disposition"] != nil else { return .allow }
+        responses.append(response.name ?? "")
         return takes ? .download : .cancel
     }
-    func began(_ download: WKDownload) { download.delegate = self }
-    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
+    func began(_ download: any PageDownload) {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("saver-\(UUID().uuidString)")
-        files[ObjectIdentifier(download)] = file
-        return file
-    }
-    func downloadDidFinish(_ download: WKDownload) {
-        guard let file = files.removeValue(forKey: ObjectIdentifier(download)) else { return }
-        if let data = try? Data(contentsOf: file) { saved.append(data) }
-        try? FileManager.default.removeItem(at: file)
+        download.save(to: { _ in file }, progress: { _, _ in }, done: { [weak self] error in
+            if error == nil, let data = try? Data(contentsOf: file) { self?.saved.append(data) }
+            try? FileManager.default.removeItem(at: file)
+        })
     }
 }

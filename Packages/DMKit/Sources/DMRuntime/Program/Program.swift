@@ -31,6 +31,9 @@ package protocol Program: AnyObject {
     func unmount(_ id: String)
     /// Ends it, after `grace` seconds in which what it was told still reaches it.
     func end(after grace: TimeInterval)
+    /// Once it was told to end: comes back when it does nothing in its task's folder any more. An environment whose programs have
+    /// no folder of one task leaves this out.
+    func gone() async
 }
 
 extension Program {
@@ -43,6 +46,7 @@ extension Program {
         throw JSHostError("NotSupportedError", "there is nothing to mount it in here")
     }
     package func unmount(_ id: String) {}
+    package func gone() async {}
     package func moved(_ task: UUID, to folder: URL) {}
     package func firewallChanged(_ plugin: InstalledPlugin) {}
 }
@@ -58,6 +62,8 @@ package struct ProgramSetup {
     /// The one task it is for, and its folder; nil: a daemon, or it is only asked `engine.add`.
     package var folder: URL?
     package var isDaemon = false
+    /// The one that worked in this folder before and was told to end: this one begins when it is gone.
+    package var previous: (any Program)?
     /// How it connects when it does not say: as the user said for the link it is asked about.
     package var connection = ConnectionOptions()
     /// For one event of a script.
@@ -71,6 +77,34 @@ package struct ProgramSetup {
         self.name = name
         self.calls = calls
         self.timeout = timeout
+    }
+}
+
+/// Something that comes to pass once, and those who wait for it.
+package final class Event: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isPast = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    package init() {}
+
+    package func happened() {
+        let all = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            isPast = true
+            defer { waiting = [] }
+            return waiting
+        }
+        all.forEach { $0.resume() }
+    }
+
+    package func wait() async {
+        await withCheckedContinuation { continuation in
+            let isPast = lock.withLock { () -> Bool in
+                if !self.isPast { waiting.append(continuation) }
+                return self.isPast
+            }
+            if isPast { continuation.resume() }
+        }
     }
 }
 

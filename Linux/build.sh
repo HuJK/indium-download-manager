@@ -45,7 +45,8 @@ build() {
 slice() {  # name, sdk, version flag
     local dir="$WORK/$1" sdk="$2" flag="$3"
     if [ "$sdk" = macosx ]; then
-        CFLAGS="$flag" LDFLAGS="$flag" build "$dir"
+        # The guest's code is translated where the app asks for it (ISH_JIT); iOS lets no app make code while it runs.
+        CFLAGS="$flag" LDFLAGS="$flag" build "$dir" -Dish:jit=true
     else
         local path; path="$(xcrun --sdk "$sdk" --show-sdk-path)"
         cat > "$WORK/cross-$sdk.txt" <<CROSS

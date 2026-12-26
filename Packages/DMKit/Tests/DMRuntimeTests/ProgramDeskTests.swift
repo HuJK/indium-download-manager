@@ -82,6 +82,34 @@ final class ProgramDeskTests: XCTestCase {
 
     private func phase(_ task: DownloadTask) -> String? { store.liveProgress[task.id]?.phase }
 
+    // MARK: Stopping
+
+    /// Paused, and resumed at once: the one that tidies up still is in the folder, and the next is not until it is through.
+    func testAProgramWaitsForTheOneBeforeIt() async throws {
+        let (plugin, _) = try engine("""
+        indium.engine.onStart(async (e) => {
+          const was = await indium.fs.exists('left.txt');
+          await indium.fs.writeText('left.txt', 'x');
+          indium.progress({ phase: 'found ' + was });
+        });
+        indium.engine.onStop(async () => {
+          await new Promise((done) => setTimeout(done, 400));
+          await indium.fs.remove('left.txt');
+        });
+        """)
+        let task = task(plugin)
+        coordinator.add(task)
+        await wait("it works") { self.phase(task) == "found false" }
+        for _ in 0..<2 {
+            coordinator.pause(task.id)
+            coordinator.resume(task.id)
+        }
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let folder = coordinator.folder(for: try XCTUnwrap(store.task(task.id)))
+        XCTAssertEqual(phase(task), "found false", "log: \(logs.entries.map(\.1))")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("left.txt").path), "the one before took it away")
+    }
+
     // MARK: Pages
 
     func testATaskOpensAPageNobodySees() async throws {

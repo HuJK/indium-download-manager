@@ -10,6 +10,7 @@ options:
   bundleIdPrefix: org.hujk
   deploymentTarget:
     iOS: "17.0"
+    macOS: "14.0"
   createIntermediateGroups: true
   # The texts are written in English in the code and translated in Translations/ (docs/architecture-next.md,
   # languages). Readers of a language the app does not have get English.
@@ -54,10 +55,16 @@ targetTemplates:
     sources:
       - path: App
         excludes:
+          - "Mac/**"
           - "BuiltinPlugins/**"
           - "PreinstalledPlugins/**"
           - "Licenses/**"
           - "Info-*.plist"
+      # The core, the parts of a window and the shell of a phone. Other platforms build this folder as a package.
+      - path: Packages/DMApp/Sources/DMApp
+        name: DMApp
+        excludes:
+          - "Desktop/**"
       - path: Translations/App
       - path: App/BuiltinPlugins
         type: folder
@@ -68,13 +75,15 @@ targetTemplates:
       - path: App/Licenses
         type: folder
         buildPhase: resources
-    dependencies:
+    dependencies: &appdependencies
       - package: DMKit
         product: DMCore
       - package: DMKit
         product: DMRuntime
       - package: DMKit
         product: DMMarket
+      - package: DMKit
+        product: DMWeb
       - package: DMKit
         product: DMWasm
       - package: DMKit
@@ -85,13 +94,52 @@ targetTemplates:
         product: DMMedia
       - package: DMApple
         product: DMApple
-      - package: DMApple
+      - package: DMKit
         product: DMSniff
+      - package: DMApple
+        product: DMProxy
     settings:
       base:
         PRODUCT_NAME: Indium
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  # The Mac's app. Its pages and its core are the iPhone's; its windows are its own (App/Mac).
+  IndiumMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: App
+        excludes:
+          - "iOS/**"
+          - "BuiltinPlugins/**"
+          - "PreinstalledPlugins/**"
+          - "Licenses/**"
+          - "Info-*.plist"
+      - path: Packages/DMApp/Sources/DMApp
+        name: DMApp
+        excludes:
+          - "Mobile/**"
+      - path: Translations/App
+      - path: App/BuiltinPlugins
+        type: folder
+        buildPhase: resources
+      - path: App/PreinstalledPlugins
+        type: folder
+        buildPhase: resources
+      - path: App/Licenses
+        type: folder
+        buildPhase: resources
+    dependencies: *appdependencies
+    settings:
+      base:
+        PRODUCT_NAME: Indium
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # The libraries are built for Apple silicon only.
+        ARCHS: arm64
+        ENABLE_HARDENED_RUNTIME: YES
 
   # The Live Activity (WidgetKit extension), one per app target.
   IndiumWidgets:
@@ -101,7 +149,7 @@ targetTemplates:
       - path: Widgets
         excludes:
           - "Info-*.plist"
-      - path: App/LiveActivity/DownloadsActivity.swift
+      - path: App/iOS/LiveActivity/DownloadsActivity.swift
       - path: Translations/Widgets
     settings:
       base:
@@ -175,7 +223,7 @@ targets:
         # iOS 26's continued processing task: keeps BitTorrent and plugin runtimes going in the background.
         BGTaskSchedulerPermittedIdentifiers:
           - $(PRODUCT_BUNDLE_IDENTIFIER).continued
-        # The player (App/Player) plays on in the background and in Picture in Picture.
+        # The player (App/iOS/PlayerScreen.swift) plays on in the background and in Picture in Picture.
         UIBackgroundModes: [audio]
         # indium:// is the app's scheme.
         CFBundleURLTypes:
@@ -213,7 +261,7 @@ targets:
           - CFBundleURLName: ed2k
             CFBundleURLSchemes: [ed2k]
         # Files that can be opened with the app (Files, Safari downloads, AirDrop).
-        CFBundleDocumentTypes:
+        CFBundleDocumentTypes: &documenttypes
           - CFBundleTypeName: eMule Collection
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
@@ -222,7 +270,7 @@ targets:
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes: [org.bittorrent.torrent]
-        UTImportedTypeDeclarations:
+        UTImportedTypeDeclarations: &importedtypes
           - UTTypeIdentifier: org.bittorrent.torrent
             UTTypeDescription: BitTorrent Torrent
             UTTypeConformsTo: [public.data]
@@ -239,6 +287,81 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: org.hujk.indium.full
         APP_DISPLAY_NAME: Indium
         DM_BUILD_FLAVOR: full
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG FULL_BUILD HAS_BITTORRENT HAS_ED2K
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: FULL_BUILD HAS_BITTORRENT HAS_ED2K
+
+  Indium-Mac-Store:
+    templates: [IndiumMac]
+    info:
+      path: App/Info-Mac-Store.plist
+      properties: &macinfo
+        CFBundleDisplayName: $(APP_DISPLAY_NAME)
+        CFBundleName: $(APP_DISPLAY_NAME)
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, zh-Hant, zh-Hans, ja, ko, es, fr, de, it, pt-BR, ru]
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.utilities
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: For downloading files on your local network, or when a plug-in you allowed connects to a device on it.
+        CFBundleURLTypes:
+          - CFBundleURLName: indium
+            CFBundleURLSchemes: [indium]
+    entitlements:
+      path: App/Mac/Store.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.network.server: true
+        com.apple.security.files.downloads.read-write: true
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.files.bookmarks.app-scope: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.hujk.indium
+        APP_DISPLAY_NAME: Indium SE
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG STORE_BUILD
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: STORE_BUILD
+
+  Indium-Mac-Full:
+    templates: [IndiumMac]
+    dependencies:
+      - package: TorrentKit
+        product: TorrentKit
+      - package: Ed2kKit
+        product: Ed2kKit
+    info:
+      path: App/Info-Mac-Full.plist
+      properties:
+        <<: *macinfo
+        CFBundleURLTypes:
+          - CFBundleURLName: indium
+            CFBundleURLSchemes: [indium]
+          - CFBundleURLName: magnet
+            CFBundleURLSchemes: [magnet]
+          - CFBundleURLName: ed2k
+            CFBundleURLSchemes: [ed2k]
+        CFBundleDocumentTypes: *documenttypes
+        UTImportedTypeDeclarations: *importedtypes
+    # Programs of plug-ins run as the Mac's own code (App/Mac/IndiumApp.swift). The Linux environment asks for such memory as
+    # allow-jit wants it; the WebAssembly engine makes memory it wrote executable, which takes the other one.
+    entitlements:
+      path: App/Mac/Full.entitlements
+      properties:
+        com.apple.security.cs.allow-jit: true
+        com.apple.security.cs.allow-unsigned-executable-memory: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.hujk.indium.full
+        APP_DISPLAY_NAME: Indium
       configs:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG FULL_BUILD HAS_BITTORRENT HAS_ED2K
@@ -262,7 +385,73 @@ targets:
         BUNDLE_LOADER: $(TEST_HOST)
         GENERATE_INFOPLIST_FILE: YES
 
+  # The Mac's windows, by the app itself (AppTests/MacTests/Stage.swift).
+  IndiumMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.4"
+    sources:
+      - path: AppTests/MacTests
+      - path: Samples/indium-plugin-unpack
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: Indium-Mac-Full
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.hujk.indium.mactests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Indium.app/Contents/MacOS/Indium
+        BUNDLE_LOADER: $(TEST_HOST)
+        GENERATE_INFOPLIST_FILE: YES
+        ARCHS: arm64
+
+  # The App Store's edition is in a sandbox: what it needs has to work in there.
+  IndiumMacStoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.4"
+    sources:
+      - path: AppTests/MacTests/Stage.swift
+      - path: AppTests/MacTests/SampleTests.swift
+      - path: Samples/indium-plugin-unpack
+        type: folder
+        buildPhase: resources
+      - path: AppTests/MacStoreTests
+    dependencies:
+      - target: Indium-Mac-Store
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.hujk.indium.macstoretests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Indium.app/Contents/MacOS/Indium
+        BUNDLE_LOADER: $(TEST_HOST)
+        GENERATE_INFOPLIST_FILE: YES
+        ARCHS: arm64
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG STORE_BUILD
+
 schemes:
+  Indium-Mac-Full:
+    build:
+      targets:
+        Indium-Mac-Full: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets: [IndiumMacTests]
+    archive:
+      config: Release
+  Indium-Mac-Store:
+    build:
+      targets:
+        Indium-Mac-Store: all
+    run:
+      config: Debug
+      storeKitConfiguration: StoreKit/Indium.storekit
+    test:
+      config: Debug
+      targets: [IndiumMacStoreTests]
+    archive:
+      config: Release
   Indium-Full:
     build:
       targets:

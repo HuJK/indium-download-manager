@@ -11,6 +11,8 @@ import XCTest
 /// Rust, `cargo` with the target wasm32-wasip3 has to be in PATH. (The JavaScript one is in DocumentationExamplesTests.)
 @MainActor
 final class DocumentationHelloTests: XCTestCase {
+    override class func setUp() { Engines.chosen }
+
     private static let site = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../../website/site").standardizedFileURL
     private var root: URL!
     private var folder: URL!

@@ -37,6 +37,13 @@ public final class LinuxBackend: @unchecked Sendable {
         #endif
     }
 
+    /// Programs run as code of this computer, not interpreted: for an app that may make code while it runs. Set before the
+    /// first program; without the right to do so they are interpreted all the same. iOS lets no app do so.
+    public static var translates: Bool {
+        get { getenv("ISH_JIT").map { String(cString: $0) } == "1" }
+        set { setenv("ISH_JIT", newValue ? "1" : "0", 1) }
+    }
+
     private let queue = DispatchQueue(label: "indium.linux.backend", qos: .userInitiated)
     private let lock = NSLock()
     private var booted = false
@@ -66,6 +73,7 @@ public final class LinuxBackend: @unchecked Sendable {
         if lock.withLock({ booted }) { return }
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         Self.answerMounts()
+        setenv("ISH_JIT", "0", 0) // unless `translates`
         _ = try Self.check(ilx_boot(temporary.path, { _, container, _, status in
             LinuxBackend.shared.exited(container, status)
         }, nil))

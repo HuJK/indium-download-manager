@@ -8,7 +8,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use futures::stream::{FuturesUnordered, StreamExt};
 use serde_json::{Map, Value, json};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -20,12 +20,21 @@ const PACKAGE: &str = "indium:plugin/";
 /// How often a program that computes lets the others go on.
 const TICK: Duration = Duration::from_millis(20);
 
+/// The app may make code while it runs (a Mac's, when its signature says so). Asked once, before the first program.
+static TRANSLATES: AtomicBool = AtomicBool::new(cfg!(not(feature = "interpreter")));
+
+pub fn translate(on: bool) {
+    TRANSLATES.store(on, Ordering::Relaxed);
+}
+
 fn config() -> Config {
     let mut config = Config::new();
     config.wasm_component_model_async(true).epoch_interruption(true);
     #[cfg(feature = "interpreter")]
     {
-        config.target("pulley64").expect("the interpreter is built in");
+        if !TRANSLATES.load(Ordering::Relaxed) {
+            config.target("pulley64").expect("the interpreter is built in");
+        }
         // No room set aside, no pages that fault: an app has little address space, and its signals are its own.
         config.memory_reservation(0).memory_guard_size(0).signals_based_traps(false);
     }

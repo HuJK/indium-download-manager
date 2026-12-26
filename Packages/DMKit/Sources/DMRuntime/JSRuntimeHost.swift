@@ -183,14 +183,19 @@ public final class JSRuntimeHost: @unchecked Sendable {
         guard !wasClosed else { return }
         // The runtime is only freed by the task queued below, so the pointer is still valid here.
         if let runtime { qjs_request_interrupt(runtime) }
-        let state = self.state
+        let state = self.state, over = self.over
         executor.async {
             state.engine?.close()
             state.engine = nil
             state.bodies.removeAll()
+            over.happened()
         }
         executor.stop()
     }
+
+    private let over = Event()
+    /// Comes back once it was closed and nothing in it runs any more.
+    package func gone() async { await over.wait() }
 
     private func didCreateRuntime(_ runtime: OpaquePointer) {
         lock.withLock { self.runtime = runtime }

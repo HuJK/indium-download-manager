@@ -3,7 +3,7 @@ import DMCore
 import WebKit
 import XCTest
 
-/// `App/Browser/MediaSourceScript.js` in a real WebKit page: a small player that loads what its video
+/// `DMApp/Core/Browser/MediaSourceScript.js` in a real WebKit page: a small player that loads what its video
 /// element asks for gets our media sources, and what the app is told makes the whole video.
 @MainActor
 final class MediaSourceScriptTests: XCTestCase {
@@ -32,7 +32,7 @@ final class MediaSourceScriptTests: XCTestCase {
     static func text(_ name: String) -> String {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
-        return try! String(contentsOf: root.appendingPathComponent("App/Browser/\(name).js"), encoding: .utf8)
+        return try! String(contentsOf: root.appendingPathComponent("Packages/DMApp/Sources/DMApp/Core/Browser/\(name).js"), encoding: .utf8)
     }
 
     private static let script = text("MediaSourceScript").replacingOccurrences(of: "__NAME__", with: "app")

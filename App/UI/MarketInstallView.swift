@@ -15,7 +15,7 @@ struct MarketInstallView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            GroupedForm {
                 Section {
                     LabeledContent("Name", value: manifest.name)
                     LabeledContent("Version", value: manifest.version)

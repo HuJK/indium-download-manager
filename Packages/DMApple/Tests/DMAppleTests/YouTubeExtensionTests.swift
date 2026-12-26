@@ -54,9 +54,7 @@ final class YouTubeExtensionTests: XCTestCase {
             XCTAssertEqual(videoSeconds, audioSeconds, accuracy: 1)
         }
         for profile in pipeline.usedProfiles {
-            await WebDataStores.remove(profile)
+            await pipeline.web.removeProfile(profile)
         }
     }
 }
-
-import WebKit

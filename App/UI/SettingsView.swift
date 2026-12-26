@@ -60,11 +60,7 @@ struct DownloadSettings: View {
         } header: {
             Text("Downloads")
         }
-        Section("Show Download Progress") {
-            Toggle("Live Activities", isOn: Binding(get: { model.liveActivityEnabled }, set: { model.liveActivityEnabled = $0 }))
-            Toggle("PiP Progress", isOn: Binding(get: { model.downloadsWindow.opensByItself }, set: { model.downloadsWindow.opensByItself = $0 }))
-                .disabled(!DownloadsWindow.isSupported)
-        }
+        ProgressSettings()
     }
 
     /// What is not unlocked opens the purchase window; the setting stays as it is unless it is bought.
@@ -113,16 +109,16 @@ struct AboutRows: View {
 
 #if !STORE_BUILD
 extension View {
-    /// The Add Source window, when `AppModel.addingSource` asks for it.
+    /// The Add Source window, when `PageState.addingSource` asks for it.
     func addsSource() -> some View { modifier(AddSourceSheet()) }
 }
 
 private struct AddSourceSheet: ViewModifier {
-    @Environment(AppModel.self) private var model
+    @Environment(PageState.self) private var pages
 
     func body(content: Content) -> some View {
-        @Bindable var model = model
-        content.sheet(item: $model.addingSource) { AddSourceView(request: $0) }
+        @Bindable var pages = pages
+        content.sheet(item: $pages.addingSource) { AddSourceView(request: $0) }
     }
 }
 #endif

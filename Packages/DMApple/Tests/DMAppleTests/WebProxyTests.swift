@@ -1,5 +1,6 @@
 import Network
 import XCTest
+@testable import DMProxy
 @testable import DMSniff
 import DMTestSupport
 
@@ -12,7 +13,7 @@ final class WebProxyTests: XCTestCase {
         var take: (WebProxyRequest) -> (any WebProxySink)? = { _ in nil }
         var answers: (WebProxyRequest) -> WebProxyAnswer? = { _ in nil }
         func answer(_ request: WebProxyRequest) async -> WebProxyAnswer? { answers(request) }
-        func proceed(_ request: WebProxyRequest, certificate: Data, error: Int) async -> Bool { false }
+        func proceed(_ request: WebProxyRequest, certificate: Data, error: WebProxyDistrust) async -> Bool { false }
         func responded(_ request: WebProxyRequest, status: Int, fields: [WebProxyHead.Field]) async -> WebProxyDecision {
             let type = fields.first { $0.name.lowercased() == "content-type" }?.value
             lock.withLock { seen.append((request.url, status, type)) }
@@ -76,7 +77,7 @@ final class WebProxyTests: XCTestCase {
             let lock = NSLock()
             var seen: [String: Data] = [:]
             func answer(_ request: WebProxyRequest) async -> WebProxyAnswer? { nil }
-            func proceed(_ request: WebProxyRequest, certificate: Data, error: Int) async -> Bool { false }
+            func proceed(_ request: WebProxyRequest, certificate: Data, error: WebProxyDistrust) async -> Bool { false }
             func wantsBeginning(_ request: WebProxyRequest, status: Int, fields: [WebProxyHead.Field]) -> Bool { !request.url.hasSuffix("/skip") }
             func began(_ request: WebProxyRequest, fields: [WebProxyHead.Field], with bytes: Data) {
                 lock.withLock { seen[URL(string: request.url)!.path] = bytes }

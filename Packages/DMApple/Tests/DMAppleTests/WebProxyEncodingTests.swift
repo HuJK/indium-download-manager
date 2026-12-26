@@ -1,6 +1,7 @@
 import Compression
 import Network
 import XCTest
+@testable import DMProxy
 @testable import DMSniff
 import DMTestSupport
 
@@ -118,7 +119,7 @@ final class WebProxyEncodingTests: XCTestCase {
     final class Handler: WebProxyHandler, @unchecked Sendable {
         var take: (WebProxyRequest) -> (any WebProxySink)? = { _ in nil }
         func answer(_ request: WebProxyRequest) async -> WebProxyAnswer? { nil }
-        func proceed(_ request: WebProxyRequest, certificate: Data, error: Int) async -> Bool { false }
+        func proceed(_ request: WebProxyRequest, certificate: Data, error: WebProxyDistrust) async -> Bool { false }
         func responded(_ request: WebProxyRequest, status: Int, fields: [WebProxyHead.Field]) async -> WebProxyDecision {
             take(request).map { .take($0) } ?? .pass
         }

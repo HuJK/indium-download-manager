@@ -23,7 +23,7 @@ struct NewTaskView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            GroupedForm {
                 aboutSection
                 openLines
                 mergeSections
@@ -39,7 +39,7 @@ struct NewTaskView: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     // Whichever field has it.
-                    Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                    Button("Done") { System.endEditing() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if form.isWorking { ProgressView() } else { confirmButton }
@@ -51,7 +51,7 @@ struct NewTaskView: View {
             .onChange(of: form.text) { form.changed() }
             .onChange(of: form.draft?.request) { form.changed() }
             .onChange(of: form.written) { form.changed() }
-            .sheet(item: $login) { LoginView(request: $0).environment(model) }
+            .signsIn($login)
             .sheet(item: $settingsFor, onDismiss: settingsClosed) { PluginSettingsView(plugin: $0).environment(model) }
             #if STORE_BUILD
             .sheet(item: $buying) { PurchaseView(need: $0).environment(model) }
@@ -115,7 +115,8 @@ struct NewTaskView: View {
         if form.isLinks {
             Section {
                 HStack(alignment: .top) {
-                    TextField("https://", text: $form.text, axis: .vertical)
+                    TextField("https://", text: $form.text, prompt: Text(verbatim: "https://"), axis: .vertical)
+                        .labelsHidden()
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -197,6 +198,7 @@ struct NewTaskView: View {
                     if form.merges(engine), !isOnly {
                         LabeledContent("Folder Name") {
                             TextField("Folder Name", text: Binding(get: { form.folders[engine.id] ?? "" }, set: { form.folders[engine.id] = $0 }), prompt: Text(form.defaultName(group)))
+                                .labelsHidden()
                                 .multilineTextAlignment(.trailing)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
@@ -218,25 +220,21 @@ struct NewTaskView: View {
             if one != nil {
                 LabeledContent("Task Name") {
                     TextField("Task Name", text: $form.taskTitle, prompt: Text(form.fileName.isEmpty ? name : form.fileName))
+                        .labelsHidden()
                         .multilineTextAlignment(.trailing)
                 }
                 // A list still on its way: nobody knows yet whether it is a file or a folder.
                 if !form.lines.contains(where: \.isSlow) {
                     LabeledContent(isFolder ? "Folder Name" : "File Name") {
                         TextField(isFolder ? "Folder Name" : "File Name", text: $form.fileName, prompt: Text(name))
+                            .labelsHidden()
                             .multilineTextAlignment(.trailing)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
                 }
             }
-            NavigationLink {
-                SaveFolderPicker(selection: Binding(
-                    get: { form.spot },
-                    set: { form.spot = $0; pickedDirectory = true; form.folderError = nil }))
-            } label: {
-                LabeledContent("Save In", value: form.spot.name(in: model.layout))
-            }
+            SaveInRow(selection: Binding(get: { form.spot }, set: { form.spot = $0; pickedDirectory = true; form.folderError = nil }))
             NavigationLink {
                 FirewallView(owner: .task, rules: $form.firewall)
             } label: {
@@ -253,7 +251,7 @@ struct NewTaskView: View {
                     Text(L("Saved to: \(form.spot.name(in: model.layout) + " \u{203A} " + shown)"))
                 } else {
                     let path = (form.spot.directory.map { $0.replacingOccurrences(of: "/", with: " \u{203A} ") + " \u{203A} " } ?? "") + shown
-                    Text(L("Saved to: Files app > On My \(UIDevice.current.model) > \(BuildFlavor.appName) > \(path)"))
+                    Text(System.whereabouts(of: path))
                 }
             }
         }
@@ -384,7 +382,7 @@ struct NewTaskView: View {
                 login = request
             } else {
                 // It asked for a login but declared no site: its own screen has to do it.
-                model.showBanner(L("\"\(need.pluginName)\" needs you to sign in but doesn't declare a sign-in site. Sign in from the plug-in's own screen."))
+                model.showBanner(L("\"\(need.pluginName)\" needs you to sign in but doesn't declare a sign-in site. Sign in from the plug-in's own screen."), about: form.source?.pluginID)
             }
         }
     }

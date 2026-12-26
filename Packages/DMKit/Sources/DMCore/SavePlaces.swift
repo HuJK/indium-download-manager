@@ -117,11 +117,17 @@ public final class SavePlaces: @unchecked Sendable {
     }
 
     #if canImport(Darwin)
-    private static func bookmark(_ folder: URL) throws -> Data { try folder.bookmarkData() }
+    // On a Mac the right to use a folder has to be asked for with the bookmark; on iOS every one has it.
+    #if os(macOS)
+    private static let making: URL.BookmarkCreationOptions = [.withSecurityScope], finding: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutMounting, .withoutUI]
+    #else
+    private static let making: URL.BookmarkCreationOptions = [], finding: URL.BookmarkResolutionOptions = [.withoutMounting, .withoutUI]
+    #endif
+    private static func bookmark(_ folder: URL) throws -> Data { try folder.bookmarkData(options: making) }
     private static func find(_ bookmark: Data) -> (URL, isStale: Bool)? {
         var isStale = false
         // Looking for a server's folder must not connect to it.
-        guard let folder = try? URL(resolvingBookmarkData: bookmark, options: [.withoutMounting, .withoutUI], bookmarkDataIsStale: &isStale) else { return nil }
+        guard let folder = try? URL(resolvingBookmarkData: bookmark, options: finding, bookmarkDataIsStale: &isStale) else { return nil }
         return (folder, isStale)
     }
     #else

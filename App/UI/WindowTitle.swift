@@ -13,3 +13,14 @@ extension View {
             }
     }
 }
+
+extension EnvironmentValues {
+    /// Closes the window of its own the view is in; nil: it is in none, but in a sheet.
+    @Entry var closeWindow: (() -> Void)?
+}
+
+/// A form that looks as in the system's settings: on a Mac it has to be said, in every window.
+struct GroupedForm<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View { Form { content }.formStyle(.grouped) }
+}

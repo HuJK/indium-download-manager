@@ -1,0 +1,18 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>Indium test page</title>
+<style>body{font:20px system-ui;margin:60px 20px}a,button{display:block;margin:14px 0;font-size:20px}</style>
+<h1>Test</h1>
+<a href="second.html">Second page</a>
+<a href="second.html" target=_blank>Second page in a new window</a>
+<a href="file.bin">Plain link to a file</a>
+<a href="slow.bin">Slow file (40 MB)</a>
+<a href="named.txt" download="given-name.txt">Download attribute</a>
+<a id=blob href=#>Blob download</a>
+<form method=post action="post"><button>Form that answers with a file</button></form>
+<button id=alert>Alert</button><button id=confirm>Confirm</button><button id=open>window.open</button>
+<p id=out>-</p>
+<script>
+blob.onclick=e=>{e.preventDefault();const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['made here '.repeat(1000)]));a.download='made.txt';a.click()};
+document.getElementById('alert').onclick=()=>{window.alert('Hello from the page');out.textContent='alert closed'};
+document.getElementById('confirm').onclick=()=>{out.textContent='confirm: '+window.confirm('Really?')};
+document.getElementById('open').onclick=()=>{const w=window.open('second.html');out.textContent='opened: '+!!w};
+</script>

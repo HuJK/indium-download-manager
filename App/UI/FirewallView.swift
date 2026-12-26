@@ -30,7 +30,7 @@ struct FirewallView: View {
                 ForEach(fixed) { rule in LockedRow(label: L("Fixed rule")) { PacketRow(rule: rule) } }
                 ForEach(rules.packets) { rule in
                     Button { packet = rule } label: { PacketRow(rule: rule) }.tint(.primary)
-                        .swipeActions { deleteButton(rule.endpoints.map(\.description)) { rules.packets.removeAll { $0.id == rule.id } } }
+                        .deletes("Delete") { ask([rule.endpoints.map(\.description)]) { rules.packets.removeAll { $0.id == rule.id } } }
                 }
                 .onDelete { places in
                     ask(places.map { rules.packets[$0].endpoints.map(\.description) }) { rules.packets.remove(atOffsets: places) }
@@ -46,7 +46,7 @@ struct FirewallView: View {
             Section {
                 ForEach(rules.names) { rule in
                     Button { name = rule } label: { NameRow(rule: rule) }.tint(.primary)
-                        .swipeActions { deleteButton(rule.hosts.map(\.description)) { rules.names.removeAll { $0.id == rule.id } } }
+                        .deletes("Delete") { ask([rule.hosts.map(\.description)]) { rules.names.removeAll { $0.id == rule.id } } }
                 }
                 .onDelete { places in ask(places.map { rules.names[$0].hosts.map(\.description) }) { rules.names.remove(atOffsets: places) } }
                 .onMove { rules.names.move(fromOffsets: $0, toOffset: $1) }
@@ -80,10 +80,6 @@ struct FirewallView: View {
         .sheet(item: $name) { rule in
             NameEditor(rule: rule) { rules.names.put($0) }
         }
-    }
-
-    private func deleteButton(_ rule: [String], delete: @escaping @MainActor () -> Void) -> some View {
-        Button { ask([rule], delete: delete) } label: { Label("Delete", systemImage: "trash") }.tint(.red).labelStyle(.iconOnly)
     }
 
     private func ask(_ rules: [[String]], delete: @escaping @MainActor () -> Void) {
@@ -195,7 +191,7 @@ private struct PacketEditor: View {
     var body: some View {
         let lines = Lines(text, FirewallEndpoint.init)
         NavigationStack {
-            Form {
+            GroupedForm {
                 Section {
                     Picker("Direction", selection: $rule.direction) {
                         Text("Outbound").tag(FirewallRules.Packet.Direction.outbound)
@@ -251,7 +247,7 @@ private struct NameEditor: View {
     var body: some View {
         let lines = Lines(text, HostPattern.rule)
         NavigationStack {
-            Form {
+            GroupedForm {
                 Section { ActionPicker(action: $rule.action) }
                 Section {
                     LinesField(text: $text, keyboard: .default)

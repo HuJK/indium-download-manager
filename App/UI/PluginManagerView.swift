@@ -9,6 +9,7 @@ import DMMarket
 /// 2026-12-22: it should not feel like a store). Lists are signature-checked; bundles are hash-checked.
 struct PluginManagerView: View {
     @Environment(AppModel.self) private var model
+    @Environment(PageState.self) private var pages
     @State private var search = ""
     @State private var settingsFor: InstalledPlugin?
     @State private var removing: InstalledPlugin?
@@ -38,19 +39,14 @@ struct PluginManagerView: View {
     var body: some View {
         let installed = installed, uninstalled = uninstalled, updates = model.markets.updates
         List {
-            if let focus = model.markets.focus(model.marketFocus) {
+            if let focus = model.markets.focus(pages.marketFocus) {
                 Section("Install Link on a Web Page") { MarketFocusView(focus: focus) }
             }
             if !installed.isEmpty {
                 Section {
                     ForEach(installed) { plugin in
                         InstalledRow(plugin: plugin, update: updates[plugin.id]) { settingsFor = plugin }
-                            .swipeActions {
-                                if !plugin.builtin {
-                                    // Not `role: .destructive`: the row would go before the user confirmed.
-                                    Button { removing = plugin } label: { Label("Remove", systemImage: "trash") }.tint(.red).labelStyle(.iconOnly)
-                                }
-                            }
+                            .deletes("Remove", if: !plugin.builtin) { removing = plugin }
                     }
                 } header: {
                     if !uninstalled.isEmpty { Text("Installed") }
@@ -74,7 +70,7 @@ struct PluginManagerView: View {
                 }
             }
         }
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search Plug-ins")
+        .searchable(text: $search, placement: .always, prompt: "Search Plug-ins")
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         .navigationTitle("Manage Plug-ins")
@@ -95,7 +91,7 @@ struct PluginManagerView: View {
         .task { await model.markets.refresh() }
         .sheet(item: $settingsFor, onDismiss: { Task { await model.refreshAllAccounts() } }) { PluginSettingsView(plugin: $0) }
         .removePluginAlert($removing)
-        .onDisappear { model.marketFocus = nil }
+        .onDisappear { pages.marketFocus = nil }
     }
 
     /// What to say when there is nothing (more) to show.

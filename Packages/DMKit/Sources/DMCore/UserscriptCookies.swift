@@ -81,13 +81,7 @@ public enum UserscriptCookies {
         if object["secure"] as? Bool == true { properties[.secure] = "TRUE" }
         if object["httpOnly"] as? Bool == true { properties[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
         if let seconds = object["expirationDate"] as? Double { properties[.expires] = Date(timeIntervalSince1970: seconds) }
-        #if canImport(Darwin)
-        switch (object["sameSite"] as? String)?.lowercased() {
-        case "lax": properties[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteLax.rawValue
-        case "strict": properties[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteStrict.rawValue
-        default: break
-        }
-        #endif
+        if let sameSite = (object["sameSite"] as? String)?.lowercased(), ["lax", "strict"].contains(sameSite) { properties[HTTPCookie.sameSiteKey] = sameSite }
         guard let cookie = HTTPCookie(properties: properties) else { return .failure(.init(L("GM_cookie.set: this cookie can't be made"))) }
         return .success(cookie)
     }
@@ -109,10 +103,7 @@ public enum UserscriptCookies {
             "hostOnly": !cookie.domain.hasPrefix("."), "secure": cookie.isSecure, "httpOnly": cookie.isHTTPOnly,
             "session": cookie.expiresDate == nil, "sameSite": "no_restriction",
         ]
-        #if canImport(Darwin) // Foundation elsewhere does not keep it.
-        if cookie.sameSitePolicy == .sameSiteLax { out["sameSite"] = "lax" }
-        if cookie.sameSitePolicy == .sameSiteStrict { out["sameSite"] = "strict" }
-        #endif
+        if let sameSite = cookie.sameSite { out["sameSite"] = sameSite }
         if let expires = cookie.expiresDate { out["expirationDate"] = expires.timeIntervalSince1970 }
         return out
     }

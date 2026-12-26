@@ -3,6 +3,13 @@ import DMCore
 import DMRuntime
 import Foundation
 
+/// How programs run.
+public enum WasmEngine {
+    /// As code of this computer, many times as fast as interpreted: for an app that may make code while it runs, before its
+    /// first program. iOS lets no app do so.
+    public static func translate() { indium_wasm_translate(true) }
+}
+
 /// A plug-in's WebAssembly component, read and compiled. Its programs share it.
 final class WasmModule: @unchecked Sendable {
     let pointer: UnsafeRawPointer

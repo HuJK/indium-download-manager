@@ -205,12 +205,16 @@ open Indium.xcodeproj
 |---|---|---|
 | `Indium-Full` | 完整版，含 BitTorrent 和 ed2k | `FULL_BUILD`、`HAS_BITTORRENT`、`HAS_ED2K` |
 | `Indium-Store` | Indium SE（App Store），兩個都不含 | `STORE_BUILD` |
+| `Indium-Mac-Full` | Mac 的完整版；插件的程式編成機器碼執行 | 同 `Indium-Full` |
+| `Indium-Mac-Store` | Mac 的 Indium SE（沙盒） | 同 `Indium-Store` |
 
 在命令列建置：
 
 ```bash
 xcodebuild -project Indium.xcodeproj -scheme Indium-Full -destination 'generic/platform=iOS Simulator' build
 ```
+
+Mac 版要用自己的開發者憑證簽名（Xcode 的 Signing 選自己的 Team），不要用「Sign to Run Locally」：那樣每次編譯都算另一個 App，macOS 會每次重問權限。
 
 ## 測試
 
@@ -322,6 +326,23 @@ cd Packages/TorrentKit && swift run bt-seed ~/Movies/test.mp4 --port 6881
 - 要測 HTTPS web seed：加上 `--web-seed <https 網址>`，網址的內容要和做種的檔案相同。詳見 [TorrentKit/README.md](Packages/TorrentKit/README.md)。
 - 已知狀況：曾經遇過 App 重新啟動後，同一個 bt-seed 不再接受 App 的連線，原因還沒查到。重開 bt-seed 就好。
 
+### 測試 Mac 版
+
+先開測試用的網站，再跑：
+
+```bash
+python3 -I AppTests/Site/serve.py 8791
+```
+
+```bash
+TEST_RUNNER_CFFIXED_USER_HOME=/tmp/indium-home TEST_RUNNER_INDIUM_SITE=http://127.0.0.1.nip.io:8791/ xcodebuild test -project Indium.xcodeproj -scheme Indium-Mac-Full -destination 'platform=macOS,arch=arm64'
+```
+
+- App 會開真的視窗，測試在它自己裡面按。資料放在 `CFFIXED_USER_HOME`；沒設就略過，不會動到你的資料。
+- Indium SE 是 `Indium-Mac-Store`，在沙盒裡跑，不用設 `CFFIXED_USER_HOME`。
+- 加上 `TEST_RUNNER_INDIUM_SHOTS=<資料夾>` 會存下畫面。`testLinux` 要裝 Go。
+- `QuitTests` 要分兩次跑（`testStops`，再用同一份資料跑 `testGoesOn`），加上 `TEST_RUNNER_INDIUM_QUIT=1`。
+
 ### 檢查翻譯
 
 兩個版本都編譯過之後跑，漏翻的、多餘的、代換的值對不上的都會列出來：
@@ -383,15 +404,18 @@ python3 -I scripts/check-ascii.py
 ## 目錄
 
 ```
-App/                 iOS App（SwiftUI）
+App/                 App 的畫面，和接上 Apple 系統的部分（SwiftUI）
+  UI/                iPhone、iPad、Mac 共用的畫面
+  iOS/、Mac/         各自的畫面和視窗
+  Apple/             三個都用的系統功能（ApplePlatform、購買、播放檔案）
   BuiltinPlugins/    內建引擎的設定（BitTorrent、ed2k）
   PreinstalledPlugins/  預裝插件（網頁下載、網頁媒體）
   Licenses/          第三方授權文字
-  Plugins/           插件執行：ext:// 檔案服務、WKWebView
-  Browser/           插件的瀏覽器（分頁、注入腳本、下載攔截）
-  WebDownload/       WebKit 引擎
-  Services/          新建任務、插件、插件目錄
-  UI/                畫面
+AppTests/            在 App 裡面跑的測試（Mac 的視窗、沙盒、購買）
+Packages/DMApp/      App 裡和平台無關的邏輯
+  Core/              任務、插件、插件目錄、代理、帳號、MSE 錄製
+  Window/            一個視窗的零件：瀏覽器、新建任務的表單、詢問
+  Mobile/、Desktop/  單視窗的殼（iPhone、iPad）、多視窗的殼（Mac）
 Packages/TorrentKit/ BitTorrent 引擎（libtorrent + C bridge）、bt-seed 測試工具
 Packages/Ed2kKit/    ed2k 引擎（njMule 的 Rust 引擎 + C bridge）
 Packages/DMCurl/     libcurl 實作的 HTTP 用戶端
@@ -406,6 +430,7 @@ Packages/DMKit/      跨平台的 core（macOS、Linux 都能測試）
   Sources/CQuickJS   quickjs-ng（MIT）
   Sources/DMRuntime  JS 執行環境、Gopeed 相容層、網頁和媒體的接口、守護進程
   Sources/DMWasm     WASM 環境（Wasmtime）、腳本的底層連線
+  Sources/DMSniff    本機代理的接口，和各平台一樣的部分
   Sources/DMLinux    Linux 環境（容器、映像檔、和程式的通訊）
   Binaries/          Linux/build.sh、Wasm/build.sh 產生的 xcframework
   Sources/DMMarket   插件目錄索引、簽章、插件包
