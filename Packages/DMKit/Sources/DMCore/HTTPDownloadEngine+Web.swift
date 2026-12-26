@@ -61,6 +61,9 @@ extension HTTPDownloadEngine: WebFileEngine {
         adopted[ids.entry] = nil
         guard let task = store.task(ids.task), task.engine.id == ref.id, let entry = task.entries.first(where: { $0.id == ids.entry }) else { return dropPartial(ids.entry) }
         arrived(ids.task, ids.entry, received)
+        if let failure = transfer.writeFailure {
+            return store.updateEntry(task: ids.task, entry: ids.entry) { ($0.state, $0.error) = (.failed, failure.localizedDescription) }
+        }
         // The rest from the server, or the user has to go back to the page (`begin`).
         guard error == nil else { return begin(task, entry) }
         parts(ids.entry).keep(nil)

@@ -1,4 +1,4 @@
-import DMCore
+@testable import DMCore
 @testable import DMApple
 import DMTestSupport
 import XCTest
@@ -91,6 +91,32 @@ final class AdoptedTransferTests: XCTestCase {
         XCTAssertEqual(entry?.state, .completed, entry?.error ?? "")
         XCTAssertEqual(try Data(contentsOf: layout.downloadsRoot.appendingPathComponent(try XCTUnwrap(entry?.savedPath))), body)
         XCTAssertEqual(server.requests.map { $0.headers["range"] }, ["bytes=50000-"])
+    }
+
+    private struct Full: LocalizedError { var errorDescription: String? { "The disk is full" } }
+
+    /// What is missing in the middle must not pass for a whole file.
+    func testATakeThatFindsTheDiskFullFails() async throws {
+        let (task, transfer) = try take(resumable: true)
+        let stopped = expectation(description: "the transfer is stopped")
+        transfer.begin(cancel: { stopped.fulfill() })
+        transfer.receive(body.prefix(70_000))
+        transfer.write = { _, _ in throw Full() }
+        transfer.receive(body.subdata(in: 70_000..<100_000))
+        transfer.write = { try $0.write(contentsOf: $1) }
+        transfer.receive(body.suffix(from: 100_000))
+        await fulfillment(of: [stopped], timeout: 5)
+        transfer.finish(nil)
+        let failed = await settled(task.id)
+        XCTAssertEqual(failed?.state, .failed)
+        XCTAssertEqual(failed?.error, "The disk is full")
+        XCTAssertTrue(server.requests.isEmpty)
+        // There is room again: it goes on where the file ends.
+        engine.start(task.id)
+        let entry = await settled(task.id)
+        XCTAssertEqual(entry?.state, .completed, entry?.error ?? "")
+        XCTAssertEqual(try Data(contentsOf: layout.downloadsRoot.appendingPathComponent(try XCTUnwrap(entry?.savedPath))), body)
+        XCTAssertEqual(server.requests.map { $0.headers["range"] }, ["bytes=70000-"])
     }
 
     func testABrokenOffPostAsksForThePage() async throws {

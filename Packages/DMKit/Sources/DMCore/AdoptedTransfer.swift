@@ -13,12 +13,17 @@ public final class AdoptedTransfer: @unchecked Sendable {
     private var handle: FileHandle?
     private var cancelAction: (@Sendable () -> Void)?
     private var cancelled = false
+    private var failure: (any Error)?
     private var lastReport = Date.distantPast
     private var count: Int64 = 0
     public var received: Int64 { lock.withLock { count } }
     /// The engine's: how much there is now, and the end. Set before anything arrives.
     public var arrived: @Sendable (AdoptedTransfer, Int64) -> Void = { _, _ in }
     public var ended: @Sendable (AdoptedTransfer, Int64, (any Error)?) -> Void = { _, _, _ in }
+    /// Why the file took no more (the disk is full). To try again at once would end the same way.
+    public var writeFailure: (any Error)? { lock.withLock { failure } }
+    /// Another one for the tests.
+    var write: @Sendable (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }
 
     public init(taskID: UUID, entryID: UUID, file: URL) throws {
         self.taskID = taskID
@@ -39,14 +44,19 @@ public final class AdoptedTransfer: @unchecked Sendable {
     }
 
     public func receive(_ data: Data) {
-        let report: Int64? = lock.withLock {
-            guard let handle else { return nil }
-            do { try handle.write(contentsOf: data) } catch { return nil }
+        let (report, stop) = lock.withLock { () -> (Int64?, (@Sendable () -> Void)?) in
+            guard let handle, failure == nil else { return (nil, nil) }
+            do { try write(handle, data) } catch {
+                // Nothing goes behind what is missing, and the end says why.
+                (failure, cancelled) = (error, true)
+                return (nil, cancelAction)
+            }
             count += Int64(data.count)
-            guard Date().timeIntervalSince(lastReport) > 0.25 else { return nil }
+            guard Date().timeIntervalSince(lastReport) > 0.25 else { return (nil, nil) }
             lastReport = Date()
-            return count
+            return (count, nil)
         }
+        stop?()
         if let report { arrived(self, report) }
     }
 
@@ -65,12 +75,12 @@ public final class AdoptedTransfer: @unchecked Sendable {
     }
 
     public func finish(_ error: (any Error)?) {
-        let total: Int64 = lock.withLock {
+        let (total, failure) = lock.withLock {
             try? handle?.close()
             handle = nil
-            return count
+            return (count, failure)
         }
-        ended(self, total, error)
+        ended(self, total, failure ?? error)
     }
 
     public func cancel() {

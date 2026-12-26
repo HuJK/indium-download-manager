@@ -87,6 +87,9 @@ extension URLSessionEngine {
                 self.settled(ids.task)
             } else if paused {
                 self.store.updateEntry(task: ids.task, entry: entryID) { $0.state = .paused }
+            } else if let failure = transfer.writeFailure {
+                self.store.updateEntry(task: ids.task, entry: entryID) { ($0.state, $0.error) = (.failed, failure.localizedDescription) }
+                self.settled(ids.task)
             } else {
                 // Broke off: the rest from the server when it can resume, else back to the page.
                 self.startEntry(task: task, entry: entry)
