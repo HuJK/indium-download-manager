@@ -218,6 +218,17 @@ final class LinuxDaemonEngineTests: XCTestCase {
         }
     }
 
+    /// The mounts are the process's: whoever opens a root waits for its last container, also one of another environment's.
+    func testARootIsOpenedAfterItsLastContainerIsGone() async throws {
+        let one = try makeEnvironment(), other = try makeEnvironment(), name = "again-\(UUID().uuidString.prefix(8))", done = Log()
+        one.close(key: name) {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            done.logger(.info, "closed")
+        }
+        await other.waitUntilClosed(key: name)
+        XCTAssertEqual(done.all, ["info: closed"])
+    }
+
     /// A container's root user cannot reach the app's files, another container's, or its processes
     /// (`jail/main.go` tries). Needs Go.
     func testAContainerStaysInItsOwnFolders() async throws {
