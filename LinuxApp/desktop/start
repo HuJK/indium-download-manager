@@ -1,0 +1,28 @@
+#!/bin/sh
+# Starts Indium, which is in the folder above. What it needs of the system is not brought by a package here: if that is not there, says so.
+here="$(dirname "$(dirname "$(readlink -f "$0")")")"
+missing="$(LC_ALL=C ldd "$here/Indium" 2>&1 | sed -n -e 's/^[[:space:]]*\([^ ]*\) => not found$/\1/p' -e "s/.*version .\(GLIBC_[0-9.]*\). not found.*/\1/p" | sort -u | tr '\n' ' ')"
+[ -n "$missing" ] || exec "$here/Indium" "$@"
+
+system="$(. /etc/os-release 2> /dev/null; echo " $ID $ID_LIKE ")"
+case "$system" in
+    *" debian "* | *" ubuntu "*) get="sudo apt install libwebkit2gtk-4.1-0 gstreamer1.0-plugins-good gstreamer1.0-libav" ;;
+    *" fedora "* | *" rhel "*) get="sudo dnf install webkit2gtk4.1" ;;
+    *" arch "*) get="sudo pacman -S webkit2gtk-4.1 gst-plugins-good gst-libav" ;;
+    *" suse "* | *" opensuse "*) get="sudo zypper install libwebkit2gtk-4_1-0" ;;
+    *) get= ;;
+esac
+case "$missing" in
+    *GLIBC_*) say="This system is too old for Indium. The Flatpak of Indium runs on it." ;;
+    *libwebkit2gtk-4.1*) say="Indium shows web pages with WebKitGTK 4.1, which is not installed.${get:+
+
+$get}" ;;
+    *) say="Indium needs libraries that are not installed: $missing" ;;
+esac
+echo "$say" >&2
+if command -v zenity > /dev/null; then zenity --error --title=Indium --no-markup --text="$say"
+elif command -v kdialog > /dev/null; then kdialog --title Indium --error "$say"
+elif command -v xmessage > /dev/null; then xmessage "$say"
+elif command -v notify-send > /dev/null; then notify-send Indium "$say"
+fi 2> /dev/null
+exit 1

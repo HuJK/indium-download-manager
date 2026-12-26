@@ -1,0 +1,9 @@
+# Allows everything, and gives the program a name: Ubuntu lets only programs with one confine the processes that web pages run in.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile indium /usr/lib/indium/Indium flags=(unconfined) {
+  userns,
+
+  include if exists <local/org.hujk.indium>
+}

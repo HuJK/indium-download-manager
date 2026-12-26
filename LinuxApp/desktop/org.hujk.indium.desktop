@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Indium
+GenericName=Download Manager
+Exec=indium %U
+Icon=org.hujk.indium
+Terminal=false
+Categories=Network;FileTransfer;P2P;
+Keywords=download;torrent;magnet;ed2k;
+MimeType=x-scheme-handler/indium;x-scheme-handler/magnet;x-scheme-handler/ed2k;application/x-bittorrent;application/x-emulecollection;
+StartupNotify=true
+StartupWMClass=org.hujk.indium
