@@ -56,7 +56,7 @@
    | `downloads/media` | FFmpeg、LAME、libvpx、Opus、dav1d、OpenH264、Kvazaar | `scripts/build-ffmpeg.sh`、`Packages/DMMedia/build-platform.sh` |
    | `downloads/torrent` | libtorrent、Boost、OpenSSL | `scripts/libtorrent-source.sh` |
    | `downloads/sqlite` | `sqlite3.c`、`sqlite3.h` | SQLite 的 amalgamation，用的是 3.50.6 |
-   | `ish-arm64` | Linux 環境的核心（自己的 fork） | 和 Apple 版的函式庫同一個 commit，現在是 `0e693111` |
+   | `ish-arm64` | Linux 環境的核心（自己的 fork） | 和 Apple 版的函式庫同一個 commit，現在是 `96eba68d` |
 
 4. `build-libraries.sh`，再 `build-app.sh arm64 debug` 或 `release`。
 
@@ -64,14 +64,14 @@
 - 合併進來的修改動到 `Linux/`、`Packages/DMMedia/Bridge` 時要重跑 `build-runtime.sh`，不然影片裝置的測試會失敗。
 - 發佈版的 APK 沒有簽名；要裝到模擬器上試，用 `apksigner` 加除錯金鑰。
 
-## 測試（2026-12-27，`merge` 的 `7760efb` 之後）
+## 測試（2026-12-27；Android 那欄是併入 `fixes` 之後）
 
-Swift 6.4.4，NDK r30。Android 的數字是 Android 16；失敗都是 0。
+Swift 6.4.4，NDK r30。Android 的數字是 Android 16，Android 10 也一樣；失敗都是 0。
 
 | | macOS | Linux x86_64 | Android arm64 |
 |---|---|---|---|
-| DMKit（含 WASM 插件） | 595 個，略過 17 | 541 個，略過 29（沒有 WASM） | 591 個，略過 22 |
-| DMCurl | 39 個，略過 1 | 38 個，略過 1 | 38 個，略過 1 |
+| DMKit（含 WASM 插件） | 595 個，略過 17 | 541 個，略過 29（沒有 WASM） | 607 個，略過 22 |
+| DMCurl | 39 個，略過 1 | 38 個，略過 1 | 43 個，略過 1 |
 | DMMedia（FFmpeg、影片裝置） | 22 個（12-26） | 沒有函式庫 | 19 個 |
 | TorrentKit | 33 個，略過 1（12-26） | 沒有函式庫 | 27 個 |
 | Ed2kKit | 8 個，略過 1（12-26） | 沒有函式庫 | 8 個，略過 1 |
