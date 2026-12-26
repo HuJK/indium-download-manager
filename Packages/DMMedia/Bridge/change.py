@@ -42,6 +42,27 @@ change("libavcodec/mediacodecenc.c",
     }
 """, 1))
 
+# Apple's decoder is asked for pictures of the size that is to be seen, and gives them from the first column and line: what a
+# stream cuts off on the left or above would be seen, and as much be missing on the other side. Such a stream is decoded without it.
+change("libavcodec/videotoolbox.c",
+       ("    vtctx->logctx = avctx;\n", """    vtctx->logctx = avctx;
+
+#if CONFIG_H264_VIDEOTOOLBOX_HWACCEL
+    if (avctx->codec_id == AV_CODEC_ID_H264) {
+        const H264Context *h = avctx->priv_data;
+        if (h->crop_left || h->crop_top)
+            return AVERROR(ENOSYS);
+    }
+#endif
+#if CONFIG_HEVC_VIDEOTOOLBOX_HWACCEL
+    if (avctx->codec_id == AV_CODEC_ID_HEVC) {
+        const HEVCSPS *sps = ((const HEVCContext *)avctx->priv_data)->layers[0].sps;
+        if (sps && (sps->output_window.left_offset || sps->output_window.top_offset))
+            return AVERROR(ENOSYS);
+    }
+#endif
+""", 1))
+
 # Kvazaar codes blocks of eight and says itself how much of the last ones is to be seen; it only has to be given whole ones.
 change("libavcodec/libkvazaar.c",
        ("    /* Kvazaar requires width and height to be multiples of eight. */\n    if (avctx->width % 8 || avctx->height % 8) {", "    if (avctx->width % 2 || avctx->height % 2) {", 1),

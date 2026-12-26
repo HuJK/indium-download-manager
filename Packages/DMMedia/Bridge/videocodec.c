@@ -43,6 +43,7 @@ struct codec {
     uint64_t given[REMEMBERED], newest;  // number + 1 of what went out
     AVFrame *waiting[32];                // decoded again, and not out yet
     int waiting_count;
+    bool is_finishing;                   // nothing more comes in
 
     // Encoding without hardware.
     struct encoder_setup setup;
@@ -51,6 +52,11 @@ struct codec {
     AVPacket **rest;        // what the last stream still had
     int rest_count, rest_next;
     bool has_begun;
+
+    // While the hardware encodes: the pictures whose packets are not out yet, to have them encoded again.
+    AVFrame **held;
+    int held_count, held_room;
+    int tries;  // to begin again, since the last packet
 };
 
 static int thread_count(void) {
@@ -136,7 +142,26 @@ static int look_nal(uint32_t coded, uint8_t first) {
     return type < 32 ? HOLDS_PICTURE | (type >= 16 && type <= 21 ? HOLDS_KEY : 0) : type <= 34 ? HOLDS_HEADERS : 0;
 }
 
+// AV1: whether the stream's headers are there, which come with each picture where a stream can begin.
+static bool has_sequence(const uint8_t *data, size_t size) {
+    for (size_t at = 0; at < size;) {
+        uint8_t const first = data[at];
+        if ((first >> 3 & 15) == 1) return true;
+        if (!(first & 2)) return false;
+        at += first & 4 ? 2 : 1;
+        uint64_t length = 0;
+        for (int i = 0; i < 8 && at < size; i++) {
+            length |= (uint64_t)(data[at] & 127) << (7 * i);
+            if (!(data[at++] & 128)) break;
+        }
+        if (at >= size || length > size - at) return false;
+        at += (size_t)length;
+    }
+    return false;
+}
+
 static int look(uint32_t coded, const uint8_t *data, size_t size) {
+    if (coded == PIX_AV1) return HOLDS_PICTURE | (has_sequence(data, size) ? HOLDS_KEY : 0);
     if (coded == PIX_VP9) {
         // Two bits, the profile's two with the lower first and, for the highest, one more; then whether it only shows another.
         int const profile = (data[0] >> 5 & 1) | (data[0] >> 3 & 2), at = profile == 3 ? 2 : 3;
@@ -228,6 +253,8 @@ static bool try_decoder(struct codec *c, const struct video_hardware *hardware) 
     if (codec->wrapper_name) c->av->flags |= AV_CODEC_FLAG_LOW_DELAY;
     // The same pictures on every processor, also where a format leaves some freedom (MPEG-2 and -4).
     c->av->flags |= AV_CODEC_FLAG_BITEXACT;
+    // All that a stream cuts off is, on the left as well, not only as much as keeps the memory aligned.
+    c->av->flags |= AV_CODEC_FLAG_UNALIGNED;
     // Pictures are held back as long as the stream's level allows, so that none comes out of order at its beginning.
     c->av->strict_std_compliance = FF_COMPLIANCE_STRICT;
     c->av->time_base = c->av->pkt_timebase = (AVRational){1, 1000};
@@ -301,14 +328,31 @@ static bool fall_back(struct codec *c, uint64_t number) {
         av_frame_free(&frame);
     }
     forget_kept(c, c->kept_count);
+    if (c->is_finishing) avcodec_send_packet(c->av, NULL);
     return fine;
 }
 
 // What libavcodec answers when the hardware does not do its work.
 static bool is_hardware_error(struct codec *c, int error) { return c->hardware && (error == AVERROR_UNKNOWN || error == AVERROR_EXTERNAL); }
 
+// Brings a picture from the hardware's memory.
+static bool fetch(AVFrame *frame) {
+    if (!frame->hw_frames_ctx) return true;
+    AVFrame *made = av_frame_alloc();
+    made->format = ((AVHWFramesContext *)frame->hw_frames_ctx->data)->sw_format;
+    if (av_hwframe_map(made, frame, AV_HWFRAME_MAP_READ) != 0) {
+        av_frame_free(&made);
+        return false;
+    }
+    av_frame_copy_props(made, frame);
+    av_frame_unref(frame);
+    av_frame_move_ref(frame, made);
+    av_frame_free(&made);
+    return true;
+}
+
 #if defined(__APPLE__) && TARGET_OS_OSX
-// For the tests: the hardware is gone from this packet on.
+// For the tests: the hardware is gone from this packet or picture on (UINT64_MAX: from the end).
 static bool is_taken_away(uint64_t number) {
     const char *at = getenv("INDIUM_VIDEO_LOSES_HARDWARE");
     return at && number == strtoull(at, NULL, 10);
@@ -351,8 +395,7 @@ bool codec_stream(struct codec *c, struct picture *picture) {
 
 struct picture codec_picture(struct codec *c) {
     const AVFrame *f = c->frame;
-    enum AVPixelFormat const format = f->hw_frames_ctx ? ((AVHWFramesContext *)f->hw_frames_ctx->data)->sw_format : f->format;
-    const AVPixFmtDescriptor *about = av_pix_fmt_desc_get(format);
+    const AVPixFmtDescriptor *about = av_pix_fmt_desc_get(f->format);
     struct picture p = {.width = f->width, .height = f->height, .depth = about ? about->comp[0].depth : 8};
     // V4L2_COLORSPACE_*, V4L2_YCBCR_ENC_*, V4L2_QUANTIZATION_*, V4L2_XFER_FUNC_*
     switch (f->color_primaries) {
@@ -397,19 +440,7 @@ void codec_copy_picture(struct codec *c, void *memory, struct layout layout) {
     uint8_t *planes[4];
     int lines[4];
     planes_of(memory, layout, planes, lines);
-    AVFrame *mapped = NULL;
-    const AVFrame *from = c->frame;
-    if (from->hw_frames_ctx) {
-        mapped = av_frame_alloc();
-        if (av_hwframe_map(mapped, from, AV_HWFRAME_MAP_READ) != 0) {
-            av_frame_free(&mapped);
-            return;
-        }
-        mapped->color_range = from->color_range;
-        from = mapped;
-    }
-    convert(c, from, format_of(layout.pixels), planes, lines);
-    av_frame_free(&mapped);
+    convert(c, c->frame, format_of(layout.pixels), planes, lines);
 }
 
 // MARK: Encoding
@@ -481,28 +512,47 @@ static bool try_encoder(struct codec *c, const AVCodec *codec, const struct vide
     return false;
 }
 
-struct codec *codec_open_encoder(const struct encoder_setup *setup) {
-    begin_codecs();
-    struct codec *c = calloc(1, sizeof(*c));
-    c->encoder = true, c->coded = setup->coded, c->setup = *setup;
-    c->frame = av_frame_alloc(), c->packet = av_packet_alloc();
-    for (int h = 0; video_hardware[h]; h++) {
-        const char *name = video_hardware[h]->encoder(setup->coded);
-        if (name && try_encoder(c, avcodec_find_encoder_by_name(name), video_hardware[h])) return c;
-    }
-    if (try_encoder(c, find_encoder(setup->coded), NULL)) return c;
-    codec_close(c);
-    return NULL;
+static void forget_held(struct codec *c, int index) {
+    av_frame_free(&c->held[index]);
+    memmove(c->held + index, c->held + index + 1, sizeof(AVFrame *) * (size_t)(--c->held_count - index));
 }
 
-// Another stream, behind what the last one still has.
-static bool begin_again(struct codec *c) {
-    avcodec_send_frame(c->av, NULL);
-    for (int error; (error = avcodec_receive_packet(c->av, c->packet)) == 0;) {
+static int receive_packet(struct codec *c) {
+    int const error = avcodec_receive_packet(c->av, c->packet);
+    if (error) return error;
+    c->tries = 0;
+    for (int i = 0; i < c->held_count; i++)
+        if (c->held[i]->pts == c->packet->pts) {
+            forget_held(c, i);
+            break;
+        }
+    return 0;
+}
+
+// All packets that are done, for codec_next.
+static void collect_packets(struct codec *c) {
+    while (receive_packet(c) == 0) {
         c->rest = realloc(c->rest, (size_t)(c->rest_count + 1) * sizeof(AVPacket *));
         c->rest[c->rest_count++] = av_packet_clone(c->packet);
         av_packet_unref(c->packet);
     }
+}
+
+// Another picture, or NULL: there are no more.
+static bool send_picture(struct codec *c, const AVFrame *picture) {
+    int error;
+    for (int had = -1; (error = avcodec_send_frame(c->av, picture)) == AVERROR(EAGAIN) && had != c->rest_count;) {
+        // It takes no more until what is done is out.
+        had = c->rest_count;
+        collect_packets(c);
+    }
+    return error == 0;
+}
+
+// Another stream, behind what the last one still has.
+static bool begin_again(struct codec *c) {
+    send_picture(c, NULL);
+    collect_packets(c);
     avcodec_free_context(&c->av);
     return try_encoder(c, find_encoder(c->coded), NULL);
 }
@@ -516,33 +566,93 @@ static void stretch_edges(AVFrame *f, int width, int height) {
     }
 }
 
-bool codec_encode(struct codec *c, const void *memory, struct layout layout, uint64_t number, bool key) {
-    if (!c->av || (key && c->cannot_force && c->has_begun && !begin_again(c))) return false;
-    c->has_begun = true;
-    AVFrame *frame = av_frame_alloc(), *made = NULL;
-    frame->format = format_of(layout.pixels), frame->width = c->setup.picture.width, frame->height = c->setup.picture.height;
-    planes_of((uint8_t *)(uintptr_t)memory, layout, frame->data, frame->linesize);
-    frame->color_range = c->av->color_range;
-    if (frame->format != c->av->pix_fmt || frame->width != c->av->width || frame->height != c->av->height) {
+// Gives the encoder a picture in the way it wants it.
+static bool encode(struct codec *c, AVFrame *picture) {
+    AVFrame *made = NULL;
+    if (picture->format != c->av->pix_fmt || picture->width != c->av->width || picture->height != c->av->height) {
         made = av_frame_alloc();
-        made->format = c->av->pix_fmt, made->width = c->av->width, made->height = c->av->height, made->color_range = frame->color_range;
-        if (av_frame_get_buffer(made, 0) != 0) {
+        made->format = c->av->pix_fmt, made->width = c->av->width, made->height = c->av->height;
+        if (av_frame_get_buffer(made, 0) != 0 || av_frame_copy_props(made, picture) != 0) {
             av_frame_free(&made);
-            av_frame_free(&frame);
             return false;
         }
-        convert(c, frame, made->format, made->data, made->linesize);
-        if (made->width != frame->width || made->height != frame->height) stretch_edges(made, frame->width, frame->height);
+        convert(c, picture, made->format, made->data, made->linesize);
+        if (made->width != picture->width || made->height != picture->height) stretch_edges(made, picture->width, picture->height);
     }
-    AVFrame *const use = made ? made : frame;
-    use->pts = (int64_t)number;
-    use->pict_type = key ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
-    use->color_primaries = c->av->color_primaries, use->color_trc = c->av->color_trc, use->colorspace = c->av->colorspace;
     // libavcodec makes its own copy of a picture whose memory nobody counts.
-    int const error = avcodec_send_frame(c->av, use);
+    bool const fine = send_picture(c, made ? made : picture);
     av_frame_free(&made);
+    return fine;
+}
+
+// Begins an encoder, with the pictures that are not out yet: the first is one that needs no other.
+static bool begin_encoder(struct codec *c) {
+    for (int h = 0; video_hardware[h]; h++) {
+        const char *name = video_hardware[h]->encoder(c->coded);
+        if (name && try_encoder(c, avcodec_find_encoder_by_name(name), video_hardware[h])) break;
+    }
+    if (!c->av && !try_encoder(c, find_encoder(c->coded), NULL)) return false;
+    bool fine = true;
+    // One after the other by their numbers: what comes out meanwhile leaves the list.
+    for (int64_t last = -1; fine;) {
+        int next = 0;
+        while (next < c->held_count && c->held[next]->pts <= last) next++;
+        if (next == c->held_count) break;
+        last = c->held[next]->pts;
+        fine = encode(c, c->held[next]);
+    }
+    while (!c->hardware && c->held_count) forget_held(c, 0);
+    return fine && (!c->is_finishing || send_picture(c, NULL));
+}
+
+// The hardware failed. Often there is no other: a system takes it away from one app for another, for a moment.
+static bool encode_again(struct codec *c) {
+    if (c->av) collect_packets(c);
+    do {
+        avcodec_free_context(&c->av);
+        c->hardware = NULL;
+        if (c->tries++ >= 3) {
+            c->tries = 0;
+            return false;
+        }
+    } while (!begin_encoder(c));
+    return true;
+}
+
+struct codec *codec_open_encoder(const struct encoder_setup *setup) {
+    begin_codecs();
+    struct codec *c = calloc(1, sizeof(*c));
+    c->encoder = true, c->coded = setup->coded, c->setup = *setup;
+    c->frame = av_frame_alloc(), c->packet = av_packet_alloc();
+    if (begin_encoder(c)) return c;
+    codec_close(c);
+    return NULL;
+}
+
+bool codec_encode(struct codec *c, const void *memory, struct layout layout, uint64_t number, bool key) {
+    // Everything failed: maybe not any more.
+    if (!c->av && !encode_again(c)) return false;
+    if (key && c->cannot_force && c->has_begun && !begin_again(c)) return false;
+    c->has_begun = true;
+    AVFrame *frame = av_frame_alloc();
+    frame->format = format_of(layout.pixels), frame->width = c->setup.picture.width, frame->height = c->setup.picture.height;
+    planes_of((uint8_t *)(uintptr_t)memory, layout, frame->data, frame->linesize);
+    frame->pts = (int64_t)number;
+    frame->pict_type = key ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
+    frame->color_range = c->av->color_range, frame->color_primaries = c->av->color_primaries, frame->color_trc = c->av->color_trc, frame->colorspace = c->av->colorspace;
+    bool fine = true;
+    if (c->hardware) {
+        // The guest has its buffer back before the packet is there: this makes a copy, as nobody counts that memory.
+        AVFrame *own = av_frame_alloc();
+        fine = av_frame_ref(own, frame) == 0;
+        av_frame_free(&frame);
+        frame = own;
+        if (c->held_count == c->held_room) c->held = realloc(c->held, (size_t)(c->held_room += 32) * sizeof(AVFrame *));
+        if (fine) c->held[c->held_count++] = av_frame_clone(frame);
+    }
+    if (fine && ((c->hardware && is_taken_away(number)) || !encode(c, frame))) fine = c->hardware && encode_again(c);
     av_frame_free(&frame);
-    return error == 0;
+    return fine;
 }
 
 const void *codec_packet(struct codec *c, size_t *size) {
@@ -553,13 +663,15 @@ const void *codec_packet(struct codec *c, size_t *size) {
 // MARK: Both
 
 void codec_finish(struct codec *c) {
+    c->is_finishing = true;
     if (!c->av) return;
-    if (c->encoder) avcodec_send_frame(c->av, NULL);
-    else avcodec_send_packet(c->av, NULL);
+    bool const is_gone = c->hardware && is_taken_away(UINT64_MAX);
+    if (c->encoder) {
+        if ((is_gone || !send_picture(c, NULL)) && c->hardware) encode_again(c);
+    } else if (is_hardware_error(c, is_gone ? AVERROR_UNKNOWN : avcodec_send_packet(c->av, NULL))) fall_back(c, UINT64_MAX);
 }
 
 enum codec_next codec_next(struct codec *c, uint64_t *number, uint32_t *kind) {
-    if (!c->av) return CODEC_ENDED;
     if (c->encoder) {
         av_packet_unref(c->packet);
         if (c->rest_next < c->rest_count) {
@@ -567,8 +679,14 @@ enum codec_next codec_next(struct codec *c, uint64_t *number, uint32_t *kind) {
             av_packet_free(&c->rest[c->rest_next++]);
             if (c->rest_next == c->rest_count) c->rest_next = c->rest_count = 0;
         } else {
-            int const error = avcodec_receive_packet(c->av, c->packet);
-            if (error) return error == AVERROR(EAGAIN) ? CODEC_WAITS : CODEC_ENDED;
+            if (!c->av) return c->is_finishing ? CODEC_ENDED : CODEC_WAITS;
+            int const error = receive_packet(c);
+            if (error == AVERROR(EAGAIN)) return CODEC_WAITS;
+            if (error == AVERROR_EOF || (error && !c->hardware)) return CODEC_ENDED;
+            if (error) {
+                encode_again(c);
+                return codec_next(c, number, kind);
+            }
         }
         if (c->cropper && (av_bsf_send_packet(c->cropper, c->packet) != 0 || av_bsf_receive_packet(c->cropper, c->packet) != 0)) return CODEC_ENDED;
         *number = (uint64_t)c->packet->pts;
@@ -582,12 +700,14 @@ enum codec_next codec_next(struct codec *c, uint64_t *number, uint32_t *kind) {
         av_frame_free(&c->waiting[0]);
         memmove(c->waiting, c->waiting + 1, sizeof(AVFrame *) * (size_t)--c->waiting_count);
     } else {
+        if (!c->av) return CODEC_ENDED;
         int error;
-        while ((error = avcodec_receive_frame(c->av, c->frame)) != 0) {
+        while ((error = avcodec_receive_frame(c->av, c->frame)) != 0 || !fetch(c->frame)) {
             if (error == AVERROR(EAGAIN)) return CODEC_WAITS;
             if (error == AVERROR_EOF) return CODEC_ENDED;
             // One that cannot be decoded; there may be others behind it.
-            if (is_hardware_error(c, error)) {
+            if (!error || is_hardware_error(c, error)) {
+                av_frame_unref(c->frame);
                 fall_back(c, UINT64_MAX);
                 return codec_next(c, number, kind);
             }
@@ -606,6 +726,8 @@ static void drop_waiting(struct codec *c) {
 }
 
 void codec_flush(struct codec *c) {
+    c->is_finishing = false;
+    while (c->held_count) forget_held(c, 0);
     forget_kept(c, c->kept_count);
     drop_waiting(c);
     av_frame_unref(c->frame);
@@ -613,6 +735,8 @@ void codec_flush(struct codec *c) {
 }
 
 void codec_close(struct codec *c) {
+    while (c->held_count) forget_held(c, 0);
+    free(c->held);
     forget_kept(c, c->kept_count);
     drop_waiting(c);
     while (c->rest_next < c->rest_count) av_packet_free(&c->rest[c->rest_next++]);
