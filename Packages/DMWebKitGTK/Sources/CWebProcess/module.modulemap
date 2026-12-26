@@ -1,0 +1,4 @@
+module CWebProcess [system] {
+    header "shim.h"
+    export *
+}
