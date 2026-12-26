@@ -14,7 +14,7 @@
 - 三個 arm64 模擬器：Android 10（最低版本）、16、17。平常用 16，另外兩個測新舊差異。
 - 只出 arm64。Linux 環境和影片函式庫只有 arm64 版，手機也沒有別的。
 - 最低版本先用 API 29 編（`ANDROID_MIN`），還沒定案。
-- 版本號直接讀 `project.yml`：核心和 iPhone 版同一個，市集用它決定外掛能不能裝。
+- 版本號直接讀 `project.yml`：核心和 iPhone 版同一個，插件目錄用它決定插件能不能裝。
 
 | 腳本（`Android/scripts/`） | 在哪跑 | 做什麼 |
 |---|---|---|
@@ -48,7 +48,7 @@ Swift 6.4.4，NDK r30。Android 的數字是 Android 16；失敗都是 0。
 
 | | macOS | Linux x86_64 | Android arm64 |
 |---|---|---|---|
-| DMKit（含 WASM 外掛） | 595 個，略過 17 | 541 個，略過 29（沒有 WASM） | 591 個，略過 22 |
+| DMKit（含 WASM 插件） | 595 個，略過 17 | 541 個，略過 29（沒有 WASM） | 591 個，略過 22 |
 | DMCurl | 39 個，略過 1 | 38 個，略過 1 | 38 個，略過 1 |
 | DMMedia（FFmpeg、影片裝置） | 22 個（12-26） | 沒有函式庫 | 19 個 |
 | TorrentKit | 33 個，略過 1（12-26） | 沒有函式庫 | 27 個 |
@@ -59,7 +59,7 @@ Swift 6.4.4，NDK r30。Android 的數字是 Android 16；失敗都是 0。
 iPhone 完整版、iPhone 精簡版、Mac 完整版都編得過。Linux arm64 這次沒有重跑。
 
 - 開發機的硬碟忙的時候，DMCurl 有幾個測試會逾時（時限 8 到 15 秒）。閒下來重跑就會過。
-- `INDIUM_ONLINE=1` 多測一個真的網站，`INDIUM_TRANSLATE=1` 讓外掛編成機器碼跑（app 就是這樣）。
+- `INDIUM_ONLINE=1` 多測一個真的網站，`INDIUM_TRANSLATE=1` 讓插件編成機器碼跑（app 就是這樣）。
 - 網頁引擎的共用測試在 WebView 149（Android 17）12 個全過；WebView 133（Android 16）過 11 個，沒過的是「腳本各有自己的環境」，見下面。
 - 五組測試同時跑時模擬器很擠，和時間有關的測試偶爾會失敗，單獨重跑會過。Linux 上也有：`testDeletingATaskTakesItsRecordAndParts` 大約六次一次。
 - macOS 的 `testAQuestionThatIsTakenBackLeavesNothing`（TorrentKit）卡住過一次，之後完整跑三輪、單獨跑六次都過，原因沒查出來。
@@ -88,7 +88,7 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 - **橋接只有兩個函式**：`Core.receive`（Kotlin 到 Swift）和 `Core.call`（Swift 到 Kotlin），名稱加 JSON。不用 swift-java。
 - **Android 的主執行緒就是 Swift 的主執行緒**：libdispatch 的主佇列接在 `Looper` 上（`Core/Sources/CIndiumAndroid/bridge.c`）。
 - **每個畫面是一個值**（`Screens.swift`）。讀到的東西變了就重算，內容不同才送出去。
-- **設定、外掛、提問這類一列一列的頁面由 Swift 描述**（群組、列、動作），Kotlin 只有一份畫法（`ui/Form.kt`）。加一頁不用動 Kotlin。
+- **設定、插件、提問這類一列一列的頁面由 Swift 描述**（群組、列、動作），Kotlin 只有一份畫法（`ui/Form.kt`）。加一頁不用動 Kotlin。
   頁面和桌面版共用，在 `Packages/DMApp/Sources/DMApp/Rows`；手機自己的只有設定的第一頁、選資料夾和頁面開在哪裡（`Core/…/Pages`）。
 - **背景下載**：Android 14 起用使用者發起的資料傳輸工作，更舊的用 dataSync 前景服務。app 在畫面上而且有東西在下載時才申請。
 - **檔案存在 app 自己的空間**，系統的「檔案」app 裡有一個 Indium（`DownloadsProvider`），和 iOS 一樣。目前唯讀。
@@ -108,12 +108,12 @@ Foundation 在 Android 上的問題：
 WebView 夠用，不需要 Cefrium。接口是 `DMWeb` 的 `WebEngine`、`WebPage`，在 `Core/…/Web` 和 `app/…/web`。
 
 - **本機代理是五個平台共用的**：`WebProxyServer` 在 `DMSniff`，平台只要給連線和 TLS（`WebProxyNetwork`）。Apple 用 Network.framework；Windows、Linux、Android 用 `Packages/DMSockets`，前兩個配 OpenSSL，Android 配 libcurl 裡的 BoringSSL。網站的憑證能不能信任，Android 要問 Java，所以 `SocketProxyNetwork` 可以帶一個 `trust` 去問。
-- **每個外掛一份 Profile**。兩個外掛同時開同一個網域，cookie（含 HttpOnly）、localStorage、IndexedDB、Cache Storage、HTTP 快取和 BroadcastChannel 都互相看不到；清掉一個不影響另一個。共用測試的 `profiles apart`，WebView 133、149 和 WebKit 都過。
-- **WebView 的代理是整個 app 一個**。`Crossing`（在 `DMSockets`，和 Windows 版共用）用代理的帳號密碼分辨是哪個外掛的頁面。
+- **每個插件一份 Profile**。兩個插件同時開同一個網域，cookie（含 HttpOnly）、localStorage、IndexedDB、Cache Storage、HTTP 快取和 BroadcastChannel 都互相看不到；清掉一個不影響另一個。共用測試的 `profiles apart`，WebView 133、149 和 WebKit 都過。
+- **WebView 的代理是整個 app 一個**。`Crossing`（在 `DMSockets`，和 Windows 版共用）用代理的帳號密碼分辨是哪個插件的頁面。
 - 憑證：WebView 只多信任代理自己的金鑰（`OwnCertificates.kt`）；網站自己的憑證由代理檢查，警告頁和 iPhone 一樣。
 - 被接手下載的頁面請求，代理回 204，Chromium 就會留在原本的頁面。
 - **腳本隔離**：新版 WebView（`JS_INJECTION_IN_FRAME_AND_WORLD`）才有，149 版測過。舊版上，腳本會和頁面在同一個環境裡跑。
-- **WebView 太舊就不能開網頁**，會請使用者更新。每個外掛的資料要分開存（`MULTI_PROFILE`），91 版沒有這個功能。測過的最舊一版是 133。
+- **WebView 太舊就不能開網頁**，會請使用者更新。每個插件的資料要分開存（`MULTI_PROFILE`），91 版沒有這個功能。測過的最舊一版是 133。
 - `127.0.0.1` 不走代理（Chromium 內建的規則）。
 
 ## 播放器
@@ -134,7 +134,7 @@ WebView 夠用，不需要 Cefrium。接口是 `DMWeb` 的 `WebEngine`、`WebPag
 - **檔案和連線都經過 app**（`Packages/NativeGate`），和 iOS 一樣。Linux 核心沒有 `O_NOFOLLOW_ANY`，所以路徑一段一段開。編譯時會檢查還有沒有漏掉的系統呼叫。
 - **用編號直接叫核心的呼叫也要過門**（`syscall`）。Rust 在 Android 上這樣接受連線，會繞過防火牆；現在導回來，其他只放行鎖、亂數等五種。
 - **Rust 的憑證檢查**：Android 的在 Java 裡。WASM 環境改讀系統的憑證資料夾；njMule 用它自己帶的 Mozilla 清單。
-- WASM 外掛編成機器碼跑，和 Mac 一樣。
+- WASM 插件編成機器碼跑，和 Mac 一樣。
 - **編碼器用 `h264`、`hevc` 這兩個名稱**，每個平台會對到自己的（VideoToolbox、MediaCodec）。FFmpeg 為 MediaCodec 多改了三處，見 `Packages/DMMedia/Bridge/change.py`。
 - AV1 由系統解；其他格式用 FFmpeg 自己的。
 - Linux 環境的網域名稱問系統（`android_res_nquery`），VPN 和私人 DNS 都有效。
@@ -147,7 +147,7 @@ WebView 夠用，不需要 Cefrium。接口是 `DMWeb` 的 `WebEngine`、`WebPag
 - **網頁用 `HEAD` 問檔案大小，本機代理一律回 0**。現在照伺服器說的回。iPhone 和 Mac 也有這個問題。
 - **檔名太長會截短並保留副檔名**。Linux 和 Android 以位元組計，中文 85 個字就滿。
 - `FolderAbilities` 知道 Android 的共用儲存空間不分大小寫、不收 `"*:<>?\|`。
-- **WASM 外掛取消掛載資料夾後，還讀得到一下子**：命令送出就回覆，沒等收掉。現在等它做完才回覆。所有平台都有這個問題。
+- **WASM 插件取消掛載資料夾後，還讀得到一下子**：命令送出就回覆，沒等收掉。現在等它做完才回覆。所有平台都有這個問題。
 - 插件列資料夾裡的檔案時，路徑中間有符號連結會多出一截（`ScriptProgram`）。
 - `Bundle.app`、`Locale.appLanguages`（DMCore）：app 的檔案、文字和語言從哪裡來。Apple 上不用設定。
 
@@ -155,9 +155,9 @@ WebView 夠用，不需要 Cefrium。接口是 `DMWeb` 的 `WebEngine`、`WebPag
 
 - 下載：HTTP、多連結、暫停續傳、切到背景、強制停止後接著抓；加密的 HLS（合成後每一格和原片相同）；BitTorrent 磁力連結、挑檔案、做種（內容雜湊相同）。
 - 網頁：分頁、返回、彈出視窗、對話框、長按選單、選檔上傳、全螢幕、憑證警告、接手下載、表單下載、blob、油猴腳本、媒體偵測、MSE 錄製。
-- 外掛：從資料夾匯入、從市集安裝和移除、設定、自己的介面、網站登入（登入後任務自己接著跑）、提問；Linux 容器裡的下載程式（抓映像、四條連線）。
+- 插件：從資料夾匯入、從插件目錄安裝和移除、設定、自己的介面、網站登入（登入後任務自己接著跑）、提問；Linux 容器裡的下載程式（抓映像、四條連線）。
 - 播放：下載完的、下載中的、錄製中的；MKV 多音軌和字幕、AVI、AC-3、MP3；拖曳、子母畫面、背景播放和通知裡的控制。
-- WASM 外掛：下載 zip 後自動解開（內容雜湊相同）。
+- WASM 插件：下載 zip 後自動解開（內容雜湊相同）。
 - ed2k（Android 17）：連上真的伺服器和 Kad。
 - 存到 app 外面的資料夾，再從那裡播。
 - Android 10：啟動、前景服務的背景下載、播放、子母畫面、三鍵導覽列。
