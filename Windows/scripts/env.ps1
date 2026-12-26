@@ -20,8 +20,10 @@ $env:INDIUM_LIBRARIES = "$root\src\Packages\DMWebView2\Binaries\windows-x64"
 $env:Path = "$vendor;$toolchain\usr\bin;$runtime\usr\bin;$root\git\cmd;$env:Path"
 New-Item -ItemType Directory -Force "$root\tmp", "$root\cache" | Out-Null
 $env:TEMP = $env:TMP = "$root\tmp"
-# Who came with an SSH key has no key store, and Java then makes its random numbers very slowly: it gets some.
-$seed = New-Object byte[] 4096; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($seed); [IO.File]::WriteAllBytes("$root\tmp\seed", $seed)
-$env:JAVA_TOOL_OPTIONS = '-Djava.security.egd=file:/C:/indium/tmp/seed'
+# Who came with an SSH key has no key store, and Java then makes its random numbers very slowly: it gets some. (A file for each of
+# these scripts: several run at the same time.)
+Get-ChildItem "$root\tmp\seed*" | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -ErrorAction SilentlyContinue
+$seed = New-Object byte[] 4096; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($seed); [IO.File]::WriteAllBytes("$root\tmp\seed-$PID", $seed)
+$env:JAVA_TOOL_OPTIONS = "-Djava.security.egd=file:/C:/indium/tmp/seed-$PID"
 $swiftpm = @('--cache-path', "$root\cache\swiftpm", '-Xcc', "-I$vendor\include", '-Xlinker', "/LIBPATH:$vendor",
     '-Xcc', "-I$root\jdk\include", '-Xcc', "-I$root\jdk\include\win32")
