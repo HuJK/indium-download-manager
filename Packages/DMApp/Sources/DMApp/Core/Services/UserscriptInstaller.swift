@@ -37,6 +37,7 @@ final class UserscriptInstaller {
     @ObservationIgnored private weak var overlay: Overlay?
 
     static let namespace = OfficialSource.unsigned.id
+    private var download: ScriptDownload? { model.map { ScriptDownload($0.platform.http) } }
 
     /// Scripts come from the "Unsigned Plug-ins" source; without it nothing is installed or updated from files.
     private func isAllowed() -> Bool {
@@ -47,15 +48,15 @@ final class UserscriptInstaller {
 
     /// A `.user.js` a browser was about to open.
     func offer(_ url: URL, from pluginID: String) {
-        guard !offering, overlay?.userscriptInstall == nil, isAllowed() else { return }
+        guard !offering, overlay?.userscriptInstall == nil, isAllowed(), let download else { return }
         offering = true
         model?.showBanner(L("Reading the script..."), about: pluginID)
         Task {
             defer { offering = false }
             do {
                 let (stage, prepared) = try await Self.background {
-                    let data = try LimitedFetch.get(url, limit: UserscriptSideload.maxScriptBytes)
-                    return try Self.prepare(String(decoding: data, as: UTF8.self), fileName: url.lastPathComponent, origin: url)
+                    let data = try download.wait(for: url, limit: UserscriptSideload.maxScriptBytes)
+                    return try Self.prepare(String(decoding: data, as: UTF8.self), fileName: url.lastPathComponent, origin: url, download)
                 }
                 present(stage, prepared, origin: url, from: pluginID)
             } catch {
@@ -66,10 +67,10 @@ final class UserscriptInstaller {
 
     /// A `.user.js` file the user picked.
     func offer(source: String, fileName: String) {
-        guard isAllowed() else { return }
+        guard isAllowed(), let download else { return }
         Task {
             do {
-                let (stage, prepared) = try await Self.background { try Self.prepare(source, fileName: fileName, origin: nil) }
+                let (stage, prepared) = try await Self.background { try Self.prepare(source, fileName: fileName, origin: nil, download) }
                 present(stage, prepared, origin: nil, from: nil)
             } catch {
                 model?.showBanner(L("Couldn't install the script: \(error.localizedDescription)"))
@@ -139,7 +140,7 @@ final class UserscriptInstaller {
 
     /// Looks for a newer version. Same permissions: it replaces the old one. More: the user decides.
     func checkUpdate(_ plugin: InstalledPlugin) {
-        guard let urls = Self.updateURLs(of: plugin), !checking.contains(plugin.id), isAllowed() else { return }
+        guard let urls = Self.updateURLs(of: plugin), !checking.contains(plugin.id), isAllowed(), let download else { return }
         if let old = pending.removeValue(forKey: plugin.id) { try? FileManager.default.removeItem(at: old.stage) }
         results[plugin.id] = nil
         checking.insert(plugin.id)
@@ -149,12 +150,12 @@ final class UserscriptInstaller {
             defer { checking.remove(plugin.id) }
             do {
                 let found = try await Self.background { () -> (URL, UserscriptSideload.Prepared)? in
-                    let check = String(decoding: try LimitedFetch.get(urls.check, limit: UserscriptSideload.maxScriptBytes), as: UTF8.self)
+                    let check = String(decoding: try download.wait(for: urls.check, limit: UserscriptSideload.maxScriptBytes), as: UTF8.self)
                     guard let remote = UserscriptMetadata.parse(check)?.first("version"),
                           UserscriptSideload.isNewer(remote, than: local) else { return nil }
                     let source = urls.check == urls.download ? check
-                        : String(decoding: try LimitedFetch.get(urls.download, limit: UserscriptSideload.maxScriptBytes), as: UTF8.self)
-                    return try Self.prepare(source, fileName: urls.download.lastPathComponent, origin: origin)
+                        : String(decoding: try download.wait(for: urls.download, limit: UserscriptSideload.maxScriptBytes), as: UTF8.self)
+                    return try Self.prepare(source, fileName: urls.download.lastPathComponent, origin: origin, download)
                 }
                 guard let (stage, prepared) = found else { return report(L("Up to date (\(local))"), for: plugin) }
                 guard prepared.manifest.id == plugin.manifest.id else {
@@ -179,11 +180,11 @@ final class UserscriptInstaller {
 
     // MARK: Off the main thread
 
-    private nonisolated static func prepare(_ source: String, fileName: String, origin: URL?) throws -> (URL, UserscriptSideload.Prepared) {
+    private nonisolated static func prepare(_ source: String, fileName: String, origin: URL?, _ download: ScriptDownload) throws -> (URL, UserscriptSideload.Prepared) {
         let stage = FileManager.default.temporaryDirectory.appendingPathComponent("userscript-\(UUID().uuidString)")
         do {
             return (stage, try UserscriptSideload.prepare(source: source, fileName: fileName, origin: origin, stage: stage,
-                                                          fetch: LimitedFetch.get))
+                                                          fetch: download.wait))
         } catch {
             try? FileManager.default.removeItem(at: stage)
             throw error
@@ -197,57 +198,6 @@ final class UserscriptInstaller {
                 continuation.resume(with: Result { try work() })
             }
         }
-    }
-}
-
-/// One GET, no cookies, at most `limit` bytes: what side-loading fetches (`UserscriptPacker.Fetch`).
-final class LimitedFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let limit: Int
-    private let url: URL
-    private var data = Data()
-    private var failure: (any Error)?
-    private let done = DispatchSemaphore(value: 0)
-
-    private init(url: URL, limit: Int) {
-        self.url = url
-        self.limit = limit
-    }
-
-    static func get(_ url: URL, limit: Int) throws -> Data {
-        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { throw URLError(.unsupportedURL) }
-        let fetch = LimitedFetch(url: url, limit: limit)
-        let session = URLSession(configuration: .ephemeral, delegate: fetch, delegateQueue: nil)
-        session.dataTask(with: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)).resume()
-        fetch.done.wait()
-        session.invalidateAndCancel()
-        if let failure = fetch.failure { throw failure }
-        return fetch.data
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            failure = UserFacingError(L("\(url.host ?? url.absoluteString) responded \(http.statusCode)"))
-            return completionHandler(.cancel)
-        }
-        if response.expectedContentLength > Int64(limit) {
-            failure = UserscriptPackError.tooLarge(url: url.absoluteString, limit: limit)
-            return completionHandler(.cancel)
-        }
-        completionHandler(.allow)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        self.data.append(data)
-        if self.data.count > limit {
-            failure = UserscriptPackError.tooLarge(url: url.absoluteString, limit: limit)
-            dataTask.cancel()
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        if failure == nil, let error { failure = error }
-        done.signal()
     }
 }
 #endif
