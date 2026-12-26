@@ -78,10 +78,16 @@ MP4 檔）會不會經過代理、影片還能不能播。
 - `WebProxyServer` 用了 `sec_protocol_metadata_copy_server_name`，要 iOS 18.5。iOS 17 要換別的方式取得
   用戶端要連的主機名稱。
 - 要加一個只旁觀的通知點，把回應的狀態和標頭也交出來。
-- 這四個檔案是 GPL-2.0-or-later。這個實驗沒有複製它們，`Sources/WebProxyKit` 裡是指向
-  iDroid 工作目錄的符號連結（絕對路徑，只在這台機器上有效）。
+- 這四個檔案是 GPL-2.0-or-later。這個實驗沒有複製它們，也不收在 repo 裡：`link.sh` 在
+  `Sources/WebProxyKit` 建立指向 iDroid 工作目錄的符號連結。
 
 ## 怎麼跑
+
+第一次先連好 iDroid 的原始檔：
+
+```sh
+./link.sh <iDroid>/Andarium/AndariumCore/Sources/AndariumCore
+```
 
 Mac：
 

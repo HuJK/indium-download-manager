@@ -11,7 +11,7 @@ let package = Package(
         .library(name: "ProbeCore", targets: ["ProbeCore"]),
     ],
     targets: [
-        // Symbolic links to iDroid's proxy sources (GPL-2.0-or-later). Nothing is copied into this project.
+        // Symbolic links to iDroid's proxy sources (GPL-2.0-or-later), made by link.sh. Nothing is copied into this project.
         .target(name: "WebProxyKit"),
         .target(name: "ProbeCore", dependencies: ["WebProxyKit"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "proxy-probe", dependencies: ["ProbeCore"],

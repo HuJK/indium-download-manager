@@ -1,1 +1,0 @@
-/Volumes/DATA/Users/HuJK/girts/iDroid/kernarium-webnet/Andarium/AndariumCore/Sources/AndariumCore/WebProxyCertificate.swift
