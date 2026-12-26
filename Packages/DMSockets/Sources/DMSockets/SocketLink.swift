@@ -89,7 +89,7 @@ final class SocketLink: WebProxyLink, @unchecked Sendable {
     private let queue = DispatchQueue(label: "indium.proxy.link")
     /// Where to; nil: a client's, which is there.
     private let target: (host: String, port: UInt16, tls: WebProxyTLS?, patience: Int?)?
-    private let authorities: String?
+    private let authorities: String?, trust: SocketTrust?
     // The rest is touched on `queue` only.
     private var fd: Socket
     private var isClosed = false
@@ -116,13 +116,13 @@ final class SocketLink: WebProxyLink, @unchecked Sendable {
     private var keep: SocketLink?
 
     init(accepted fd: Socket) {
-        (self.fd, target, authorities) = (fd, nil, nil)
+        (self.fd, target, authorities, trust) = (fd, nil, nil, nil)
         hurry(fd)
         watch()
     }
 
-    init(to host: String, port: UInt16, tls: WebProxyTLS?, patience: Int?, authorities: String?) {
-        (fd, target, self.authorities) = (noSocket, (host, port, tls, patience), authorities)
+    init(to host: String, port: UInt16, tls: WebProxyTLS?, patience: Int?, authorities: String? = nil, trust: SocketTrust? = nil) {
+        (fd, target, self.authorities, self.trust) = (noSocket, (host, port, tls, patience), authorities, trust)
     }
 
     deinit {
@@ -153,8 +153,10 @@ final class SocketLink: WebProxyLink, @unchecked Sendable {
         do {
             guard let tls = indium_tls_client(secure.host, authorities) else { throw SocketError.tls }
             try await handshake(tls)
-            let (leaf, problem) = queue.sync { isClosed ? (nil, 0) : (certificate(), indium_tls_problem(tls)) }
-            guard let leaf, await secure.goesOn(leaf, WebProxyDistrust(problem)) else { throw SocketError.tls }
+            let (chain, problem) = queue.sync { isClosed ? ([], 0) : (certificates(), indium_tls_problem(tls)) }
+            guard let leaf = chain.first else { throw SocketError.tls }
+            let distrust = if let trust { trust(chain, secure.host) } else { WebProxyDistrust(problem) }
+            guard await secure.goesOn(leaf, distrust) else { throw SocketError.tls }
         } catch {
             cancel()
             throw error
@@ -203,12 +205,16 @@ final class SocketLink: WebProxyLink, @unchecked Sendable {
         }
     }
 
-    /// On `queue`.
-    private func certificate() -> Data? {
-        guard let tls else { return nil }
-        var der = [UInt8](repeating: 0, count: 64 << 10)
-        let length = indium_tls_certificate(tls, &der, Int32(der.count))
-        return length > 0 ? Data(der.prefix(Int(length))) : nil
+    /// What the server sent (DER), its own first. On `queue`.
+    private func certificates() -> [Data] {
+        guard let tls else { return [] }
+        var all: [Data] = [], der = [UInt8](repeating: 0, count: 64 << 10)
+        while all.count < 16 {
+            let length = indium_tls_certificate(tls, Int32(all.count), &der, Int32(der.count))
+            guard length > 0 else { break }
+            all.append(Data(der.prefix(Int(length))))
+        }
+        return all
     }
 
     // MARK: Reading

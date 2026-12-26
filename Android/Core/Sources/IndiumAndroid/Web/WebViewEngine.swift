@@ -1,9 +1,9 @@
 import DMCore
 import DMRuntime
 import DMSniff
+import DMSockets
 import DMWeb
 import Foundation
-import SocketProxy
 
 /// Android's web view behind the web port (DMWeb). It is in Kotlin (`web/`): this end keeps what the port means, and tells it
 /// what to do. A page has a number, by which both ends know it.
@@ -17,8 +17,8 @@ final class WebViewEngine: WebEngine {
     private var last = 0
 
     /// The key of the app's own certificates: the web views take them (`OwnCertificates.kt`).
-    let key = ProxyKey()
-    let network: SocketNetwork
+    let key = SocketProxyKey()
+    let network: SocketProxyNetwork
     let crossing: Crossing
 
     /// The channel's name in a page: another one at each start.
@@ -32,7 +32,7 @@ final class WebViewEngine: WebEngine {
     private var taken: [(user: String, url: String, at: Date)] = []
 
     init() {
-        network = SocketNetwork(key, trust: SystemTrust().judge)
+        network = SocketProxyNetwork(key: key, trust: SystemTrust().judge)
         crossing = Crossing(network)
         crossing.cameToNothing = { request, code in Task { @MainActor [weak self] in self?.nothingCame(request, code) { $0.own.number == request.uid } } }
     }

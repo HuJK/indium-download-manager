@@ -8,32 +8,31 @@ import FoundationNetworking
 /// The proxy all web views of the app have. Android has one for the whole app, and it is the profiles that are to have
 /// different ways: they say who they are, and this sends each on by its own (`WebRoute`), which may change at any time.
 /// What goes straight is only passed on, TLS and all: the site sees the web view itself.
-public final class Crossing: @unchecked Sendable {
+final class Crossing: @unchecked Sendable {
     /// Who a profile is, and how the web view knows who asks.
-    public let credential = WebProxyCredential()
-    public let realm = UUID().uuidString
+    let credential = WebProxyCredential()
+    let realm = UUID().uuidString
     /// A page load that came to nothing, which was answered with 204 (`WebProxyServer.cameToNothing`); by the profile's number.
-    public var cameToNothing: (@Sendable (WebProxyRequest, URLError.Code?) -> Void)?
+    var cameToNothing: (@Sendable (WebProxyRequest, URLError.Code?) -> Void)?
 
     private let network: any WebProxyNetwork
-    private let queue = DispatchQueue(label: "indium.crossing")
     private let lock = NSLock()
     private var listener: (any WebProxyListener)?
     private var routes: [Int: WebRoute] = [:]
     /// Why a tunnel did not come about: the web view does not say.
     private var failures: [(profile: Int, authority: WebProxyAuthority, code: URLError.Code)] = []
 
-    public init(_ network: any WebProxyNetwork) { self.network = network }
+    init(_ network: any WebProxyNetwork) { self.network = network }
 
-    public func start(failed: @escaping @Sendable () -> Void) async throws -> UInt16 {
-        let listener = try await network.listen(queue, accept: { [weak self] in self?.accept($0) }, failed: failed)
+    func start(failed: @escaping @Sendable () -> Void) async throws -> UInt16 {
+        let listener = try await network.listen({ [weak self] in self?.accept($0) }, failed: failed)
         lock.withLock { self.listener = listener }
         return listener.port
     }
 
-    public func set(_ route: WebRoute, for profile: Int) { lock.withLock { routes[profile] = route } }
+    func set(_ route: WebRoute, for profile: Int) { lock.withLock { routes[profile] = route } }
 
-    public func failure(_ profile: Int, host: String, port: Int) -> URLError.Code? {
+    func failure(_ profile: Int, host: String, port: Int) -> URLError.Code? {
         let authority = WebProxyAuthority(host: host.lowercased(), port: port)
         return lock.withLock { failures.last { $0.profile == profile && $0.authority == authority }?.code }
     }
@@ -46,9 +45,14 @@ public final class Crossing: @unchecked Sendable {
         }
     }
 
-    private func accept(_ connection: any WebProxyConnection) {
-        let stream = WebProxyStream(connection)
-        Task { do { try await serve(stream) } catch { stream.close() } }
+    private func accept(_ link: any WebProxyLink) {
+        let stream = WebProxyStream(link: link)
+        Task {
+            do {
+                try await stream.open()
+                try await serve(stream)
+            } catch { stream.close() }
+        }
     }
 
     private static func answer(_ status: Int, _ fields: [WebProxyHead.Field] = []) -> Data { WebProxyHead.response(status: status, fields: fields + [.init("Content-Length", "0")]).serialized }
@@ -75,9 +79,9 @@ public final class Crossing: @unchecked Sendable {
     private func open(_ authority: WebProxyAuthority, _ profile: Int) async throws -> WebProxyStream {
         switch lock.withLock({ routes[profile] ?? .none }) {
         case .none: throw URLError(.cannotConnectToHost)
-        case .direct: return WebProxyStream(try await network.connect(authority.host, port: UInt16(clamping: authority.port), seconds: 30, secure: nil))
+        case .direct: return try await open(authority.host, UInt16(clamping: authority.port), patience: 30)
         case let .proxy(port, user, password):
-            let stream = WebProxyStream(try await network.connect("127.0.0.1", port: port, seconds: 5, secure: nil))
+            let stream = try await open("127.0.0.1", port, patience: 5)
             let who = Data("\(user):\(password)".utf8).base64EncodedString(), to = (authority.host.contains(":") ? "[\(authority.host)]" : authority.host) + ":\(authority.port)"
             stream.write(WebProxyHead.request(method: "CONNECT", target: to, fields: [.init("Host", to), .init("Proxy-Authorization", "Basic " + who)]).serialized)
             guard let answer = try await stream.head(), answer.status == 200 else {
@@ -86,6 +90,12 @@ public final class Crossing: @unchecked Sendable {
             }
             return stream
         }
+    }
+
+    private func open(_ host: String, _ port: UInt16, patience: Int) async throws -> WebProxyStream {
+        let stream = WebProxyStream(link: network.link(to: host, port: port, tls: nil, patience: patience))
+        try await stream.open()
+        return stream
     }
 
     private func reason(_ error: any Error) -> URLError.Code { (error as? URLError)?.code ?? network.failure(of: error) }
@@ -127,7 +137,27 @@ public final class Crossing: @unchecked Sendable {
     }
 
     private static func join(_ a: WebProxyStream, _ b: WebProxyStream) {
-        WebProxyStream.pump(a, b)
-        WebProxyStream.pump(b, a)
+        carry(a, b)
+        carry(b, a)
+    }
+
+    /// One way; whoever is slow slows the other.
+    private static func carry(_ from: WebProxyStream, _ to: WebProxyStream) {
+        Task {
+            do {
+                while true {
+                    if !from.buffer.isEmpty {
+                        let bytes = from.buffer
+                        from.buffer.removeAll()
+                        try await to.send(bytes)
+                    }
+                    guard try await from.fill() else { break }
+                }
+                to.finish()
+            } catch {
+                from.close()
+                to.close()
+            }
+        }
     }
 }

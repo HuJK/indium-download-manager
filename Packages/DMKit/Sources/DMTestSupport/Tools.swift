@@ -10,6 +10,10 @@ extension Process {
         executableURL = found
         self.arguments = arguments
         #else
+        #if os(Android)
+        // It has few of them. (Elsewhere a test may add a place to PATH after this.)
+        guard (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").contains(where: { FileManager.default.isExecutableFile(atPath: "\($0)/\(tool)") }) else { return false }
+        #endif
         executableURL = envProgram
         self.arguments = [tool] + arguments
         #endif

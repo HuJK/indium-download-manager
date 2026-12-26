@@ -1,8 +1,10 @@
 // swift-tools-version: 5.10
+import Foundation
 import PackageDescription
 
 // DMSockets: the local proxy of web pages (DMKit's DMSniff) on POSIX sockets and OpenSSL, for the platforms that have no
-// Network and Security of Apple's. Linux uses the system's OpenSSL, zlib and Brotli.
+// Network and Security of Apple's. Linux uses the system's OpenSSL, zlib and Brotli; Android has CTLS in its libindiumcurl.so,
+// with the BoringSSL and the Brotli that are in there (Android/scripts/build-curl.sh).
 // - CTLS:      TLS and content codings as state machines: bytes go in, bytes come out
 // - DMSockets: the connections (SocketLink) and what the proxy asks of a platform (SocketProxyNetwork)
 #if os(Windows)
@@ -10,7 +12,9 @@ import PackageDescription
 let tls: [Target] = [.systemLibrary(name: "CTLS", path: "Sources/CTLSWindows")]
 let settings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/windows-x64"])]
 #else
-let tls: [Target] = [
+// (Android is built on Linux as well: its folders are in INDIUM_LIBRARIES.)
+let isInCurl = (Context.environment["INDIUM_LIBRARIES"] ?? "").split(separator: ":").contains { FileManager.default.fileExists(atPath: "\($0)/../include/indiumcurl/ctls.h") }
+let tls: [Target] = isInCurl ? [.systemLibrary(name: "CTLS", path: "Sources/CTLSAndroid")] : [
     .systemLibrary(name: "COpenSSL", pkgConfig: "openssl", providers: [.apt(["libssl-dev"])]),
     .target(name: "CTLS", dependencies: ["COpenSSL"], linkerSettings: [.linkedLibrary("ssl"), .linkedLibrary("crypto"), .linkedLibrary("z"), .linkedLibrary("brotlidec")]),
 ]

@@ -144,12 +144,6 @@ private fun Browser(it: JSONObject) {
             Sheet(close) { Page(panel.getString("title"), close, isLarge = false, leading = { BarButton("xmark", t("Close"), onClick = close) }, fill = { WebView(if (panel.isNull("page")) null else panel.getInt("page"), Modifier.weight(1f).fillMaxWidth().imePadding()) }) {} }
         }
     }
-    it.text("question")?.let { question ->
-        Alert(t("Download"), question, { send("answer", "no") }) {
-            cancel({ send("answer", "no") }) { Text(t("Cancel")) }
-            default({ send("answer", "yes") }) { Text(t("Download")) }
-        }
-    }
 }
 
 @Composable

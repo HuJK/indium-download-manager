@@ -475,7 +475,7 @@ final class StreamEngineTests: XCTestCase {
         XCTAssertTrue(coordinator.playsUnfinished(entry, in: id))
         XCTAssertEqual(engine.film(id, entry), FilmTimes(span: 0..<12), "all of it is known from the playlist")
         XCTAssertNil(store.task(id)?.entries.first?.knownBytes)
-        try await wait("three segments") { try Clip.frames(try XCTUnwrap(self.engine.readable(id, entry, from: 0)).file).count == 6 }
+        try await wait("three segments") { self.engine.readable(id, entry, from: 0).flatMap { try? Clip.frames($0.file).count } == 6 }
         gate.open()
         let task = await finish(id)
         XCTAssertEqual(try output(task), (0..<12).map { "f\($0)@\($0).0" })

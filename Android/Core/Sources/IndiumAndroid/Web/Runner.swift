@@ -161,7 +161,6 @@ struct BrowserScreen: Encodable {
     /// The scripts of the page: what the menu's second page has.
     var scripts: [Section]?
     var running: Int
-    var question: String?
     var panel: Panel?
 
     @MainActor
@@ -190,7 +189,6 @@ struct BrowserScreen: Encodable {
         toolbar = (manifest.screen?.browser?.toolbar ?? []).map {
             Button(id: $0.id, symbol: $0.icon ?? "puzzlepiece.extension", title: $0.title, badge: browser.badges[$0.id], isEnabled: $0.panel != nil || browser.hasOperationLogic)
         }
-        question = browser.window.confirmation?.message
         panel = runner.panel.map { Panel(title: $0.item.title ?? manifest.name, page: ($0.page.page as? WebViewPage)?.number) }
 
         menu = []
@@ -272,7 +270,6 @@ extension Runner {
             // A panel opens; a button without one is the operation logic's (`toolbar` event).
             if item.panel != nil { browser.window.panel = item } else { browser.pressed(item) }
         case "closePanel": browser.window.panel = nil
-        case "answer": browser.window.confirmation?.answer(text == "yes")
         case "menu": choose(text, browser, model)
         default: Kotlin.log("unknown command: browser/\(what)", error: true)
         }

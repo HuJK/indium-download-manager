@@ -82,7 +82,7 @@ public struct TestSocket: Sendable {
     public func write(_ bytes: UnsafeRawBufferPointer) -> Int? {
         #if os(Windows)
         let count = Int(send(handle, bytes.baseAddress!.assumingMemoryBound(to: CChar.self), Int32(bytes.count), 0))
-        #elseif canImport(Glibc)
+        #elseif canImport(Glibc) || canImport(Android)
         let count = send(handle, bytes.baseAddress!, bytes.count, Int32(MSG_NOSIGNAL))
         #else
         let count = send(handle, bytes.baseAddress!, bytes.count, 0)

@@ -37,8 +37,8 @@ int indium_tls_write(indium_tls *_Nonnull tls, const void *_Nonnull bytes, int c
 /// Says that nothing more comes.
 void indium_tls_end(indium_tls *_Nonnull tls);
 
-/// The server's certificate (DER): its length; 0: it has none, or it does not fit.
-int indium_tls_certificate(indium_tls *_Nonnull tls, unsigned char *_Nonnull der, int size);
+/// A certificate the server sent (DER), its own first: the length; 0: there is no such one, or it does not fit.
+int indium_tls_certificate(indium_tls *_Nonnull tls, int index, unsigned char *_Nonnull der, int size);
 int indium_tls_problem(indium_tls *_Nonnull tls);
 
 /// The public key of a certificate (DER) on P-256, uncompressed (65 bytes); 0: it is another kind.

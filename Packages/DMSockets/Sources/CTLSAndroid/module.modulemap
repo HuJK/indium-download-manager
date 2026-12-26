@@ -1,0 +1,6 @@
+// Our libcurl has it (Android/scripts/build-curl.sh); its folder goes to the build as `-Xlinker -L...`.
+module CTLS [system] {
+    header "../CTLS/include/ctls.h"
+    link "indiumcurl"
+    export *
+}

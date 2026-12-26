@@ -7,6 +7,8 @@ import XCTest
 import Glibc
 // An enumeration there.
 private let SOCK_STREAM = Int32(Glibc.SOCK_STREAM.rawValue), SOCK_DGRAM = Int32(Glibc.SOCK_DGRAM.rawValue)
+#elseif canImport(Android)
+import Android
 #endif
 
 /// The containers' name server, asked over its own loopback sockets.

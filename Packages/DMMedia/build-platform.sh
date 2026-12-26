@@ -264,6 +264,7 @@ step configure "$WORK/ffmpeg" "PKG_CONFIG_LIBDIR='$prefix/lib/pkgconfig' '$SRC/f
 grep -q '^#define FFMPEG_LICENSE "LGPL' "$WORK/ffmpeg/config.h" || die "FFmpeg is not under the LGPL"
 # Both write how they were configured into the library, with the paths of this computer.
 python3 -I "$bridge/unpath.py" "$WORK/ffmpeg/config.h" "$WORK/" "$SRC/"
+[ -z "${ANDROID_NDK_HOME:-}" ] || python3 -I "$bridge/unpath.py" "$WORK/ffmpeg/config.h" "$ANDROID_NDK_HOME/" "$SRC/"
 echo "$platform: ffmpeg"
 make -C "$WORK/ffmpeg" -j"$jobs" > "$WORK/ffmpeg.log" 2>&1 || { grep -E '\berror|Error' "$WORK/ffmpeg.log" | head -20; die "ffmpeg failed: $WORK/ffmpeg.log"; }
 
