@@ -95,7 +95,7 @@ public enum ScriptAttachment {
     /// The script plugins `host`'s browser lets run, by name. `plugins` should be the enabled ones.
     public static func available(for host: InstalledPlugin, among plugins: [InstalledPlugin],
                                  isRevoked: (String) -> Bool) -> [AttachableScript] {
-        guard let attach = host.manifest.operation?.browser?.attach else { return [] }
+        guard let attach = host.manifest.screen?.browser?.attach else { return [] }
         return plugins.compactMap { plugin -> AttachableScript? in
             guard plugin.id != host.id, plugin.manifest.type == .script, !plugin.manifest.attachedScripts.isEmpty,
                   let declared = attach.mode(for: plugin.id) else { return nil }

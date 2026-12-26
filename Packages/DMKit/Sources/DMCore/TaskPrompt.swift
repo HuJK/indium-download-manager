@@ -36,6 +36,8 @@ public struct TaskPrompt: Codable, Hashable, Sendable, Identifiable {
         case form
         /// Which of these files to download.
         case files
+        /// A folder of the user's, wherever it is.
+        case folder
         /// A website, which the program watches through a page object.
         case web
         /// A page of the plug-in's own.
@@ -54,6 +56,8 @@ public struct TaskPrompt: Codable, Hashable, Sendable, Identifiable {
     public var fields: [PluginField]?
     /// The answer to `files`: the places in this list of what the user ticked.
     public var files: [OfferedFile]?
+    /// For `folder`: the program is to change what is in it.
+    public var writes: Bool?
     public var url: URL?
     /// An HTML file in the plug-in's folder, and what it is told.
     public var entry: String?

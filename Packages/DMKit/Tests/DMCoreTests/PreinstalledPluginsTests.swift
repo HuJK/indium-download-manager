@@ -53,7 +53,7 @@ final class PreinstalledPluginsTests: XCTestCase {
 
     func testTheNewerVersionStays() throws {
         let registry = start()
-        registry.saveSettings(["home": .string("https://a.test")], for: "official/web")
+        try registry.saveSettings(["home": .string("https://a.test")], for: "official/web")
         try registry.install(from: write("web", "0.6.0", to: root.appendingPathComponent("store")), namespace: "official")
         XCTAssertEqual(versions(start())["official/web"], "0.6.0", "the store's is newer")
         try write("web", "0.10.0", to: bundled)

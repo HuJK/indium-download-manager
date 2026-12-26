@@ -55,7 +55,7 @@ public final class PickedFile: TaskHandle {
 
     /// Puts a copy into a task's folder.
     public func save(_ path: String, in folder: URL) throws {
-        let target = try EngineFolder.url(path, in: folder), fm = FileManager.default
+        let target = try EngineFolder.url(path, in: folder, making: true), fm = FileManager.default
         try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
         try fm.copyItem(at: file, to: target)

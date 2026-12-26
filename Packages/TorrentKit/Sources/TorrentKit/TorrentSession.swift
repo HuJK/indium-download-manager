@@ -298,11 +298,13 @@ public final class TorrentSession: @unchecked Sendable {
 
     public var isClosed: Bool { withSession(true) { _ in false } }
 
+    static let label = RunLabel(EngineRef.libtorrent.id)
+
     private func withSession<T>(_ fallback: T, _ body: (OpaquePointer) throws -> T) rethrows -> T {
         lock.lock()
         defer { lock.unlock() }
         guard let raw else { return fallback }
-        return try body(raw)
+        return try CrashRecorder.run(Self.label) { try body(raw) }
     }
 
     // MARK: Session
@@ -341,6 +343,8 @@ public final class TorrentSession: @unchecked Sendable {
                 let box = NotifyBox(handler)
                 ltb_session_set_alert_notify(s, { ctx in
                     guard let ctx else { return }
+                    // libtorrent's own thread, on which it does nearly all it does.
+                    CrashRecorder.mark(TorrentSession.label)
                     Unmanaged<NotifyBox>.fromOpaque(ctx).takeUnretainedValue().handler()
                 }, Unmanaged.passUnretained(box).toOpaque())
                 notifyBox = box // keep alive until replaced (libtorrent drops the old callback first)

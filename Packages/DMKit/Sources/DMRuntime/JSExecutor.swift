@@ -1,4 +1,5 @@
 import CQuickJS
+import DMCore
 import Foundation
 
 /// A dedicated thread with a FIFO task queue and a timer list: the event loop of one JS runtime.
@@ -19,9 +20,12 @@ final class JSExecutor: @unchecked Sendable {
     private var stopping = false
     private var thread: Thread?
 
-    init(name: String, stackSize: Int) {
+    init(name: String, stackSize: Int, label: RunLabel? = nil) {
         // The thread keeps the executor alive until stop() lets run() return.
-        let thread = Thread { [self] in run() }
+        let thread = Thread { [self] in
+            if let label { CrashRecorder.mark(label) }
+            run()
+        }
         thread.name = name
         thread.stackSize = stackSize
         thread.qualityOfService = .userInitiated

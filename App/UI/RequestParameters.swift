@@ -61,6 +61,7 @@ struct RequestParameters: View {
             drafts[parameter.name] = text
             if request.set(parameter, to: text) { unreadable.remove(id(parameter)) } else { unreadable.insert(id(parameter)) }
         }), prompt: Text(prompt(parameter)), axis: .vertical)
+            .labelsHidden()
             .lineLimit(1...8)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()

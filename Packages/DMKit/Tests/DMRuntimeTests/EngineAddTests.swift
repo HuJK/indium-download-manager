@@ -65,11 +65,11 @@ final class EngineAddTests: XCTestCase {
         }
         let declaration = try XCTUnwrap(EngineDeclaration.plugin(plugin))
         if plugin.manifest.type == .daemon {
-            let engine = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data-" + plugin.manifest.id), context: context)
+            let engine = PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data-" + plugin.manifest.id), context: context)
             (engine.coordinator, engine.desk) = (coordinator, desk)
             coordinator.register(engine, declaration: declaration)
         } else {
-            let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store, context: context)
+            let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store, context: context)
             (engine.coordinator, engine.desk) = (coordinator, desk)
             coordinator.register(engine, declaration: declaration)
         }
@@ -171,7 +171,7 @@ final class EngineAddTests: XCTestCase {
             let id = daemon ? "slowd" : "slow"
             let plugin = try plug(id, daemon: daemon, #""parameters": ["url", "firewall"], "accepts": { "schemes": ["\#(id)"] }, "#,
                                   "indium.engine.onStart(() => {}); indium.engine.onAdd(() => { indium.log('\(id) asked'); return new Promise(() => {}); });")
-            let engine = coordinator.engine(for: plugin.engineRef!) as? DaemonEngine
+            let engine = coordinator.engine(for: plugin.engineRef!) as? PluginDaemonEngine
             engine?.idleTimeout = 0.1
             let asking = Task { try await coordinator.workOut(EngineOffer(TaskRequest(url: URL(string: "\(id):x")!))) }
             await wait("asked") { logs.entries.contains { $0.1 == "\(id) asked" } }

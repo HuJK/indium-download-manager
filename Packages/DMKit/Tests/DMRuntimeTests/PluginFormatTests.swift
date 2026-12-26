@@ -92,15 +92,15 @@ final class PluginFormatTests: XCTestCase {
         registry.secrets = secrets
         let plugin = try registry.install(from: dir, namespace: "local")
         XCTAssertEqual(registry.missingSettings(for: plugin.id).map(\.name), ["token"])
-        registry.setSetting("token", value: .string("s3cret"), for: plugin.id)
+        try registry.setSetting("token", value: .string("s3cret"), for: plugin.id)
         XCTAssertEqual(registry.settingValues(for: plugin.id)["token"], .string("s3cret"))
         XCTAssertTrue(registry.missingSettings(for: plugin.id).isEmpty)
         // Saved together: whoever listens hears of it once, and of nothing when nothing changed.
         var heard: [SettingsChange] = []
         registry.onSettingChange = { id, change in XCTAssertEqual(id, plugin.id); heard.append(change) }
-        registry.saveSettings(["token": .string("s3cret")], for: plugin.id)
+        try registry.saveSettings(["token": .string("s3cret")], for: plugin.id)
         XCTAssertTrue(heard.isEmpty)
-        registry.saveSettings(["token": .string("new")], for: plugin.id)
+        try registry.saveSettings(["token": .string("new")], for: plugin.id)
         XCTAssertEqual(heard, [SettingsChange(settings: ["token": .string("new")], changed: ["token"])])
         let file = layout.pluginStateDir.appendingPathComponent("local__needs/settings.json")
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "a secret is not written with the settings")
@@ -546,7 +546,7 @@ final class PluginFormatTests: XCTestCase {
 
     /// The engine of a plugin, as the app registers it.
     private func run(_ plugin: InstalledPlugin) throws {
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
     }

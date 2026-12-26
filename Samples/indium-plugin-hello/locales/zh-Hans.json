@@ -18,12 +18,18 @@
     "Folder task (two files)": "文件夹任务（两个文件）",
     "JSON and PNG from httpbin.org, in a folder named as in the settings": "来自 httpbin.org 的 JSON 和 PNG，放进设置中指定名称的文件夹",
     "Download Folder": "下载文件夹",
+    "Your folder": "你的文件夹",
+    "List Files": "列出文件",
+    "Write a File": "写入文件",
+    "Choose Another Folder": "选择其他文件夹",
     "Permission check": "权限检查",
     "Asks the operation logic to connect to example.com, which isn't declared; it should be refused": "让操作逻辑连接到没有声明的 example.com，应该会被拒绝",
     "Test": "测试",
     "Error: ": "错误：",
     "Task made: ": "已创建任务：",
     "Canceled": "已取消",
+    "No files": "没有文件",
+    "Written: ": "已写入：",
     "Not refused (this shouldn't happen)": "没有被拒绝（不应该发生）"
   }
 }

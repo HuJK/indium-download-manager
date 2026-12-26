@@ -27,15 +27,15 @@ public struct JSRuntimeConfiguration: Sendable {
     public var logger: PluginLogger
     /// Used to name the runtime's thread.
     public var name: String
+    /// Whose work its thread does.
+    public var label: RunLabel?
     /// The plugin's login data for `fetch(url, { credentials: "jar" })` (plan section 9); nil when
     /// the plugin declared `cookies: none`.
     public var cookieJar: CookieJar?
-    /// ffmpeg and ffprobe, for the programs of tasks.
-    public var media: (any MediaCore)?
 
     public init(memoryLimit: Int = 64 << 20, defaultTimeout: TimeInterval = 30,
                 network: NetworkPolicy = .denyAll, policy: LivePolicy? = nil, taskRules: [FirewallRules]? = nil, transport: any HTTPTransport = URLSessionTransport.shared,
-                maxResponseSize: Int = 64 << 20, logger: @escaping PluginLogger = { _, _ in },
+                maxResponseSize: Int = 64 << 20, logger: PluginLogger = .none,
                 name: String = "js") {
         self.memoryLimit = memoryLimit
         self.defaultTimeout = defaultTimeout
@@ -71,7 +71,7 @@ public final class JSRuntimeHost: @unchecked Sendable {
 
     public init(configuration: JSRuntimeConfiguration = JSRuntimeConfiguration()) {
         self.configuration = configuration
-        executor = JSExecutor(name: "DMRuntime.\(configuration.name)", stackSize: Self.threadStackSize)
+        executor = JSExecutor(name: "DMRuntime.\(configuration.name)", stackSize: Self.threadStackSize, label: configuration.label)
         let state = self.state, executor = self.executor
         executor.async { [weak self] in
             do {
@@ -139,6 +139,12 @@ public final class JSRuntimeHost: @unchecked Sendable {
         executor.async { state.engine?.syncOps[name] = handler }
     }
 
+    /// A sync op with bytes both ways, `__host_bytes(name, json, bytes)`. The bytes are there only during the call.
+    func registerBytesOp(_ name: String, _ handler: @escaping (JSHostValue, Data) throws -> Data) {
+        let state = self.state
+        executor.async { state.engine?.bytesOps[name] = handler }
+    }
+
     /// Adds an async op callable from JS as `__host_async(name, json)`, which returns a Promise.
     public func registerAsyncOp(_ name: String, _ handler: @escaping JSAsyncOp) {
         let state = self.state
@@ -177,14 +183,19 @@ public final class JSRuntimeHost: @unchecked Sendable {
         guard !wasClosed else { return }
         // The runtime is only freed by the task queued below, so the pointer is still valid here.
         if let runtime { qjs_request_interrupt(runtime) }
-        let state = self.state
+        let state = self.state, over = self.over
         executor.async {
             state.engine?.close()
             state.engine = nil
             state.bodies.removeAll()
+            over.happened()
         }
         executor.stop()
     }
+
+    private let over = Event()
+    /// Comes back once it was closed and nothing in it runs any more.
+    package func gone() async { await over.wait() }
 
     private func didCreateRuntime(_ runtime: OpaquePointer) {
         lock.withLock { self.runtime = runtime }

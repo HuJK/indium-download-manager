@@ -17,6 +17,7 @@ public final class BackgroundTransferService: NSObject, TransferService, @unchec
     private let stagingDir: URL
     private let lock = NSLock()
     private var cancelling = Set<UUID>()
+    private var isQuitting = false
 
     /// - Parameters:
     ///   - background: false gives a default session (tests).
@@ -124,11 +125,23 @@ public final class BackgroundTransferService: NSObject, TransferService, @unchec
         }
     }
 
-    private func resumeFile(_ id: UUID) -> URL {
+    /// The app ends, and its transfers with it (`URLSessionEngine.quit`).
+    public func quit() async {
+        lock.withLock { isQuitting = true }
+        await withTaskGroup(of: Void.self) { group in
+            for case let download as URLSessionDownloadTask in await session.allTasks {
+                group.addTask { [self] in
+                    if let data = await download.cancelByProducingResumeData(), let id = id(of: download) { try? data.write(to: resumeFile(id), options: .atomic) }
+                }
+            }
+        }
+    }
+
+    private nonisolated func resumeFile(_ id: UUID) -> URL {
         stagingDir.appendingPathComponent("transfer-\(id.uuidString).resume")
     }
 
-    private func id(of task: URLSessionTask) -> UUID? { task.taskDescription.flatMap(UUID.init(uuidString:)) }
+    private nonisolated func id(of task: URLSessionTask) -> UUID? { task.taskDescription.flatMap(UUID.init(uuidString:)) }
 
     @MainActor
     private func fail(_ id: UUID, _ message: String) {
@@ -168,7 +181,7 @@ extension BackgroundTransferService: URLSessionDownloadDelegate {
         do {
             try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
             try? FileManager.default.removeItem(at: staged)
-            try FileManager.default.moveItem(at: location, to: staged)
+            try FileManager.default.takeDownload(location, to: staged)
         } catch {
             let message = error.localizedDescription
             Task { @MainActor in self.fail(id, message) }
@@ -187,6 +200,7 @@ extension BackgroundTransferService: URLSessionDownloadDelegate {
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if error != nil, lock.withLock({ isQuitting }) { return }
         guard let error, let id = id(of: task) else { return }
         let cancelled = lock.withLock { cancelling.remove(id) != nil }
         if cancelled { return }

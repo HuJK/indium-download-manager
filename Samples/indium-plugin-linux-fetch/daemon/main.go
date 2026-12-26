@@ -1,6 +1,6 @@
 // The sample daemon of Indium's Linux environment (plan section 13): a segmented HTTP downloader
-// that runs in its own container. It speaks the app's line protocol (one JSON object per line) on
-// 127.0.0.1:$INDIUM_PORT; see Packages/DMKit/Sources/DMLinux/LinuxDaemonEngine.swift.
+// that runs in its own container. The app connects to the vsock port $INDIUM_PORT; both call each other's functions (those of
+// Wasm/wit/indium.wit) with one JSON object per line.
 //
 // mfetch://host/path downloads http://host/path; mfetchs:// is https.
 package main
@@ -37,6 +37,13 @@ var (
 	mu    sync.Mutex
 	jobs  = map[string]*job{}
 	known []any
+
+	// Answers the app still owes, by the number of the question.
+	waiting sync.Map
+	asked   atomic.Int64
+	// The plug-in's own texts in the user's language, and that language.
+	language atomic.Value
+	texts    atomic.Value
 )
 
 type job struct {
@@ -58,44 +65,51 @@ func send(v any) {
 	}
 }
 
-func report(name string, args object) { send(object{"type": "op", "op": name, "args": args}) }
+// tell calls a function of the app's and does not wait: without an id there is no reply.
+func tell(method string, params object) {
+	send(object{"type": "call", "method": method, "params": params})
+}
 
-func logf(level, format string, args ...any) {
-	send(object{"type": "log", "level": level, "message": fmt.Sprintf(format, args...)})
+// ask calls a function of the app's and waits for what it gives back.
+func ask(method string, params object) (any, error) {
+	id, answer := asked.Add(1), make(chan object, 1)
+	waiting.Store(id, answer)
+	send(object{"type": "call", "id": id, "method": method, "params": params})
+	reply := <-answer
+	if e, ok := reply["error"].(object); ok {
+		return nil, errors.New(str(e["message"]))
+	}
+	return reply["result"], nil
 }
 
 func main() {
-	port, token := os.Getenv("INDIUM_PORT"), os.Getenv("INDIUM_TOKEN")
-	listener, err := net.Listen("tcp", "127.0.0.1:"+port)
+	port, _ := strconv.ParseUint(os.Getenv("INDIUM_PORT"), 10, 32)
+	accept, err := listenVsock(uint32(port))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "listen:", err)
 		os.Exit(1)
 	}
-	fmt.Println("linux-fetch listening on", listener.Addr(), runtime.Version())
+	fmt.Println("linux-fetch listening on port", port, runtime.Version())
 	for {
-		conn, err := listener.Accept()
+		conn, err := accept()
 		if err != nil {
-			continue
+			fmt.Fprintln(os.Stderr, "accept:", err)
+			os.Exit(1)
 		}
-		serve(conn, token)
+		serve(conn)
 	}
 }
 
-// The app's hello: its language and texts are those of locales/<language>.json, by the English in the code.
-var greeting atomic.Value
-
-// t is a text in the user's language.
+// t is a text in the user's language: those of locales/<language>.json, by the English in the code.
 func t(english string) string {
-	if hello, ok := greeting.Load().(object); ok {
-		if texts, ok := hello["texts"].(map[string]any); ok && str(texts[english]) != "" {
-			return str(texts[english])
-		}
+	if known, ok := texts.Load().(object); ok && str(known[english]) != "" {
+		return str(known[english])
 	}
 	return english
 }
 
-// One connection from the app at a time; nothing is answered before its hello.
-func serve(conn net.Conn, token string) {
+// One connection from the app at a time; it begins with its hello.
+func serve(conn *os.File) {
 	defer conn.Close()
 	lines := bufio.NewScanner(conn)
 	lines.Buffer(make([]byte, 64*1024), 32<<20)
@@ -103,14 +117,20 @@ func serve(conn net.Conn, token string) {
 		return
 	}
 	var hello object
-	if json.Unmarshal(lines.Bytes(), &hello) != nil || hello["type"] != "hello" || hello["token"] != token {
-		fmt.Fprintln(os.Stderr, "a connection without the token was refused")
+	if json.Unmarshal(lines.Bytes(), &hello) != nil || hello["type"] != "hello" {
 		return
 	}
-	greeting.Store(hello)
 	outMu.Lock()
 	out = json.NewEncoder(conn)
 	outMu.Unlock()
+	go func() {
+		if found, err := ask("context.texts", object{}); err == nil {
+			texts.Store(found)
+		}
+		if found, err := ask("context.language", object{}); err == nil && found != nil {
+			language.Store(found)
+		}
+	}()
 	for lines.Scan() {
 		var message object
 		if json.Unmarshal(lines.Bytes(), &message) == nil {
@@ -128,50 +148,48 @@ func serve(conn net.Conn, token string) {
 }
 
 func handle(m object) {
-	switch m["type"] {
-	case "tasks":
-		list, _ := m["tasks"].([]any)
+	if m["type"] == "reply" {
+		if number, ok := m["id"].(float64); ok {
+			if answer, ok := waiting.LoadAndDelete(int64(number)); ok {
+				answer.(chan object) <- m
+			}
+		}
+		return
+	}
+	params, _ := m["params"].(object)
+	switch m["method"] {
+	case "daemon.tasks":
+		list, _ := params["tasks"].([]any)
 		mu.Lock()
 		known = list
 		mu.Unlock()
-	case "event":
-		payload, _ := m["payload"].(object)
-		switch m["event"] {
-		case "start":
-			start(payload)
-		case "stop":
-			mu.Lock()
-			if j := jobs[str(payload["task"])]; j != nil {
-				j.cancel()
-				j.state = "stopped"
-			}
-			mu.Unlock()
+	case "engine.start":
+		begin, _ := params["begin"].(object)
+		start(begin)
+	case "engine.stop":
+		mu.Lock()
+		if j := jobs[str(params["task"])]; j != nil {
+			j.cancel()
+			j.state = "stopped"
 		}
-	case "call":
-		id, method, params := m["id"], str(m["method"]), m["params"]
-		go func() {
-			result, err := call(method, params)
-			reply := object{"type": "reply", "id": id}
-			if err != nil {
-				reply["error"] = err.Error()
-			} else {
-				reply["result"] = result
-			}
-			send(reply)
-		}()
+		mu.Unlock()
+	case "engine.add":
+		offer, _ := params["offer"].(object)
+		go answer(m["id"], func() (any, error) { return add(str(offer["url"])) })
+	case "daemon.request":
+		asked, _ := params["request"].(object)
+		go answer(m["id"], func() (any, error) { return request(asked), nil })
 	}
 }
 
-func call(method string, params any) (any, error) {
-	p, _ := params.(object)
-	switch method {
-	case "add":
-		request, _ := p["request"].(object)
-		return add(str(request["url"]))
-	case "request":
-		return request(p), nil
+func answer(id any, work func() (any, error)) {
+	result, err := work()
+	if err != nil {
+		// A MessageError is for the user to read as it is.
+		send(object{"type": "reply", "id": id, "error": object{"name": "MessageError", "message": err.Error()}})
+		return
 	}
-	return nil, errors.New("unknown method " + method)
+	send(object{"type": "reply", "id": id, "result": result})
 }
 
 func str(v any) string {
@@ -276,7 +294,7 @@ func add(input string) (any, error) {
 	if h.size >= 0 {
 		file["size"] = h.size
 	}
-	return object{"files": []any{file}}, nil
+	return object{"files": object{"files": []any{file}}}, nil
 }
 
 func start(p object) {
@@ -286,7 +304,7 @@ func start(p object) {
 	files, _ := p["files"].([]any)
 	requests, _ := descriptor["requests"].([]any)
 	if id == "" || len(files) == 0 || len(requests) == 0 {
-		report("state", object{"task": id, "failed": t("There is no file to download")})
+		tell("report.state", object{"task": id, "state": object{"failed": t("There is no file to download")}})
 		return
 	}
 	first, _ := files[0].(object)
@@ -319,11 +337,11 @@ func start(p object) {
 			// Stopped by the app.
 		case err != nil:
 			j.state = "failed"
-			report("state", object{"task": id, "failed": err.Error()})
+			tell("report.state", object{"task": id, "state": object{"failed": err.Error()}})
 		default:
 			j.state = "completed"
-			report("files", object{"task": id, "files": []any{object{"path": rel, "size": j.total, "received": j.total}}})
-			report("state", object{"task": id, "state": "completed"})
+			tell("report.files", object{"task": id, "files": []any{object{"path": rel, "size": j.total, "received": j.total}}})
+			tell("report.state", object{"task": id, "state": "completed"})
 		}
 	}()
 }
@@ -457,12 +475,11 @@ func progress(j *job, done <-chan struct{}) {
 			got := j.received.Load()
 			rate := float64(got-last) / now.Sub(lastAt).Seconds()
 			last, lastAt = got, now
-			args := object{"task": j.id, "received": got, "rate": int64(rate),
-				"info": object{"connections": strconv.Itoa(j.connections)}}
+			amounts := object{"received": got, "rate": int64(rate), "info": object{"connections": strconv.Itoa(j.connections)}}
 			if j.total >= 0 {
-				args["expected"] = j.total
+				amounts["expected"] = j.total
 			}
-			report("progress", args)
+			tell("report.progress", object{"task": j.id, "progress": amounts})
 		}
 	}
 }
@@ -474,21 +491,20 @@ func request(p object) any {
 	query, _ := url.ParseQuery(str(p["query"]))
 	switch {
 	case reqPath == "/api/texts":
-		hello, _ := greeting.Load().(object)
-		return reply(200, "application/json", object{"language": hello["language"], "texts": hello["texts"]})
+		return reply(200, "application/json", object{"language": language.Load(), "texts": texts.Load()})
 	case reqPath == "/api/status":
 		return reply(200, "application/json", status())
 	case reqPath == "/api/probe":
 		return reply(200, "application/json", probeNetwork(query.Get("proto"), query.Get("host"), query.Get("port")))
 	case reqPath == "/" || reqPath == "/index.html":
-		return object{"status": 200, "headers": object{"content-type": "text/html; charset=utf-8"}, "body": page}
+		return object{"status": 200, "headers": object{"content-type": "text/html; charset=utf-8"}, "body": []byte(page)}
 	}
 	return reply(404, "application/json", object{"error": "not found"})
 }
 
 func reply(status int, kind string, value any) any {
 	body, _ := json.Marshal(value)
-	return object{"status": status, "headers": object{"content-type": kind + "; charset=utf-8"}, "body": string(body)}
+	return object{"status": status, "headers": object{"content-type": kind + "; charset=utf-8"}, "body": body}
 }
 
 func status() any {

@@ -31,8 +31,8 @@ public final class TaskStore {
     public func subtasks(of id: UUID) -> [DownloadTask] { subtasks.filter { $0.parent == id } }
 
     /// The task that holds this entry: `hint` when it does, otherwise whichever task has it.
-    public func taskID(holding entryID: UUID, hint: UUID) -> UUID? {
-        if let task = task(hint), task.entries.contains(where: { $0.id == entryID }) { return hint }
+    public func taskID(holding entryID: UUID, hint: UUID? = nil) -> UUID? {
+        if let hint, let task = task(hint), task.entries.contains(where: { $0.id == entryID }) { return hint }
         return allTasks.first { $0.entries.contains { $0.id == entryID } }?.id
     }
 
@@ -160,49 +160,59 @@ extension TaskStore {
     /// and marks the entry completed (or failed if the move fails). Shared by all engines.
     public func placeFinishedFile(taskID: UUID, entryID: UUID, staged: URL, suggestedName: String?,
                                   layout: StorageLayout) {
-        let fm = FileManager.default
-        guard let owner = self.taskID(holding: entryID, hint: taskID), let task = task(owner),
-              let entry = task.entries.first(where: { $0.id == entryID }) else {
-            try? fm.removeItem(at: staged)
+        guard let owner = self.taskID(holding: entryID, hint: taskID) else {
+            try? FileManager.default.removeItem(at: staged)
             return
         }
-        let taskID = owner
-        // A name the task was added with (the user's, the plugin's) stays; only a nameless one takes the server's.
-        let named = !entry.name.isEmpty
-        let fallback = suggestedName.map { FileNames.sanitize($0) }
-            ?? FileNames.name(from: entry.request.url) ?? "download"
-        let target = FileNames.unique(layout.destination(for: entry, in: task, fallbackName: fallback))
-        do {
-            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try fm.moveItem(at: staged, to: target)
+        placeFinishedFiles(taskID: owner, [entryID: staged], suggestedName: suggestedName, layout: layout)
+    }
+
+    /// Several of one task: there may be thousands, and the task changes once.
+    public func placeFinishedFiles(taskID: UUID, _ files: [UUID: URL], suggestedName: String? = nil, layout: StorageLayout) {
+        let fm = FileManager.default
+        guard let task = task(taskID) else { return files.values.forEach { try? fm.removeItem(at: $0) } }
+        let root = layout.root(for: task).standardizedFileURL.path
+        var changes: [UUID: (inout TaskEntry) -> Void] = [:], usedLogin = false, wasNamed = true
+        for entry in task.entries {
+            guard let staged = files[entry.id] else { continue }
+            // A name the task was added with (the user's, the plugin's) stays; only a nameless one takes the server's.
+            let named = !entry.name.isEmpty
+            let fallback = suggestedName.map { FileNames.sanitize($0) }
+                ?? FileNames.name(from: entry.request.url) ?? "download"
+            let target = FileNames.unique(layout.destination(for: entry, in: task, fallbackName: fallback))
+            do {
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.moveItem(at: staged, to: target)
+            } catch {
+                try? fm.removeItem(at: staged)
+                changes[entry.id] = {
+                    $0.state = .failed
+                    $0.error = error.localizedDescription
+                }
+                continue
+            }
             let size = (try? fm.attributesOfItem(atPath: target.path)[.size] as? Int64) ?? nil
-            let root = layout.root(for: task).standardizedFileURL.path
-            let saved = target.standardizedFileURL.path
-            updateEntry(task: taskID, entry: entryID) {
-                let name = task.placedName(of: entry)
+            let saved = target.standardizedFileURL.path, name = task.placedName(of: entry)
+            (usedLogin, wasNamed) = (usedLogin || entry.request.usesCookieJar, wasNamed && named)
+            changes[entry.id] = {
                 $0.name = name.isEmpty ? target.lastPathComponent : name
                 $0.savedPath = saved.hasPrefix(root + "/") ? String(saved.dropFirst(root.count + 1)) : target.lastPathComponent
                 if let size { ($0.receivedBytes, $0.expectedBytes, $0.isEstimate) = (size, size, nil) }
                 $0.state = .completed
                 $0.error = nil
             }
-            // The login works: when it runs out another time, the user is asked again.
-            if entry.request.usesCookieJar {
-                for id in [taskID, task.parent].compactMap({ $0 }) where self.task(id)?.signedInAgain == true { update(id) { $0.signedInAgain = nil } }
-            }
+        }
+        guard !changes.isEmpty else { return }
+        update(taskID) { task in
+            for i in task.entries.indices { changes[task.entries[i].id]?(&task.entries[i]) }
             // A one-file task added without a name is called by the file it got; a title the task was
             // added with (the user's in the new-task window) stays, and so does that of one that became
             // several files (an archive unpacked).
-            if !named, let updated = self.task(taskID), updated.kind != .folder, updated.entries.count == 1,
-               let name = updated.entries.first?.name {
-                update(taskID) { $0.title = name }
-            }
-        } catch {
-            try? fm.removeItem(at: staged)
-            updateEntry(task: taskID, entry: entryID) {
-                $0.state = .failed
-                $0.error = error.localizedDescription
-            }
+            if !wasNamed, task.kind != .folder, task.entries.count == 1, let name = task.entries.first?.name { task.title = name }
+        }
+        // The login works: when it runs out another time, the user is asked again.
+        if usedLogin {
+            for id in [taskID, task.parent].compactMap({ $0 }) where self.task(id)?.signedInAgain == true { update(id) { $0.signedInAgain = nil } }
         }
     }
 }

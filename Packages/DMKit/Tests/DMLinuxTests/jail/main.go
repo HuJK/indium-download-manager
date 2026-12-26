@@ -94,7 +94,8 @@ func main() {
 		got("no processes in /proc")
 	}
 	for pid := 1; pid < 200; pid++ {
-		if !own[pid] && syscall.Kill(pid, 0) == nil {
+		// A thread of its own, which Go began after the list above, is none of the others'.
+		if !own[pid] && syscall.Kill(pid, 0) == nil && !strings.Contains(read("/proc/"+strconv.Itoa(pid)+"/cmdline"), "attacker") {
 			got("may signal process %d", pid)
 		}
 	}

@@ -141,6 +141,14 @@ void indium_media_exit(int status) {
     pthread_exit(nullptr);
 }
 
+void indium_media_begin_log(void) {
+    static bool const begun = [] {
+        av_log_set_callback(log);
+        return true;
+    }();
+    (void)begun;
+}
+
 int indium_media_run(char const *tool, int argc, char const *const *argv, indium_media_host const *host) {
     Run run;
     run.host = host;
@@ -149,11 +157,7 @@ int indium_media_run(char const *tool, int argc, char const *const *argv, indium
     run.arguments.push_back(nullptr);
     {
         std::unique_lock<std::mutex> held(lock());
-        static bool const begun = [] {
-            av_log_set_callback(log);
-            return true;
-        }();
-        (void)begun;
+        indium_media_begin_log();
         runs().push_back(&run);
         turn().wait(held, [&] {
             if (run.stopped) return true;

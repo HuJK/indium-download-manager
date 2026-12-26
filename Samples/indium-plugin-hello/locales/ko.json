@@ -18,12 +18,18 @@
     "Folder task (two files)": "폴더 작업(파일 2개)",
     "JSON and PNG from httpbin.org, in a folder named as in the settings": "httpbin.org의 JSON 및 PNG를 설정에서 지정한 이름의 폴더에 저장",
     "Download Folder": "폴더 다운로드",
+    "Your folder": "내 폴더",
+    "List Files": "파일 목록 보기",
+    "Write a File": "파일 쓰기",
+    "Choose Another Folder": "다른 폴더 선택",
     "Permission check": "권한 확인",
     "Asks the operation logic to connect to example.com, which isn't declared; it should be refused": "선언되지 않은 example.com에 연결하도록 동작 로직에 요청합니다. 거부되어야 정상입니다",
     "Test": "테스트",
     "Error: ": "오류: ",
     "Task made: ": "생성된 작업: ",
     "Canceled": "취소됨",
+    "No files": "파일 없음",
+    "Written: ": "기록됨: ",
     "Not refused (this shouldn't happen)": "거부되지 않음(발생하면 안 되는 상황)"
   }
 }

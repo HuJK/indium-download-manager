@@ -7,6 +7,7 @@ import DMMarket
 /// plugins are installed and updated from, one line each, all equal (user decision 2026-12-22).
 struct SourcesView: View {
     @Environment(AppModel.self) private var model
+    @Environment(PageState.self) private var pages
     @State private var shown: UpdateSource?
     @State private var removing: UpdateSource?
 
@@ -15,10 +16,7 @@ struct SourcesView: View {
             Section {
                 ForEach(model.markets.sources) { source in
                     SourceRow(source: source) { shown = source }
-                        .swipeActions {
-                            // Not `role: .destructive`: the row would go before the user confirmed.
-                            Button { removing = source } label: { Label("Delete", systemImage: "trash") }.tint(.red).labelStyle(.iconOnly)
-                        }
+                        .deletes("Delete") { removing = source }
                 }
                 .onMove { from, to in
                     var ids = model.markets.sources.map(\.id)
@@ -38,7 +36,7 @@ struct SourcesView: View {
             // The handles to change the order.
             ToolbarItem(placement: .primaryAction) { if model.markets.sources.count > 1 { EditButton() } }
             ToolbarItem(placement: .primaryAction) {
-                Button { model.addingSource = AddSourceRequest() } label: { Image(systemName: "plus") }
+                Button { pages.addingSource = AddSourceRequest() } label: { Image(systemName: "plus") }
                     .accessibilityLabel("Add Source")
             }
         }
@@ -151,12 +149,6 @@ private struct RemoveSourceAlert: ViewModifier {
     }
 }
 
-/// The Add Source window is open; `text` is filled in when a directory's page linked to it.
-struct AddSourceRequest: Identifiable {
-    let id = UUID()
-    var text = ""
-}
-
 /// One line to paste, like adding a source to a side-loading store. The app looks what is there and checks
 /// the signature; the user compares the key's fingerprint and adds it.
 struct AddSourceView: View {
@@ -172,7 +164,7 @@ struct AddSourceView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            GroupedForm {
                 if !model.markets.missingPresets.isEmpty {
                     Section("Default Sources") {
                         ForEach(model.markets.missingPresets) { preset in
@@ -185,10 +177,11 @@ struct AddSourceView: View {
                     }
                 }
                 Section {
-                    TextField("https://...", text: $text, axis: .vertical)
+                    TextField("https://...", text: $text, prompt: Text(verbatim: "https://..."), axis: .vertical)
+                        .labelsHidden()
                         .keyboardType(.URL).submitLabel(.search).onSubmit(look)
                     if needsKey {
-                        TextField("Public Key (base64)", text: $key, axis: .vertical).font(.callout.monospaced())
+                        TextField("Public Key (base64)", text: $key, prompt: Text("Public Key (base64)"), axis: .vertical).labelsHidden().font(.callout.monospaced())
                     }
                     if looking {
                         ProgressView()

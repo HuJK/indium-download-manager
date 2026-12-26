@@ -115,6 +115,24 @@ final class Ed2kEngineTests: XCTestCase {
         }
     }
 
+    /// A mistake in the engine (a Rust panic) ends the engine, not the app, and it can be started again.
+    func testAMistakeInTheEngineEndsOnlyTheEngine() async throws {
+        var said: [String] = []
+        engine.onBroken = { said.append($0) }
+        let task = try add(link(Data("one".utf8), "one.bin"))
+        try await wait("added") { await downloads().map(\.name) == ["one.bin"] }
+        await Ed2kSession.shared.breakIt()
+        try await wait("heard of") { !said.isEmpty }
+        XCTAssertTrue(said.first?.hasPrefix("asked to (src/lib.rs:") == true, "\(said)")
+        XCTAssertEqual(store.task(task)?.state, .failed)
+        await Ed2kSession.shared.finished()
+        let ended = await Ed2kSession.shared.status()
+        XCTAssertNil(ended)
+        engine.start(task)
+        try await wait("going on") { await downloads().map(\.status) == ["downloading"] }
+        XCTAssertEqual(store.task(task)?.state, .downloading)
+    }
+
     /// A list of files: as text, and as eMule writes it.
     func testACollectionIsAListOfFiles() async throws {
         let names = ["\u{7B2C}\u{4E00}.mkv", "100% | b.bin"], hash = "31D6CFE0D16AE931B73C59D7E0C089C0", other = "00112233445566778899AABBCCDDEEFF"

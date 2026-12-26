@@ -1,7 +1,7 @@
 import WebKit
 import XCTest
 
-/// `App/Browser/FullscreenScript.js` in a real WebKit page: the app hears which video is about to go full screen and what
+/// `DMApp/Core/Browser/FullscreenScript.js` in a real WebKit page: the app hears which video is about to go full screen and what
 /// it plays, and the video waits. (That the system's own button is noticed needs an iPhone: checked in the simulator.)
 @MainActor
 final class FullscreenScriptTests: XCTestCase {

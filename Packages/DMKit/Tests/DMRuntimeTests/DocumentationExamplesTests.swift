@@ -36,7 +36,28 @@ final class DocumentationExamplesTests: XCTestCase {
 
     func testEveryExampleIsTested() throws {
         let names = try FileManager.default.contentsOfDirectory(atPath: Self.folder.path).filter { !$0.hasPrefix(".") }
-        XCTAssertEqual(names.sorted(), ["album", "bookmarks", "inbox", "locker", "parts", "pictures"])
+        XCTAssertEqual(names.sorted(), ["album", "bookmarks", "hello", "hello-linux", "hello-wasm", "inbox", "locker", "parts", "pictures"])
+    }
+
+    /// Each function of the interface the other runtimes use is named where the pages explain it, and nothing else is.
+    func testThePagesHaveTheWholeInterface() throws {
+        let source = Self.folder.appendingPathComponent("../../../Wasm/wit/indium.wit").standardizedFileURL
+        let camel = { (name: Substring) -> String in
+            let words = name.drop { $0 == "%" }.split(separator: "-")
+            return String(words[0]) + words.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
+        }
+        var interface = "", there: Set<String> = []
+        for line in try String(contentsOf: source, encoding: .utf8).split(separator: "\n") {
+            if let name = line.firstMatch(of: #/^interface ([a-z-]+) \{/#) { interface = camel(name.1) }
+            if let name = line.firstMatch(of: #/^  (%?[a-z-]+): (async )?func\(/#) { there.insert("\(interface).\(camel(name.1))") }
+        }
+        XCTAssertGreaterThan(there.count, 90)
+        var named: Set<String> = []
+        for page in try FileManager.default.contentsOfDirectory(at: Self.folder.appendingPathComponent("../content/docs").standardizedFileURL, includingPropertiesForKeys: nil) where page.pathExtension == "md" {
+            for match in try String(contentsOf: page, encoding: .utf8).matches(of: #/\{\{(?:call|called) ([^}]+)\}\}/#) { named.formUnion(match.1.split(separator: " ").map(String.init)) }
+        }
+        XCTAssertEqual(there.subtracting(named).sorted(), [], "not in the pages")
+        XCTAssertEqual(named.subtracting(there).sorted(), [], "not in the interface")
     }
 
     /// The pages themselves: every `indium.*` they name is there, and every piece of plugin.json they show is
@@ -47,12 +68,13 @@ final class DocumentationExamplesTests: XCTestCase {
         XCTAssertFalse(pages.isEmpty)
         let runtime = JSRuntimeHost(configuration: JSRuntimeConfiguration(defaultTimeout: 10))
         defer { runtime.close() }
+        runtime.registerSyncOp("app.now") { _ in .object([:]) }
         _ = try await runtime.evaluate(try Prelude.source("indium"), filename: "indium.js")
         var functions = 0, manifests = 0
         for page in pages {
             let text = try String(contentsOf: page, encoding: .utf8), name = page.lastPathComponent
             for path in Set(text.matches(of: #/indium((?:\.[A-Za-z][A-Za-z0-9]*)+)/#).map { String($0.1.dropFirst()) }) {
-                if ["settings.", "js", "go"].contains(where: { path.hasPrefix($0) }) { continue } // a plugin's own values, file names
+                if ["settings.", "js", "wit"].contains(where: { path.hasPrefix($0) }) { continue } // a plugin's own values, file names
                 let there = try await runtime.evaluate("'\(path)'.split('.').reduce((at, key) => at == null ? at : at[key], indium) !== undefined", as: Bool.self)
                 XCTAssertTrue(there, "\(name): indium.\(path)")
                 functions += 1
@@ -86,6 +108,7 @@ final class DocumentationExamplesTests: XCTestCase {
         let folder = Self.folder.appendingPathComponent("../content/docs").standardizedFileURL
         let runtime = JSRuntimeHost(configuration: JSRuntimeConfiguration(defaultTimeout: 10))
         defer { runtime.close() }
+        runtime.registerSyncOp("app.now") { _ in .object([:]) }
         _ = try await runtime.evaluate(try Prelude.source("indium"), filename: "indium.js")
         let all = try await runtime.evaluate("""
         Object.entries(Object.getOwnPropertyDescriptors(indium)).flatMap(([name, { value }]) =>
@@ -111,6 +134,16 @@ final class DocumentationExamplesTests: XCTestCase {
             return []
         }
         return missing(shown, try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(read)), "").sorted()
+    }
+
+    func testHello() async throws {
+        try run(try install("hello"))
+        let found = try await coordinator.workOut(EngineOffer(TaskRequest(url: URL(string: "hello://world")!)))
+        XCTAssertEqual(found.files.map(\.name), ["world.txt"])
+        let id = try await coordinator.make("hello://world")
+        try await waitUntil("the file is written") { [.completed, .failed].contains(self.store.task(id)?.state) }
+        XCTAssertEqual(store.task(id)?.state, .completed, store.task(id)?.entries.first?.error ?? "")
+        XCTAssertEqual(try String(contentsOf: layout.downloadsRoot.appendingPathComponent("world.txt"), encoding: .utf8), "Hello")
     }
 
     func testAlbum() async throws {
@@ -201,7 +234,7 @@ final class DocumentationExamplesTests: XCTestCase {
     func testLocker() async throws {
         let plugin = try install("locker"), file = "https://dl.locker.example/secret.zip"
         StubTransport.stub(file, .init(body: Data("inside".utf8)))
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         let desk = ProgramDesk(coordinator: coordinator), user = FakeUser(), page = FakePage()
         var opened = 0
         desk.prompter = user
@@ -236,7 +269,7 @@ final class DocumentationExamplesTests: XCTestCase {
     /// Its program ended while the subtask went on: all it gets is another start.
     func testLockerStartedAgain() async throws {
         let plugin = try install("locker"), ref = plugin.engineRef!
-        let engine = ScriptEngine(ref: ref, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: ref, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
         for (state, error) in [(TaskState.completed, nil), (.failed, "HTTP 404")] as [(TaskState, String?)] {
@@ -261,7 +294,7 @@ final class DocumentationExamplesTests: XCTestCase {
     func testInbox() async throws {
         let plugin = try install("inbox")
         for name in ["1", "2", "3"] { StubTransport.stub("https://a.test/\(name).txt", .init(body: Data(name.utf8))) }
-        let engine = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
+        let engine = PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
         engine.idleTimeout = 0.3
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
@@ -303,7 +336,7 @@ final class DocumentationExamplesTests: XCTestCase {
     }
 
     private func run(_ plugin: InstalledPlugin) throws {
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
     }

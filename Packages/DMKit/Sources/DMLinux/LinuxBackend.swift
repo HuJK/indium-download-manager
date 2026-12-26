@@ -1,5 +1,6 @@
 import CFirewall
 import DMCore
+import DMRuntime
 import Foundation
 #if canImport(CIndiumLinux)
 import CIndiumLinux
@@ -36,6 +37,13 @@ public final class LinuxBackend: @unchecked Sendable {
         #endif
     }
 
+    /// Programs run as code of this computer, not interpreted: for an app that may make code while it runs. Set before the
+    /// first program; without the right to do so they are interpreted all the same. iOS lets no app do so.
+    public static var translates: Bool {
+        get { getenv("ISH_JIT").map { String(cString: $0) } == "1" }
+        set { setenv("ISH_JIT", newValue ? "1" : "0", 1) }
+    }
+
     private let queue = DispatchQueue(label: "indium.linux.backend", qos: .userInitiated)
     private let lock = NSLock()
     private var booted = false
@@ -48,8 +56,9 @@ public final class LinuxBackend: @unchecked Sendable {
 
     /// Runs a backend call on its queue.
     func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async { continuation.resume(with: Result { try work() }) }
+        let label = RunLabel.current
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try CrashRecorder.run(label, work) }) }
         }
     }
 
@@ -58,15 +67,18 @@ public final class LinuxBackend: @unchecked Sendable {
         return result
     }
 
-    /// Boots on the filesystem in `folder`; sockets the guests make go under `temporary`.
-    func boot(folder: URL, temporary: URL) throws {
+    /// Sockets the guests make go under `temporary`.
+    func boot(temporary: URL) throws {
         #if canImport(CIndiumLinux)
         if lock.withLock({ booted }) { return }
-        try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
-        _ = try Self.check(ilx_boot(folder.path, temporary.path, { _, container, _, status in
+        Self.answerMounts()
+        setenv("ISH_JIT", "0", 0) // unless `translates`
+        _ = try Self.check(ilx_boot(temporary.path, { _, container, _, status in
             LinuxBackend.shared.exited(container, status)
         }, nil))
+        CrashRecorder.ask { ilx_current() }
+        ilx_on_failure { CrashRecorder.note(String(cString: $0!)) }
         lock.withLock { booted = true }
         #else
         throw LinuxError(19, L("This platform has no Linux environment"))
@@ -152,6 +164,8 @@ public final class LinuxBackend: @unchecked Sendable {
     }
 
     func release(_ number: Int32) {
+        setHandles(nil, for: number)
+        CrashRecorder.container(number, nil)
         lock.withLock {
             numbers.remove(number)
             policies[number] = nil
@@ -176,44 +190,168 @@ public final class LinuxBackend: @unchecked Sendable {
 
     // MARK: Calls (on the queue)
 
-    func importArchive(_ archive: URL, into guest: String) throws {
+    /// Makes a read-only layer out of an archive (tar or zip). Not on the queue: it needs no backend.
+    static func makeLayer(_ archive: URL, at layer: URL) throws {
         #if canImport(CIndiumLinux)
         var message = [CChar](repeating: 0, count: 512)
-        let result = ilx_import_archive(archive.path, guest, &message, message.count)
-        _ = try Self.check(result, String(cString: message))
+        let result = ilx_make_image(archive.path, layer.path, &message, message.count)
+        _ = try check(result, String(cString: message))
         #endif
     }
 
-    func removeTree(_ guest: String) throws {
+    /// Throws when a folder of `upper` would take the place of a link in `lower`, and hide all that is behind it.
+    static func checkLayers(_ upper: URL, over lower: URL) throws {
         #if canImport(CIndiumLinux)
-        _ = try Self.check(ilx_remove_tree(guest))
+        var message = [CChar](repeating: 0, count: 512)
+        let result = ilx_check_layers(upper.path, lower.path, &message, message.count)
+        _ = try check(result, String(cString: message))
         #endif
     }
 
-    func prepareRoot(_ root: String) throws {
+    /// A root at `root`: what is written goes to `store`, over `layers`, uppermost first.
+    func openRoot(_ root: String, store: URL, layers: [URL]) throws {
         #if canImport(CIndiumLinux)
-        _ = try Self.check(ilx_prepare_root(root))
+        let paths = layers.map { strdup($0.path) }
+        defer { paths.forEach { free($0) } }
+        let result = (paths.map { UnsafePointer($0) } + [nil]).withUnsafeBufferPointer { ilx_root_open(root, store.path, $0.baseAddress) }
+        _ = try Self.check(result)
         #endif
     }
 
-    /// Symbolic links cannot be made there: the app follows paths in it too (`EngineFolder`).
-    func mount(_ host: URL, at guest: String) throws {
+    /// Saves it and unmounts everything in it. Throws while a process has something open there.
+    func closeRoot(_ root: String) throws {
+        #if canImport(CIndiumLinux)
+        _ = try Self.check(ilx_root_close(root))
+        #endif
+    }
+
+    func openVolume(_ path: String, in root: String, store: URL) throws {
+        #if canImport(CIndiumLinux)
+        _ = try Self.check(ilx_volume_open(root, path, store.path), path)
+        #endif
+    }
+
+    /// Copies what is at `path` now into a new store.
+    func fillVolume(_ path: String, in root: String, store: URL) throws {
+        #if canImport(CIndiumLinux)
+        _ = try Self.check(ilx_volume_fill(root, path, store.path), path)
+        #endif
+    }
+
+    /// The files a store that is not in use holds, `limit` at most. - isRoot: it is a root's, not a volume's
+    static func files(in store: URL, isRoot: Bool, limit: Int) -> [String] {
+        final class Found { var paths: [String] = []; let limit: Int; init(_ limit: Int) { self.limit = limit } }
+        let found = Found(limit)
+        #if canImport(CIndiumLinux)
+        _ = ilx_store_list(store.path, isRoot, { context, path in
+            let found = Unmanaged<Found>.fromOpaque(context!).takeUnretainedValue()
+            found.paths.append(String(cString: path!))
+            return found.paths.count < found.limit
+        }, Unmanaged.passUnretained(found).toOpaque())
+        #endif
+        return found.paths
+    }
+
+    /// Writes what is only in memory.
+    func save() {
+        #if canImport(CIndiumLinux)
+        ilx_sync()
+        #endif
+    }
+
+    /// Shows a folder of the app's at `path`, with the names its disk takes. Links cannot be made there: the app follows paths
+    /// in it too (`EngineFolder`).
+    func mount(_ host: URL, in root: String, at path: String) throws {
         #if canImport(CIndiumLinux)
         EngineFolder.removeLinks(in: host)
-        _ = try Self.check(ilx_mount(host.path, guest))
+        _ = try Self.check(Self.withAbilities(of: host) { ilx_mount(root, path, host.path, &$0) }, path)
         #endif
     }
 
-    /// The host folder shown at `guest` has another place now.
-    func moved(_ host: URL, at guest: String) throws {
+    #if canImport(CIndiumLinux)
+    /// What a folder's disk can do, as the bridge has it.
+    private static func withAbilities<T>(of folder: URL, readOnly: Bool = false, _ work: (inout ilx_folder) -> T) -> T {
+        let can = FolderAbilities(of: folder)
+        return can.type.withCString { type in
+            can.forbidden.withCString { forbidden in
+                var folder = ilx_folder()
+                folder.type = type
+                folder.case_sensitive = can.caseSensitive ? 1 : 0
+                folder.normalized = can.normalized ? 1 : 0
+                folder.forbidden = forbidden
+                folder.reserved = can.reserved ? 1 : 0
+                folder.max_name = Int32(can.maxName)
+                folder.max_file = UInt64(can.maxFile ?? 0)
+                folder.sparse = can.sparse ? 1 : 0
+                folder.permissions = can.permissions ? 1 : 0
+                folder.read_only = readOnly ? 1 : 0
+                return work(&folder)
+            }
+        }
+    }
+    #endif
+
+    // MARK: Settings
+
+    /// What `/indium/settings` of a root has: each value as text, nothing after it. nil: none of that name.
+    func setting(_ name: String, _ value: Data?, in root: String) throws {
         #if canImport(CIndiumLinux)
-        _ = try Self.check(ilx_mount_moved(host.path, guest))
+        let result = value.map { value in value.withUnsafeBytes { ilx_setting(root, name, $0.baseAddress ?? UnsafeRawPointer(bitPattern: 1), value.count) } }
+            ?? ilx_setting(root, name, nil, 0)
+        _ = try Self.check(result, name)
         #endif
     }
 
-    func unmount(_ guest: String) {
+    // MARK: Handles
+
+    /// What the program of a container has, which it may mount itself: `mount -t indium <id> <folder>`.
+    private static let handles = Handles()
+    private final class Handles: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tables: [Int32: HandleFiles] = [:]
+        subscript(_ container: Int32) -> HandleFiles? {
+            get { lock.withLock { tables[container] } }
+            set { lock.withLock { tables[container] = newValue } }
+        }
+    }
+
+    /// - Parameter files: nil: the program is over.
+    func setHandles(_ files: HandleFiles?, for container: Int32) { Self.handles[container] = files }
+
+    /// The program has it no more: nothing is reached any more where it mounted it.
+    func unmountHandle(_ id: String, of container: Int32) {
         #if canImport(CIndiumLinux)
-        _ = ilx_umount(guest)
+        ilx_unmount_handle(container, id)
+        #endif
+    }
+
+    /// Asked by the kernel, on the container's thread. The same table as for the functions of the handle (`HandleFiles`), so nothing
+    /// can be mounted that could not be used with those.
+    /// (Nothing in the user's folder is touched: a link there leads to a place in the container.)
+    private static func answerMounts() {
+        #if canImport(CIndiumLinux)
+        ilx_set_handles { container, id, answer, tell in
+            guard let id, let files = LinuxBackend.handles[container] else { return -2 } // ENOENT
+            let name = String(cString: id)
+            do {
+                let (item, folder) = try files.place(name)
+                LinuxBackend.withAbilities(of: folder, readOnly: !item.writable) { tell?(answer, folder.path, &$0) }
+                return 0
+            } catch { return files[name] == nil ? -2 : -6 } // ENXIO: its disk is not connected
+        }
+        #endif
+    }
+
+    /// The host folder shown at `path` has another place now.
+    func moved(_ host: URL, in root: String, at path: String) throws {
+        #if canImport(CIndiumLinux)
+        _ = try Self.check(ilx_mount_moved(root, path, host.path))
+        #endif
+    }
+
+    func unmount(_ path: String, in root: String) {
+        #if canImport(CIndiumLinux)
+        _ = ilx_umount(root, path)
         #endif
     }
 
@@ -223,10 +361,19 @@ public final class LinuxBackend: @unchecked Sendable {
         static let udp = NetworkFlags(rawValue: 1 << 1)
         static let listen = NetworkFlags(rawValue: 1 << 2)
         static let anyHost = NetworkFlags(rawValue: 1 << 3)
+        /// Not of the network: /dev/video0 and /dev/video1.
+        static let video = NetworkFlags(rawValue: 1 << 8)
+    }
+
+    /// What /dev/video0 and /dev/video1 do: a `struct ilx_video` that stays (`FFmpeg.videoDevices`). Before anything runs.
+    public func setVideo(_ devices: UnsafeRawPointer) {
+        #if canImport(CIndiumLinux)
+        ilx_set_video(devices.assumingMemoryBound(to: ilx_video.self))
+        #endif
     }
 
     /// Starts the container's first process; its output goes to `output` (a pipe's write end).
-    func start(_ number: Int32, network: NetworkFlags, root: String, argv: [String], env: [String], output: Int32) throws -> Int32 {
+    func start(_ number: Int32, for label: RunLabel = RunLabel("linux"), network: NetworkFlags, root: String, argv: [String], env: [String], output: Int32) throws -> Int32 {
         #if canImport(CIndiumLinux)
         func cStrings(_ strings: [String]) -> [UnsafeMutablePointer<CChar>?] { strings.map { strdup($0) } + [nil] }
         let args = cStrings(argv), envp = cStrings(env)
@@ -234,6 +381,7 @@ public final class LinuxBackend: @unchecked Sendable {
             args.forEach { free($0) }
             envp.forEach { free($0) }
         }
+        CrashRecorder.container(number, label)
         let result = args.map { UnsafePointer($0) }.withUnsafeBufferPointer { a in
             envp.map { UnsafePointer($0) }.withUnsafeBufferPointer { e in
                 ilx_start(number, network.rawValue, root, "/", a.baseAddress, e.baseAddress, output, output)
@@ -242,6 +390,16 @@ public final class LinuxBackend: @unchecked Sendable {
         return try Self.check(result, argv.first ?? "")
         #else
         throw LinuxError(19)
+        #endif
+    }
+
+    /// A stream to a port a program of the container listens on (AF_VSOCK); nil while none does.
+    func connect(_ number: Int32, port: Int) -> Int32? {
+        #if canImport(CIndiumLinux)
+        let fd = ilx_connect(number, UInt32(clamping: port))
+        return fd < 0 ? nil : fd
+        #else
+        nil
         #endif
     }
 

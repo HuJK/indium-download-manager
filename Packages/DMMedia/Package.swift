@@ -9,8 +9,6 @@ let package = Package(
     products: [.library(name: "DMMedia", targets: ["DMMedia"])],
     dependencies: [
         .package(path: "../DMKit"),
-        // As DMKit: the tests write their modules as text.
-        .package(url: "https://github.com/swiftwasm/WasmKit.git", exact: "0.2.2"),
     ],
     targets: [
         .binaryTarget(name: "IndiumMedia", path: "../../Vendor/IndiumMedia.xcframework"),
@@ -19,9 +17,8 @@ let package = Package(
             "DMMedia",
             .product(name: "DMCore", package: "DMKit"),
             .product(name: "DMRuntime", package: "DMKit"),
-            .product(name: "DMWasm", package: "DMKit"),
+            .product(name: "DMLinux", package: "DMKit"),
             .product(name: "DMTestSupport", package: "DMKit"),
-            .product(name: "WAT", package: "WasmKit"),
-        ]),
+        ], exclude: ["video"]),
     ]
 )

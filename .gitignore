@@ -8,6 +8,8 @@ xcuserdata/
 # SwiftPM
 .build/
 .build-*/
+# A link to the fork, made by Linux/build.sh
+Linux/subprojects/
 .swiftpm/
 Packages/DMKit/.build*/
 
@@ -33,6 +35,9 @@ Samples/dev-server/www/market/
 Samples/dev-server/www/media/
 Samples/dev-server/.devkey
 Samples/dev-server/.devkey-author*
+
+# Built by Wasm/build.sh
+Packages/DMKit/Binaries/IndiumWasm.xcframework/
 
 # Built by scripts/build-libtorrent.sh (libtorrent xcframework, source cache)
 Vendor/

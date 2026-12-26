@@ -24,6 +24,12 @@ public enum FileNames {
             .joined(separator: "/")
     }
 
+    /// A path inside a task's folder as an engine said it: its files are there under these names. Only what is no plain
+    /// relative path is made one.
+    public static func kept(_ path: String) -> String {
+        path.isEmpty ? "" : (try? EngineFolder.parts(path).joined(separator: "/")) ?? sanitizePath(path)
+    }
+
     /// A file name without its ending ("a.tar.gz" and "a.mp4" are "a"). An ending is letters and digits,
     /// with a letter: "Film 2.0", "Mr. Fox" and "Film.2026" have none.
     public static func stem(_ name: String) -> String {
@@ -62,10 +68,13 @@ public enum FileNames {
 public struct StorageLayout: Sendable {
     public let downloadsRoot: URL
     public let supportRoot: URL
+    /// The folders elsewhere that the user saves in.
+    public let places: SavePlaces
 
     public init(downloadsRoot: URL, supportRoot: URL) {
         self.downloadsRoot = downloadsRoot
         self.supportRoot = supportRoot
+        places = SavePlaces(file: supportRoot.appendingPathComponent("places.json"))
     }
 
     public static func standard(fileManager: FileManager = .default) -> StorageLayout {
@@ -89,11 +98,39 @@ public struct StorageLayout: Sendable {
         resumeDataDir.appendingPathComponent(entryID.uuidString + ".resume")
     }
 
-    /// What a task's `directory` and its files' `savedPath` are relative to: the downloads root. A subtask
-    /// works in a folder apart until its files go to the task it works for.
+    /// What a task's `directory` and its files' `savedPath` are relative to: the downloads root, or the folder elsewhere the
+    /// user picked. A subtask works in a folder apart until its files go to the task it works for.
     public func root(for task: DownloadTask) -> URL {
-        guard task.subtask != nil else { return downloadsRoot }
-        return stagingDir.appendingPathComponent("subtasks", isDirectory: true).appendingPathComponent(task.id.uuidString, isDirectory: true)
+        guard task.subtask != nil else { return root(task.outside) }
+        return staging(for: task).appendingPathComponent("subtasks", isDirectory: true).appendingPathComponent(task.id.uuidString, isDirectory: true)
+    }
+
+    /// - Parameter place: of `places`; nil: the downloads root. One that is not connected has a path nothing is at.
+    public func root(_ place: UUID?) -> URL { place.map { places.url($0) ?? SavePlaces.nowhere } ?? downloadsRoot }
+
+    /// Where a task's unfinished files are: on the disk they are for.
+    public func staging(for task: DownloadTask) -> URL {
+        task.outside.map { staging(in: $0, root($0)) } ?? stagingDir
+    }
+
+    /// One for each app that saves there: a disk goes from device to device.
+    private func staging(in place: UUID, _ root: URL) -> URL {
+        root.appendingPathComponent(SavePlaces.unfinished, isDirectory: true).appendingPathComponent(place.uuidString, isDirectory: true)
+    }
+
+    /// Removes what was left unfinished by tasks that are gone (deleted while the disk was not there).
+    /// - Parameter known: the ids of tasks, their files and transfers.
+    func tidy(_ place: UUID, known: Set<String>) {
+        guard let root = places.url(place) else { return }
+        let staging = staging(in: place, root), fm = FileManager.default
+        for folder in [staging, staging.appendingPathComponent("tasks"), staging.appendingPathComponent("subtasks")] {
+            for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where !["tasks", "subtasks"].contains(name) {
+                // "<id>.part", "transfer-<id>.part", "<id>", and "._<id>.part", which the system keeps beside one.
+                let id = name.replacingOccurrences(of: "transfer-", with: "").drop { "._".contains($0) }.prefix(36)
+                if !known.contains(String(id)) { try? fm.removeItem(at: folder.appendingPathComponent(name)) }
+            }
+        }
+        for folder in [staging.appendingPathComponent("tasks"), staging.appendingPathComponent("subtasks"), staging, staging.deletingLastPathComponent()] { rmdir(folder.path) }
     }
 
     /// The folder picked for a task.
@@ -113,17 +150,17 @@ public struct StorageLayout: Sendable {
         }
     }
 
-    /// A folder the user picked under the downloads root (`a/b`, never above it); the root for nil.
-    public func directory(_ relative: String?) -> URL {
+    /// A folder the user picked under a root (`a/b`, never above it); the root for nil.
+    public func directory(_ relative: String?, in place: UUID? = nil) -> URL {
         let path = FileNames.sanitizePath(relative ?? "")
-        return path.isEmpty ? downloadsRoot : downloadsRoot.appendingPathComponent(path, isDirectory: true)
+        return path.isEmpty ? root(place) : root(place).appendingPathComponent(path, isDirectory: true)
     }
 
     /// A folder directly inside `directory` (the downloads root for nil), or nil for a name that would
     /// point anywhere else (empty, ".", "..", or with a separator).
-    public func folder(named name: String, in directory: String? = nil) -> URL? {
+    public func folder(named name: String, in directory: String? = nil, of place: UUID? = nil) -> URL? {
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\") else { return nil }
-        return self.directory(directory).appendingPathComponent(name, isDirectory: true)
+        return self.directory(directory, in: place).appendingPathComponent(name, isDirectory: true)
     }
 
     /// Where an entry's file goes, before collision handling: the task's own folder in the one picked for it, then the
@@ -133,10 +170,11 @@ public struct StorageLayout: Sendable {
         if task.kind == .folder, let folder = task.folderName {
             dir.appendPathComponent(folder, isDirectory: true)
         }
-        let sub = FileNames.sanitizePath(entry.path)
-        if !sub.isEmpty { dir.appendPathComponent(sub, isDirectory: true) }
-        let own = task.placedName(of: entry)
-        let name = own.isEmpty ? fallbackName : FileNames.sanitize(own)
-        return dir.appendingPathComponent(name)
+        // The names are what an engine called its files, or were made for people before: only what this disk does not take
+        // is another.
+        let abilities = FolderAbilities(of: dir)
+        for part in FileNames.kept(entry.path).split(separator: "/") { dir.appendPathComponent(abilities.fitting(String(part)), isDirectory: true) }
+        let own = FileNames.kept(task.placedName(of: entry)).replacingOccurrences(of: "/", with: "_")
+        return dir.appendingPathComponent(abilities.fitting(own.isEmpty ? fallbackName : own))
     }
 }

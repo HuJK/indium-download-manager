@@ -2,6 +2,7 @@ import DMCore
 import DMMedia
 @testable import DMApple
 import DMRuntime
+import DMWeb
 import DMTestSupport
 import Foundation
 
@@ -14,7 +15,8 @@ final class PluginPipeline {
     let coordinator: TaskCoordinator
     let registry: PluginRegistry
     let blobs: GopeedBlobRegistry
-    let pages = PluginWebPages()
+    let web = WebKitEngine()
+    private(set) lazy var pages = PluginWebPages(web)
     private let urlEngine: URLSessionEngine
     private let transfers: BackgroundTransferService
     private(set) var usedProfiles: [UUID] = []
@@ -43,7 +45,7 @@ final class PluginPipeline {
     /// Installs an extension folder as the app does, with these setting values, and registers its engine.
     func install(_ directory: URL, settings: [String: JSONValue] = [:]) throws -> InstalledPlugin {
         let plugin = try registry.install(from: directory, namespace: "local")
-        for (name, value) in settings { registry.setSetting(name, value: value, for: plugin.id) }
+        for (name, value) in settings { try! registry.setSetting(name, value: value, for: plugin.id) }
         coordinator.declare(.gopeed(registry.gopeedExtensions))
         return plugin
     }
@@ -56,7 +58,7 @@ final class PluginPipeline {
             directory: plugin.directory, manifest: manifest,
             settingOverrides: registry.settingValues(for: plugin.id).mapValues(\.any),
             storage: registry.storage(for: plugin.id), network: plugin.networkPolicy,
-            logger: { level, message in print("[\(plugin.id)] \(level.rawValue): \(message.prefix(600))") },
+            logger: PluginLogger { print("[\(plugin.id)] \($0.level.rawValue): \($0.text.prefix(600))") },
             hostVersion: "0.4.0", blobs: blobs, media: FFmpeg(), webViews: pages, webProfile: profile)
     }
 

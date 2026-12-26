@@ -115,7 +115,7 @@ extension TaskCoordinator {
         let parts = path.split(separator: "/").map(String.init), name = parts.last ?? path
         if task.entries.contains(where: { $0.id != entry.id && $0.innerPath.lowercased() == path.lowercased() }) { throw FileNameError.taken(name) }
         // The name of a one-file task's file is the task's to give until the file is placed.
-        if task.canMove { return try edit(task.id, TaskPlacement(title: task.hasOwnTitle ? nil : name, name: name, directory: task.directory)) }
+        if task.canMove { return try edit(task.id, TaskPlacement(title: task.hasOwnTitle ? nil : name, name: name, directory: task.directory, outside: task.outside)) }
         var saved = entry.savedPath, from: URL?, to: URL?
         if let old = saved, let layout {
             // The file may be called otherwise than its entry ("a (1).mp4"): what counts is where it is.

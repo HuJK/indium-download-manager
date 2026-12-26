@@ -18,12 +18,18 @@
     "Folder task (two files)": "フォルダタスク（2つのファイル）",
     "JSON and PNG from httpbin.org, in a folder named as in the settings": "httpbin.orgのJSONとPNGを、設定で指定した名前のフォルダに保存します",
     "Download Folder": "フォルダをダウンロード",
+    "Your folder": "あなたのフォルダ",
+    "List Files": "ファイルを一覧表示",
+    "Write a File": "ファイルを書き込む",
+    "Choose Another Folder": "別のフォルダを選択",
     "Permission check": "権限のチェック",
     "Asks the operation logic to connect to example.com, which isn't declared; it should be refused": "宣言されていないexample.comへの接続を操作ロジックに依頼します。拒否されれば正常です",
     "Test": "テスト",
     "Error: ": "エラー: ",
     "Task made: ": "タスクを作成しました: ",
     "Canceled": "キャンセルされました",
+    "No files": "ファイルはありません",
+    "Written: ": "書き込みました: ",
     "Not refused (this shouldn't happen)": "拒否されませんでした（本来は起こらない動作です）"
   }
 }

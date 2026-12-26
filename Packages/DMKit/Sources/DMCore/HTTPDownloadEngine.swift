@@ -143,8 +143,8 @@ public class HTTPDownloadEngine: DownloadEngine {
     public var playsUnfinished: Bool { true }
 
     public func readable(_ taskID: UUID, _ entryID: UUID, from offset: Int64) -> ReadablePart? {
-        let bytes = parts(entryID).readable(from: offset)
-        return bytes > 0 ? ReadablePart(file: partialFile(entryID), bytes: bytes) : nil
+        let parts = parts(entryID), bytes = parts.readable(from: offset)
+        return bytes > 0 ? ReadablePart(file: parts.file, bytes: bytes) : nil
     }
 
     private func parts(_ entryID: UUID) -> FileParts {
@@ -202,6 +202,11 @@ public class HTTPDownloadEngine: DownloadEngine {
                 $0.state = .failed
                 $0.error = L("This file has to be made by the plug-in and can't be downloaded directly over HTTP")
             }
+            return
+        }
+        // What is there of the file would be taken for lost.
+        if case .gone(let name)? = layout.obstacle(task) {
+            store.updateEntry(task: task.id, entry: entry.id) { ($0.state, $0.error) = (.failed, DiskObstacle.gone(name).message) }
             return
         }
         guard running[entry.id] == nil, !waiting.contains(where: { $0.entryID == entry.id }) else { return }
@@ -336,13 +341,13 @@ public class HTTPDownloadEngine: DownloadEngine {
     // MARK: Files
 
     private func partialFile(_ entryID: UUID) -> URL {
-        layout.stagingDir.appendingPathComponent("\(entryID.uuidString).part")
+        (store.taskID(holding: entryID).flatMap { store.task($0) }.map(layout.staging) ?? layout.stagingDir).appendingPathComponent("\(entryID.uuidString).part")
     }
 
     /// The partial file and its resume record belong to one request; a changed request starts over.
     /// Waits for a download that is still closing the file.
     private func dropPartial(_ entryID: UUID) {
-        let files = [partialFile(entryID), layout.resumeDataFile(for: entryID)]
+        let files = [parts[entryID]?.file ?? partialFile(entryID), layout.resumeDataFile(for: entryID)]
         parts[entryID] = nil
         let remove = { for file in files { try? FileManager.default.removeItem(at: file) } }
         if let closing = stopping[entryID] {

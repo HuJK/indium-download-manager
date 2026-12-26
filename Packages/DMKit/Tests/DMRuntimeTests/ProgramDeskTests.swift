@@ -62,11 +62,11 @@ final class ProgramDeskTests: XCTestCase {
 
     /// A plugin with an engine area only, running.
     @discardableResult
-    private func engine(_ script: String, parameters: String = "", files: [String: String] = [:], timeout: TimeInterval = 60) throws -> (InstalledPlugin, ScriptEngine) {
+    private func engine(_ script: String, parameters: String = "", files: [String: String] = [:], timeout: TimeInterval = 60) throws -> (InstalledPlugin, PluginTaskEngine) {
         let plugin = try install("p", #"""
         "engine": { "env": "js", "entry": "e.js"\#(parameters), "permissions": { "web": { "navigate": ["a.test", "*.a.test"], "sniff": ["mse"] } } }
         """#, files.merging(["e.js": script]) { $1 })
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         engine.desk = desk
         engine.timeout = timeout
@@ -81,6 +81,34 @@ final class ProgramDeskTests: XCTestCase {
     }
 
     private func phase(_ task: DownloadTask) -> String? { store.liveProgress[task.id]?.phase }
+
+    // MARK: Stopping
+
+    /// Paused, and resumed at once: the one that tidies up still is in the folder, and the next is not until it is through.
+    func testAProgramWaitsForTheOneBeforeIt() async throws {
+        let (plugin, _) = try engine("""
+        indium.engine.onStart(async (e) => {
+          const was = await indium.fs.exists('left.txt');
+          await indium.fs.writeText('left.txt', 'x');
+          indium.progress({ phase: 'found ' + was });
+        });
+        indium.engine.onStop(async () => {
+          await new Promise((done) => setTimeout(done, 400));
+          await indium.fs.remove('left.txt');
+        });
+        """)
+        let task = task(plugin)
+        coordinator.add(task)
+        await wait("it works") { self.phase(task) == "found false" }
+        for _ in 0..<2 {
+            coordinator.pause(task.id)
+            coordinator.resume(task.id)
+        }
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let folder = coordinator.folder(for: try XCTUnwrap(store.task(task.id)))
+        XCTAssertEqual(phase(task), "found false", "log: \(logs.entries.map(\.1))")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("left.txt").path), "the one before took it away")
+    }
 
     // MARK: Pages
 
@@ -191,7 +219,7 @@ final class ProgramDeskTests: XCTestCase {
           indium.progress({ phase: said.join() });
         });
         """])
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.coordinator = coordinator
         engine.desk = desk
         coordinator.register(engine, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
@@ -399,7 +427,7 @@ final class ProgramDeskTests: XCTestCase {
           return { files: [{ name: answer.name + page.title, request: 'https://a.test/f' }] };
         });
         """, "pick.html": "<p>"])
-        let engine = ScriptEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
+        let engine = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: store) { self.context(plugin) }
         engine.desk = desk
         let offer = EngineOffer(TaskRequest(url: URL(string: "https://a.test/x")!))
         async let adding = engine.add(offer)
@@ -465,7 +493,7 @@ final class ProgramDeskTests: XCTestCase {
           indium.task(task).progress({ phase: 'n' + answer.n });
         });
         """], type: "daemon")
-        let daemon = DaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
+        let daemon = PluginDaemonEngine(plugin: plugin, ref: plugin.engineRef!, store: store, dataFolder: root.appendingPathComponent("data")) { self.context(plugin) }
         daemon.coordinator = coordinator
         daemon.desk = desk
         coordinator.register(daemon, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))

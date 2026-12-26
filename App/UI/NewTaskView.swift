@@ -23,7 +23,7 @@ struct NewTaskView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            GroupedForm {
                 aboutSection
                 openLines
                 mergeSections
@@ -39,19 +39,19 @@ struct NewTaskView: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     // Whichever field has it.
-                    Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                    Button("Done") { System.endEditing() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if form.isWorking { ProgressView() } else { confirmButton }
                 }
             }
             .onChange(of: form.lead?.id ?? EngineRef.http.id, initial: true) { _, engine in
-                if !pickedDirectory { form.directory = model.lastDirectory(for: engine) }
+                if !pickedDirectory { form.spot = model.lastSpot(for: engine) }
             }
             .onChange(of: form.text) { form.changed() }
             .onChange(of: form.draft?.request) { form.changed() }
             .onChange(of: form.written) { form.changed() }
-            .sheet(item: $login) { LoginView(request: $0).environment(model) }
+            .signsIn($login)
             .sheet(item: $settingsFor, onDismiss: settingsClosed) { PluginSettingsView(plugin: $0).environment(model) }
             #if STORE_BUILD
             .sheet(item: $buying) { PurchaseView(need: $0).environment(model) }
@@ -115,7 +115,8 @@ struct NewTaskView: View {
         if form.isLinks {
             Section {
                 HStack(alignment: .top) {
-                    TextField("https://", text: $form.text, axis: .vertical)
+                    TextField("https://", text: $form.text, prompt: Text(verbatim: "https://"), axis: .vertical)
+                        .labelsHidden()
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -197,6 +198,7 @@ struct NewTaskView: View {
                     if form.merges(engine), !isOnly {
                         LabeledContent("Folder Name") {
                             TextField("Folder Name", text: Binding(get: { form.folders[engine.id] ?? "" }, set: { form.folders[engine.id] = $0 }), prompt: Text(form.defaultName(group)))
+                                .labelsHidden()
                                 .multilineTextAlignment(.trailing)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
@@ -218,25 +220,21 @@ struct NewTaskView: View {
             if one != nil {
                 LabeledContent("Task Name") {
                     TextField("Task Name", text: $form.taskTitle, prompt: Text(form.fileName.isEmpty ? name : form.fileName))
+                        .labelsHidden()
                         .multilineTextAlignment(.trailing)
                 }
                 // A list still on its way: nobody knows yet whether it is a file or a folder.
                 if !form.lines.contains(where: \.isSlow) {
                     LabeledContent(isFolder ? "Folder Name" : "File Name") {
                         TextField(isFolder ? "Folder Name" : "File Name", text: $form.fileName, prompt: Text(name))
+                            .labelsHidden()
                             .multilineTextAlignment(.trailing)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
                 }
             }
-            NavigationLink {
-                DocumentsFolderPicker(root: model.layout.downloadsRoot, owned: model.store.ownedFolders, selection: Binding(
-                    get: { form.directory },
-                    set: { form.directory = $0; pickedDirectory = true; form.folderError = nil }))
-            } label: {
-                LabeledContent("Save In", value: form.directory.map { BuildFlavor.appName + " \u{203A} " + $0.replacingOccurrences(of: "/", with: " \u{203A} ") } ?? BuildFlavor.appName)
-            }
+            SaveInRow(selection: Binding(get: { form.spot }, set: { form.spot = $0; pickedDirectory = true; form.folderError = nil }))
             NavigationLink {
                 FirewallView(owner: .task, rules: $form.firewall)
             } label: {
@@ -249,8 +247,12 @@ struct NewTaskView: View {
                 Text(folderError).foregroundStyle(.red)
             } else if one != nil {
                 let shown = TaskPlacement(name: form.fileName.isEmpty ? name : form.fileName).cleanName ?? name
-                let path = (form.directory.map { $0.replacingOccurrences(of: "/", with: " \u{203A} ") + " \u{203A} " } ?? "") + shown
-                Text(L("Saved to: Files app > On My \(UIDevice.current.model) > \(BuildFlavor.appName) > \(path)"))
+                if form.spot.outside != nil {
+                    Text(L("Saved to: \(form.spot.name(in: model.layout) + " \u{203A} " + shown)"))
+                } else {
+                    let path = (form.spot.directory.map { $0.replacingOccurrences(of: "/", with: " \u{203A} ") + " \u{203A} " } ?? "") + shown
+                    Text(System.whereabouts(of: path))
+                }
             }
         }
     }
@@ -259,7 +261,8 @@ struct NewTaskView: View {
 
     private var fileSections: some View {
         ForEach(form.lines.filter { $0.files != nil }) { line in
-            if let plan = line.plan, let files = plan.answer.files {
+            // One file with nothing to say of it (what a plug-in makes by itself) needs no heading either.
+            if let plan = line.plan, let files = plan.answer.files, files.count != 1 || files[0].size != nil || hasOwnParameters(line, 0) {
                 let title = form.lines.count > 1 ? line.id : files.count == 1 ? L("Parameters for the Engine") : L("Files")
                 Section {
                     if files.count == 1 {
@@ -322,7 +325,7 @@ struct NewTaskView: View {
         if form.held != nil { return L("Take over the current download") }
         let engines = Set(form.lines.compactMap { $0.engine?.id })
         guard form.engine == nil, engines.count == 1, let lead = form.lead else { return L("Automatic") }
-        return L("Automatic - \(Self.name(of: lead))")
+        return L("Automatic - \(Self.name(of: model.coordinator.engine(lead, outside: form.spot.outside)))")
     }
 
     @ViewBuilder
@@ -379,7 +382,7 @@ struct NewTaskView: View {
                 login = request
             } else {
                 // It asked for a login but declared no site: its own screen has to do it.
-                model.showBanner(L("\"\(need.pluginName)\" needs you to sign in but doesn't declare a sign-in site. Sign in from the plug-in's own screen."))
+                model.showBanner(L("\"\(need.pluginName)\" needs you to sign in but doesn't declare a sign-in site. Sign in from the plug-in's own screen."), about: form.source?.pluginID)
             }
         }
     }

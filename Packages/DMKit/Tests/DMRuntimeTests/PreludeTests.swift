@@ -163,6 +163,68 @@ final class PreludeTests: XCTestCase {
         XCTAssertEqual(value["unknown"], "NotSupportedError")
     }
 
+    /// The same as in Node.js: Fixtures/crypto.
+    func testSubtleIsAsElsewhere() async throws {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/crypto")
+        let expected = try JSONDecoder().decode([String].self, from: Data(contentsOf: folder.appendingPathComponent("expected.json")))
+        let value = try await host.evaluate(try String(contentsOf: folder.appendingPathComponent("subtle.js"), encoding: .utf8))
+        let said = (value.arrayValue ?? []).map { $0.stringValue ?? "" }
+        XCTAssertEqual(said.count, expected.count)
+        for (said, expected) in zip(said, expected) { XCTAssertEqual(said, expected) }
+    }
+
+    /// A file whose bytes stay where they are does what every File does, and reads only what is asked for.
+    func testAFileThatIsElsewhere() async throws {
+        let value = try await host.evaluate("""
+        (async () => {
+          const all = Uint8Array.from({ length: 3000000 }, (_, i) => i % 251), asked = [];
+          const read = (offset, length) => { asked.push([offset, length]); return all.slice(offset, offset + length); };
+          const file = __dm_host.fileOf({ name: 'a.bin', size: all.length, type: 'text/plain' }, read);
+          const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+          const facts = [file instanceof File, file instanceof Blob, file.name, file.size, file.type], quiet = asked.length;
+          const part = await file.slice(1000, 1010).slice(2, -3).bytes(), few = JSON.stringify(asked);
+          const text = await file.slice(65, 68).text(), end = file.slice(-2).size, none = (await file.slice(5, 5).bytes()).length;
+          const parts = [];
+          for await (const chunk of file.stream()) parts.push(chunk);
+          const joined = new Uint8Array(await new Blob(parts).arrayBuffer()), mixed = await new Blob(['<', file.slice(97, 100), '>']).text();
+          const form = new FormData();
+          form.append('f', file.slice(0, 3), 'x.bin');
+          const sent = await new Response(file.slice(97, 100)).text(), length = (await new Request('https://a.test/', { method: 'POST', body: form }).text()).includes('x.bin');
+          return { facts, quiet, part: Array.from(part), few, text, end, none, chunks: parts.length, whole: same(joined, all), buffer: same(new Uint8Array(await file.arrayBuffer()), all), mixed, sent, length };
+        })()
+        """)
+        XCTAssertEqual(value["facts"], [true, true, "a.bin", 3_000_000, "text/plain"])
+        XCTAssertEqual(value["quiet"], 0)
+        XCTAssertEqual(value["part"], [.number(Double(1002 % 251)), .number(Double(1003 % 251)), .number(Double(1004 % 251)), .number(Double(1005 % 251)), .number(Double(1006 % 251))])
+        XCTAssertEqual(value["few"], "[[1002,5]]", "no more than that is read")
+        XCTAssertEqual(value["text"], "ABC")
+        XCTAssertEqual(value["end"], 2)
+        XCTAssertEqual(value["none"], 0)
+        XCTAssertEqual(value["chunks"], 3)
+        XCTAssertEqual(value["whole"], true)
+        XCTAssertEqual(value["buffer"], true)
+        XCTAssertEqual(value["mixed"], "<abc>")
+        XCTAssertEqual(value["sent"], "abc")
+        XCTAssertEqual(value["length"], true)
+    }
+
+    func testBase64() async throws {
+        let value = try await host.evaluate("""
+        (() => {
+          const all = Uint8Array.from({ length: 256 }, (_, i) => i), text = btoa(String.fromCharCode(...all));
+          let refused = 0;
+          for (const bad of ['a', 'ab=c', '*', 'abcde']) { try { atob(bad); } catch (e) { refused += e.name === 'InvalidCharacterError'; } }
+          return { same: atob(text) === String.fromCharCode(...all), text: text.slice(0, 20), end: text.slice(-8),
+                   some: [btoa(''), btoa('a'), btoa('ab'), btoa('abc'), atob(' YW\\nJj '), atob('YQ'), atob('YR==')], refused };
+        })()
+        """)
+        XCTAssertEqual(value["same"], true)
+        XCTAssertEqual(value["text"], "AAECAwQFBgcICQoLDA0O")
+        XCTAssertEqual(value["end"], "/P3+/w==")
+        XCTAssertEqual(value["some"], ["", "YQ==", "YWI=", "YWJj", "abc", "a", "a"])
+        XCTAssertEqual(value["refused"], 4)
+    }
+
     func testGetRandomValuesAndUUID() async throws {
         let value = try await host.evaluate("""
         (() => {
@@ -307,7 +369,7 @@ final class LogCollector: @unchecked Sendable {
     private var storage: [(PluginLogLevel, String)] = []
 
     var logger: PluginLogger {
-        { [self] level, message in lock.withLock { storage.append((level, message)) } }
+        PluginLogger { [self] line in lock.withLock { storage.append((line.level, line.text)) } }
     }
 
     var entries: [(PluginLogLevel, String)] { lock.withLock { storage } }

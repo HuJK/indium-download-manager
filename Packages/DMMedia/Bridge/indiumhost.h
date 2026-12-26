@@ -14,6 +14,8 @@ extern "C" {
 const indium_media_host *indium_media_current(void);
 // Whether the run is to end.
 int indium_media_stopped(void);
+// FFmpeg's log goes to the run that wrote it, and nowhere outside of one. Before its libraries are used.
+void indium_media_begin_log(void);
 // How much this run logs (av_log_set_level, av_log_get_level).
 void indium_media_set_level(int level);
 int indium_media_level(void);

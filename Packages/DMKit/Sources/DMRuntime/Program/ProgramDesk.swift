@@ -57,6 +57,10 @@ public final class ProgramDesk {
     /// Makes a page (WebKit's, in the app).
     public var openPage: (@MainActor (ProgramPageOrder) throws -> any ProgramPage)?
     public weak var prompter: (any ProgramPrompter)?
+    /// Folders the user picks for plug-ins; nil: there are none here.
+    public var folders: PickedFolders? {
+        didSet { folders?.takenBack = { [weak self] id in self?.seats.values.forEach { $0.seat?.lose(id) } } }
+    }
     public var isForeground: @MainActor () -> Bool = { true }
     /// An installed plugin, for a question kept from before the app was ended.
     public var plugin: @MainActor (String) -> InstalledPlugin? = { _ in nil }
@@ -91,10 +95,11 @@ public final class ProgramDesk {
     // MARK: Seats
 
     /// - Parameter tell: gives the program an event, and calls back once it is through with it.
-    package func seat(_ owner: ProgramSeat.Owner, plugin: InstalledPlugin, area: PluginArea,
+    /// - files: the table of the program's files and folders.
+    package func seat(_ owner: ProgramSeat.Owner, plugin: InstalledPlugin, area: PluginArea, files: HandleFiles = HandleFiles(),
                       tell: @escaping @MainActor (JSHostValue, @escaping @MainActor () -> Void) -> Void) -> ProgramSeat {
         seats[owner]?.seat?.end()
-        let seat = ProgramSeat(owner, plugin: plugin, web: area.permissions.web, desk: self, tell: tell)
+        let seat = ProgramSeat(owner, plugin: plugin, web: area.permissions.web, files: files, desk: self, tell: tell)
         seats[owner] = Seat(seat: seat)
         // Asked again, or not needed any more.
         questions.removeAll { $0.owner == owner && $0.waiter == nil && !$0.isShown }

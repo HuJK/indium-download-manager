@@ -18,12 +18,18 @@
     "Folder task (two files)": "Tarea de carpeta (dos archivos)",
     "JSON and PNG from httpbin.org, in a folder named as in the settings": "JSON y PNG de httpbin.org, en una carpeta con el nombre indicado en los ajustes",
     "Download Folder": "Descargar carpeta",
+    "Your folder": "Tu carpeta",
+    "List Files": "Mostrar archivos",
+    "Write a File": "Escribir un archivo",
+    "Choose Another Folder": "Elegir otra carpeta",
     "Permission check": "Comprobación de permisos",
     "Asks the operation logic to connect to example.com, which isn't declared; it should be refused": "Pide a la lógica de operaciones que se conecte a example.com, que no está declarado; debería rechazarse",
     "Test": "Probar",
     "Error: ": "Error: ",
     "Task made: ": "Tarea creada: ",
     "Canceled": "Cancelado",
+    "No files": "No hay archivos",
+    "Written: ": "Archivo escrito: ",
     "Not refused (this shouldn't happen)": "No se rechazó (esto no debería ocurrir)"
   }
 }

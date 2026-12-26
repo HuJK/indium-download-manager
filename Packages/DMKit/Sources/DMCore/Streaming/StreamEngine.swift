@@ -691,7 +691,7 @@ public final class StreamEngine: DownloadEngine {
         }
         let output = work.appendingPathComponent("segment.mp4")
         try? fm.removeItem(at: output)
-        try await tools.fragment(input, to: output)
+        try await RunLabel.$current.withValue(RunLabel("ffmpeg", plugin: EngineRef.hls.id)) { try await tools.fragment(input, to: output) }
         guard let span = try MovieSegment.read([output]).span else { return nil }
         let isRaw = head.starts(with: Array("ID3".utf8)) || (head.count > 1 && head[0] == 0xff && head[1] & 0xf6 == 0xf0)
         return Ready(files: [output], span: span, hasOwnClock: isRaw)

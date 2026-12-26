@@ -71,6 +71,11 @@ public final class TaskCoordinator: EngineHost {
     /// How long an engine gets to stop before it is ended (the `stop` message's deadline).
     public var stopGracePeriod: TimeInterval = 5
     private var queuePumpScheduled = false
+    /// How often it is looked whether disks are there and have room.
+    public static var diskInterval: TimeInterval = 3
+    private var diskWatch: Task<Void, Never>?
+    /// Tasks on other disks that just failed: writing fails a moment before the system says that a disk is gone.
+    private var failedOutside: [UUID: Date] = [:]
     /// The app left the foreground, and nothing keeps it running: engines that need it have stopped.
     private var isAway = false
     /// Called after a task changed or was removed.
@@ -114,6 +119,7 @@ public final class TaskCoordinator: EngineHost {
         self.maxConcurrent = maxConcurrent
         store.onTaskChange = { [weak self] id in
             self?.scheduleQueuePump()
+            self?.diskMayBeGone(id)
             self?.subtaskChanged(id)
             self?.dropPickedFile(id)
             self?.onTaskChange?(id)
@@ -175,7 +181,9 @@ public final class TaskCoordinator: EngineHost {
         guard let engine = engines[id] else { return }
         for task in store.allTasks where task.engine.id == id && !task.isWaitingInQueue
             && task.entries.contains(where: { [.downloading, .queued].contains($0.state) }) {
-            if task.openOffer != nil || task.bySubtasks == true { send(start: task.id) } else if !ownOnly { engine.start(startMessage(for: task)) }
+            if let obstacle = obstacle(task) { stop(task.id, for: obstacle) } else if task.openOffer != nil || task.bySubtasks == true {
+                send(start: task.id)
+            } else if !ownOnly { engine.start(startMessage(for: task)) }
         }
     }
 
@@ -213,27 +221,36 @@ public final class TaskCoordinator: EngineHost {
 
     /// The folder picked for a task must not be another task's, nor inside it (plan section 0). The
     /// windows ask before they add, so the user can pick again.
-    public func checkFolder(_ directory: String?) throws {
+    public func checkFolder(_ directory: String?, in place: UUID? = nil) throws {
+        if let place, let layout, layout.places.url(place) == nil { throw UserFacingError(DiskObstacle.gone(layout.places.name(place)).message) }
         guard let folder = TaskPlacement(directory: directory).cleanDirectory else { return }
-        if let owner = store.ownedFolders.owner(of: folder) { throw FolderOwnedError(folder: folder, owner: owner) }
+        if let owner = store.ownedFolders.owner(of: folder, in: place) { throw FolderOwnedError(folder: folder, owner: owner) }
     }
 
     /// For what is added without asking first: the downloads root in place of a folder that is a task's.
-    public func freeDirectory(_ directory: String?) -> String? {
-        store.ownedFolders.owner(of: directory) == nil ? directory : nil
+    public func freeDirectory(_ directory: String?, in place: UUID? = nil) -> String? {
+        store.ownedFolders.owner(of: directory, in: place) == nil ? directory : nil
     }
 
     /// Adds a task and starts it, or queues it when the limit is reached. With a handle it starts at once:
     /// a page, or a response, does not wait.
     public func add(_ task: DownloadTask, handle: (any TaskHandle)? = nil) {
         var task = task
-        task.directory = freeDirectory(task.directory)
+        task.directory = freeDirectory(task.directory, in: task.outside)
+        // With a handle the system has begun already, and the file goes there at the end.
+        if handle == nil, entryHandles[task.id] == nil { task.engine = engine(task.engine, outside: task.outside) }
         // A folder task gets a folder of its own (the same link twice, two subscriptions of one name): deleting one
         // with its files never touches another's.
-        if task.kind == .folder, let name = task.folderName { task.folderName = freeFolderName(name, in: task.directory) }
+        if task.kind == .folder, let name = task.folderName { task.folderName = freeFolderName(name, in: task.directory, of: task.outside) }
         store.add(task)
         handles[task.id] = handle
         startOrQueue(task.id)
+    }
+
+    /// The system keeps what it downloads on its own disk until a file is whole. For another disk the app downloads itself, right
+    /// to where the file goes.
+    public func engine(_ ref: EngineRef, outside place: UUID?) -> EngineRef {
+        place != nil && ref == .http && isRegistered(.libcurl) ? .libcurl : ref
     }
 
     /// Adds what a new-task window made.
@@ -251,6 +268,7 @@ public final class TaskCoordinator: EngineHost {
 
     public func pause(_ id: UUID) {
         guard let task = store.task(id) else { return }
+        if task.waitsForDisk == true { store.update(id) { $0.waitsForDisk = nil } }
         if task.isWaitingInQueue || task.openOffer != nil || task.bySubtasks == true {
             // Never started, or not by an engine: nothing for one to stop.
             stopListing(id)
@@ -280,7 +298,7 @@ public final class TaskCoordinator: EngineHost {
 
     public func resume(_ id: UUID) {
         guard store.task(id) != nil, answering?(id) != true else { return }
-        store.update(id) { ($0.needsLogin, $0.signedInAgain) = (nil, nil) }
+        store.update(id) { ($0.needsLogin, $0.signedInAgain, $0.waitsForDisk) = (nil, nil, nil) }
         startOrQueue(id)
     }
 
@@ -342,12 +360,23 @@ public final class TaskCoordinator: EngineHost {
     /// nothing, when the folder is another task's.
     public func edit(_ id: UUID, _ placement: TaskPlacement) throws {
         guard let task = store.task(id) else { return }
-        if task.canMove, placement.cleanDirectory != task.directory { try checkFolder(placement.directory) }
+        let moves = task.canMove && (placement.cleanDirectory != task.directory || placement.outside != task.outside)
+        if moves { try checkFolder(placement.directory, in: placement.outside) }
+        if moves, placement.outside != task.outside {
+            // What there is of it is on the other disk.
+            guard task.receivedBytes == 0, !task.isActive || task.isWaitingInQueue else { throw UserFacingError(L("A download that has begun can't move to another disk")) }
+            try? FileManager.default.removeItem(at: folder(for: task))
+        }
         store.update(id) { task in
             if let title = placement.cleanTitle { task.title = title }
             guard task.canMove else { return }
             if let name = placement.cleanName { task.place(name: name, title: placement.cleanTitle ?? task.title, running: true) }
             task.directory = placement.cleanDirectory
+            if placement.outside != task.outside {
+                task.outside = placement.outside
+                task.engine = engine(task.engine, outside: task.outside)
+                task.waitsForDisk = nil
+            }
         }
         if task.canMove, placement.cleanName != nil, let descriptor = store.task(id)?.descriptor {
             engine(for: task.engine)?.update(id, .descriptor(descriptor))
@@ -495,6 +524,7 @@ public final class TaskCoordinator: EngineHost {
         defer { entryHandles.values.forEach { $0.discard() } }
         defer { resumeSubtasks(of: id) }
         addedWhileRunning[id] = nil
+        if let obstacle = obstacle(task) { return stop(id, for: obstacle) }
         guard let engine = engine(for: task.engine) else {
             // A plugin's engine that is gone or turned off: the task waits for it, and says why.
             store.update(id) { task in
@@ -536,8 +566,9 @@ public final class TaskCoordinator: EngineHost {
     /// permit is for. Seeding alone does not keep one.
     public var foregroundOnlyWork: [DownloadTask] {
         store.allTasks.filter { task in
-            guard !task.isWaitingInQueue, [.queued, .downloading].contains(task.state), task.bySubtasks != true,
-                  let engine = engine(for: task.engine) as? ForegroundOnlyEngine else { return false }
+            guard !task.isWaitingInQueue, [.queued, .downloading].contains(task.state), task.bySubtasks != true else { return false }
+            if transfers?.needsForeground(taskID: task.id) == true { return true }
+            guard let engine = engine(for: task.engine) as? ForegroundOnlyEngine else { return false }
             return engine.needsForeground(task.id)
         }
     }
@@ -567,7 +598,7 @@ public final class TaskCoordinator: EngineHost {
             let place = layout ?? StorageLayout(downloadsRoot: root, supportRoot: root)
             return place.directory(for: task).appendingPathComponent(FileNames.sanitize(name, fallback: "download"), isDirectory: true)
         }
-        let staging = layout?.stagingDir ?? FileManager.default.temporaryDirectory.appendingPathComponent("Indium-staging")
+        let staging = layout?.staging(for: task) ?? FileManager.default.temporaryDirectory.appendingPathComponent("Indium-staging")
         return staging.appendingPathComponent("tasks", isDirectory: true).appendingPathComponent(task.id.uuidString, isDirectory: true)
     }
 
@@ -592,24 +623,95 @@ public final class TaskCoordinator: EngineHost {
 
     /// The folders that folder tasks use, as paths under the downloads root.
     private var usedFolderNames: Set<String> {
-        Set(store.tasks.filter { $0.kind == .folder }.compactMap { task in task.folderName.map { Self.folderKey($0, in: task.directory) } })
+        Set(store.tasks.filter { $0.kind == .folder }.compactMap { task in task.folderName.map { Self.folderKey($0, in: task.directory, of: task.outside) } })
     }
 
-    private static func folderKey(_ name: String, in directory: String?) -> String {
-        let dir = FileNames.sanitizePath(directory ?? "")
-        return dir.isEmpty ? name : dir + "/" + name
+    private static func folderKey(_ name: String, in directory: String?, of place: UUID?) -> String {
+        let dir = FileNames.sanitizePath(directory ?? ""), root = place.map { $0.uuidString + ":" } ?? ""
+        return root + (dir.isEmpty ? name : dir + "/" + name)
     }
 
-    func freeFolderName(_ name: String, in directory: String?) -> String {
+    func freeFolderName(_ name: String, in directory: String?, of place: UUID?) -> String {
         let used = usedFolderNames
         func taken(_ candidate: String) -> Bool {
-            if used.contains(Self.folderKey(candidate, in: directory)) { return true }
-            guard let url = layout?.folder(named: candidate, in: directory) else { return false }
+            if used.contains(Self.folderKey(candidate, in: directory, of: place)) { return true }
+            guard let url = layout?.folder(named: candidate, in: directory, of: place) else { return false }
             return FileManager.default.fileExists(atPath: url.path)
         }
         guard taken(name) else { return name }
         for i in 1... where !taken("\(name) (\(i))") { return "\(name) (\(i))" }
         return name
+    }
+
+    // MARK: Disks
+
+    /// Only what the user sees has a disk of its own: a subtask is on its task's.
+    private func obstacle(_ task: DownloadTask) -> DiskObstacle? { task.subtask == nil ? layout?.obstacle(task) : nil }
+
+    /// The task waits for the user, and for its disk if that is gone.
+    private func stop(_ id: UUID, for obstacle: DiskObstacle) {
+        guard let task = store.task(id) else { return }
+        if task.isActive, !task.isWaitingInQueue { pause(id) }
+        store.update(id) { task in
+            task.queuedAt = nil
+            if case .gone = obstacle { task.waitsForDisk = true }
+            for i in task.entries.indices where task.entries[i].state != .completed {
+                task.entries[i].state = .needsUser
+                task.entries[i].error = obstacle.message
+            }
+        }
+        watchDisks()
+    }
+
+    /// An engine may find out first, and calls it a failure of its own.
+    private func diskMayBeGone(_ id: UUID) {
+        guard let task = store.task(id) else { return }
+        if let place = task.outside {
+            if task.state == .failed, task.waitsForDisk != true, failedOutside[id] == nil {
+                failedOutside[id] = Date()
+                watchDisks()
+            } else if task.state != .failed { failedOutside[id] = nil }
+            if task.state == .completed { tidy(place) }
+        }
+        if task.isActive, task.subtask == nil { watchDisks() }
+    }
+
+    private func tidy(_ place: UUID) {
+        let ids = store.allTasks.flatMap { task in [task.id] + task.entries.map(\.id) + (transfers?.statuses(taskID: task.id).map(\.id) ?? []) }
+        layout?.tidy(place, known: Set(ids.map(\.uuidString)))
+    }
+
+    /// Nobody tells the app that a disk was unplugged, connected again, or is full: it looks, while there is something to look for.
+    private func watchDisks() {
+        guard diskWatch == nil, layout != nil else { return }
+        diskWatch = Task { @MainActor [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: UInt64(Self.diskInterval * 1_000_000_000))
+                guard let self else { return }
+                guard self.lookAtDisks() else { return self.diskWatch = nil }
+            }
+        }
+    }
+
+    /// Whether there is anything left to look at.
+    private func lookAtDisks() -> Bool {
+        var goesOn = false
+        for (id, date) in failedOutside {
+            goesOn = true
+            if let task = store.task(id), task.state == .failed, case .gone(let name)? = obstacle(task) { stop(id, for: .gone(name)) }
+            if Date().timeIntervalSince(date) > 10 { failedOutside[id] = nil }
+        }
+        for task in store.tasks {
+            if task.waitsForDisk == true {
+                goesOn = true
+                guard !isAway, let place = task.outside, layout?.places.url(place) != nil else { continue }
+                resume(task.id)
+            } else if [.queued, .downloading].contains(task.state), !task.isWaitingInQueue {
+                goesOn = true
+                if let obstacle = obstacle(task) { stop(task.id, for: obstacle) }
+            }
+        }
+        return goesOn
     }
 
     // MARK: Foreground and background
@@ -626,12 +728,14 @@ public final class TaskCoordinator: EngineHost {
     private func goAway() {
         isAway = true
         for engine in foregroundOnlyEngines { engine.enterBackground() }
+        transfers?.enterBackground()
         limitFiles()
     }
 
     private func comeBack() {
         isAway = false
         limitFiles()
+        transfers?.enterForeground()
         for engine in foregroundOnlyEngines { engine.enterForeground() }
     }
 
@@ -655,6 +759,7 @@ public final class TaskCoordinator: EngineHost {
 
     public func appWillEnterForeground() {
         isInForeground = true
+        layout?.places.all.forEach { tidy($0.id) }
         comeBack()
         // Lists that were being made when the app ended.
         for task in store.tasks where task.openOffer != nil && !task.isWaitingInQueue && [.queued, .downloading].contains(task.state) && isRegistered(task.engine) {
@@ -705,7 +810,7 @@ extension TaskCoordinator {
     /// made so far. Returns the folder.
     private func giveFolder(_ taskID: UUID, name: String) -> URL? {
         guard layout != nil, let task = store.task(taskID), task.kind == .folder, task.folderName == nil else { return nil }
-        let working = folder(for: task), folder = freeFolderName(name, in: task.directory)
+        let working = folder(for: task), folder = freeFolderName(name, in: task.directory, of: task.outside)
         var named = task
         named.folderName = folder
         if !named.hasOwnTitle { named.title = folder }
@@ -729,7 +834,7 @@ extension TaskCoordinator {
         let paths = task.entries.filter { made.contains($0.id) }.map { $0.path.split(separator: "/").first.map(String.init) ?? "" }
         let shared = several && Set(paths).count == 1 ? paths[0] : ""
         let wanted = task.chosenName ?? task.engineName ?? (shared.isEmpty ? task.title : shared)
-        let folder = several ? freeFolderName(FileNames.sanitize(FileNames.stem(wanted), fallback: "download"), in: task.directory) : nil
+        let folder = several ? freeFolderName(FileNames.sanitize(FileNames.stem(wanted), fallback: "download"), in: task.directory, of: task.outside) : nil
         store.update(taskID) { task in
             if !made.isEmpty { task.entries.removeAll { !made.contains($0.id) } }
             task.kind = several ? .folder : .file
@@ -748,14 +853,14 @@ extension TaskCoordinator {
     public func engine(_ taskID: UUID, files: [EngineFileInfo]) {
         guard let task = store.task(taskID) else { return }
         // Not those the user has taken away since.
-        let files = task.leftOut.map { gone in files.filter { !gone.contains(FileNames.sanitizePath($0.path)) } } ?? files
-        let ready = Dictionary(files.compactMap { file in file.ready.map { (FileNames.sanitizePath(file.path), $0) } }) { $1 }
+        let files = task.leftOut.map { gone in files.filter { !gone.contains(FileNames.kept($0.path)) } } ?? files
+        let ready = Dictionary(files.compactMap { file in file.ready.map { (FileNames.kept(file.path), $0) } }) { $1 }
         readyParts[taskID] = ready.isEmpty ? nil : ready
-        let known = Dictionary(files.compactMap { file in file.film.map { (FileNames.sanitizePath(file.path), $0) } }) { $1 }
+        let known = Dictionary(files.compactMap { file in file.film.map { (FileNames.kept(file.path), $0) } }) { $1 }
         films[taskID] = known.isEmpty ? nil : known
         let request = task.effectiveDescriptor.plainRequests.first ?? task.entries.first?.request
         var reported = files.compactMap { file -> (file: EngineFileInfo, name: String, dir: String)? in
-            let parts = FileNames.sanitizePath(file.path).split(separator: "/").map(String.init)
+            let parts = FileNames.kept(file.path).split(separator: "/").map(String.init)
             guard let name = parts.last else { return nil }
             return (file, name, parts.dropLast().joined(separator: "/"))
         }
@@ -772,9 +877,12 @@ extension TaskCoordinator {
                !reported.contains(where: { $0.name == task.entries[0].name && $0.dir == task.entries[0].path }) {
                 placeholder = 0
             }
+            // There may be thousands: found by their places, not one after another.
+            var places = Dictionary(task.entries.enumerated().map { ([$1.path, $1.name], $0) }, uniquingKeysWith: { first, _ in first })
             for (file, name, dir) in reported {
-                if let i = task.entries.firstIndex(where: { $0.name == name && $0.path == dir }) ?? placeholder {
+                if let i = places[[dir, name]] ?? placeholder {
                     placeholder = nil
+                    places[[dir, name]] = i
                     task.entries[i].name = name
                     task.entries[i].path = dir
                     task.entries[i].receivedBytes = file.receivedBytes
@@ -783,6 +891,7 @@ extension TaskCoordinator {
                     var entry = TaskEntry(name: name, path: dir, request: request, expectedBytes: file.size)
                     entry.receivedBytes = file.receivedBytes
                     entry.state = .downloading
+                    places[[dir, name]] = task.entries.count
                     task.entries.append(entry)
                 }
             }
@@ -831,11 +940,7 @@ extension TaskCoordinator {
     public func engine(_ taskID: UUID, transfer order: TransferOrder) throws -> UUID {
         guard let task = store.task(taskID) else { throw EngineContractError.unknownTask }
         guard let transfers else { throw EngineContractError.noTransferService }
-        let parts = order.file.split(whereSeparator: { $0 == "/" || $0 == "\\" })
-        let path = FileNames.sanitizePath(order.file)
-        guard !path.isEmpty, !order.file.hasPrefix("/"), !parts.contains("..") else {
-            throw EngineContractError.pathOutsideTaskFolder(order.file)
-        }
+        let path = try EngineFolder.parts(order.file).joined(separator: "/")
         let request: TaskRequest
         switch order.request {
         case .request(let r): request = r
@@ -894,7 +999,7 @@ extension TaskCoordinator {
             made.append((entry.id, staged))
         }
         decideKind(task.id, made: Set(made.map(\.id)))
-        for (id, file) in made { store.placeFinishedFile(taskID: task.id, entryID: id, staged: file, suggestedName: nil, layout: layout) }
+        store.placeFinishedFiles(taskID: task.id, Dictionary(uniqueKeysWithValues: made.map { ($0.id, $0.file) }), layout: layout)
         try? FileManager.default.removeItem(at: working)
     }
 }

@@ -86,6 +86,8 @@ framework() { # name, sdk, clang target, static library
     [[ -f "$base/Ed2k" ]] || die "linking failed for $name"
     local left; left="$(xcrun nm -u "$base/Ed2k" | awk '{print $1}' | grep -E "^_($BANNED)(\\\$[A-Z0-9]+)?$" || true)"
     [[ -z "$left" ]] || die "calls that do not go through the app in $name: $(echo $left)"
+    # The names of the functions, for scripts/trace-crash.py.
+    mkdir -p "$ROOT/Vendor/symbols/$name" && cp "$base/Ed2k" "$ROOT/Vendor/symbols/$name/"
     strip -x "$base/Ed2k"
     cp "$KIT/Bridge/ed2kbridge.h" "$base/Headers/"
     cp "$KIT/Bridge/module.modulemap" "$base/Modules/"

@@ -1,5 +1,6 @@
 @testable import DMApple
 import DMCore
+@testable import DMProxy
 @testable import DMSniff
 import DMTestSupport
 import XCTest
@@ -17,7 +18,7 @@ final class FirewallConnectionsTests: XCTestCase {
 
     private final class Handler: WebProxyHandler, @unchecked Sendable {
         func answer(_ request: WebProxyRequest) async -> WebProxyAnswer? { nil }
-        func proceed(_ request: WebProxyRequest, certificate: Data, error: Int) async -> Bool { false }
+        func proceed(_ request: WebProxyRequest, certificate: Data, error: WebProxyDistrust) async -> Bool { false }
     }
 
     private var server: TestHTTPServer!

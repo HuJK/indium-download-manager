@@ -1,4 +1,5 @@
 import DMCore
+import DMProxy
 import DMSniff
 import Foundation
 

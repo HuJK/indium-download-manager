@@ -7,18 +7,42 @@ struct PluginSettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let plugin: InstalledPlugin
-    /// What the user changed and has not saved: "Save" keeps it, and tells the plugin (architecture, the plugin's areas).
-    @State private var draft: [String: JSONValue] = [:]
+    /// Beside the list of the settings (WideSettings), not a window of its own.
+    var column: Column?
+    @State private var ownDraft: [String: JSONValue] = [:]
+    /// Why that could not be saved.
+    @State private var failure: String?
     @State private var login: LoginRequest?
     @State private var removing: InstalledPlugin?
+    @State private var folders: [PickedFolders.Folder] = []
+    @State private var deletion: Deletion?
     #if !STORE_BUILD
     /// A newer side-loaded version that asks for more, open for review (here: a sheet inside the form is lost).
     @State private var reviewing: UserscriptInstallRequest?
     #endif
 
+    struct Column {
+        /// Kept outside: it is still there when the user comes back from another page of the settings.
+        let draft: Binding<[String: JSONValue]>
+        /// Shows the page anew: the fields keep what was typed.
+        let reset: () -> Void
+    }
+
+    /// What the user changed and has not saved: "Save" keeps it, and tells the plugin (architecture, the plugin's areas).
+    private var draft: [String: JSONValue] {
+        get { column?.draft.wrappedValue ?? ownDraft }
+        nonmutating set { if let column { column.draft.wrappedValue = newValue } else { ownDraft = newValue } }
+    }
+
+    private func close() {
+        draft = [:]
+        if let column { column.reset() } else { dismiss() }
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
+            GroupedForm {
+                if let failure { Section { Text(failure).foregroundStyle(.red) } }
                 if let warning = model.markets.revocationMessage(plugin) {
                     Section {
                         Label(warning, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
@@ -47,7 +71,7 @@ struct PluginSettingsView: View {
                     }
                 }
                 PluginFieldsSection(fields: plugin.manifest.fields(.settings),
-                                    values: model.plugins.settingValues(for: plugin.id),
+                                    values: model.plugins.settingValues(for: plugin.id).merging(draft) { $1 },
                                     accounts: plugin.manifest.accounts ?? [],
                                     signedIn: { field in
                                         plugin.manifest.account(field.account).flatMap { model.isSignedIn(plugin, $0) }
@@ -90,7 +114,7 @@ struct PluginSettingsView: View {
                 if plugin.manifest.showsWebsites {
                     BrowserPreferencesSection(plugin: plugin)
                 }
-                if plugin.manifest.operation?.browser?.attach != nil {
+                if plugin.manifest.screen?.browser?.attach != nil {
                     AttachedScriptsSection(plugin: plugin)
                 }
                 if plugin.manifest.type == .script {
@@ -115,11 +139,12 @@ struct PluginSettingsView: View {
                 }
                 // The user's custody choice changes the manifest the app uses: show the current one.
                 PermissionsSection(manifest: model.plugins.plugin(plugin.id)?.manifest ?? plugin.manifest)
+                if !folders.isEmpty { foldersSection }
                 if let current = model.plugins.plugin(plugin.id) {
                     Section {
                         NavigationLink {
                             FirewallView(owner: .plugin(declared: current.declaredFirewall, name: current.manifest.name,
-                                                        pages: current.manifest.operation?.permissions.web != nil),
+                                                        pages: current.manifest.screen?.permissions.web != nil),
                                          rules: Binding(get: { model.plugins.plugin(plugin.id)?.userFirewall ?? FirewallRules() },
                                                         set: { model.plugins.saveFirewall($0, for: plugin.id) }))
                         } label: {
@@ -128,7 +153,7 @@ struct PluginSettingsView: View {
                     }
                 }
                 Section {
-                    NavigationLink("Log") { PluginLogView(plugin: plugin) }
+                    NavigationLink("Log") { LogView(lines: model.plugins.logLines(plugin.id)) { model.plugins.clearLog(plugin.id) } }
                     LabeledContent("Version", value: plugin.manifest.version)
                     if let author = plugin.builtin ? L("Built-in") : plugin.manifest.author { LabeledContent("Author", value: author) }
                     if let homepage = plugin.manifest.homepage, let url = URL(string: homepage) {
@@ -139,30 +164,52 @@ struct PluginSettingsView: View {
                     Section { Button("Remove Plug-in", role: .destructive) { removing = plugin } }
                 }
             }
-            .removePluginAlert($removing) { dismiss() }
+            .removePluginAlert($removing) { close() }
+            .asks($deletion)
+            .onAppear(perform: loadFolders)
             .navigationTitle(plugin.manifest.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if draft.isEmpty {
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                    if column == nil { ToolbarItem(placement: .confirmationAction) { Button("Done") { close() } } }
                 } else {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { close() } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") {
-                            model.plugins.saveSettings(draft, for: plugin.id)
-                            dismiss()
+                            do {
+                                try model.plugins.saveSettings(draft, for: plugin.id)
+                                close()
+                            } catch { failure = error.localizedDescription }
                         }
                     }
                 }
             }
             .interactiveDismissDisabled(!draft.isEmpty)
-            .sheet(item: $login) { LoginView(request: $0).environment(model) }
+            .signsIn($login)
             #if !STORE_BUILD
             .sheet(item: $reviewing) { UserscriptInstallView(request: $0).environment(model) }
             #endif
             .task { await model.refreshAccounts(plugin) }
         }
     }
+
+    /// The user's folders it was given (`prompt.folder`).
+    private var foldersSection: some View {
+        Section("Folders") {
+            ForEach(folders) { folder in
+                let name = model.pluginService.desk.folders?.name(folder) ?? ""
+                LabeledContent { FolderAccess(writable: folder.writable) } label: { Label(name, systemImage: "folder") }
+                    .deletes("Take Back Access", "folder.badge.minus") {
+                        deletion = Deletion(title: L("Take back access to \"\(name)\"?"), button: L("Take Back Access")) {
+                            model.pluginService.desk.folders?.takeBack(folder.id)
+                            loadFolders()
+                        }
+                    }
+            }
+        }
+    }
+
+    private func loadFolders() { folders = model.pluginService.desk.folders?.all(of: plugin.id) ?? [] }
 }
 
 /// One declared account: whether it is signed in, sign in, and clear the login.
@@ -266,6 +313,7 @@ struct PluginFieldsSection: View {
             SecureField(field.title, text: Binding(
                 get: { value(field)?.displayString ?? "" },
                 set: { set(field, .string($0)) }), prompt: noPrompt)
+            .labelsHidden()
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
         case .account:
@@ -299,11 +347,13 @@ struct PluginFieldsSection: View {
             TextField(field.title, text: Binding(
                 get: { value(field)?.displayString ?? "" },
                 set: { set(field, Double($0).map(JSONValue.number) ?? .string($0)) }), prompt: noPrompt)
+            .labelsHidden()
             .keyboardType(.decimalPad)
         case .string:
             TextField(field.title, text: Binding(
                 get: { value(field)?.displayString ?? "" },
                 set: { set(field, .string($0)) }), prompt: noPrompt, axis: .vertical)
+            .labelsHidden()
             .lineLimit(1...6)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -325,37 +375,10 @@ private struct PermissionsSection: View {
                 ForEach(areas, id: \.0) { name, area in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(manifest.type == .script ? L("Scripts") : name).font(.subheadline.weight(.medium))
-                        Text(manifest.type == .script ? area.permissions.scriptSummary : area.permissions.summary)
+                        Text(manifest.type == .script ? area.permissions.scriptSummary : area.permissions.summary(in: manifest.allPermissions))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-            }
-        }
-    }
-}
-
-/// The plugin's recent log lines (its own logger output and engine errors).
-private struct PluginLogView: View {
-    @Environment(AppModel.self) private var model
-    let plugin: InstalledPlugin
-
-    var body: some View {
-        let lines = model.plugins.logLines(plugin.id)
-        List {
-            if lines.isEmpty {
-                Text("No Log Entries").foregroundStyle(.secondary)
-            }
-            ForEach(Array(lines.enumerated().reversed()), id: \.offset) { _, line in
-                Text(line).font(.caption.monospaced()).textSelection(.enabled)
-            }
-        }
-        .navigationTitle("Log")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Clear") { model.plugins.clearLog(plugin.id) }.disabled(lines.isEmpty)
-            }
-            ToolbarItem(placement: .secondaryAction) {
-                ShareLink(item: lines.joined(separator: "\n"))
             }
         }
     }
@@ -406,7 +429,10 @@ private struct BrowserPreferencesSection: View {
 
 extension AreaPermissions {
     /// One line per kind of permission, for the settings page and the market's install link.
-    var summary: String {
+    var summary: String { summary(in: self) }
+
+    /// - Parameter all: what the plugin may do in all its areas.
+    func summary(in all: AreaPermissions) -> String {
         let p = self
         var lines: [String] = []
         if !p.network.isEmpty {
@@ -414,6 +440,7 @@ extension AreaPermissions {
         }
         switch p.cookies {
         case .read: lines.append(p.cookiesAdjustable ? L("Read logins (can be changed to managed in settings)") : L("Read logins"))
+        case .managed where all.readsCookies: lines.append(L("Read logins (it makes its own connections)"))
         case .managed: lines.append(p.cookiesAdjustable ? L("Use logins (attached by the app; can be changed to not managed in settings)") : L("Use logins (attached by the app)"))
         case .none: if p.cookiesAdjustable { lines.append(L("Doesn't touch logins (can be changed to not managed in settings)")) }
         }
@@ -494,7 +521,7 @@ private struct ScriptHostsSection: View {
         let rules = written?.includes ?? scripts.flatMap { $0.matches + ($0.includes ?? []) }
         let excluded = written?.excludes ?? scripts.flatMap { ($0.excludes ?? []) + ($0.excludeMatches ?? []) }
         let hosts = model.plugins.enabledPlugins.compactMap { host -> (InstalledPlugin, AttachMode)? in
-            guard let mode = host.manifest.operation?.browser?.attach?.mode(for: plugin.id) else { return nil }
+            guard let mode = host.manifest.screen?.browser?.attach?.mode(for: plugin.id) else { return nil }
             return (host, mode)
         }
         Section {

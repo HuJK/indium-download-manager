@@ -1,3 +1,4 @@
+@testable import DMProxy
 @testable import DMSniff
 import Network
 import XCTest
@@ -8,9 +9,9 @@ final class WebProxyCertificateTests: XCTestCase {
     private final class Handler: WebProxyHandler, @unchecked Sendable {
         let lock = NSLock()
         var allow = false
-        var asked: [(url: String, certificate: Data, error: Int)] = []
+        var asked: [(url: String, certificate: Data, error: WebProxyDistrust)] = []
         func answer(_ request: WebProxyRequest) async -> WebProxyAnswer? { nil }
-        func proceed(_ request: WebProxyRequest, certificate: Data, error: Int) async -> Bool {
+        func proceed(_ request: WebProxyRequest, certificate: Data, error: WebProxyDistrust) async -> Bool {
             lock.withLock { asked.append((request.url, certificate, error)); return allow }
         }
     }
@@ -61,7 +62,7 @@ final class WebProxyCertificateTests: XCTestCase {
         let asked = try XCTUnwrap(handler.asked.first)
         XCTAssertEqual(asked.url, "https://nas.test:\(port)/")
         XCTAssertNotNil(SecCertificateCreateWithData(nil, asked.certificate as CFData))
-        XCTAssertNotEqual(asked.error, 0)
+        XCTAssertEqual(asked.error, .untrusted)
 
         handler.allow = true
         status = await load()

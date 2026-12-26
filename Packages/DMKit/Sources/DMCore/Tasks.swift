@@ -168,6 +168,10 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     /// The folder the user picked in the new-task window, relative to the downloads root: the task's
     /// own folder or file goes inside. Nil: the downloads root.
     public var directory: String?
+    /// The folder outside the app's own space that the user picked to save in (`SavePlaces`): `directory` is in there then.
+    public var outside: UUID?
+    /// It stopped because that folder is gone, and goes on when it is back.
+    public var waitsForDisk: Bool?
     /// The daemon plugin that holds this task's handle (plan section 7): it may add files, pause and
     /// resume without asking again. Nil once the user took it back, or the plugin was turned off.
     public var managedBy: String?
@@ -335,14 +339,17 @@ public struct TaskPlacement: Hashable, Sendable {
     public var name: String?
     /// A folder under the downloads root (`Movies/2026`); nil: the root.
     public var directory: String?
+    /// The place `directory` is in, when that is not the downloads root (`DownloadTask.outside`).
+    public var outside: UUID?
     /// What the request called them.
     public var defaults: TaskNames
     /// The task's own firewall; nil or empty: it is held to the app's and its plugin's only.
     public var firewall: FirewallRules?
 
-    public init(title: String? = nil, name: String? = nil, directory: String? = nil, defaults: TaskNames = TaskNames(),
+    public init(title: String? = nil, name: String? = nil, directory: String? = nil, outside: UUID? = nil, defaults: TaskNames = TaskNames(),
                 firewall: FirewallRules? = nil) {
         self.firewall = firewall
+        self.outside = outside
         self.title = title
         self.name = name
         self.directory = directory
@@ -370,6 +377,7 @@ extension DownloadTask {
     /// Everything the new-task window said.
     public mutating func place(_ placement: TaskPlacement) {
         directory = placement.cleanDirectory
+        outside = placement.outside
         hold(to: placement.firewall)
         if let name = placement.defaults.file.map({ FileNames.sanitize($0, fallback: "") }), !name.isEmpty, kind != .folder, entries.count == 1 {
             entries[0].name = name
