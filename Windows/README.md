@@ -15,14 +15,15 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 | `test.sh [套件] [測試]` | Mac | 跑編好的測試，每個類別一個程序，十個同時跑 |
 | `screens.sh [pictures\|stage]` | Mac | 編畫面（`Desktop/App`）；畫出每個畫面的圖抓回來 |
 | `stage.sh 腳本 [-Fresh] [-Plugins] [-Share]` | Mac | 真的程式配真的畫面，但沒有視窗，照腳本操作，把圖抓回來。`-Share` 會在開發機上分享一個種子（兩個檔案、兩部影片）給它抓 |
+| `build-libraries.sh [名稱…]` | Mac | 從什麼都沒有的 checkout 編出下面所有的函式庫，照順序；缺什麼先列出來 |
 | `build-curl.sh` | Mac | 用和 iOS 同一份原始碼在開發機上編 libcurl |
 | `build-torrent.sh` | Mac | 用 mingw-w64 編 libtorrent 和 OpenSSL：`indiumtorrent.dll`，9.8 MB。原始碼、設定和 Mac 的一樣 |
 | `build-ffmpeg.sh` | Mac | 用 mingw-w64 編 FFmpeg：`indiumffmpeg.dll`，19 MB |
 | `build-wasm.sh` | Mac | 編 Wasmtime：`indium_wasm.dll`，27 MB |
 | `build-ed2k.sh` | Mac | 編 njMule 的引擎（Rust）：`indiumed2k.dll`，9.8 MB |
 | `build-tls.sh` | Mac | 本機代理的加密（OpenSSL、zlib、Brotli）：`indiumtls.dll`，6 MB。要先跑過 `build-torrent.sh` 和 `build-ffmpeg.sh` |
-| `Linux/build.sh windows-x64` | Mac | 編 Linux 環境：`indium_linux.dll`，6.9 MB。`WORK` 用預設的（放在 repo 外面，檔案裡會留下這台電腦的路徑） |
-| `Packages/DMMedia/build-platform.sh windows-x64` | Mac | 編容器裡的 `/dev/video*`：`indium_media.dll`，15 MB，和檢查顯示卡的 `videotest.exe` |
+| `build-linux.sh` | Mac | 編 Linux 環境（`Linux/build.sh`，連同 dynarmic）：`indium_linux.dll`，6.9 MB。要先跑過 `build-curl.sh` 和 `build-torrent.sh` |
+| `build-devices.sh` | Mac | 編容器裡的 `/dev/video*`（`Packages/DMMedia/build-platform.sh`）：`indium_media.dll`，15 MB，和檢查顯示卡的 `videotest.exe`。要在 `build-ffmpeg.sh` 之前跑 |
 | `get-webview2.sh` | Mac | 從 WebView2 的 SDK 取出標頭檔和 `WebView2Loader.dll`（195 KB）；引擎本身是 Windows 內建的 |
 | `licenses.py` | Mac | 只有 Windows 版才有的 Rust 套件的授權聲明 |
 | `test-mac.sh` | Mac | DMKit 的 macOS 測試，四組同時跑 |
@@ -33,7 +34,17 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 | `setup.ps1` | 開發機 | 裝工具，每個下載都先核對雜湊或簽章 |
 | 其他 `.ps1` | 開發機 | 上面那些用到的 |
 
-編好的 DLL 在 `Packages/*/Binaries/windows-x64`，不進 git（`.gitignore`）；新的 checkout 要先跑過上面那些腳本，或從編過的地方複製過來。
+## 從頭編一次
+
+編好的 DLL 在 `Packages/*/Binaries/windows-x64`，不進 git（`.gitignore`）。新的 checkout 照這個順序：
+
+1. 開發機上跑一次 `setup.ps1`（裝工具），把位址寫進 `machines`（見下面）。
+2. Mac 上要有：mingw-w64、CMake、Ninja、pkgconf、LLVM（都在 Homebrew）、Meson、Python 3，和 rustup 的 Rust 加上目標 `x86_64-pc-windows-gnu`。
+3. 原始碼封存檔放在 `Vendor/.cache`。`build-curl.sh`、`build-devices.sh`、`build-ed2k.sh`、`get-webview2.sh` 缺的會自己下載，
+   libtorrent、Boost、OpenSSL、FFmpeg、Opus、LAME 要先放好（Mac 的 `scripts/build-libtorrent.sh`、`scripts/build-ffmpeg.sh` 會抓）。
+   另外要給：`ZLIB_GIT`（zlib 的 clone）、`SQLITE_SRC`（SQLite 的 amalgamation，版本在 `build-linux.sh`）、旁邊的 `ish-arm64`（或 `ISH_SRC`）。
+4. `build-libraries.sh`。
+5. `check.sh Desktop`、`screens.sh`、`on-windows.sh package.ps1`。
 
 開發機上的東西都在 `C:\indium`。位址放在 `/Volumes/DATA/scratch/indium-windows/machines`（`WINDOWS=使用者@位址`），不進 git。
 
