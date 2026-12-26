@@ -540,6 +540,7 @@ final class TorrentEngineTests: XCTestCase {
                             copy: client.layout.downloadsRoot.appendingPathComponent("Trip", isDirectory: true))
     }
 
+    // Only iOS takes sockets back.
     #if canImport(Darwin)
     /// iOS takes sockets back while the app is suspended (TN2277). Here the test does it to the seeder's listener: the
     /// number stays, its port goes. After the gate put it back, the seeder takes the client's connection again.

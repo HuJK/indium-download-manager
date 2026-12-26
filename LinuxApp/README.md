@@ -1,0 +1,92 @@
+# Linux 版的 app
+
+這是 Linux 平台的 Indium，藍本是 Mac 版。畫面和 Swift 核心在 `Desktop/`，和 Windows 共用；這裡只有 Linux 的腳本和測試。
+`Linux/` 是另一件事：插件用的 Linux 環境。
+
+Linux 自己的程式碼：
+
+| 位置 | 內容 |
+|---|---|
+| `Desktop/Core/Sources/CIndiumDesktop/linux.c` | 問桌面的事：開檔案、在檔案管理員裡顯示、選檔案、剪貼簿、系統代理、語言、不休眠、喚醒、密鑰；只開一個程式、通知、工作列進度（都走 D-Bus） |
+| `Desktop/Core/Sources/Indium/Player` | 播放器：app 自己的網頁，在網頁引擎裡用 `<video>` 播 |
+| `Packages/DMSockets` | 本機代理的連線（POSIX socket）、TLS（OpenSSL）、解壓縮 |
+| `Packages/DMWebKitGTK` | 網頁引擎：WebKitGTK 4.1 接上 `DMWeb` 的介面 |
+| `LinuxApp/desktop` | 桌面檔（連結、`.torrent`、`.emulecollection` 的關聯）、AppArmor 設定檔、`.tar.xz` 的啟動腳本（缺系統套件時說要裝哪個） |
+| `LinuxApp/native/xml.c` | `libindiumxml.so`：核心讀 XML 用，裡面是我們自己編的 libxml2 |
+
+## 腳本（`LinuxApp/scripts/`）
+
+在 Mac 上用 `on-linux.sh 名稱 [參數]` 把 worktree 傳到開發機再跑；`guests.sh`、`test-mac.sh`、`build-wasm.sh`、`build-ed2k.sh` 直接在 Mac 跑。
+
+| 腳本 | 做什麼 |
+|---|---|
+| `test.sh [套件] [程式/類別]` | DMKit、DMCurl、DMSockets、DMMedia、TorrentKit、Ed2kKit、DMApp 的編譯和測試；不下載東西 |
+| `web.sh [項目]` | 網頁引擎的測試，每項一個虛擬螢幕 |
+| `desktop.sh` | `linux.c` 的測試，用自己的 D-Bus、金鑰圈、螢幕和假的桌面服務 |
+| `core.sh` | 編 `Desktop/Core`（程式本身）和放進網頁程序的函式庫 |
+| `screens.sh [libraries、pictures]` | 編 `Desktop/App`（畫面） |
+| `probe.sh` | 不開視窗跑整個程式：下載到一半結束，重開接著抓，比對檔案 |
+| `app.sh [步驟…]` | 在虛擬螢幕上開真的程式，照步驟點擊、打字、拍照。`WAYLAND=1`：Wayland（sway），否則 X11；`PACKAGED=1`：跑打包好的，`PACKAGED=flatpak`：跑 Flatpak；`SEED=影片`、`ED2K=影片`：本機有 BT 種子、ed2k 使用者端可以抓；`PLUGINS=1`：裝上測試插件 |
+| `films.sh` | 做測試用的影片 |
+| `gate.sh` | 函式庫的檔案和連線要經過 app：Linux 專有的那幾個系統呼叫的測試 |
+| `build-curl.sh`、`build-ffmpeg.sh`、`build-libtorrent.sh` | 編 `libindiumcurl.so`（瀏覽器指紋）、`libindiumffmpeg.so`、`libindiumtorrent.so`；原始碼、版本、修改都讀 `scripts/` 裡 Apple 版的 |
+| `build-xml.sh` | 編 libxml2（只要用得到的部分），給 `libindiumxml.so` 和 FFmpeg；要在 `build-ffmpeg.sh` 之前跑 |
+| `build-wasm.sh`、`build-ed2k.sh` | 編 `libindium_wasm.so`、`libindiumed2k.so`：Rust 在 Mac 上交叉編譯，開發機連結 |
+| `build-environment.sh` | 編插件的 Linux 環境 `libindium_linux.so`（`Linux/` 加上 iSH 的分支） |
+| `package.sh` | 做 `.deb` 和 `.tar.xz`（`$INDIUM_HOME/package`） |
+| `flatpak.sh` | 用 `.deb` 的內容做 `.flatpak`，並裝進 `$INDIUM_HOME/flatpak`；壓縮要兩分鐘左右 |
+| `installs.sh` | `.deb` 裝不裝得起來：在丟得掉的檢視裡真的裝一次；Debian、Ubuntu 的其他版本拿它們的套件清單問 apt |
+| `sanitize.sh 套件` | 執行緒檢查器，跑 8 輪 |
+| `guests.sh` | 交叉編譯測試要在容器裡跑的 Go 程式 |
+| `test-mac.sh` | 改了共用核心之後，macOS 的測試 |
+
+開發機上的東西都在 `INDIUM_HOME`（`/root/indium/linux`）；Swift 工具鏈和 Android 那條線共用，只讀。
+`screens.sh` 不用 `Desktop/App` 的 Gradle 檔編譯，因為它要另外下載一份 Kotlin；函式庫是同一組。
+
+## 網頁引擎的做法
+
+- GTK（和畫面）有自己的執行緒，Swift 的主執行緒是另一條。事情照順序送過去，主執行緒從不等 GTK；GTK 只在它非馬上要答案不可時等主執行緒（開新視窗、右鍵選單、選檔案）。
+- WebKitGTK 沒有給 app 的東西，由放進網頁程序的函式庫補（`Sources/IndiumWebProcess/process.c`）：
+  訊息來自哪個框架、在某個框架裡執行、這次導覽是主頁還是框架、是不是下載連結。
+  導覽有時只能猜；猜成框架而回應說是主頁時，畫面換掉之前會再問 app 一次。
+- 每個插件有自己的資料夾、cookie 和代理。本機代理第一次為某個網站出示憑證之前，先告訴引擎那張憑證是好的（`SocketProxyKey(introduce:)`）。
+- libsoup 3.4 被代理要求密碼後，重問時把目標寫成代理自己；代理改看 `Host`（`WebProxyServer.greet`）。
+- X11 下網頁是一個系統子視窗，永遠在 Compose 上面：小提示出現時在它上面挖洞，選單和對話框出現時換成靜止的畫面。
+  介面庫的文件說它在 Linux 只支援 Wayland；X11 是我們自己補的（`CWebKitSupport/support.c`）。Wayland 下 Compose 在網頁上面，不用這些。
+- 網頁程序關在沙盒裡（bubblewrap），看不到使用者的檔案和網路。系統不給用時照舊不關：Ubuntu 24.04 只准有名字的程式用，
+  所以 `.deb` 附了 AppArmor 設定檔；用 `.tar.xz` 的人在 Ubuntu 上沒有沙盒。
+- 測過的版本：Ubuntu 24.04 的 2.52 和 GNOME 51 執行環境裡的 2.54，`web.sh` 那 17 項都過。
+
+## 安裝檔
+
+| 檔案 | 給誰 | WebKitGTK 從哪來 |
+|---|---|---|
+| `.flatpak` | 所有發行版（主要的） | GNOME 51 執行環境，版本由我們指定 |
+| `.deb` | Debian 13、Ubuntu 24.04 以後 | 系統套件，apt 會一起裝 |
+| `.tar.xz` | 其他用 glibc 2.39 以後的 | 系統套件，要自己裝；從 `bin/indium` 啟動，缺了會說 |
+
+- 不能依賴各發行版名稱不同的函式庫：`libxml2.so.2` 在新系統改名成 `.so.16`，`libjpeg` 有 `.so.8` 和 `.so.62` 兩種。前者自己編，後者只有 Java 的 JPEG 用到，拿掉。加了新的依賴之後要跑 `installs.sh`。
+- Flatpak 裡網頁的沙盒由 Flatpak 自己做（`flatpak-spawn`），不用 bubblewrap，也不用 AppArmor 設定檔。它只看得到「下載」資料夾，其他的要由使用者在系統的視窗裡選。
+- GNOME 51 是最後一個有 WebKitGTK 4.1 的執行環境，支援到 2027 年 9 月。之後要有 GTK 4 的視窗（Nucleus 用的 Tao 還是 GTK 3）和 WebKitGTK 6.0。
+
+## 函式庫
+
+- 自己編的都在一個資料夾（`INDIUM_LIBRARIES`），有哪個就編進哪個功能，沒有的就沒有那個功能；打包後在 `lib/`。
+- libcurl 的函式全部改名（`indium_curl_…`）：Swift 的 FoundationNetworking 會帶進系統的 libcurl，同名會互相蓋掉。
+- FFmpeg、libtorrent、njMule 的檔案和連線都經過 app（`Packages/NativeGate`），編的時候會檢查有沒有漏掉的。
+  Rust 的 `rustix` 預設不經 C 函式庫直接呼叫系統，誰也擋不到，所以 ed2k 編的時候要加 `--cfg rustix_use_libc`；`build-ed2k.sh` 會確認成品裡一個都沒有。
+- Rust 的標準函式庫跟著一起編（`build-std`），所以 Mac 上不用裝 Linux 的 Rust，只要有 `rust-src`。njMule 要 1.99 以上，`RUSTUP_TOOLCHAIN` 要指到帶 `rust-src` 的那一份。
+- 程式結束用 `_exit`：Java、WebKit、Linux 環境的執行緒都還在，照一般方式結束會在清理時當掉。
+
+## 播放器
+
+影片經本機伺服器給網頁（`Packages/DMMedia` 的 `LoopbackServer`，只有拿到網址的頁面能讀）。WebKit 放得了的直接放；
+其他的、還沒下載完的、音軌和字幕，由 FFmpeg 邊轉邊用 MSE 餵進去。正在直播的 HLS 不能邊下載邊看（引擎的規定）。
+
+## 還沒做
+
+- arm64：沒有編過。寫死 x64 的有兩處：`screens/build.gradle.kts` 的 Compose 函式庫、`scripts/package.sh` 找函式庫的樣式。
+- 影片的硬體解碼。網頁裡的 `alert` 分不出是哪個框架。
+- 播放器沒有自動測試，用 `app.sh` 看過；桌面環境只在 sway 和沒有視窗管理員的 X11 試過，GNOME、KDE 沒試。
+- Debian、較新的 Ubuntu 只問過 apt 裝不裝得起來，沒有真的在上面跑；Fedora、Arch 的 `.tar.xz` 沒試過（GNOME 51 執行環境裡的函式庫版本和它們差不多新）。
+- 上架 Flathub 要另外寫 AppStream 說明檔，還沒寫。

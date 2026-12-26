@@ -87,6 +87,25 @@ HIDDEN int open64(char const *path, int flags, ...) {
     return open(path, flags, mode);
 }
 HIDDEN FILE *fopen64(char const *path, char const *mode) { return indium_fopen(path, mode); }
+
+// Linux's own ways to take a connection and datagrams.
+HIDDEN int accept4(int fd, sockaddr *address, socklen_t *length, int flags) {
+    int const client = indium_accept(fd, address, length);
+    if (client < 0) return client;
+    if (flags & SOCK_CLOEXEC) fcntl(client, F_SETFD, FD_CLOEXEC);
+    if (flags & SOCK_NONBLOCK) fcntl(client, F_SETFL, fcntl(client, F_GETFL) | O_NONBLOCK);
+    return client;
+}
+HIDDEN int recvmmsg(int fd, mmsghdr *messages, unsigned int count, int flags, timespec *) {
+    unsigned int got = 0;
+    // It waits for the first at most (whoever gives a time to wait gets what is there by then).
+    for (; got < count; ++got) {
+        ssize_t const size = indium_recvmsg(fd, &messages[got].msg_hdr, (flags & ~MSG_WAITFORONE) | (got ? MSG_DONTWAIT : 0));
+        if (size < 0) break;
+        messages[got].msg_len = static_cast<unsigned int>(size);
+    }
+    return got || !count ? static_cast<int>(got) : -1;
+}
 #endif
 
 #ifndef __APPLE__

@@ -1,5 +1,5 @@
 import Foundation
-#if canImport(FoundationXML)
+#if canImport(FoundationXML) && !HAS_OWN_XML
 import FoundationXML
 #endif
 

@@ -837,6 +837,21 @@ static void host_resolv_conf(char *out, size_t size) {
 #endif
 }
 
+// Takes out the servers on the host's loopback (dnsmasq, systemd-resolved). What a guest asks there is let through as its own
+// business, so the app's name server would never see it.
+static void drop_loopback_servers(char *resolv) {
+    char *to = resolv;
+    for (char *line = resolv, *next; *line != '\0'; line = next) {
+        size_t length = strcspn(line, "\n");
+        next = line + length + (line[length] == '\n');
+        if (strncmp(line, "nameserver 127.", 15) == 0 || strncmp(line, "nameserver ::1", 14) == 0)
+            continue;
+        memmove(to, line, (size_t) (next - line));
+        to += next - line;
+    }
+    *to = '\0';
+}
+
 // What /proc/mounts says is mounted at /indium/settings.
 #define SETTINGS "settings"
 
@@ -852,9 +867,12 @@ static int furnish(void) {
     };
     char resolv[1024];
     host_resolv_conf(resolv, sizeof(resolv));
-    // Without one, resolvers ask 127.0.0.1, which is the container's own. An address for documentation.
-    if (resolv[0] == '\0' && __atomic_load_n(&name_server, __ATOMIC_ACQUIRE))
-        strcpy(resolv, "nameserver 192.0.2.53\n");
+    if (__atomic_load_n(&name_server, __ATOMIC_ACQUIRE)) {
+        drop_loopback_servers(resolv);
+        // Without one, resolvers ask 127.0.0.1, which is the container's own. An address for documentation.
+        if (resolv[0] == '\0')
+            strcpy(resolv, "nameserver 192.0.2.53\n");
+    }
     int err = make_folders("/dev/shm");
     if (err == 0)
         err = make_folders("/dev/pts");

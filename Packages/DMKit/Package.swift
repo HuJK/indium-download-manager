@@ -28,6 +28,11 @@ let cryptoExtras: Target.Dependency = .product(
 // fork, a prebuilt library (Binaries/, made by ../../Linux/build.sh); elsewhere through the same as a shared library, and
 // without one it has no backend.
 
+/// Linux: whether one of the folders that INDIUM_LIBRARIES names has this library.
+func has(_ library: String) -> Bool {
+    (Context.environment["INDIUM_LIBRARIES"] ?? "").split(separator: ":").contains { FileManager.default.fileExists(atPath: "\($0)/\(library)") }
+}
+
 /// ../../Wasm/build.sh makes it, for Apple platforms (it is large, and not in the repository). Without it the rest builds:
 /// the core, market-tool and their tests.
 #if os(macOS)
@@ -39,8 +44,17 @@ let hasWasm = FileManager.default.fileExists(atPath: Context.packageDirectory + 
 let wasmLibrary = Target.systemLibrary(name: "CIndiumWasm", path: "Sources/CIndiumWasmWindows")
 let wasmSettings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/windows-x64"])]
 #else
-let hasWasm = false
+// Linux: a shared library (../../LinuxApp/scripts/build-wasm.sh) in one of the folders INDIUM_LIBRARIES names.
+let hasWasm = has("libindium_wasm.so")
 let wasmLibrary = Target.systemLibrary(name: "CIndiumWasm"), wasmSettings: [LinkerSetting] = []
+#endif
+
+/// XML for the core. Apple's systems have it in Foundation; FoundationXML of the others needs the system's libxml2, whose name is not the
+/// same in all Linux systems: there it is a library of ours (../../LinuxApp/scripts/build-xml.sh), if it has been built.
+#if os(Linux)
+let hasXML = has("libindiumxml.so")
+#else
+let hasXML = false
 #endif
 
 /// The Linux environment's library. Apple's is an xcframework in the repository. Windows has a DLL (../../Linux/build.sh
@@ -81,14 +95,14 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.0.0"),
     ],
-    targets: linuxLibrary + [
+    targets: linuxLibrary + (hasXML ? [.systemLibrary(name: "CIndiumXML")] : []) + [
         // The L3 firewall's rule table, asked from C by the Linux environment and libtorrent.
         .target(name: "CFirewall"),
         // What native code was doing when it ended the app.
         .target(name: "CCrash"),
         // System calls that Swift's own C library modules leave out.
         .target(name: "CSystem"),
-        .target(name: "DMCore", dependencies: ["CFirewall", "CCrash", "CSystem"]),
+        .target(name: "DMCore", dependencies: ["CFirewall", "CCrash", "CSystem"] + (hasXML ? ["CIndiumXML"] : []), swiftSettings: hasXML ? [.define("HAS_OWN_XML")] : []),
         .target(
             name: "CQuickJS",
             path: "Sources/CQuickJS",

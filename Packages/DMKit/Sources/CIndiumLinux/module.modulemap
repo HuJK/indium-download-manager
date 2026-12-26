@@ -1,0 +1,6 @@
+// The Linux environment off Apple platforms: libindium_linux, made by ../../../../Linux/build.sh. Package.swift says where it is.
+module CIndiumLinux [system] {
+    header "indium_linux_shim.h"
+    link "indium_linux"
+    export *
+}

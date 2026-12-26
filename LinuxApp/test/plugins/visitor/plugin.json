@@ -1,0 +1,3 @@
+{ "id": "visitor", "name": "Visitor", "version": "1", "author": "Test", "summary": "Signs in, and has the user look at pages", "type": "task",
+  "engine": { "env": "js", "entry": "engine.js", "accepts": { "schemes": ["visit"] }, "permissions": { "network": ["127.0.0.1"], "web": { "navigate": ["127.0.0.1"] } } },
+  "accounts": [ { "id": "site", "type": "web", "title": "The site", "start": "http://127.0.0.1:PORT/login.html", "doneWhenCookie": "sid" } ] }
