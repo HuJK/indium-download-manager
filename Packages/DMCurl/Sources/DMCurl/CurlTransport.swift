@@ -1,4 +1,8 @@
+#if os(Android)
+import CCurlAndroid
+#else
 import CCurl
+#endif
 import DMCore
 import Foundation
 #if canImport(Glibc)

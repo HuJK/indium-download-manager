@@ -4,6 +4,8 @@ import Foundation
 import XCTest
 #if canImport(Glibc)
 import Glibc
+#elseif canImport(Android)
+import Android
 #endif
 
 /// After the app was suspended, connections kept for reuse are not used again (iOS may have taken them back), and
@@ -77,10 +79,10 @@ private final class KeepAliveServer: @unchecked Sendable {
 
     init(slow: Bool = false) throws {
         self.slow = slow
-        #if canImport(Darwin)
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        #else
+        #if canImport(Glibc)
         let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
         #endif
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
@@ -136,6 +138,6 @@ private final class KeepAliveServer: @unchecked Sendable {
     }
 
     private func put(_ client: Int32, _ data: Data) -> Bool {
-        data.withUnsafeBytes { send(client, $0.baseAddress, $0.count, 0) == $0.count }
+        data.withUnsafeBytes { send(client, $0.baseAddress!, $0.count, 0) == $0.count }
     }
 }

@@ -3,6 +3,9 @@ import DMCore
 import DMTestSupport
 import Foundation
 import XCTest
+#if canImport(Android)
+import Android
+#endif
 
 /// What `builtin/libcurl` is for: a proxy of its own, a browser's fingerprint, any certificate; and the firewall,
 /// which is asked with the address of every connection.
@@ -38,7 +41,7 @@ final class ConnectionOptionsTests: XCTestCase {
         XCTAssertEqual(asked.all, ["127.0.0.1 127.0.0.1:\(proxy.port)"], "the one connection there is goes to the proxy")
     }
 
-    #if !canImport(Darwin)
+    #if !canImport(Darwin) && !canImport(Android)
     /// The system's libcurl cannot: it says so, and does not go out as itself.
     func testWithoutTheChangedLibcurlThereIsNoFingerprint() async throws {
         do {
@@ -196,7 +199,7 @@ private final class OneShotServer: @unchecked Sendable {
                     data += buffer[..<got]
                 }
                 return data
-            }, { data in data.withUnsafeBytes { _ = send(peer, $0.baseAddress, $0.count, 0) } })
+            }, { data in data.withUnsafeBytes { _ = send(peer, $0.baseAddress!, $0.count, 0) } })
             close(peer)
             done.signal()
         }
