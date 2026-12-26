@@ -25,8 +25,6 @@ public final class LinuxEnvironment: @unchecked Sendable {
     public let images: LinuxImageStore
     let backend = LinuxBackend.shared
     private let lock = NSLock()
-    /// Containers being closed, by their plugin's key.
-    private var closing: [String: Task<Void, Never>] = [:]
     /// Layers a root is being made of right now.
     private var held: [Layers] = []
 
@@ -67,6 +65,8 @@ public final class LinuxEnvironment: @unchecked Sendable {
     }
 
     private var plugins: URL { folder.appendingPathComponent("plugins") }
+    /// Where a plugin's root is in the backend.
+    private func root(of key: String) -> String { "/c/\(key)" }
     private func storage(_ key: String) -> URL { folder.appendingPathComponent("storage").appendingPathComponent(key) }
 
     /// Opens a plugin's root and returns where it is in the backend. `close` it when its processes are gone.
@@ -103,7 +103,7 @@ public final class LinuxEnvironment: @unchecked Sendable {
             try JSONEncoder().encode(layers).write(to: stamp, options: .atomic)
         }
         try fm.createDirectory(at: store, withIntermediateDirectories: true)
-        let root = "/c/\(key)", places = try volumeStores(volumes, in: storage.appendingPathComponent("volumes"), log)
+        let root = root(of: key), places = try volumeStores(volumes, in: storage.appendingPathComponent("volumes"), log)
         try await backend.run { [backend, files] in
             let fm = FileManager.default
             try backend.openRoot(root, store: store, layers: files)
@@ -161,19 +161,8 @@ public final class LinuxEnvironment: @unchecked Sendable {
 
     /// A plugin's containers follow one another: they share the root and its mounts. The next
     /// one starts after the last one is gone.
-    func close(key: String, _ work: @escaping @Sendable () async -> Void) {
-        lock.withLock {
-            let before = closing[key]
-            closing[key] = Task.detached {
-                await before?.value
-                await work()
-            }
-        }
-    }
-
-    func waitUntilClosed(key: String) async {
-        await lock.withLock { closing[key] }?.value
-    }
+    func close(key: String, _ work: @escaping @Sendable () async -> Void) { backend.close(root(of: key), work) }
+    func waitUntilClosed(key: String) async { await backend.waitUntilClosed(root(of: key)) }
 
     /// Removes the storage of plugins that are gone, and layers no root is made of.
     /// - states: the folder of all plugins' states; a plugin without one there is gone.
