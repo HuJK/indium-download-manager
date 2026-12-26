@@ -2,7 +2,8 @@ import DMCore
 import DMWeb
 import Foundation
 
-extension Bridge {
+@MainActor
+extension RowsProgram {
     /// The app's sign-in window (App/UI/LoginView.swift): the address and the lock are drawn by the app, the page is the real
     /// site, in the plug-in's own website data. It closes by itself once the cookie the plug-in named appears or changes.
     func signIn(_ request: LoginRequest) {
@@ -32,11 +33,11 @@ extension Bridge {
                     }
                 },
             ])
-            form.web = WebPart(page: session.pages.last?.viewID, host: session.url?.host ?? "", isSecure: session.isSecure, isLoading: session.isLoading, progress: session.progress,
+            form.web = WebPart(page: session.pages.last.flatMap(self.viewID), host: session.url?.host ?? "", isSecure: session.isSecure, isLoading: session.isLoading, progress: session.progress,
                                action: session.pages.count > 1 ? Action(L("Close Window")) { session.closeTop() } : nil)
             return form
         }
-        places.open(page, .window(isHeld: false))
+        places.open(page, .window)
         Task { await session.start() }
     }
 }

@@ -1,9 +1,8 @@
 import DMCore
 import Foundation
 
-// Pages that are made of rows, as nearly all of the settings are: they are written here, in the order and the words of the Mac's
-// (App/UI), and Kotlin draws any of them (ui/Form.kt). What the user does comes back with the name of the row.
-// All of Pages/ began as a copy of Android's (Android/Core/Sources/IndiumAndroid/Pages); both should become one.
+// Pages that are made of rows, as nearly all of the settings are: Kotlin draws any of them (ui/Form.kt). What the user does comes back
+// with the name of the row.
 
 /// What a page shows now.
 @MainActor
@@ -20,8 +19,9 @@ struct Form {
     /// Nothing to show: a symbol, a title, a remark.
     var empty: (symbol: String, title: String, detail: String?)?
     var web: WebPart?
-    /// Drawn by a page of Kotlin's own: a log (a plug-in's, or "" for the app's), a long text in a file.
-    var log, file: String?
+    /// Drawn by a page of Kotlin's own: a log (`RowsProgram.log`), a long text in a file.
+    var log: JSONValue?
+    var file: String?
     /// Things under one another, without the frames of a form.
     var isList = false
     var groups: [Group] = []
@@ -29,11 +29,17 @@ struct Form {
     init(_ title: String, leading: Action? = nil, bar: [Action] = [], @Rows<Group> _ groups: () -> [Group] = { [] }) {
         (self.title, self.leading, self.bar, self.groups) = (title, leading, bar, groups())
     }
+
+    func with(_ change: (inout Form) -> Void) -> Form {
+        var form = self
+        change(&form)
+        return form
+    }
 }
 
 /// A web page that fills the rest, under a bar that says where it is.
 struct WebPart {
-    /// What the screens get its view by (`BrowserPage.viewID`).
+    /// What the screens get its view by (`RowsProgram.viewID`).
     var page: String?
     /// Nil: no bar.
     var host: String?
@@ -85,11 +91,6 @@ struct Action {
         (self.title, self.symbol, self.ask) = (title, symbol, ask)
         self.run = { run($0.stringValue ?? "") }
     }
-    /// The system's window comes first, to pick a folder, or a file with one of these endings.
-    init(_ title: String, _ symbol: String? = nil, picks endings: [String]?, _ chosen: @escaping (URL) -> Void) {
-        (self.title, self.symbol) = (title, symbol)
-        run = { _ in Task { if let url = await Bridge.shared.platform.pick(endings).first { chosen(url) } } }
-    }
     /// Between others in a menu.
     static let line = Action("") {}
     init(_ title: String, _ symbol: String? = nil, menu: [Action]) { (self.title, self.symbol, self.menu) = (title, symbol, menu) }
@@ -122,6 +123,8 @@ struct Row {
     var `switch`: (title: String, isOn: Bool, run: (Bool) -> Void)? = nil
     /// It is off: all of it is pale.
     var isPale = false
+    /// What a screen reader calls a field without a title.
+    var says: String? = nil
     /// Something is on its way.
     var isBusy = false
     var isOn = false, isEnabled = true, isDangerous = false, isSecret = false, isCode = false
@@ -231,7 +234,7 @@ enum Rows<Part> {
 
 // MARK: To Kotlin
 
-private extension JSONValue {
+extension JSONValue {
     var intValue: Int? { numberValue.flatMap { Int(exactly: $0) } }
 }
 
@@ -263,7 +266,7 @@ struct FormWriter {
                                   "action": web.action.map { write($0, "web") } ?? .null, "note": text(web.note), "detail": text(web.detail)])
         }
         if form.isList { out["list"] = .bool(true) }
-        if let log = form.log { out["log"] = lines(log.isEmpty ? nil : log) }
+        if let log = form.log { out["log"] = log }
         if let file = form.file { out["file"] = .string(file) }
         out["groups"] = write(form.groups)
         return .object(out)
@@ -292,6 +295,7 @@ struct FormWriter {
         if let picture = row.picture { out["picture"] = .string(picture) }
         if let aside = row.aside { out["aside"] = .string(aside) }
         if row.isPale { out["pale"] = .bool(true) }
+        if let says = row.says { out["says"] = .string(says) }
         if row.isBusy { out["busy"] = .bool(true) }
         if let it = row.switch { out["switch"] = .object(["title": .string(it.title), "on": .bool(it.isOn), "act": name(own + "/switch") { it.run($0.boolValue ?? false) }]) }
         for (key, value) in ["on": row.isOn, "disabled": !row.isEnabled, "dangerous": row.isDangerous, "secret": row.isSecret, "code": row.isCode] where value { out[key] = .bool(true) }
@@ -302,13 +306,6 @@ struct FormWriter {
         if let confirm = row.confirm { out["confirm"] = write(confirm) }
         for (key, all) in ["buttons": row.buttons, "menu": row.menu, "swipes": row.swipes] where !all.isEmpty { out[key] = .array(all.map { write($0, own + "/" + key) }) }
         return .object(out)
-    }
-
-    /// Of a plug-in's log, or the app's own; the newest first.
-    private func lines(_ plugin: String?) -> JSONValue {
-        .array((plugin.map(Bridge.shared.model.plugins.logLines) ?? Bridge.shared.model.log.lines).reversed().map {
-            .object(["time": .string($0.time.shown(.omitted, .standard)), "by": .string($0.by == .app ? L("App") : L("Plug-in")), "bad": .bool($0.level == .error), "text": .string($0.text)])
-        })
     }
 
     private func write(_ confirm: Action.Confirm) -> JSONValue { .object(["title": .string(confirm.title), "message": text(confirm.message), "button": .string(confirm.button)]) }

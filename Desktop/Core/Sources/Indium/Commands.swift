@@ -38,9 +38,9 @@ extension Bridge {
             UserDefaults.standard.set(kept, forKey: "desktopKept")
         case "copy": platform.copy(text("text"), html: false)
         #if HAS_WEB
-        case "closePlayer": platform.player?.close()
-        case "playerFull": platform.player?.full(isOn("on"))
-        case "playerKey": platform.player?.key(text("key"))
+        case "closePlayer": platform.film?.player?.close()
+        case "playerFull": platform.film?.full(isOn("on"))
+        case "playerKey": platform.film?.key(text("key"))
         #endif
 
         // MARK: The main window

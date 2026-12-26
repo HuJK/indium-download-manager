@@ -200,32 +200,10 @@ struct SavePlace: Encodable {
     @MainActor
     init(_ spot: SaveSpot, _ model: AppModel) {
         let layout = model.layout
-        name = spot.name(in: layout)
+        name = spot.name(in: layout, root: Bridge.shared.rootName)
         path = layout.directory(spot.directory, in: spot.outside).nativePath
-        places = [Known(id: nil, name: SaveSpot.root(layout), isThere: true)]
+        places = [Known(id: nil, name: Bridge.shared.rootName, isThere: true)]
             + layout.places.all.map { Known(id: $0.id.uuidString, name: $0.name, isThere: layout.places.url($0.id) != nil) }
-    }
-}
-
-extension SaveSpot {
-    @MainActor
-    static func root(_ layout: StorageLayout) -> String { layout.downloadsRoot.lastPathComponent }
-
-    /// "Downloads > Movies", "T7 > Movies".
-    @MainActor
-    func name(in layout: StorageLayout) -> String {
-        ([outside.map(layout.places.name) ?? Self.root(layout)] + (directory ?? "").split(separator: "/").map(String.init)).joined(separator: " \u{203A} ")
-    }
-
-    /// The folder the user picked: one of the app's own, or a place that it may use from now on.
-    init(_ folder: URL, in layout: StorageLayout) throws {
-        let own = layout.downloadsRoot.resolvingSymlinksInPath(), folder = folder.resolvingSymlinksInPath()
-        guard folder.isInside(own) || folder.path == own.path else {
-            self.init(outside: try layout.places.add(folder).id)
-            return
-        }
-        let inside = String(folder.path.dropFirst(own.path.count).drop { $0 == "/" })
-        self.init(directory: inside.isEmpty ? nil : inside)
     }
 }
 
@@ -245,7 +223,7 @@ struct DetailsScreen: Encodable {
     var saveIn: SavePlace?
     var manager: String?
     var subtasks: [TaskLine]
-    /// Rows above the files, and below all (Pages/TaskPage.swift).
+    /// Rows above the files, and below all (DMApp/Rows/TaskPage.swift).
     var above, below: JSONValue
 
     @MainActor
@@ -268,7 +246,7 @@ struct DetailsScreen: Encodable {
         manager = it.managedBy.map { model.plugins.plugin($0)?.manifest.name ?? $0 }
         subtasks = model.store.subtasks(of: id).map { TaskLine($0, model) }
         above = writer.write(bridge.groups(above: it))
-        below = writer.write(bridge.groups(below: it, showsDetails: place.showsFields) { place.showsFields.toggle() })
+        below = writer.write([bridge.recording(it), bridge.torrent(it)].compactMap { $0 } + bridge.options(of: it, showsDetails: place.showsFields) { place.showsFields.toggle() })
     }
 }
 

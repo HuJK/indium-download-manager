@@ -33,6 +33,7 @@ Linux 自己的程式碼：
 | `build-xml.sh` | 編 libxml2（只要用得到的部分），給 `libindiumxml.so` 和 FFmpeg；要在 `build-ffmpeg.sh` 之前跑 |
 | `build-wasm.sh`、`build-ed2k.sh` | 編 `libindium_wasm.so`、`libindiumed2k.so`：Rust 在 Mac 上交叉編譯，開發機連結 |
 | `build-environment.sh` | 編插件的 Linux 環境 `libindium_linux.so`（`Linux/` 加上 iSH 的分支） |
+| `build-devices.sh` | 編 Linux 環境裡 `/dev/video*` 後面的 `libindium_media.so`（`Packages/DMMedia/build-platform.sh`） |
 | `package.sh` | 做 `.deb` 和 `.tar.xz`（`$INDIUM_HOME/package`） |
 | `flatpak.sh` | 用 `.deb` 的內容做 `.flatpak`，並裝進 `$INDIUM_HOME/flatpak`；壓縮要兩分鐘左右 |
 | `installs.sh` | `.deb` 裝不裝得起來：在丟得掉的檢視裡真的裝一次；Debian、Ubuntu 的其他版本拿它們的套件清單問 apt |

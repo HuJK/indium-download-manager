@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<!-- The player's page: a film, and controls like those of the Mac's player. FilePlayer.swift says what plays, and hears what happens. -->
+<!-- The player's page: a film, and controls like those of the Mac's player. FilmPage.swift says what plays, and hears what happens. -->
 <style>
 * { box-sizing: border-box; margin: 0 }
 html, body { height: 100%; background: #000; overflow: hidden; font: 500 12px Inter, "Noto Sans CJK TC", system-ui, sans-serif; color: #fff; user-select: none; -webkit-user-select: none }
@@ -72,7 +72,9 @@ input:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgba(10, 132, 
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id), video = $("video"), body = document.body;
-const tell = (what, more = {}) => webkit.messageHandlers.player.postMessage({ what, time: video.currentTime, isPaused: video.paused, isWaiting: body.classList.contains("waiting"), ...more });
+/** The opening that all is about (FilePlayer.swift): the last one it was told of. */
+let number = 0;
+const tell = (what, more = {}) => webkit.messageHandlers.player.postMessage(JSON.stringify({ what, number, time: video.currentTime, isPaused: video.paused, isWaiting: body.classList.contains("waiting"), ...more }));
 
 // ---- Films that come in pieces: a list as HLS has it, always one of this app's own (GrowingMovie, MediaStream). What is read of it is
 // what those two write.
@@ -340,10 +342,11 @@ class Pieces {
 
 let pieces = null, isDragged = false, isOpening = false, begins = 0;
 const player = {
-  /** @param film url, inPieces, at (seconds), isPaused, title, isSound */
+  /** @param film number, title, isSound, url, inPieces, at (seconds), isPaused */
   open(film) {
     pieces?.end();
     pieces = null;
+    number = film.number;
     isOpening = true;
     begins = film.at;
     body.classList.toggle("sound", film.isSound);

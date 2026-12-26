@@ -1,33 +1,57 @@
-#if HAS_WEB
+#if canImport(DMMedia)
 import DMCore
 import DMMedia
-import DMRuntime
-import DMWeb
 import Foundation
 import Observation
 
+/// What shows the films, and plays them: it does not know what comes before or after.
+@MainActor
+protocol FilmScreen: AnyObject {
+    /// For films that are made into another form.
+    var folder: URL { get }
+    /// The user wants to see it.
+    func comeToFront()
+    /// Another film is on its way. What is still said of the one before is not meant any more.
+    func wait(for film: Film)
+    func open(_ address: FilmAddress, of film: Film)
+    /// Whether there is a film to go on to, and one to go back to.
+    func steps(next: Bool, previous: Bool)
+    func close()
+    func log(_ text: String)
+}
+
+struct Film {
+    /// Each opening has one of its own, also of the same film: what is said of it comes with that (`FilePlayer.hear`).
+    var number: Int
+    var title: String
+    var isSound: Bool
+}
+
+struct FilmAddress {
+    var url: URL
+    /// A list with pieces, as HLS has it; else a file.
+    var inPieces: Bool
+    /// Seconds from its beginning.
+    var at: Double
+    var isPaused: Bool
+}
+
 /// Plays the files of a task, one after another in the order of its list, also while they download: what plays is fetched first, the
-/// next one second (App/Apple/FilePlayer.swift). The film is on a page of the app's own (Player.html), in the web engine: that has the
-/// system's codecs, its sound, and a view for any window.
+/// next one second (App/Apple/FilePlayer.swift).
 @MainActor @Observable
 final class FilePlayer: FilePlaying {
     private struct Entry: Equatable { var id: String, name: String, task: UUID, entry: UUID }
-    /// How the player is with what it has now, as the page last said.
+    /// How the film is, as the screen last said.
     private struct State { var time = 0.0, isPaused = true, isWaiting = false }
 
-    init(_ model: AppModel) { self.model = model }
+    init(_ model: AppModel, on screen: any FilmScreen) { (self.model, self.screen) = (model, screen) }
 
     private(set) var isOpen = false
     private(set) var keepsRunning = false
-    private(set) var isFull = false
-    /// How often it was asked to come to the front.
-    private(set) var calls = 0
-    private(set) var page: (any BrowserPage)?
     var title: String { ((current?.name ?? "") as NSString).deletingPathExtension }
 
     @ObservationIgnored private weak var model: AppModel?
-    @ObservationIgnored private let server = PlayerPages()
-    @ObservationIgnored private var isReady = false
+    @ObservationIgnored private let screen: any FilmScreen
     @ObservationIgnored private var state = State()
     @ObservationIgnored private var owner: UUID?
     private var current: Entry?
@@ -38,12 +62,15 @@ final class FilePlayer: FilePlaying {
         guard let model, let current else { return nil }
         return ArrivingFile(model.coordinator, task: current.task, entry: current.entry)
     }
+    /// Of the opening that is meant now.
+    @ObservationIgnored private var number = 0
+    private var film: Film { Film(number: number, title: title, isSound: MediaKind(current?.name ?? "")?.isVideo == false) }
     /// Seconds the player has waited for more.
     @ObservationIgnored private var waited = 0
-    /// Between two files, and until the page has the next one's beginning.
+    /// Between two files, and until the screen has the next one's beginning.
     @ObservationIgnored private var isStarting = false
     @ObservationIgnored private var staysPaused = false
-    /// The engine could not read the file by itself.
+    /// The screen could not read the file by itself.
     @ObservationIgnored private var needsStream = false
     @ObservationIgnored private var failures = 0
     /// Where it goes on after it was opened again.
@@ -52,12 +79,6 @@ final class FilePlayer: FilePlaying {
     @ObservationIgnored private var filmTime: Double?
     @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var ticking: Task<Void, Never>?
-    /// What the page is to be told once it is there.
-    @ObservationIgnored private var pending: String?
-
-    private static var folder: URL { FileManager.default.temporaryDirectory.appendingPathComponent("indium-player-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true) }
-    /// The page's own data: how loud it was.
-    private static let profile = UUID(uuidString: "6B0A3F0E-5C1D-4E57-9D3B-2F7C1A94D001")!
 
     // MARK: Opening and closing
 
@@ -67,8 +88,8 @@ final class FilePlayer: FilePlaying {
         model.shell.playerOpens()
         if !isOpen {
             isOpen = true
-            try? FileManager.default.removeItem(at: Self.folder)
-            makePage(model)
+            // What an earlier run of the app left.
+            try? FileManager.default.removeItem(at: screen.folder)
             ticking = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
@@ -77,28 +98,21 @@ final class FilePlayer: FilePlaying {
                 }
             }
         }
-        calls += 1
         show(Entry(id: item.id, name: item.name, task: file.task, entry: file.entry.id))
-    }
-
-    private func makePage(_ model: AppModel) {
-        let page = model.platform.web.makePage(model.platform.web.profile(Self.profile), BrowserPageOptions(server: server))
-        page.content.listen("player", in: .page) { [weak self] _, message in self?.hear(message.body as? [String: Any] ?? [:]) }
-        (isReady, pending, self.page) = (false, nil, page)
-        page.load(URL(string: "\(PlayerPages.scheme)://player/")!)
+        screen.comeToFront()
     }
 
     func close() {
         guard isOpen else { return }
         isOpen = false
+        number += 1
         opening?.cancel()
         ticking?.cancel()
         letGo()
-        page?.content.silence()
-        page?.close()
-        (page, owner, current, wanted, isStarting, isFull) = (nil, nil, nil, [], false, false)
+        (owner, current, wanted, isStarting) = (nil, nil, [], false)
+        screen.close()
         model?.coordinator.want([])
-        try? FileManager.default.removeItem(at: Self.folder)
+        try? FileManager.default.removeItem(at: screen.folder)
         changed()
     }
 
@@ -122,6 +136,7 @@ final class FilePlayer: FilePlaying {
         guard now.map(\.id) != wanted.map(\.id) else { return }
         wanted = now
         model?.coordinator.want(now.map { ($0.task, $0.entry) })
+        screen.steps(next: now.count > 1, previous: next(-1) != nil)
     }
 
     private func show(_ entry: Entry) {
@@ -133,9 +148,12 @@ final class FilePlayer: FilePlaying {
     private func open() {
         guard let model, let file else { return }
         opening?.cancel()
+        number += 1
         (isStarting, waited) = (true, 0)
         letGo()
+        screen.wait(for: film)
         want()
+        changed()
         opening = Task {
             do {
                 // Nobody knows how long it becomes: it plays as far as it goes, and on.
@@ -147,7 +165,7 @@ final class FilePlayer: FilePlaying {
                 }
                 try Task.checkCancellation()
                 if needsStream {
-                    let folder = Self.folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                    let folder = screen.folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
                     if let address = try await address(of: MediaStream(FileTransport(file), core: model.platform.media, folder: folder)) { start(address, inPieces: true) }
                 } else if let address = try await address(of: FileStream(file)) { start(address, inPieces: false) }
             } catch {
@@ -161,7 +179,7 @@ final class FilePlayer: FilePlaying {
     private func openAgain(_ why: String) {
         if !isStarting { position = state.time }
         filmTime = (stream as? GrowingMovie)?.time(at: position)
-        Kotlin.log("[player] opened again at \(Int(position)): \(why)")
+        screen.log("[player] opened again at \(Int(position)): \(why)")
         open()
     }
 
@@ -180,29 +198,23 @@ final class FilePlayer: FilePlaying {
     }
 
     private func start(_ address: URL, inPieces: Bool) {
-        let film: [String: JSONValue] = ["url": .string(address.absoluteString), "inPieces": .bool(inPieces), "at": .number(position), "isPaused": .bool(staysPaused),
-                                         "title": .string(title), "isSound": .bool(MediaKind(current?.name ?? "")?.isVideo == false)]
-        guard let json = try? JSONEncoder().encode(film) else { return }
         (state, staysPaused) = (State(time: position, isPaused: staysPaused, isWaiting: true), false)
-        run("player.open(\(String(decoding: json, as: UTF8.self)))")
-    }
-
-    private func run(_ script: String) {
-        if isReady { page?.run(script, in: .page, frame: nil) } else { pending = script }
+        screen.open(FilmAddress(url: address, inPieces: inPieces, at: position, isPaused: state.isPaused), of: film)
     }
 
     private func failed(_ error: Error?) {
         guard isOpen, let model, let current else { return }
         failures += 1
         if !needsStream, !(error is ArrivingFileError), !(stream is GrowingMovie) {
-            // Its name promised something else, or its codecs are not the engine's.
+            // Its name promised something else, or its codecs are not the screen's.
             needsStream = true
         } else if failures > 4 || error is MediaError || error is ArrivingFileError {
             model.showBanner(error?.localizedDescription ?? L("This file can't be played"))
             return close()
         }
         opening = Task {
-            try? await Task.sleep(for: .seconds(1))
+            // At once the first time.
+            try? await Task.sleep(for: .seconds(failures > 1 ? 1 : 0))
             guard !Task.isCancelled, self.current == current else { return }
             openAgain(error?.localizedDescription ?? "failed")
         }
@@ -210,41 +222,29 @@ final class FilePlayer: FilePlaying {
 
     func socketsMayBeTakenBack() {}
 
-    // MARK: What the page says
+    // MARK: What the screen says
 
-    private func hear(_ message: [String: Any]) {
-        guard isOpen, let what = message["what"] as? String else { return }
-        let time = message["time"] as? Double ?? 0
+    /// `what`: "closed" and "step" (`step`: how many further) are the user's. The others are of the film with this `number`: "opened",
+    /// "ended", "failed" (`message`: for the log), and anything else when something changed; with `time`, `isPaused` and `isWaiting`.
+    func hear(_ message: [String: JSONValue]) {
+        guard isOpen, let what = message["what"]?.stringValue else { return }
+        if what == "closed" { return close() }
+        if what == "step" { return next(message["step"]?.intValue ?? 0).map(show) ?? () }
+        guard message["number"]?.intValue == number else { return }
         switch what {
-        case "ready":
-            isReady = true
-            if let pending { run(pending) }
-            pending = nil
-            return
-        case "full": return full(message["on"] as? Bool ?? false)
-        case "step": return next((message["step"] as? Double).map { Int($0) } ?? 0).map(show) ?? ()
         case "failed":
-            guard !isStarting || opening != nil else { return }
-            return failed(MessageError(message["message"] as? String))
+            screen.log("[player] \(message["message"]?.stringValue ?? "")")
+            return failed(nil)
         case "opened": isStarting = false
         case "ended": if !isStarting { return ended() }
         default: break
         }
         guard !isStarting else { return }
+        let time = message["time"]?.numberValue ?? 0
         if time > position + 5 { failures = 0 }
         if time > 0 { position = time }
-        state = State(time: time, isPaused: message["isPaused"] as? Bool ?? true, isWaiting: message["isWaiting"] as? Bool ?? false)
+        state = State(time: time, isPaused: message["isPaused"]?.boolValue ?? true, isWaiting: message["isWaiting"]?.boolValue ?? false)
         changed()
-    }
-
-    /// The engine's own words are for nobody but the log.
-    private struct MessageError: LocalizedError {
-        let message: String?
-        init(_ message: String?) {
-            self.message = message
-            if let message, !message.isEmpty { Kotlin.log("[player] \(message)") }
-        }
-        var errorDescription: String? { L("This file can't be played") }
     }
 
     private func ended() {
@@ -256,7 +256,9 @@ final class FilePlayer: FilePlaying {
             // It became longer than it said, or its download was paused meanwhile.
             if goesOn || failure != nil && file.goesOn { return openAgain("more") }
             if let failure { return failed(failure) }
-            next(1).map(show)
+            if let next = next(1) { return show(next) }
+            state.isPaused = true
+            changed()
         }
     }
 
@@ -286,51 +288,11 @@ final class FilePlayer: FilePlaying {
         }
     }
 
-    // MARK: Its window
-
-    func full(_ on: Bool) {
-        isFull = on
-        run("player.full(\(on))")
-    }
-
-    /// A key the window heard. The page has not, if something else had the focus.
-    func key(_ name: String) {
-        guard isReady, let word = try? JSONEncoder().encode(name) else { return }
-        run("player.pressed(\(String(decoding: word, as: UTF8.self)))")
-    }
-
     private func changed() {
         let runs = isOpen && (isStarting || !state.isPaused)
         guard runs != keepsRunning else { return }
         keepsRunning = runs
         model?.shell.playerChanged()
-    }
-}
-
-/// The page itself.
-@MainActor
-final class PlayerPages: PageServer {
-    static let scheme = "indium-player"
-
-    func respond(to request: PluginHTTPRequest) async -> PluginHTTPResponse {
-        guard request.path == "/" || request.path.isEmpty else { return PluginHTTPResponse(status: 404) }
-        let words = (try? JSONEncoder().encode(["none": L("None")])).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-        let page = String(decoding: PackageResources.Player_html, as: UTF8.self).replacingOccurrences(of: "/*WORDS*/{ none: \"None\" }", with: words)
-        return PluginHTTPResponse(status: 200, headers: ["content-type": "text/html; charset=utf-8"], body: Data(page.utf8))
-    }
-}
-
-/// The player's window, for the screens.
-struct PlayerScreen: Encodable {
-    var title: String
-    var view: String?
-    var isFull: Bool
-    var calls: Int
-
-    @MainActor
-    init?(_ player: FilePlayer?) {
-        guard let player, player.isOpen else { return nil }
-        (title, view, isFull, calls) = (player.title, player.page?.viewID, player.isFull, player.calls)
     }
 }
 #endif

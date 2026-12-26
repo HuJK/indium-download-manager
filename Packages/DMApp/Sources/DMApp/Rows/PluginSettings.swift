@@ -10,34 +10,35 @@ import Observation
 @Observable
 final class PluginSettings {
     @ObservationIgnored private let plugin: InstalledPlugin
-    @ObservationIgnored private let bridge: Bridge
+    @ObservationIgnored private let program: any RowsProgram
+    /// It is beside the list of the settings, and stays; else it is a window over another.
+    @ObservationIgnored private let isInList: Bool
     @ObservationIgnored var page: FormPage?
     /// What the user changed and has not saved: "Save" keeps it, and tells the plug-in.
     private var draft: [String: JSONValue] {
-        get { bridge.shell.pages.settingsDrafts[plugin.id] ?? [:] }
-        set { bridge.shell.pages.settingsDrafts[plugin.id] = newValue.isEmpty ? nil : newValue }
+        get { isInList ? program.pageState.settingsDrafts[plugin.id] ?? [:] : ownDraft }
+        set { if isInList { program.pageState.settingsDrafts[plugin.id] = newValue.isEmpty ? nil : newValue } else { ownDraft = newValue } }
     }
+    private var ownDraft: [String: JSONValue] = [:]
     /// Why that could not be saved.
     private var failure: String?
     private var folders: [PickedFolders.Folder] = []
     private var showsDetails = false
-    private var model: AppModel { bridge.model }
+    private var model: AppModel { program.model }
 
-    init(_ plugin: InstalledPlugin, _ bridge: Bridge) {
-        (self.plugin, self.bridge) = (plugin, bridge)
+    init(_ plugin: InstalledPlugin, _ program: any RowsProgram, isInList: Bool = false) {
+        (self.plugin, self.program, self.isInList) = (plugin, program, isInList)
         loadFolders()
         Task { await model.refreshAccounts(plugin) }
     }
 
-    /// The settings' window has it beside their list; elsewhere it is a window over another.
-    private var isInList: Bool { page.map { page in bridge.places.settings.contains { $0 === page } } ?? false }
     private func close() {
         (draft, failure) = ([:], nil)
-        if let page, !isInList { bridge.places.close(page.id) }
+        if let page, !isInList { program.places.close(page.id) }
     }
     private func loadFolders() { folders = model.pluginService.desk.folders?.all(of: plugin.id) ?? [] }
-    private func push(_ page: FormPage) { if let own = self.page { bridge.places.push(page, over: own.id) } }
-    private func signIn(_ account: String?) { if let request = model.loginRequest(plugin, account: account) { bridge.signIn(request) } }
+    private func push(_ page: FormPage) { if let own = self.page { program.places.push(page, over: own.id) } }
+    private func signIn(_ account: String?) { if let request = model.loginRequest(plugin, account: account) { program.signIn(request) } }
 
     private func save() {
         do {
@@ -58,7 +59,7 @@ final class PluginSettings {
             fields
             otherAccounts
             if let info = manifest.userscript {
-                userscriptInfo(info)
+                userscriptInfo(info, model.platform.open)
                 if plugin.namespace == UserscriptInstaller.namespace { updates }
             }
             if let unsupported = manifest.unsupported, !unsupported.isEmpty { Group(L("Unsupported Functions")) { unsupported.map { Row.note($0) } } }
@@ -73,13 +74,13 @@ final class PluginSettings {
             folderGroup
             current.map(firewall)
             Group {
-                Row.link(L("Log")) { [plugin] in self.push(FormPage { Form(L("Log")).with { $0.log = plugin.id } }) }
+                Row.link(L("Log")) { [plugin, program] in self.push(FormPage { Form(L("Log")).with { $0.log = program.log(of: plugin.id) } }) }
                 Row.fact(L("Version"), manifest.version)
                 (plugin.builtin ? L("Built-in") : manifest.author).map { Row.fact(L("Author"), $0) }
                 manifest.homepage.flatMap(URL.init(string:)).map { url in Row.button(L("Home Page")) { self.model.platform.open(url) } }
             }
             if !plugin.builtin {
-                Group { Row.button(L("Remove Plug-in"), isDangerous: true, confirm: bridge.removal(of: plugin)) {
+                Group { Row.button(L("Remove Plug-in"), isDangerous: true, confirm: program.removal(of: plugin)) {
                     self.close()
                     self.model.uninstall(self.plugin)
                 } }
@@ -128,7 +129,7 @@ final class PluginSettings {
         return Group(L("Update"), note: urls.map { L("Checked at \($0.check.host ?? $0.check.absoluteString).") } ?? L("This script has no update address.")) {
             if installer.checking.contains(plugin.id) { Row.note(L("Checking...")) } else { Row.button(L("Check for Updates"), isEnabled: urls != nil) { installer.checkUpdate(self.plugin) } }
             installer.results[plugin.id].map { Row.note($0) }
-            installer.pending[plugin.id].map { update in Row.button(L("See What Version \(update.manifest.version) Asks For")) { self.bridge.askToInstall(update) } }
+            installer.pending[plugin.id].map { update in Row.button(L("See What Version \(update.manifest.version) Asks For")) { self.program.askToInstall(update) } }
         }
     }
 
@@ -209,18 +210,10 @@ final class PluginSettings {
     private func firewall(_ current: InstalledPlugin) -> Group {
         Group {
             Row.link(L("Firewall||settings"), value: current.userFirewall.isEmpty ? nil : current.userFirewall.summary) {
-                let pages = FirewallPages(self.bridge, .plugin(declared: current.declaredFirewall, name: current.manifest.name, pages: current.manifest.screen?.permissions.web != nil),
+                let pages = FirewallPages(self.program, .plugin(declared: current.declaredFirewall, name: current.manifest.name, pages: current.manifest.screen?.permissions.web != nil),
                                           get: { self.model.plugins.plugin(self.plugin.id)?.userFirewall ?? FirewallRules() }, set: { self.model.plugins.saveFirewall($0, for: self.plugin.id) })
                 self.push(pages.page)
             }
         }
-    }
-}
-
-extension Form {
-    func with(_ change: (inout Form) -> Void) -> Form {
-        var form = self
-        change(&form)
-        return form
     }
 }

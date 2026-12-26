@@ -31,7 +31,8 @@ let package = Package(
             dependencies: ["CIndiumAndroid", "SocketProxy", .product(name: "DMCurl", package: "DMCurl"), .product(name: "DMMedia", package: "DMMedia"), .product(name: "TorrentKit", package: "TorrentKit"), .product(name: "Ed2kKit", package: "Ed2kKit"),
                            .product(name: "Crypto", package: "swift-crypto"), .product(name: "CryptoExtras", package: "swift-crypto")]
                 + (["DMCore", "DMRuntime", "DMMarket", "DMWeb", "DMSniff", "DMLinux", "DMWasm"] + (tests ? ["DMTestSupport"] : [])).map { .product(name: $0, package: "DMKit") },
-            exclude: ["DMApp/Desktop"],
+            // (Rows: until its own pages here are gone.)
+            exclude: ["DMApp/Desktop", "DMApp/Rows"],
             // As in Packages/DMApp. The app has them with its other files (app/build.gradle.kts).
             resources: [.copy("DMApp/Core/Browser/MediaSourceScript.js"), .copy("DMApp/Core/Browser/FullscreenScript.js")],
             // The full edition; there is no other one here yet (project.yml).

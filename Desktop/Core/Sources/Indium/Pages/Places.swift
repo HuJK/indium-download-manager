@@ -2,50 +2,11 @@ import DMCore
 import Foundation
 import Observation
 
-/// A page that is open. It is made again whenever what it read has changed.
-@MainActor
-final class FormPage {
-    let id: String
-    private let make: @MainActor () -> Form
-    /// It is gone, whoever closed it.
-    let gone: @MainActor () -> Void
-    private var topic: Topic?
-    private var actions: [String: (JSONValue) -> Void] = [:]
-    private static var last = 0
-
-    init(gone: @escaping @MainActor () -> Void = {}, _ make: @escaping @MainActor () -> Form) {
-        Self.last += 1
-        (id, self.make, self.gone) = ("page/\(Self.last)", make, gone)
-    }
-
-    fileprivate func open() {
-        guard topic == nil else { return }
-        topic = Topic(id) { [weak self] in
-            guard let self else { return nil }
-            var writer = FormWriter()
-            let form = writer.write(make())
-            actions = writer.actions
-            return form
-        }
-        topic?.look()
-    }
-
-    fileprivate func close() {
-        topic?.end()
-        topic = nil
-        gone()
-    }
-
-    fileprivate func sendAgain() { topic?.sendAgain() }
-
-    func act(_ name: String, _ value: JSONValue) { actions[name]?(value) }
-}
-
-/// Where such pages are: one after another beside the lists of the main window and of the settings, in sheets over a window, and
+/// Where pages of rows are: one after another beside the lists of the main window and of the settings, in sheets over a window, and
 /// in windows of their own.
 @MainActor
 @Observable
-final class Places {
+final class Places: PagePlaces {
     enum Window: Hashable {
         case main, settings, plugin(String)
 
@@ -82,30 +43,33 @@ final class Places {
     /// The window the user did something in last: what that opens comes over it.
     @ObservationIgnored private var window = Window.main
 
-    enum List { case plugins, settings }
-
     /// Another page after those in a list.
-    func push(_ page: FormPage, on list: List) {
-        page.open()
+    func push(_ page: FormPage, on list: PageList) {
+        page.begin(on: Kotlin.self)
         if list == .plugins { plugins.append(page) } else { settings.append(page) }
     }
 
     /// Another page after the one a page is.
     func push(_ page: FormPage, over other: String) {
-        page.open()
+        page.begin(on: Kotlin.self)
         if let sheet = sheets.first(where: { $0.pages.contains { $0.id == other } }) {
             sheet.pages.append(page)
             version += 1
         } else if plugins.contains(where: { $0.id == other }) { plugins.append(page) } else { settings.append(page) }
     }
 
-    /// Over the window the user is in.
     @discardableResult
-    func open(_ page: FormPage) -> FormPage { open(page, .sheet(window)) }
+    func open(_ page: FormPage, _ kind: PageKind) -> FormPage {
+        switch kind {
+        case .here: open(page, in: .sheet(window))
+        case .window: open(page, in: .window(isHeld: false))
+        case .front(let isHeld): open(page, in: .window(isHeld: isHeld))
+        }
+    }
 
     @discardableResult
-    func open(_ page: FormPage, _ place: Place) -> FormPage {
-        page.open()
+    func open(_ page: FormPage, in place: Place) -> FormPage {
+        page.begin(on: Kotlin.self)
         sheets.append(Sheet(page, place))
         return page
     }
@@ -113,9 +77,9 @@ final class Places {
     /// Another page of the settings' list, or none.
     func show(settings page: FormPage?) {
         let old = settings
-        page?.open()
+        page?.begin(on: Kotlin.self)
         settings = page.map { [$0] } ?? []
-        old.reversed().forEach { $0.close() }
+        old.reversed().forEach { $0.end() }
     }
 
     /// The page goes, and those that came after it: a sheet with its first page.
@@ -124,7 +88,7 @@ final class Places {
             guard let i = pages.firstIndex(where: { $0.id == id }) else { return }
             let gone = pages[i...]
             pages.removeSubrange(i...)
-            gone.reversed().forEach { $0.close() }
+            gone.reversed().forEach { $0.end() }
         }
         cut(&plugins)
         cut(&settings)

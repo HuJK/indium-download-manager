@@ -28,12 +28,12 @@ final class FirewallPages {
         case task
     }
 
-    private let bridge: Bridge
+    private let program: any RowsProgram
     private let owner: Owner
     private let get: () -> FirewallRules
     private let set: (FirewallRules) -> Void
 
-    init(_ bridge: Bridge, _ owner: Owner, get: @escaping () -> FirewallRules, set: @escaping (FirewallRules) -> Void) { (self.bridge, self.owner, self.get, self.set) = (bridge, owner, get, set) }
+    init(_ program: any RowsProgram, _ owner: Owner, get: @escaping () -> FirewallRules, set: @escaping (FirewallRules) -> Void) { (self.program, self.owner, self.get, self.set) = (program, owner, get, set) }
 
     private var rules: FirewallRules { get { get() } set { set(newValue) } }
 
@@ -103,8 +103,8 @@ final class FirewallPages {
 
     private func editor(_ make: @escaping (_ close: @escaping () -> Void) -> Form) {
         var page: FormPage!
-        page = FormPage { make { self.bridge.places.close(page.id) } }
-        bridge.places.open(page)
+        page = FormPage { make { self.program.places.close(page.id) } }
+        program.places.open(page, .here)
     }
 
     private func edit(_ rule: FirewallRules.Packet) {
