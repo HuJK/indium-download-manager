@@ -1,0 +1,6 @@
+// Binaries/windows-x64 (made by Windows/scripts/build-tls.sh); the DLL has to be next to the program that runs.
+module CTLS {
+    header "../CTLS/include/ctls.h"
+    link "indiumtls"
+    export *
+}
