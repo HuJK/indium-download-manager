@@ -7,6 +7,7 @@ import DMWeb
 @testable import DMWebView2
 import Foundation
 import FoundationNetworking
+import WinSDK
 import XCTest
 
 /// What the engine does not do by itself. (Mostly the same as WebKitGTK's.)
@@ -279,5 +280,63 @@ final class EngineTests: XCTestCase {
         XCTAssertFalse(second.failures.first?.certificate?.isEmpty ?? true)
         page.close()
         other.close()
+    }
+
+    /// A shortcut of the window around the page, pressed there, held, and let go: the window hears it once. (With the messages a keyboard
+    /// makes: there may be none.)
+    func testAShortcutIsHeardOnce() async throws {
+        let page = engine.makePage(engine.profile(UUID()), BrowserPageOptions())
+        page.delegate = ear
+        page.hide(size: CGSize(width: 800, height: 600))
+        page.load(URL(string: server.baseURL + "/one")!)
+        try await wait("the page") { self.ear.ended == 1 }
+        var heard: [String] = []
+        let before = WebView2Page.keyPressed
+        WebView2Page.keyPressed = { heard.append($1) }
+        defer { WebView2Page.keyPressed = before }
+
+        for window in Self.windowsBelow() where window.name.hasPrefix("Chrome_") {
+            let theirs = GetWindowThreadProcessId(window.handle, nil), ours = GetCurrentThreadId()
+            AttachThreadInput(ours, theirs, true)
+            defer { AttachThreadInput(ours, theirs, false) }
+            var state = [UInt8](repeating: 0, count: 256)
+            state[Int(VK_CONTROL)] = 0x80
+            SetFocus(window.handle)
+            SetKeyboardState(&state)
+            let t = WPARAM(UInt8(ascii: "T"))
+            PostMessageW(window.handle, UINT(WM_KEYDOWN), t, 0x0014_0001)
+            for _ in 0..<2 { PostMessageW(window.handle, UINT(WM_KEYDOWN), t, 0x4014_0001) }
+            PostMessageW(window.handle, UINT(WM_KEYUP), t, LPARAM(bitPattern: 0xC014_0001))
+            try await Task.sleep(for: .milliseconds(500))
+            state[Int(VK_CONTROL)] = 0
+            SetKeyboardState(&state)
+        }
+        page.close()
+        XCTAssertEqual(heard, ["newTab"])
+    }
+
+    /// The engine's windows are in another process, below one of ours. (Not those of a browser that somebody uses here.)
+    private static func windowsBelow() -> [(handle: HWND, name: String)] {
+        final class Found { var all: [HWND] = [] }
+        func list(_ enumerate: (@escaping WNDENUMPROC, LPARAM) -> Void) -> [HWND] {
+            let found = Found()
+            withExtendedLifetime(found) {
+                enumerate({ window, to in
+                    if let window { Unmanaged<Found>.fromOpaque(UnsafeRawPointer(bitPattern: Int(to))!).takeUnretainedValue().all.append(window) }
+                    return true
+                }, LPARAM(Int(bitPattern: Unmanaged.passUnretained(found).toOpaque())))
+            }
+            return found.all
+        }
+        let ours = list { EnumWindows($0, $1) }.filter { window in
+            var process: DWORD = 0
+            GetWindowThreadProcessId(window, &process)
+            return process == GetCurrentProcessId()
+        }
+        return ours.flatMap { window in list { EnumChildWindows(window, $0, $1) } }.map { window in
+            var room = [WCHAR](repeating: 0, count: 100)
+            GetClassNameW(window, &room, 100)
+            return (window, String(decodingCString: room, as: UTF16.self))
+        }
     }
 }
