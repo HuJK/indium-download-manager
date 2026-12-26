@@ -60,11 +60,12 @@ targetTemplates:
           - "PreinstalledPlugins/**"
           - "Licenses/**"
           - "Info-*.plist"
-      # The core, the parts of a window and the shell of a phone. Other platforms build this folder as a package.
+      # The core, the parts of a window and the shell of a phone. Rows is for the platforms whose screens are not SwiftUI's.
       - path: Packages/DMApp/Sources/DMApp
         name: DMApp
         excludes:
           - "Desktop/**"
+          - "Rows/**"
       - path: Translations/App
       - path: App/BuiltinPlugins
         type: folder
@@ -121,6 +122,7 @@ targetTemplates:
         name: DMApp
         excludes:
           - "Mobile/**"
+          - "Rows/**"
       - path: Translations/App
       - path: App/BuiltinPlugins
         type: folder
