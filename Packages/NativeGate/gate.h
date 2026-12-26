@@ -5,7 +5,7 @@
 //
 // Files: a path has to be inside a folder the library was given, and no part of it below that folder may be a symbolic
 // link. The kernel refuses one while opening (O_NOFOLLOW_ANY), so nothing can be put in its place between a check and
-// the use. Names of files are often a stranger's (a torrent's, a peer's). What is only asked about a path (stat) is
+// the use; Windows has the same (OBJ_DONT_REPARSE). Names of files are often a stranger's (a torrent's, a peer's). What is only asked about a path (stat) is
 // not held.
 //
 // Network: the app's firewall is asked before a connection or a datagram, about what came in, and whether a host name
@@ -19,15 +19,21 @@
 #ifndef INDIUM_GATE_H
 #define INDIUM_GATE_H
 
+#include <stdio.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#else
 #include <dirent.h>
 #include <poll.h>
-#include <stdio.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 
 struct addrinfo;
 struct kevent;
 struct timespec;
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,6 +63,27 @@ void indium_gate_leave(indium_gate_job *job);
 // Nobody's: NULL.
 void *indium_gate_context(void);
 
+#ifdef _WIN32
+// gate_windows.cpp: what libtorrent and Asio (without its completion ports) ask of Windows. Paths may begin with "\\\\?\\".
+// (Nothing takes sockets back there.)
+int indium_connect(SOCKET fd, const struct sockaddr *address, int length);
+SOCKET indium_accept(SOCKET fd, struct sockaddr *address, int *length);
+int indium_WSASendTo(SOCKET fd, LPWSABUF data, DWORD count, LPDWORD sent, DWORD flags, const struct sockaddr *address, int length, LPWSAOVERLAPPED overlapped, LPWSAOVERLAPPED_COMPLETION_ROUTINE done);
+int indium_WSARecvFrom(SOCKET fd, LPWSABUF data, DWORD count, LPDWORD got, LPDWORD flags, struct sockaddr *address, LPINT length, LPWSAOVERLAPPED overlapped, LPWSAOVERLAPPED_COMPLETION_ROUTINE done);
+int indium_getaddrinfo(const char *host, const char *service, const struct addrinfo *hints, struct addrinfo **result);
+void indium_gate_resume(void);
+void indium_gate_resumed(int *replaced, int *failed);
+
+HANDLE indium_CreateFileW(const wchar_t *path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security, DWORD create, DWORD flags, HANDLE like);
+FILE *indium_wfopen(const wchar_t *path, const wchar_t *mode);
+HANDLE indium_FindFirstFileW(const wchar_t *pattern, LPWIN32_FIND_DATAW found);
+BOOL indium_CopyFileW(const wchar_t *from, const wchar_t *to, BOOL only_new);
+BOOL indium_CreateDirectoryW(const wchar_t *path, LPSECURITY_ATTRIBUTES security);
+BOOL indium_CreateHardLinkW(const wchar_t *link, const wchar_t *file, LPSECURITY_ATTRIBUTES security);
+BOOL indium_DeleteFileW(const wchar_t *path);
+BOOL indium_RemoveDirectoryW(const wchar_t *path);
+int indium_wrename(const wchar_t *from, const wchar_t *to);
+#else
 int indium_connect(int fd, const struct sockaddr *address, socklen_t length);
 int indium_accept(int fd, struct sockaddr *address, socklen_t *length);
 ssize_t indium_sendmsg(int fd, const struct msghdr *message, int flags);
@@ -88,6 +115,7 @@ int indium_unlink(const char *path);
 int indium_rmdir(const char *path);
 // Either of the two, as remove(3).
 int indium_remove(const char *path);
+#endif
 
 #ifdef __cplusplus
 }

@@ -34,6 +34,14 @@ public struct TorrentSettings: Sendable, Equatable {
         case posix
         /// libtorrent 2.0's memory-mapped backend: faster, but maps whole files.
         case mmap
+
+        /// Every block opens its file and closes it with `posix`. Windows takes long for that: whoever looks for viruses looks at each file
+        /// that was written to and is closed.
+        #if os(Windows)
+        public static let usual = DiskIO.mmap
+        #else
+        public static let usual = DiskIO.posix
+        #endif
     }
 
     /// libtorrent `listen_interfaces`. Port 0 picks a random port.
@@ -69,7 +77,7 @@ public struct TorrentSettings: Sendable, Equatable {
                 enableIPNotifier: Bool = true,
                 downloadRateLimit: Int = 0, uploadRateLimit: Int = 0, rateLimitLocalPeers: Bool = false,
                 connectionsLimit: Int = 0, activeDownloads: Int = 0, activeSeeds: Int = 0,
-                diskIO: DiskIO = .posix, userAgent: String? = nil, peerFingerprint: String? = nil,
+                diskIO: DiskIO = .usual, userAgent: String? = nil, peerFingerprint: String? = nil,
                 caCertificates: URL? = TorrentSettings.bundledCACertificates) {
         self.listenInterfaces = listenInterfaces
         self.enableDHT = enableDHT

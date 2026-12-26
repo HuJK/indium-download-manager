@@ -1,4 +1,4 @@
-// bt-seed: seeds a file or folder from this Mac for manual testing. iOS simulators share the
+// bt-seed: seeds a file or folder from this computer for manual testing. iOS simulators share the
 // Mac's localhost, so the printed magnet link (with x.pe=<host>:<port>) works from the app
 // without trackers or DHT.
 //
@@ -8,7 +8,7 @@
 import Foundation
 import TorrentKit
 
-#if os(macOS)
+#if os(macOS) || os(Linux) || os(Windows)
 struct Arguments {
     var path: String?
     var port = 6881
@@ -76,7 +76,11 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
+#if os(Windows)
+setvbuf(stdout, nil, _IONBF, 0)
+#else
 setvbuf(stdout, nil, _IOLBF, 0)
+#endif
 let args = parseArguments()
 let target = URL(fileURLWithPath: args.path!).standardizedFileURL
 guard FileManager.default.fileExists(atPath: target.path) else { fail("\(target.path) does not exist") }
@@ -133,6 +137,7 @@ print(magnet)
 print("")
 print("Ctrl-C to stop.")
 
+#if !os(Windows)
 signal(SIGINT, SIG_IGN)
 let stop = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
 stop.setEventHandler {
@@ -141,6 +146,7 @@ stop.setEventHandler {
     exit(0)
 }
 stop.resume()
+#endif
 
 let timer = DispatchSource.makeTimerSource(queue: .main)
 var lastLine = ""
@@ -157,5 +163,5 @@ timer.setEventHandler {
 timer.resume()
 dispatchMain()
 #else
-print("bt-seed runs on macOS only")
+print("bt-seed runs on computers only")
 #endif

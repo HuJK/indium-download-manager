@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <sys/event.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -19,6 +18,9 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/event.h>
+#endif
 
 // The system's own function. Where this file's functions have the system's names in the same library
 // (gate_replaces.cpp), it has to be asked for: they are hidden, so only the real one is found.
@@ -92,6 +94,29 @@ int root_of(Place const &place) {
     return SYS(open)(place.folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 }
 
+// Opens what is in a folder; no part of the way may be a symbolic link.
+int open_inside(int root, char const *path, int flags, mode_t mode = 0) {
+#ifdef O_NOFOLLOW_ANY
+    return SYS(openat)(root, path, flags | O_NOFOLLOW_ANY, mode);
+#else
+    // Elsewhere the kernel refuses one only as the last part: so one part after another, each from the one before.
+    int folder = root;
+    for (char const *end; (end = std::strchr(path, '/')); path = end + 1) {
+        int const next = SYS(openat)(folder, std::string(path, end).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        int const error = errno;
+        if (folder != root) SYS(close)(folder);
+        errno = error;
+        if (next < 0) return -1;
+        folder = next;
+    }
+    int const fd = SYS(openat)(folder, path, flags | O_NOFOLLOW, mode);
+    int const error = errno;
+    if (folder != root) SYS(close)(folder);
+    errno = error;
+    return fd;
+#endif
+}
+
 // The folder a path's last part is in, open, with that part in `name`; -1 with errno.
 int parent(char const *path, std::string &name) {
     Place place;
@@ -104,7 +129,7 @@ int parent(char const *path, std::string &name) {
     auto const cut = place.rest.rfind('/');
     name = cut == std::string::npos ? place.rest : place.rest.substr(cut + 1);
     if (cut == std::string::npos) return root;
-    int const folder = SYS(openat)(root, place.rest.substr(0, cut).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
+    int const folder = open_inside(root, place.rest.substr(0, cut).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     int const error = errno;
     SYS(close)(root);
     errno = error;
@@ -165,16 +190,20 @@ struct Kept {
         std::vector<unsigned char> value;
     };
     std::vector<Option> options;
+#ifdef __APPLE__
     // Where it is waited for: the kqueue and the registration, as it was last made.
     std::vector<std::pair<int, struct kevent>> waits;
+#endif
 
     bool comes_back() const { return backlog != -1 || (type == SOCK_DGRAM && bound_length > 0 && !connected); }
 };
 
 std::mutex kept_mutex;
 std::unordered_map<int, Kept> kept;
+#ifdef __APPLE__
 // The kqueues sockets are waited for in.
 std::unordered_set<int> queues;
+#endif
 std::atomic<unsigned> asked{0}, done{0};
 std::atomic<int> last_replaced{0}, last_failed{0};
 
@@ -212,11 +241,13 @@ bool replace(int fd, Kept const &old) {
     SYS(close)(fresh);
     if (!moved) return false;
     if (descriptor >= 0) fcntl(fd, F_SETFD, descriptor);
+#ifdef __APPLE__
     for (auto const &[queue, wait] : old.waits) {
         struct kevent change = wait;
         change.flags = (wait.flags & ~(EV_RECEIPT | EV_DELETE)) | EV_ADD;
         SYS(kevent)(queue, &change, 1, nullptr, 0, nullptr);
     }
+#endif
     if (SYS(bind)(fd, reinterpret_cast<sockaddr const *>(&old.bound), old.bound_length) != 0) return false;
     return old.backlog == -1 || SYS(listen)(fd, old.backlog) == 0;
 }
@@ -325,14 +356,17 @@ int indium_close(int fd) {
     {
         std::lock_guard<std::mutex> lock(kept_mutex);
         kept.erase(fd);
+#ifdef __APPLE__
         // A kqueue that goes away takes its registrations with it.
         if (queues.erase(fd))
             for (auto &[socket, one] : kept)
                 one.waits.erase(std::remove_if(one.waits.begin(), one.waits.end(), [&](auto const &w) { return w.first == fd; }), one.waits.end());
+#endif
     }
     return SYS(close)(fd);
 }
 
+#ifdef __APPLE__
 int indium_kevent(int kq, struct kevent const *changes, int count, struct kevent *events, int room, struct timespec const *timeout) {
     put_back();
     if (count > 0) {
@@ -350,6 +384,7 @@ int indium_kevent(int kq, struct kevent const *changes, int count, struct kevent
     }
     return SYS(kevent)(kq, changes, count, events, room, timeout);
 }
+#endif
 
 int indium_poll(struct pollfd *fds, nfds_t count, int timeout) {
     put_back();
@@ -465,7 +500,7 @@ int indium_open(char const *path, int flags, ...) {
     }
     int const root = root_of(place);
     if (root < 0) return -1;
-    int const fd = closing(root, SYS(openat)(root, place.rest.c_str(), flags | O_CLOEXEC | O_NOFOLLOW_ANY, mode));
+    int const fd = closing(root, open_inside(root, place.rest.c_str(), flags | O_CLOEXEC, mode));
     if (fd >= 0) forget(fd); // a number that was a socket's
     return fd;
 }

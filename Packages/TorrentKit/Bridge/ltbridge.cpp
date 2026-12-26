@@ -27,8 +27,10 @@
 
 #include <openssl/crypto.h>
 
+#ifndef _WIN32
 #include <netinet/in.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -60,6 +62,15 @@ struct ltb_session {
 };
 
 namespace {
+
+// The app has "/" between the names of a path on every system; libtorrent has the system's own sign.
+#ifdef _WIN32
+std::string ours(std::string path) { std::replace(path.begin(), path.end(), '\\', '/'); return path; }
+std::string theirs(std::string path) { std::replace(path.begin(), path.end(), '/', '\\'); return path; }
+#else
+std::string ours(std::string path) { return path; }
+std::string theirs(std::string path) { return path; }
+#endif
 
 void set_error(char *err, size_t len, std::string const &msg) {
     if (!err || len == 0) return;
@@ -317,7 +328,11 @@ ltb_session *ltb_session_create(const ltb_session_config *cfg_in, char *err, siz
             // lt::session's constructor runs session_impl::start_session() on this thread, which
             // loads the trusted CAs (set_default_verify_paths: SSL_CERT_FILE / SSL_CERT_DIR).
             std::lock_guard<std::mutex> lock(g_ca_mutex);
+#ifdef _WIN32
+            if (cfg.ca_file && *cfg.ca_file) _putenv_s("SSL_CERT_FILE", cfg.ca_file);
+#else
             if (cfg.ca_file && *cfg.ca_file) setenv("SSL_CERT_FILE", cfg.ca_file, 1);
+#endif
             s->ses = std::make_unique<lt::session>(std::move(params));
         }
         if (cfg.rate_limit_local_peers) rate_limit_everyone(*s->ses);
@@ -450,16 +465,16 @@ void ltb_session_pop_alerts(ltb_session *s, ltb_alert_fn fn, void *ctx) {
                 error = x->error.message();
             } else if (auto const *x = lt::alert_cast<lt::storage_moved_alert>(a)) {
                 out.type = LTB_ALERT_STORAGE_MOVED;
-                path = x->storage_path();
+                path = ours(x->storage_path());
             } else if (auto const *x = lt::alert_cast<lt::storage_moved_failed_alert>(a)) {
                 out.type = LTB_ALERT_STORAGE_MOVE_FAILED;
                 out.error_code = x->error.value();
                 error = x->error.message();
-                path = x->file_path();
+                path = ours(x->file_path());
             } else if (auto const *x = lt::alert_cast<lt::file_renamed_alert>(a)) {
                 out.type = LTB_ALERT_FILE_RENAMED;
                 out.file_index = static_cast<int>(x->index);
-                path = x->new_name();
+                path = ours(x->new_name());
             } else if (auto const *x = lt::alert_cast<lt::file_rename_failed_alert>(a)) {
                 out.type = LTB_ALERT_FILE_RENAME_FAILED;
                 out.file_index = static_cast<int>(x->index);
@@ -471,12 +486,12 @@ void ltb_session_pop_alerts(ltb_session *s, ltb_alert_fn fn, void *ctx) {
                 out.type = LTB_ALERT_TORRENT_ERROR;
                 out.error_code = x->error.value();
                 error = x->error.message();
-                path = x->filename();
+                path = ours(x->filename());
             } else if (auto const *x = lt::alert_cast<lt::file_error_alert>(a)) {
                 out.type = LTB_ALERT_FILE_ERROR;
                 out.error_code = x->error.value();
                 error = x->error.message();
-                path = x->filename();
+                path = ours(x->filename());
             } else if (auto const *x = lt::alert_cast<lt::torrent_removed_alert>(a)) {
                 out.type = LTB_ALERT_REMOVED;
                 if (out.torrent != 0) {
@@ -580,7 +595,7 @@ ltb_torrent_id ltb_add_torrent(ltb_session *s, const ltb_add_params *p, ltb_torr
             set_error(err, err_len, "no torrent source");
             return 0;
         }
-        if (p->save_path && *p->save_path) atp.save_path = p->save_path;
+        if (p->save_path && *p->save_path) atp.save_path = theirs(p->save_path);
         if (atp.save_path.empty()) {
             set_error(err, err_len, "no save path");
             return 0;
@@ -596,7 +611,7 @@ ltb_torrent_id ltb_add_torrent(ltb_session *s, const ltb_add_params *p, ltb_torr
         atp.flags &= ~lt::torrent_flags::duplicate_is_error;
         for (int i = 0; i < p->num_renames; ++i) {
             if (!p->rename_indices || !p->rename_paths || !p->rename_paths[i]) break;
-            atp.renamed_files[lt::file_index_t(p->rename_indices[i])] = p->rename_paths[i];
+            atp.renamed_files[lt::file_index_t(p->rename_indices[i])] = theirs(p->rename_paths[i]);
         }
         if (p->file_priorities && p->num_file_priorities > 0) {
             atp.file_priorities.clear();
@@ -778,7 +793,7 @@ bool ltb_torrent_rename_file(ltb_session *s, ltb_torrent_id t, int index, const 
     lt::torrent_handle h;
     if (!new_path || !find(s, t, h)) return false;
     try {
-        h.rename_file(lt::file_index_t(index), new_path);
+        h.rename_file(lt::file_index_t(index), theirs(new_path));
         return true;
     } catch (...) {
         return false;
@@ -790,7 +805,7 @@ bool ltb_torrent_move_storage(ltb_session *s, ltb_torrent_id t, const char *save
     if (!save_path || !find(s, t, h)) return false;
     try {
         indium_gate_allow_folder(save_path);
-        h.move_storage(save_path, lt::move_flags_t::fail_if_exist);
+        h.move_storage(theirs(save_path), lt::move_flags_t::fail_if_exist);
         return true;
     } catch (...) {
         return false;
@@ -945,7 +960,7 @@ bool ltb_torrent_files(ltb_session *s, ltb_torrent_id t, ltb_file_fn fn, void *c
         if (!ti || !ti->is_valid()) return false;
         lt::file_storage const &fs = ti->files();
         for (lt::file_index_t i : fs.file_range()) {
-            std::string path = fs.file_path(i);
+            std::string path = ours(fs.file_path(i));
             fn(static_cast<int>(i), path.c_str(), fs.file_size(i), fs.pad_file_at(i), ctx);
         }
         return true;
@@ -1007,7 +1022,7 @@ char *ltb_torrent_save_path(ltb_session *s, ltb_torrent_id t) {
     lt::torrent_handle h;
     if (!find(s, t, h)) return nullptr;
     try {
-        return dup_string(h.status(lt::torrent_handle::query_save_path).save_path);
+        return dup_string(ours(h.status(lt::torrent_handle::query_save_path).save_path));
     } catch (...) {
         return nullptr;
     }
@@ -1053,7 +1068,8 @@ uint8_t *ltb_create_torrent(const char *path_in, int piece_size, bool v1_only, c
         // What the caller asks to share, it gives.
         if (parent != ".") indium_gate_allow_folder(parent.c_str());
         lt::file_storage fs;
-        lt::add_files(fs, path, [](std::string const &p) {
+        lt::add_files(fs, path, [](std::string const &whole) {
+            std::string const p = ours(whole);
             auto s = p.rfind('/');
             std::string leaf = s == std::string::npos ? p : p.substr(s + 1);
             return leaf.empty() || leaf[0] != '.';

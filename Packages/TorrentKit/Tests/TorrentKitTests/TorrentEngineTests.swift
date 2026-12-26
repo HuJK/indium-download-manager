@@ -2,6 +2,13 @@ import CFirewall
 @testable import DMCore
 import XCTest
 @testable import TorrentKit
+#if os(Windows)
+// (All of it has names that the app has, too.)
+import var WinSDK.AF_INET
+import func WinSDK.inet_pton
+import struct WinSDK.sockaddr
+import struct WinSDK.sockaddr_in
+#endif
 
 /// End-to-end tests on 127.0.0.1: a TorrentSession seeds files from a temp folder and a
 /// TorrentEngine (own StorageLayout and TaskStore) downloads them. No internet, DHT or trackers.
@@ -142,7 +149,7 @@ final class TorrentEngineTests: XCTestCase {
         func allowed() -> Bool { indium_fw_allows(scopes[0], Int32(INDIUM_FW_OUTBOUND), Int32(INDIUM_FW_TCP), 4, address, 80) != 0 }
         XCTAssertFalse(allowed())
         var found = sockaddr_in()
-        found.sin_family = sa_family_t(AF_INET)
+        found.sin_family = .init(AF_INET)
         inet_pton(AF_INET, "9.8.7.6", &found.sin_addr)
         withUnsafePointer(to: &found) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { TorrentSession.libraryRules.found("bad.test", $0) } }
         XCTAssertFalse(allowed())
@@ -307,7 +314,13 @@ final class TorrentEngineTests: XCTestCase {
     func testAJumpDoesNotWaitForWhatWasWantedBefore() async throws {
         let size = 160 << 20, content = tempRoot.appendingPathComponent("film.bin")
         var bytes = Data(count: size)
-        bytes.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, size) }
+        bytes.withUnsafeMutableBytes { raw in
+            var next = UInt64.random(in: 1...(.max))
+            for at in stride(from: 0, to: size, by: 8) {
+                next = next &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                raw.storeBytes(of: next, toByteOffset: at, as: UInt64.self)
+            }
+        }
         try bytes.write(to: content)
         let seeder = try await startSeeder(content: content, uploadLimit: 4 << 20)
         let client = try makeClient(), coordinator = client.coordinator
@@ -527,6 +540,7 @@ final class TorrentEngineTests: XCTestCase {
                             copy: client.layout.downloadsRoot.appendingPathComponent("Trip", isDirectory: true))
     }
 
+    #if canImport(Darwin)
     /// iOS takes sockets back while the app is suspended (TN2277). Here the test does it to the seeder's listener: the
     /// number stays, its port goes. After the gate put it back, the seeder takes the client's connection again.
     func testAListenerTheSystemTookBackIsPutBack() async throws {
@@ -582,6 +596,7 @@ final class TorrentEngineTests: XCTestCase {
         _ = fcntl(fd, F_SETFD, descriptor)
         close(useless)
     }
+    #endif
 
     func testRestoreAfterRelaunchKeepsSeedingWithoutDownloading() async throws {
         let files = ["x.bin": 600_000, "y/z.bin": 10_000]

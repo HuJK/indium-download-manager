@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 @testable import TorrentKit
 
@@ -146,17 +149,26 @@ final class HTTPSTests: XCTestCase {
         try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
         let tls = try fixtures.appendingPathComponent("tls")
         let process = Process()
+        #if os(Windows)
+        let places = (ProcessInfo.processInfo.environment["Path"] ?? "").split(separator: ";").map { URL(fileURLWithPath: String($0)).appendingPathComponent("python.exe") }
+        // (Windows itself has one that only opens its store.)
+        guard let python = places.first(where: { !$0.path.contains("WindowsApps") && FileManager.default.fileExists(atPath: $0.path) }) else { throw XCTSkip("python is needed for the HTTPS tests") }
+        process.executableURL = python
+        let first: [String] = []
+        #else
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", "-u", tls.appendingPathComponent("https_server.py").path,
+        let first = ["python3"]
+        #endif
+        process.arguments = first + ["-u", tls.appendingPathComponent("https_server.py").path,
                              tls.appendingPathComponent("localhost.pem").path, files.path]
         let input = Pipe(), output = Pipe(), errors = Pipe()
         process.standardInput = input
         process.standardOutput = output
         process.standardError = errors
         let log = serverLog
-        errors.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil } else { log.append(data) } // EOF: stop
+        // (Nothing calls a `readabilityHandler` on Windows.)
+        Thread.detachNewThread {
+            while case let data = errors.fileHandleForReading.availableData, !data.isEmpty { log.append(data) }
         }
         do {
             try process.run()
@@ -165,10 +177,13 @@ final class HTTPSTests: XCTestCase {
         }
         server = process
         serverInput = input
-        for try await line in output.fileHandleForReading.bytes.lines {
-            if let port = Int(line.trimmingCharacters(in: .whitespaces)) { return port }
-            break
+        var said = Data()
+        while !said.contains(UInt8(ascii: "\n")) {
+            let more = output.fileHandleForReading.availableData
+            if more.isEmpty { break }
+            said += more
         }
+        if let port = Int(String(decoding: said, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) { return port }
         throw XCTSkip("the HTTPS test server did not start (python3 with the ssl module is needed)")
     }
 

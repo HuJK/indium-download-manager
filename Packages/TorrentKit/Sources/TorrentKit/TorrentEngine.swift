@@ -403,7 +403,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         guard var task = store.task(taskID), let first = task.entries.first else { return }
         do {
             try FileManager.default.createDirectory(at: torrentsDir, withIntermediateDirectories: true)
-            try contents.data.write(to: contents.isFile ? torrentFileURL(taskID) : resumeFileURL(taskID), options: .atomic)
+            try contents.data.write(whole: contents.isFile ? torrentFileURL(taskID) : resumeFileURL(taskID))
             if task.entries.contains(where: { Self.fileIndex($0) == nil }) {
                 // Made with a link only (a subtask): all files.
                 let made = try NewTask([(EnginePlan(ref, EngineOffer(first.request), Self.answer(contents, first.request)), nil)], source: task.source).task
@@ -1048,7 +1048,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     private func writeResumeData(_ data: Data, for taskID: UUID) {
         do {
             try FileManager.default.createDirectory(at: torrentsDir, withIntermediateDirectories: true)
-            try data.write(to: resumeFileURL(taskID), options: .atomic)
+            try data.write(whole: resumeFileURL(taskID))
         } catch {
             NSLog("TorrentEngine: saving resume data failed: \(error)")
         }

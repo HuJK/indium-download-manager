@@ -4,9 +4,22 @@ import PackageDescription
 // TorrentKit: BitTorrent engine (libtorrent-rasterbar) for DMCore.
 // - CLibTorrent: Vendor/LibTorrent.xcframework, built by scripts/build-libtorrent.sh
 //                (libtorrent + OpenSSL + Boost headers + the C bridge in Bridge/; only the bridge
-//                header is public)
+//                header is public). On Windows a DLL, built by Windows/scripts/build-torrent.sh; on Linux
+//                libindiumtorrent.so, built by LinuxApp/scripts/build-libtorrent.sh.
 // - TorrentKit:  TorrentSession (thin Swift wrapper over the bridge) and TorrentEngine (DownloadEngine)
 // - bt-seed:     macOS tool that seeds a file or folder on localhost for manual testing
+#if os(Windows)
+let library = Target.systemLibrary(name: "CLibTorrent", path: "Sources/CLibTorrentWindows")
+let settings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/windows-x64"])]
+#elseif os(Linux)
+// Its folder goes to the build as `-Xlinker -L...`.
+let library = Target.systemLibrary(name: "CLibTorrent")
+let settings: [LinkerSetting] = []
+#else
+let library = Target.binaryTarget(name: "CLibTorrent", path: "../../Vendor/LibTorrent.xcframework")
+let settings: [LinkerSetting] = [.linkedLibrary("c++"), .linkedFramework("CoreFoundation"), .linkedFramework("SystemConfiguration")]
+#endif
+
 let package = Package(
     name: "TorrentKit",
     platforms: [.iOS(.v17), .macOS(.v14)],
@@ -18,16 +31,12 @@ let package = Package(
         .package(path: "../DMKit"),
     ],
     targets: [
-        .binaryTarget(name: "CLibTorrent", path: "../../Vendor/LibTorrent.xcframework"),
+        library,
         .target(
             name: "TorrentKit",
             dependencies: ["CLibTorrent", .product(name: "DMCore", package: "DMKit"), .product(name: "CFirewall", package: "DMKit")],
             resources: [.copy("Resources/cacert.pem")],
-            linkerSettings: [
-                .linkedLibrary("c++"),
-                .linkedFramework("CoreFoundation"),
-                .linkedFramework("SystemConfiguration"),
-            ]
+            linkerSettings: settings
         ),
         .executableTarget(name: "bt-seed", dependencies: ["TorrentKit"]),
         .testTarget(

@@ -1,0 +1,5 @@
+module CLibTorrent {
+    header "../../Bridge/ltbridge.h"
+    link "indiumtorrent"
+    export *
+}

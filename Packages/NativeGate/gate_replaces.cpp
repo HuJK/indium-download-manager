@@ -24,9 +24,11 @@ HIDDEN int bind(int fd, sockaddr const *address, socklen_t length) { return indi
 HIDDEN int listen(int fd, int backlog) { return indium_listen(fd, backlog); }
 HIDDEN int setsockopt(int fd, int level, int name, void const *value, socklen_t length) { return indium_setsockopt(fd, level, name, value, length); }
 HIDDEN int close(int fd) { return indium_close(fd); }
+#ifdef __APPLE__
 HIDDEN int kevent(int kq, struct kevent const *changes, int count, struct kevent *events, int room, struct timespec const *timeout) {
     return indium_kevent(kq, changes, count, events, room, timeout);
 }
+#endif
 HIDDEN int poll(struct pollfd *fds, nfds_t count, int timeout) { return indium_poll(fds, count, timeout); }
 HIDDEN int getaddrinfo(char const *host, char const *service, addrinfo const *hints, addrinfo **result) {
     return indium_getaddrinfo(host, service, hints, result);
@@ -71,6 +73,26 @@ HIDDEN int pthread_create(pthread_t *thread, pthread_attr_t const *attributes, v
     return error;
 }
 
+#ifdef __GLIBC__
+// The same functions, by the names that glibc's headers give them for large files.
+HIDDEN int open64(char const *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list list;
+        va_start(list, flags);
+        mode = static_cast<mode_t>(va_arg(list, int));
+        va_end(list);
+    }
+    return open(path, flags, mode);
+}
+HIDDEN FILE *fopen64(char const *path, char const *mode) { return indium_fopen(path, mode); }
+#endif
+
+#ifndef __APPLE__
+// An old way to look a name up, which nobody was asked about (libxml2's own HTTP, which nothing uses).
+HIDDEN hostent *gethostbyname(char const *) { return nullptr; }
+#endif
+
 static int refused() {
     errno = EPERM;
     return -1;
@@ -81,14 +103,23 @@ HIDDEN int openat(int, char const *, int, ...) { return refused(); }
 HIDDEN int linkat(int, char const *, int, char const *, int) { return refused(); }
 HIDDEN int renameat(int, char const *, int, char const *) { return refused(); }
 HIDDEN int unlinkat(int, char const *, int) { return refused(); }
+#ifdef __APPLE__
 HIDDEN int fclonefileat(int, int, char const *, uint32_t) {
     errno = ENOTSUP; // a copy is made with open() then
     return -1;
 }
 HIDDEN int clonefile(char const *, char const *, uint32_t) { return fclonefileat(0, 0, nullptr, 0); }
+#endif
 HIDDEN int mkstemp(char *) { return refused(); }
 HIDDEN int mkostemp(char *, int) { return refused(); }
+#ifdef __APPLE__
 HIDDEN int shm_open(char const *, int, ...) { return refused(); }
+#endif
+#ifdef __GLIBC__
+HIDDEN int openat64(int, char const *, int, ...) { return refused(); }
+HIDDEN int mkstemp64(char *) { return refused(); }
+HIDDEN int mkostemp64(char *, int) { return refused(); }
+#endif
 HIDDEN int fork(void) { return refused(); }
 HIDDEN int execve(char const *, char *const[], char *const[]) { return refused(); }
 HIDDEN int execvp(char const *, char *const[]) { return refused(); }

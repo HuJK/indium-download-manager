@@ -12,7 +12,12 @@ endif()
 add_subdirectory("${LIBTORRENT_SOURCE_DIR}" libtorrent EXCLUDE_FROM_ALL)
 
 set(GATE "" CACHE PATH "Packages/NativeGate")
-add_library(ltbridge STATIC ltbridge.cpp "${GATE}/gate.cpp" ltbridge.h)
+if(WIN32)
+    set(OWN_GATE "${GATE}/gate_windows.cpp")
+else()
+    set(OWN_GATE "${GATE}/gate.cpp")
+endif()
+add_library(ltbridge STATIC ltbridge.cpp "${OWN_GATE}" ltbridge.h)
 target_link_libraries(ltbridge PRIVATE torrent-rasterbar)
 set_target_properties(ltbridge PROPERTIES
     CXX_VISIBILITY_PRESET hidden

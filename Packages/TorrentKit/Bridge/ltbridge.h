@@ -46,8 +46,8 @@ LTB_API void ltb_set_firewall(ltb_firewall firewall);
 LTB_API void ltb_allow_folder(const char *path);
 // The app was suspended: libtorrent's listening and UDP sockets are put back the next time it waits for them
 // (Packages/NativeGate). What the last time did: for tests and logs.
-void ltb_gate_resume(void);
-void ltb_gate_resumed(int *replaced, int *failed);
+LTB_API void ltb_gate_resume(void);
+LTB_API void ltb_gate_resumed(int *replaced, int *failed);
 
 /// Bridge-assigned torrent id, unique within a session. 0 means "none".
 typedef int64_t ltb_torrent_id;
