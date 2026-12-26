@@ -84,6 +84,8 @@ final class FolderPicker {
             do {
                 guard let folder = try await bridge.pick(.folder) else { return }
                 let spot = try SaveSpot(folder, in: layout)
+                // The folder of a task goes with it.
+                if let task = model.store.ownedFolders.owner(of: spot.directory, in: spot.outside) { return failure = L("This is the folder of the task \"\(task)\"; other downloads can't go in it") }
                 go(spot.outside, spot.directory ?? "")
             } catch { failure = error.localizedDescription }
         }
