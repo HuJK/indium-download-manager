@@ -15,6 +15,8 @@ out="$top/Packages/DMKit/Binaries/windows-x64"; tool=x86_64-w64-mingw32; llvm="$
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 export ISH_SRC="${ISH_SRC:-$top/../ish-arm64}" SQLITE_SRC="${SQLITE_SRC:?a folder with the amalgamation of SQLite $sqlite}" ZLIB_SRC="${ZLIB_SRC:-$scratch/curl-src/zlib}"
 [ -f "$ISH_SRC/deps/build-dynarmic.sh" ] || die "the kernel's fork is not in $ISH_SRC"
+# (The fork's script patches it only when it fetches it.)
+[ ! -d "$ISH_SRC/deps/dynarmic" ] || git -C "$ISH_SRC/deps/dynarmic" apply --check -R ../dynarmic-indium.patch 2> /dev/null || die "$ISH_SRC/deps/dynarmic has not the fork's patch of today: put it away, it is fetched again"
 for file in c h; do want="sqlite_$file"; [ "$(shasum -a 256 "$SQLITE_SRC/sqlite3.$file" | cut -d' ' -f1)" = "${!want}" ] || die "$SQLITE_SRC/sqlite3.$file is not SQLite $sqlite's"; done
 [ -f "$ZLIB_SRC/zlib.h" ] || die "zlib's sources are not in $ZLIB_SRC (build-curl.sh)"
 boost="$scratch/torrent/src/boost-$(sed -n 's/^BOOST_VERSION=//p' "$top/scripts/libtorrent-source.sh")"
