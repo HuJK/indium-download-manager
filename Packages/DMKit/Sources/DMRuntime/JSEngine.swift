@@ -150,6 +150,7 @@ final class JSEngine: @unchecked Sendable {
     private func enterJS(_ body: () -> Void) {
         guard !isClosed else { return }
         JS_UpdateStackTop(rt)
+        qjs_forget_refusal(rt)
         let slice = JSExecutor.deadline(after: sliceLimit)
         let earliest = evaluations.values.compactMap(\.deadline).min() ?? slice
         qjs_set_deadline(rt, min(earliest, slice))
@@ -392,6 +393,7 @@ final class JSEngine: @unchecked Sendable {
     }
 
     private func describeValue(_ value: JSValue) -> String {
+        if qjs_is_null(value), qjs_was_refused_memory(rt) { return describe(.outOfMemory) }
         if qjs_is_object(value), let message = property(value, "message") {
             return "\(property(value, "name") ?? "Error"): \(message)"
         }
@@ -402,7 +404,7 @@ final class JSEngine: @unchecked Sendable {
         let exception = JS_GetException(ctx)
         defer { qjs_free(ctx, exception) }
         guard qjs_is_object(exception) else {
-            return JSException(name: "Error", message: string(exception) ?? "unknown error")
+            return JSException(name: "Error", message: qjs_is_null(exception) ? "null" : string(exception) ?? "unknown error")
         }
         return JSException(name: property(exception, "name") ?? "Error",
                            message: property(exception, "message") ?? string(exception) ?? "",
@@ -414,6 +416,8 @@ final class JSEngine: @unchecked Sendable {
     }
 
     private func classify(_ exception: JSException) -> JSRuntimeError {
+        // With nothing left there is no error that could say so.
+        if exception.message == "null", qjs_was_refused_memory(rt) { return .outOfMemory }
         if exception.name == "InternalError" {
             if exception.message == "interrupted" { return .timeout }
             if exception.message.contains("out of memory") { return .outOfMemory }
