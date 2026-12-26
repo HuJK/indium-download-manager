@@ -4,7 +4,8 @@
 # Packages/Ed2kKit/Binaries/windows-x64. The same as ../../scripts/build-ed2k.sh makes for Apple's systems, from the same commit with the
 # same change; as there, the engine's files and connections go through the app (Packages/NativeGate/gate_replaces_windows.cpp).
 #
-#   NJMULE_GIT                     a bare clone that has the commit (default: Vendor/.build-ed2k/njmule.git); nothing is fetched
+#   NJMULE_GIT                     a bare clone for the commit (default: Vendor/.build-ed2k/njmule.git), which is fetched when it is not there
+#   NJMULE_REPO                    from where (default: the project's repository; a local clone works)
 #   CARGO_HOME, RUSTUP_TOOLCHAIN   as usual; CARGO_ARGS: more words for cargo ("--offline")
 set -euo pipefail
 top="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -18,7 +19,9 @@ mkdir -p "$work" "$out"
 # The source is put together again only when something of it is another.
 want="$({ echo "$commit"; cat "$kit"/patch/*.py "$kit"/patch/*.rs "$kit"/rust/Cargo.* "$kit"/rust/src/*; } | shasum -a 256 | cut -d' ' -f1)"
 if [ "$(cat "$crate/.made-of" 2> /dev/null)" != "$want" ]; then
-    git -C "$git" cat-file -e "$commit^{commit}" || die "the commit is not in $git"
+    # (As in ../../scripts/build-ed2k.sh.)
+    [ -d "$git" ] || git init -q --bare "$git"
+    git -C "$git" cat-file -e "$commit^{commit}" 2> /dev/null || git -C "$git" fetch -q --depth 1 "${NJMULE_REPO:-https://github.com/njMule/njMule.git}" "$commit"
     rm -rf "${crate:?}"; mkdir -p "$crate/njmule"
     git -C "$git" archive "$commit" | tar -x -C "$crate/njmule"
     python3 -I "$kit/patch/apply.py" "$crate/njmule/njmule-engine/src"
