@@ -176,8 +176,8 @@ final class WebProxyEncodingTests: XCTestCase {
         proxy.keepCookies(vault, for: 7)
 
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: proxy.port)!, using: .tcp)
-        let stream = WebProxyStream(connection)
-        try await stream.open(DispatchQueue(label: "ws-test"))
+        let opened = NetworkConnection(connection), stream = WebProxyStream(opened)
+        try await opened.open(DispatchQueue(label: "ws-test"))
         defer { stream.close() }
         let authorization = Data("\(credential.user(uid: 7)):\(credential.secret)".utf8).base64EncodedString()
         let authority = "chat.test:\(server.port)"

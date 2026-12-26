@@ -2,34 +2,6 @@ import DMSniff
 import Foundation
 import Network
 
-enum WebProxyDial {
-    /// Opens a connection to `host`, or to the addresses the gate gives for it, one after another.
-    /// `track` keeps the connection for the owner to end; false when the owner has stopped.
-    static func open(_ host: String, port: UInt16, parameters: NWParameters, gate: (any WebProxyGate)?, uid: Int = 0,
-                     name: String? = nil, queue: DispatchQueue, track: (NWConnection) -> Bool) async throws -> WebProxyStream {
-        // `name`: what the client asked, when `host` stands in for it (tests).
-        let addresses = try await gate?.addresses(for: name ?? host, port: port, uid: uid)
-        let targets = name != nil && name != host ? [host] : addresses ?? [host]
-        if targets.count > 1, let tcp = parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
-            tcp.connectionTimeout = 8
-        }
-        var failure: any Error = URLError(.cannotFindHost)
-        for target in targets {
-            let connection = NWConnection(host: NWEndpoint.Host(target), port: NWEndpoint.Port(rawValue: port) ?? .any, using: parameters)
-            guard track(connection) else { throw CancellationError() }
-            let stream = WebProxyStream(connection)
-            do {
-                try await stream.open(queue)
-                return stream
-            } catch {
-                if error is CancellationError { throw error }
-                failure = error
-            }
-        }
-        throw failure
-    }
-}
-
 /// A CONNECT proxy on loopback that only carries connections (nothing is read: TLS stays between the
 /// client and the server) and connects where the gate says. For the app's own URL sessions, which
 /// resolve names themselves and do not say to which address they connect.
@@ -41,13 +13,17 @@ public final class WebProxyTunnel: @unchecked Sendable {
     private let queue = DispatchQueue(label: "indium.web-tunnel")
     // On `queue`.
     private var listener: NWListener?
-    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var connections: [ObjectIdentifier: NetworkConnection] = [:]
+    private let network: AppleProxyNetwork
 
-    public init(gate: any WebProxyGate) { self.gate = gate }
+    public init(gate: any WebProxyGate) {
+        self.gate = gate
+        network = AppleProxyNetwork(nil)
+    }
 
     deinit {
         listener?.cancel()
-        connections.values.forEach { $0.cancel() }
+        connections.values.forEach { $0.close() }
     }
 
     /// How a session reaches the tunnel, which listens from now on. The port changes when the system
@@ -86,28 +62,23 @@ public final class WebProxyTunnel: @unchecked Sendable {
         }
     }
 
-    private func track(_ connection: NWConnection) -> Bool {
+    /// On `queue`.
+    private func track(_ connection: NetworkConnection) {
         let id = ObjectIdentifier(connection)
-        connection.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .cancelled, .failed: self?.queue.async { self?.connections[id] = nil }
-            default: break
-            }
-        }
         connections[id] = connection
-        return true
+        connection.whenClosed { [weak self] in self?.queue.async { self?.connections[id] = nil } }
     }
 
-    private func accept(_ connection: NWConnection) {
-        _ = track(connection)
-        let client = WebProxyStream(connection)
+    private func accept(_ new: NWConnection) {
+        let connection = NetworkConnection(new)
+        track(connection)
         Task { [weak self] in
             do {
-                guard let self else { return client.close() }
-                try await client.open(self.queue)
-                try await self.serve(client)
+                guard let self else { return connection.close() }
+                try await connection.open(self.queue)
+                try await self.serve(WebProxyStream(connection))
             } catch {
-                client.close()
+                connection.close()
             }
         }
     }
@@ -123,9 +94,9 @@ public final class WebProxyTunnel: @unchecked Sendable {
             guard head.method == "CONNECT", let authority = WebProxyAuthority(head.target, defaultPort: 443),
                   let port = UInt16(exactly: authority.port) else { break }
             do {
-                let upstream = try await WebProxyDial.open(authority.host, port: port, parameters: .tcp, gate: gate, queue: queue) { connection in
-                    queue.sync { track(connection) }
-                }
+                let connection = try await WebProxyDial.open(authority.host, port: port, gate: gate, network: network)
+                if let connection = connection as? NetworkConnection { queue.sync { track(connection) } }
+                let upstream = WebProxyStream(connection)
                 client.write(Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8))
                 WebProxyStream.pump(client, upstream)
                 WebProxyStream.pump(upstream, client)
