@@ -256,8 +256,8 @@ Task 可以建立子任務，呼叫約定和 UI 邏輯「創建任務」相同�
 
 | 引擎 | 背景 | 用途 |
 |---|---|---|
-| `builtin/http` | 可以 | 一般的 HTTP(S) 請求（可以指定 method 和內容），cookie、UA、Referer 明確寫在 header 裡。內建瀏覽器攔到的 GET 下載、本機代理接手的下載（GET、POST）都是它的任務。iOS 上是背景 URLSession，其他平台是 libcurl |
-| `builtin/hls` | 可以（清單和分段由背景 URLSession 抓） | HLS（`.m3u8`）和 DASH（`.mpd`）：下載清單和分段、解密，邊抓邊寫進一個 MP4（見下面「HLS／DASH」） |
+| `builtin/http` | 可以 | 一般的 HTTP(S) 請求（可以指定 method 和內容），cookie、UA、Referer 明確寫在 header 裡。內建瀏覽器攔到的 GET 下載、本機代理接手的下載（GET、POST）都是它的任務。iPhone、iPad 上是背景 URLSession；Mac 上由 app 自己用 URLSession 抓，其他平台用 libcurl |
+| `builtin/hls` | 可以（清單和分段在 iPhone、iPad 由背景 URLSession 抓，其他平台由 app 自己抓） | HLS（`.m3u8`）和 DASH（`.mpd`）：下載清單和分段、解密，邊抓邊寫進一個 MP4（見下面「HLS／DASH」） |
 | `builtin/webmse` | 不行 | MSE 錄製：網頁移進任務，播放器抓的內容邊播邊存（見下面「MSE 錄製」） |
 | `builtin/webobj` | 不行 | 網頁上的 `blob:`、`data:` 下載，和沒走本機代理的插件的 POST 表單下載（使用 WKDownload） |
 | `builtin/libtorrent` | 不行 | BitTorrent：磁力連結、.torrent 檔。只有完整版 |
@@ -336,8 +336,8 @@ Task 請內建引擎替它抓東西（第 0 節的「子任務」）。
 - 父任務聽到的（`SubtaskEvent`）：`progress`（一秒幾次）、`finished`、`failed`、`state`；啟動時拿到全部的現況（`start.children`）。
 - 父任務在等子任務、子任務的引擎能背景下載時，app 進背景就只結束父任務的程式（`subtasksGoOn`）；子任務做完再叫醒它。
 - API：介面的 `subtasks.*` 和 `engine.child`；JS 是 `indium.create(…)`、守護進程 `indium.task(id).create(…)`、`onChild`。
-- `builtin/hls` 的清單、金鑰和分段另外用 `TransferService`（`Transfers.swift`、`BackgroundTransferService`）：一個獨立的背景 URLSession，
-  紀錄在 `transfers.json`。它是引擎內部的零件，插件碰不到。
+- `builtin/hls` 的清單、金鑰和分段另外用 `TransferService`（`Transfers.swift`、`BackgroundTransferService`）：iPhone、iPad 上是一個獨立的背景 URLSession，
+  其他平台是 `HTTPTransferService`，紀錄在 `transfers.json`。它是引擎內部的零件，插件碰不到。
 
 ### 程式的網頁和詢問（`Program/`，DMRuntime）
 
@@ -525,6 +525,11 @@ URLSession 引擎的細節：
 - 走 HTTP 用戶端接口，底下是 libcurl。在 iOS 上它是 `builtin/libcurl`，和 `builtin/http` 並存；其他平台上它就是 `builtin/http`。
 - iOS 上用的是 `ForegroundHTTPEngine`：app 進背景就停，回前景用 `Range` 接著下載。
 - 伺服器回壓縮過的內容時不看 `Content-Length`，也不續傳：寫進檔案的是解壓縮後的。
+- **Mac 不用背景 session**：app 不在最前面、電腦又忙時，macOS 會把背景 session 的下載延後，一分鐘以上都沒有送出請求。Mac 的 app 不會被暫停，用不著它。
+- **斷線後自己接著抓**（`Job.run`）：伺服器回應過的檔案，斷線、逾時、回 408、429 或 5xx 時，隔 1、2、5、10、20、30 秒再試，之後每分鐘一次；
+  連續約 10 分鐘沒有新資料才算失敗。等的時候任務還是「下載中」，檔案那一列寫原因。不能續傳的檔案最多從頭來兩次。從來沒有回應過的，馬上說。
+  電腦睡醒時（`reconnect`），超過 5 秒沒有資料的連線全部重新接。
+- **磁碟比網路慢**：還沒寫進去的最多留 8 MB（`BodyBuffer`），之後連線等磁碟。
 - 其他平台的引擎 id 和 iOS 上一樣是 `builtin/http`；錯誤訊息和 URLSession 引擎一樣。`blob:` 網址直接失敗（「這個檔案要由插件產生…」）。
 - 每個 entry 先寫到 `Staging/<entry>.part`，完成後搬到下載的位置。最多跟隨 16 次轉址。
 - 續傳：伺服器給了強 ETag 或 Last-Modified，就記在 `ResumeData/<entry>`；下次開始時帶 `Range` 和 `If-Range` 接著下載。

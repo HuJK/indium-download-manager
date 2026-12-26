@@ -2,7 +2,7 @@
 
 開源的 iOS 下載管理器，目前是 v0.3（開發中的下一版是 0.4）。以 [GNU GPL 第 3 版](LICENSE) 授權，另外允許經由 App Store 這類商店發佈（[LICENSE.APPSTORE.md](LICENSE.APPSTORE.md)）、允許插件用任何授權（[LICENSE.PLUGINS.md](LICENSE.PLUGINS.md)）。功能重點：
 
-- **背景下載**：用 URLSession，App 不在前景時也會繼續下載。
+- **背景下載**：iPhone、iPad 上用 URLSession，App 不在前景時也會繼續下載。斷線、睡眠之後自己接著抓。
 - **插件**：插件只能從有審核的插件目錄安裝。
 - **內建瀏覽器**：在網頁上登入後直接下載，cookie 和 UA 會一起交給下載器。
 
