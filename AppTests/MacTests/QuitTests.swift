@@ -27,7 +27,6 @@ final class QuitTests: XCTestCase {
         try await Stage.until("some of it") { (self.model.store.tasks.first?.receivedBytes ?? 0) > 5_000_000 }
         XCTAssertEqual(Stage.shell.stopsByQuitting, 1)
         Stage.shell.quits()
-        await model.apple.quit()
         let task = try XCTUnwrap(model.store.tasks.first)
         XCTAssertEqual(task.state, .downloading, "the next start goes on with it")
         XCTAssertTrue(FileManager.default.fileExists(atPath: model.layout.resumeDataFile(for: task.entries[0].id).path))

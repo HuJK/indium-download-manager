@@ -94,7 +94,7 @@ public struct ArrivingFile: Sendable {
         private var isKnown = false
         public private(set) var position: Int64
         private var response: HTTPResponse?
-        private var incoming: AsyncThrowingStream<Data, Error>.AsyncIterator?
+        private var incoming: HTTPBody.AsyncIterator?
         private var left = Data()
         private var handle: (url: URL, file: FileHandle)?
 

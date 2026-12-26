@@ -324,6 +324,26 @@ final class PreludeTests: XCTestCase {
         XCTAssertEqual(value, "still alive")
     }
 
+    /// Whatever takes the memory, and wherever: the host knows why it ended, also when the engine had no room left to say it.
+    func testWhateverTakesTheMemoryIsToldApart() async throws {
+        let small = JSRuntimeHost(configuration: JSRuntimeConfiguration(memoryLimit: 8 << 20, defaultTimeout: 20))
+        defer { small.close() }
+        for script in ["const all = []; for (;;) all.push({});", "const all = []; for (let i = 0; ; i++) all.push('text ' + i);", "const all = []; for (;;) all.push('x'.repeat(100000) + all.length);",
+                       "const all = []; for (;;) all.push(new Uint8Array(1000));", "await null; const all = []; for (let i = 0; ; i++) all.push([i]);",
+                       "await new Promise((_, no) => { const all = []; try { for (;;) all.push({}); } catch (e) { no(e); } })"] {
+            do {
+                _ = try await small.evaluate("(async () => { \(script) })()")
+                XCTFail("it came to an end: \(script)")
+            } catch JSRuntimeError.outOfMemory {} catch { XCTFail("\(script): \(error)") }
+        }
+        do {
+            _ = try await small.evaluate("throw null")
+            XCTFail("it was thrown")
+        } catch let JSRuntimeError.exception(e) { XCTAssertEqual(e.message, "null", "a null of the script's own") }
+        let value = try await small.evaluate("'still alive'")
+        XCTAssertEqual(value, "still alive")
+    }
+
     func testStackOverflowIsARangeError() async throws {
         do {
             _ = try await host.evaluate("(function f() { return f() + 1; })()")

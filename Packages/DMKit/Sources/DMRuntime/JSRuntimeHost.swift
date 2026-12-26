@@ -6,7 +6,7 @@ import FoundationNetworking
 #endif
 
 public struct JSRuntimeConfiguration: Sendable {
-    /// QuickJS heap limit (JS_SetMemoryLimit).
+    /// How much memory QuickJS may have.
     public var memoryLimit: Int
     /// Deadline for `evaluate` calls that pass no timeout, and the default fetch timeout.
     public var defaultTimeout: TimeInterval

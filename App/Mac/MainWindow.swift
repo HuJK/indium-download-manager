@@ -31,7 +31,7 @@ struct MainWindow: View {
         }
         .frame(minWidth: 720, minHeight: 420)
         .banner(offset: 20)
-        .crashNotice()
+        .appNotice()
         .newTaskSheet(active: true)
         .asks($shell.deletion)
         .quickLookPreview($shell.quickLook)

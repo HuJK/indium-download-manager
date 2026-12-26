@@ -14,7 +14,7 @@ struct RootView: View {
         // What is open over the pages stays when the window gets narrow or wide.
         ZStack { if isWide { WideView() } else { tabs } }
         .banner(offset: isWide ? 24 : 64)
-        .crashNotice()
+        .appNotice()
         // While a plugin's screen is up, it shows the window itself (a sheet can't go under it).
         .newTaskSheet(active: shell.runningPlugin == nil)
         .fullScreenCover(item: $shell.runningPlugin) { plugin in

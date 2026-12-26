@@ -34,6 +34,7 @@ public struct TransportCases {
         self.server = server
     }
 
+    static let large = Data((0..<(48 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 13) })
     public static let big = Data((0..<300_000).map { UInt8($0 % 251) })
 
     @Sendable public static func route(_ request: TestHTTPServer.Request) -> TestHTTPServer.Reply {
@@ -48,6 +49,8 @@ public struct TransportCases {
             return .init(status: 404, body: Data("nope".utf8))
         case "/big":
             return .init(body: big)
+        case "/large":
+            return .init(body: large)
         case "/stall":
             return .init(body: big, stallAfter: 1000, stallSeconds: 4)
         default:
@@ -180,6 +183,35 @@ public struct TransportCases {
             try expectEqual(error.kind, .timedOut, error.message)
         }
         try expectLess(Date().timeIntervalSince(started), 3.5)
+    }
+
+    /// What nobody has read yet is not taken from the server without end; the connection waits, and goes on.
+    /// - Parameter idle: so long it may be idle otherwise.
+    public func aSlowReaderHoldsTheConnection(idle: TimeInterval) async throws {
+        // Made before anybody waits for it.
+        _ = Self.large.count
+        var request = HTTPRequest(url: url("/large"))
+        request.timeout = idle
+        let response = try await transport.send(request)
+        var incoming = response.body.makeAsyncIterator(), all = try await incoming.next() ?? Data()
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        #if !canImport(FoundationNetworking)
+        try expectLess(server.bytesSent, 24 << 20)
+        #endif
+        while let part = try await incoming.next() { all.append(part) }
+        try expectEqual(all.count, Self.large.count)
+        try expectEqual(all == Self.large, true)
+        // One that is given up while it waits ends.
+        let sent = server.bytesSent, other = try await transport.send(HTTPRequest(url: url("/large")))
+        let reader = Task {
+            for try await _ in other.body { try await Task.sleep(nanoseconds: 3_000_000_000) }
+        }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        reader.cancel()
+        _ = await reader.result
+        #if !canImport(FoundationNetworking)
+        try expectLess(server.bytesSent - sent, 24 << 20)
+        #endif
     }
 
     public func connectionRefused() async throws {

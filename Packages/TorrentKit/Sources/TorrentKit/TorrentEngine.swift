@@ -581,7 +581,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         leaving[taskID] = nil
         seedWhenGone.remove(taskID)
         startWhenGone.remove(taskID)
-        try? FileManager.default.removeItem(at: resumeFileURL(taskID))
+        Records.shared.remove(resumeFileURL(taskID))
         try? FileManager.default.removeItem(at: torrentFileURL(taskID))
         store.remove(taskID)
         wanted[taskID] = nil
@@ -698,6 +698,11 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     /// The same for torrents that are only asked for their files.
     func connectLookups(host: String, port: Int) {
         for torrent in lookups.keys { session.connectPeer(torrent, host: host, port: port) }
+    }
+
+    /// What each question waits for, for a test that waits too long.
+    var openQuestions: [String] {
+        lookups.values.map { "asked by \($0.askers), \($0.isLeaving ? "leaving" : "waiting"), \($0.error ?? "no error"), \(session.status($0.torrent).map { "\($0)" } ?? "not in the session")" }
     }
 
     /// True while the task's torrent is in the libtorrent session.
@@ -1046,12 +1051,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     private var incomingDir: URL { torrentsDir.appendingPathComponent("Incoming", isDirectory: true) }
 
     private func writeResumeData(_ data: Data, for taskID: UUID) {
-        do {
-            try FileManager.default.createDirectory(at: torrentsDir, withIntermediateDirectories: true)
-            try data.write(whole: resumeFileURL(taskID))
-        } catch {
-            NSLog("TorrentEngine: saving resume data failed: \(error)")
-        }
+        Records.shared.keep(data: data, in: resumeFileURL(taskID))
     }
 
     /// Deletes resume data and .torrent copies of tasks that no longer exist, and what lookups left.

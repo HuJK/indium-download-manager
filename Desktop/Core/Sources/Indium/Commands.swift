@@ -29,8 +29,8 @@ extension Bridge {
         case "newTaskWith": shell.overlayInFront(for: nil).present(NewTaskRequest(subject: .links(text("links"))))
         case "tapBanner": shell.overlay.tapBanner()
         case "closeNotice":
-            if isOn("act"), case .plugin(let plugin)? = model.crashNotice?.what { model.setEnabled(plugin, true) }
-            model.crashNotice = nil
+            if isOn("act") { model.notice?.act(model) }
+            model.notice = nil
         case "answer": if let id = UUID(uuidString: text("id")) { windows.answered(id, values["button"]?.numberValue.map { Int($0) }) }
         case "keep":
             var kept = UserDefaults.standard.dictionary(forKey: "desktopKept") ?? [:]

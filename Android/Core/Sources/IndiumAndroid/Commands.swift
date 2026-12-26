@@ -30,8 +30,8 @@ extension Bridge {
         case "say": model.showBanner(text("text"))
         case "tapBanner": shell.overlay.tapBanner()
         case "closeNotice":
-            if isOn("act"), case .plugin(let plugin)? = model.crashNotice?.what { model.setEnabled(plugin, true) }
-            model.crashNotice = nil
+            if isOn("act") { model.notice?.act(model) }
+            model.notice = nil
 
         // MARK: Pages
         case "tab": shell.selectedTab = text("tab") == "plugins" ? .plugins : text("tab") == "settings" ? .settings : .downloads

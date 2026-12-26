@@ -14,11 +14,10 @@ platform=linux-arm64
 if [[ "$(uname -m)" == x86_64 ]]; then
     platform=linux-x64
     if [[ ! -f "$boost/include/boost/version.hpp" ]]; then
-        rm -rf "$boost"; mkdir -p "$boost"/{all,include}
-        tar -xf "$INDIUM_HOME"/downloads/boost-*.tar.xz -C "$boost/all" --strip-components 1
-        # (That archive has each library's by itself.)
-        for part in "$boost"/all/libs/*/include "$boost"/all/libs/*/*/include; do [[ ! -d "$part/boost" ]] || cp -rn "$part/boost" "$boost/include/"; done
-        rm -rf "$boost/all"
+        # (libtorrent's.)
+        archive="$(ls "$INDIUM_HOME"/downloads/boost-*-b2-nodocs.tar.xz | tail -1)"
+        rm -rf "$boost"; mkdir -p "$boost/include"
+        tar -xf "$archive" -C "$boost/include" --strip-components 1 "$(basename "$archive" -b2-nodocs.tar.xz)/boost"
     fi
     export BOOST_ROOT="$boost" CPLUS_INCLUDE_PATH="$boost/include" DYNARMIC_BUILD="$dynarmic"
     [[ -f "$dynarmic/done" ]] || { bash "$ISH_SRC/deps/build-dynarmic.sh" "$dynarmic" > "$log" 2>&1 && touch "$dynarmic/done"; } || { grep -E 'error|Error' "$log" | head; exit 1; }

@@ -64,10 +64,7 @@ public final class PickedFolders: @unchecked Sendable {
         let left = lock.withLock { () -> Set<UUID> in
             let old = folders
             change(&folders)
-            if folders != old, let file {
-                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? JSONEncoder().encode(folders).write(whole: file)
-            }
+            if folders != old, let file { Records.shared.keep(folders, in: file) }
             return Set(folders.map(\.place))
         }
         for place in places.all where !left.contains(place.id) { places.remove(place.id) }

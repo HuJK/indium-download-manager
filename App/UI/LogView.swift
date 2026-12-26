@@ -59,28 +59,17 @@ struct AppLogView: View {
 }
 
 extension View {
-    /// How the app ended the last time, when that changed something.
-    func crashNotice() -> some View { modifier(CrashNoticeAlert()) }
+    /// What the user has to know, whatever is on the screen.
+    func appNotice() -> some View { modifier(AppNoticeAlert()) }
 }
 
-private struct CrashNoticeAlert: ViewModifier {
+private struct AppNoticeAlert: ViewModifier {
     @Environment(AppModel.self) private var model
 
     func body(content: Content) -> some View {
-        content.alert(title, isPresented: Binding(get: { model.crashNotice != nil }, set: { if !$0 { model.crashNotice = nil } }), presenting: model.crashNotice) { notice in
-            if case .plugin(let plugin) = notice.what { Button("Turn On") { model.setEnabled(plugin, true) } }
+        content.alert(model.notice?.title ?? "", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } }), presenting: model.notice) { notice in
+            if let action = notice.action { Button(action) { notice.act(model) } }
             Button("OK", role: .cancel) {}
-        } message: { notice in
-            switch notice.what {
-            case .plugin: Text("The app closed unexpectedly while it was running.")
-            case .engine(let name): Text("The app closed unexpectedly while \(name) was running.")
-            case .repeated: Text("The app closed unexpectedly twice in a row.")
-            }
-        }
-    }
-
-    private var title: String {
-        guard case .plugin(let plugin) = model.crashNotice?.what else { return L("Downloads Were Paused") }
-        return L("\"\(plugin.manifest.name)\" Was Turned Off")
+        } message: { Text($0.text) }
     }
 }

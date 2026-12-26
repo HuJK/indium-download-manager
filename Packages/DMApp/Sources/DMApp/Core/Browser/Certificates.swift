@@ -81,11 +81,7 @@ final class CertificateStore {
         var exceptions = exceptions(pluginID)
         body(&exceptions)
         accepted[pluginID] = exceptions
-        let file = file(pluginID)
-        do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(exceptions).write(whole: file)
-        } catch { NSLog("[certificates] cannot save: \(error)") }
+        Records.shared.keep(exceptions, in: file(pluginID))
     }
 
     /// Whether to go on with a certificate the device does not trust. What is refused is remembered a
@@ -129,6 +125,6 @@ final class CertificateStore {
     /// The plugin's website data was cleared, or the plugin removed.
     func forget(_ pluginID: String) {
         accepted[pluginID] = CertificateExceptions()
-        try? FileManager.default.removeItem(at: file(pluginID))
+        Records.shared.remove(file(pluginID))
     }
 }

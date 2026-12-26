@@ -104,13 +104,7 @@ struct HomeScreen: Encodable {
         canPauseAll = model.store.tasks.contains(where: \.isActive)
         canResumeAll = model.store.tasks.contains { $0.state == .paused }
         (banner, bannerTappable) = (shell.overlay.banner, shell.overlay.bannerTappable)
-        notice = model.crashNotice.map { notice in
-            switch notice.what {
-            case .plugin(let plugin): Notice(title: L("\"\(plugin.manifest.name)\" Was Turned Off"), text: L("The app closed unexpectedly while it was running."), action: L("Turn On"))
-            case .engine(let name): Notice(title: L("Downloads Were Paused"), text: L("The app closed unexpectedly while \(name) was running."))
-            case .repeated: Notice(title: L("Downloads Were Paused"), text: L("The app closed unexpectedly twice in a row."))
-            }
-        }
+        notice = model.notice.map { Notice(title: $0.title, text: $0.text, action: $0.action) }
         deletion = shell.deletion.map { Remove(title: $0.title, button: $0.button) }
         running = shell.stopsByQuitting
         mainCalls = windows.mainCalls

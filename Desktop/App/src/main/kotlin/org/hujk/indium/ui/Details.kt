@@ -77,7 +77,8 @@ fun Details(task: DetailsScreen) = Box(Modifier.fillMaxSize()) {
         }
     }
     renaming?.let { file -> RenameSheet(file.name, { renaming = null }) { Core.send("renameFile", "task" to task.task, "path" to file.path, "item" to file.id, "name" to it) } }
-    showing?.let { file -> FactsSheet(file) { showing = null } }
+    // As the file is now, not as it was when this was opened.
+    showing?.let { file -> FactsSheet(task.files.firstOrNull { it.id == file.id } ?: file) { showing = null } }
 }
 
 @Composable

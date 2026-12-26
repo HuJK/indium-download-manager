@@ -157,18 +157,3 @@ extension URL {
         return place
     }
 }
-
-public extension Data {
-    /// This becomes all there is in a file, or the file stays as it was. On Windows it is tried again when another program has the file
-    /// for itself just then, as `URL.patiently` does: most of these are written again and again, and nobody looks whether it worked.
-    func write(whole file: URL) throws {
-        #if os(Windows)
-        for _ in 0..<10 {
-            do { return try write(to: file, options: .atomic) } catch let error as CocoaError where [.fileWriteNoPermission, .fileWriteUnknown].contains(error.code) {
-                Thread.sleep(forTimeInterval: 0.05)
-            }
-        }
-        #endif
-        try write(to: file, options: .atomic)
-    }
-}

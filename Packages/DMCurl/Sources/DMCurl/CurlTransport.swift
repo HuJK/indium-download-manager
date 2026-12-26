@@ -134,8 +134,7 @@ public final class CurlTransport: HTTPTransport, @unchecked Sendable {
 /// One request: lives from `send` until curl reports it done (or it is cancelled).
 final class CurlTransfer: @unchecked Sendable {
     let request: HTTPRequest
-    let bodyStream: AsyncThrowingStream<Data, Error>
-    let body: AsyncThrowingStream<Data, Error>.Continuation
+    let body: BodyBuffer
 
     private let lock = NSLock()
     private var head: CheckedContinuation<HTTPResponse, Error>?
@@ -148,8 +147,13 @@ final class CurlTransfer: @unchecked Sendable {
     let errorBuffer = UnsafeMutablePointer<CChar>.allocate(capacity: Int(CURL_ERROR_SIZE) + 1)
     var status = 0
     var headers: [HTTPHeader] = []
-    /// What `HTTPBody.cancel()` calls; set before curl starts.
-    var cancelHandle: (@Sendable () -> Void)?
+    /// What its reader can do to it; set before curl starts.
+    final class Handles: @unchecked Sendable {
+        var cancel, goOn: (@Sendable () -> Void)?
+    }
+    let handles: Handles
+    /// curl keeps what comes until the reader has room for it.
+    var isHeld = false
     /// Idle timeout bookkeeping: counts only once the connection is up, so waiting in curl's
     /// per-host queue never times a request out.
     var connected = false
@@ -163,7 +167,9 @@ final class CurlTransfer: @unchecked Sendable {
     init(request: HTTPRequest, connects: @escaping @Sendable (IPAddress, UInt16, String, NetworkPolicy?) -> Bool) {
         self.connects = connects
         self.request = request
-        (bodyStream, body) = AsyncThrowingStream<Data, Error>.makeStream()
+        let handles = Handles()
+        self.handles = handles
+        body = BodyBuffer(hold: { if !$0 { handles.goOn?() } }, left: { handles.cancel?() })
         errorBuffer.initialize(repeating: 0, count: Int(CURL_ERROR_SIZE) + 1)
     }
 
@@ -227,7 +233,7 @@ final class CurlTransfer: @unchecked Sendable {
         let length = headers.last { $0.name == "content-length" }.flatMap { Int64($0.value) }
         continuation.resume(returning: HTTPResponse(
             url: request.url, status: status, headers: headers, expectedLength: length,
-            body: HTTPBody(bodyStream, cancel: cancel)))
+            body: HTTPBody(body, cancel: cancel)))
     }
 
     /// Ends the transfer: fails the head if it never came, then ends the body.
@@ -240,11 +246,7 @@ final class CurlTransfer: @unchecked Sendable {
             return headDelivered ? nil : head
         }
         continuation?.resume(throwing: error ?? HTTPTransportError(.invalidResponse, "no HTTP response"))
-        if let error {
-            body.finish(throwing: error)
-        } else {
-            body.finish()
-        }
+        body.finish(error)
     }
 }
 
@@ -265,6 +267,8 @@ final class CurlLoop: @unchecked Sendable {
     private let lock = NSLock()
     private var pendingAdds: [CurlTransfer] = []
     private var pendingCancels: [CurlTransfer] = []
+    /// Held ones whose reader has room again.
+    private var pendingRests: [CurlTransfer] = []
     /// Sends that took this loop and have not handed it their transfer yet.
     private var users = 0
     /// No new sends come: the loop ends once it runs nothing, and closes the connections it kept.
@@ -300,6 +304,13 @@ final class CurlLoop: @unchecked Sendable {
         }
     }
 
+    func goOn(_ transfer: CurlTransfer) {
+        lock.withLock {
+            pendingRests.append(transfer)
+            wake()
+        }
+    }
+
     func enter() { lock.withLock { users += 1 } }
 
     func leave() {
@@ -325,12 +336,13 @@ final class CurlLoop: @unchecked Sendable {
 
     private func run() {
         while true {
-            let (adds, cancels) = lock.withLock { () -> ([CurlTransfer], [CurlTransfer]) in
+            let (adds, cancels, rests) = lock.withLock { () -> ([CurlTransfer], [CurlTransfer], [CurlTransfer]) in
                 defer {
                     pendingAdds.removeAll()
                     pendingCancels.removeAll()
+                    pendingRests.removeAll()
                 }
-                return (pendingAdds, pendingCancels)
+                return (pendingAdds, pendingCancels, pendingRests)
             }
             for transfer in adds { start(transfer) }
             for transfer in cancels {
@@ -338,6 +350,11 @@ final class CurlLoop: @unchecked Sendable {
                 // only acts on a running transfer, `finish` is idempotent.
                 complete(transfer, error: CancellationError())
                 transfer.finish(CancellationError())
+            }
+            for transfer in rests where transfer.isHeld {
+                guard let easy = transfer.easy, active[easy] === transfer else { continue }
+                (transfer.isHeld, transfer.lastActivity) = (false, DispatchTime.now().uptimeNanoseconds)
+                curl_easy_pause(easy, CURLPAUSE_CONT)
             }
             var running: Int32 = 0
             curl_multi_perform(multi, &running)
@@ -362,7 +379,7 @@ final class CurlLoop: @unchecked Sendable {
 
     private func checkIdle() {
         let now = DispatchTime.now().uptimeNanoseconds
-        for transfer in Array(active.values) where transfer.connected {
+        for transfer in Array(active.values) where transfer.connected && !transfer.isHeld {
             let limit = UInt64(max(transfer.request.timeout, 0.25) * 1_000_000_000)
             if now > transfer.lastActivity, now - transfer.lastActivity > limit {
                 let seconds = Int(transfer.request.timeout.rounded())
@@ -495,12 +512,8 @@ final class CurlLoop: @unchecked Sendable {
             guard let context, let address else { return CurlTransfer.noSocket }
             return Unmanaged<CurlTransfer>.fromOpaque(context).takeUnretainedValue().open(address)
         }, context)
-        let cancel = cancelAction(transfer)
-        transfer.cancelHandle = cancel
-        // The reader's task was cancelled, or the response was dropped: stop the transfer.
-        transfer.body.onTermination = { termination in
-            if case .cancelled = termination { cancel() }
-        }
+        transfer.handles.cancel = cancelAction(transfer)
+        transfer.handles.goOn = { [weak self, weak transfer] in transfer.map { self?.goOn($0) } }
         let hasPrereq = dm_curl_setopt_prereq(easy, { context, _, _, _, _ in
             let transfer = Unmanaged<CurlTransfer>.fromOpaque(context!).takeUnretainedValue()
             transfer.connected = true
@@ -517,8 +530,12 @@ final class CurlLoop: @unchecked Sendable {
             let length = size * count
             if transfer.cancelled { return 0 }
             transfer.lastActivity = DispatchTime.now().uptimeNanoseconds
-            transfer.deliverHead(cancel: transfer.cancelHandle ?? {})
-            if length > 0, let pointer { transfer.body.yield(Data(bytes: pointer, count: length)) }
+            transfer.deliverHead(cancel: transfer.handles.cancel ?? {})
+            if transfer.body.isFull {
+                transfer.isHeld = true
+                return Int(CURL_WRITEFUNC_PAUSE)
+            }
+            if length > 0, let pointer { transfer.body.add(Data(bytes: pointer, count: length)) }
             return length
         }
         _ = dm_curl_setopt_header_function(easy) { pointer, size, count, context in
@@ -534,7 +551,7 @@ final class CurlLoop: @unchecked Sendable {
                 transfer.status = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
                 transfer.headers = []
             } else if line.isEmpty {
-                if transfer.status >= 200 { transfer.deliverHead(cancel: transfer.cancelHandle ?? {}) }
+                if transfer.status >= 200 { transfer.deliverHead(cancel: transfer.handles.cancel ?? {}) }
             } else if let colon = line.firstIndex(of: ":") {
                 transfer.headers.append(HTTPHeader(
                     line[..<colon].trimmingCharacters(in: .whitespaces).lowercased(),
@@ -554,7 +571,7 @@ final class CurlLoop: @unchecked Sendable {
         case CURLE_OPERATION_TIMEDOUT:
             kind = .timedOut
         case CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_RESOLVE_PROXY, CURLE_COULDNT_CONNECT, CURLE_SEND_ERROR,
-             CURLE_RECV_ERROR, CURLE_GOT_NOTHING:
+             CURLE_RECV_ERROR, CURLE_GOT_NOTHING, CURLE_PARTIAL_FILE, CURLE_HTTP2, CURLE_HTTP2_STREAM, CURLE_HTTP3, CURLE_QUIC_CONNECT_ERROR:
             kind = .cannotConnect
         case CURLE_SSL_CONNECT_ERROR, CURLE_PEER_FAILED_VERIFICATION, CURLE_SSL_CERTPROBLEM, CURLE_SSL_CIPHER,
              CURLE_SSL_CACERT_BADFILE, CURLE_SSL_ISSUER_ERROR, CURLE_SSL_PINNEDPUBKEYNOTMATCH:

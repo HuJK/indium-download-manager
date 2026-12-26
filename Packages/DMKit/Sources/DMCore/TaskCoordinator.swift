@@ -725,6 +725,12 @@ public final class TaskCoordinator: EngineHost {
         goAway()
     }
 
+    /// The device slept while the app ran: what lost its connection by that asks again now.
+    public func reconnect() {
+        for engine in engines.values { (engine as? HTTPDownloadEngine)?.reconnect() }
+        transfers?.reconnect()
+    }
+
     private func goAway() {
         isAway = true
         for engine in foregroundOnlyEngines { engine.enterBackground() }

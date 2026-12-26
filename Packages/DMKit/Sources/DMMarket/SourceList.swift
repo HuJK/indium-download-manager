@@ -81,8 +81,7 @@ public struct SourceList: Sendable {
 
     private func save() {
         guard let file else { return }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(File(sources: sources, formerKeys: formerKeys)).write(whole: file)
+        Records.shared.keep(File(sources: sources, formerKeys: formerKeys), in: file)
     }
 
     public func source(_ id: String) -> UpdateSource? { sources.first { $0.id == id } }

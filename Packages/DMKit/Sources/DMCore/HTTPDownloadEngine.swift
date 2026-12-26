@@ -1,13 +1,14 @@
 import Foundation
 
-/// Built-in download engine on the HTTP client port: `builtin/http` on Android, Windows and Linux, and
-/// `builtin/libcurl` everywhere. Apple builds run `builtin/http` on `URLSessionEngine` instead, whose downloads
+/// Built-in download engine on the HTTP client port: `builtin/http` on the Mac, Android, Windows and Linux, and
+/// `builtin/libcurl` everywhere. iPhones and iPads run `builtin/http` on `URLSessionEngine` instead, whose downloads
 /// continue while the app is suspended; there this one is a `ForegroundHTTPEngine`. Both have the same error texts, so plugins see no difference (docs/architecture-next.md, "HTTP engines").
 ///
 /// Each entry downloads into `<staging>/<entry>.part`. When the server names a validator (a strong
 /// ETag or Last-Modified), it goes into the entry's resume file, and the next start continues with
 /// `Range` and `If-Range`. A server that ignores them sends the whole file, which starts over. Entries
-/// that were downloading when the process ended start again (and resume) at the next launch.
+/// that were downloading when the process ended start again (and resume) at the next launch. One that loses its
+/// connection goes on by itself (`Job.run`).
 ///
 /// Where somebody plays the file, the download goes to what they need (`priority`), into the same file, and comes back
 /// for what it left out: it is done when no part is missing (`FileParts`). A server that does not say it can do that
@@ -179,6 +180,15 @@ public class HTTPDownloadEngine: DownloadEngine {
 
     // MARK: Leaving and coming back
 
+    /// The computer slept, and what was connected before is not any more: what has brought nothing for a while asks again,
+    /// at once.
+    public func reconnect() {
+        let quiet = running.filter { parts($0.key).isQuiet }.map { (taskID: $0.value.taskID, entryID: $0.key) }
+        stop(quiet.map(\.entryID), dropPartial: false)
+        waiting.insert(contentsOf: quiet, at: 0)
+        pump()
+    }
+
     fileprivate func leave() {
         for task in store.allTasks where task.engine.id == ref.id {
             let stopped = stop(task.entries.map(\.id), dropPartial: false)
@@ -274,6 +284,8 @@ public class HTTPDownloadEngine: DownloadEngine {
             await previous?.value
             let outcome = await job.run { [weak self] received, expected in
                 Task { @MainActor [weak self] in self?.progress(taskID, entryID, token, received, expected) }
+            } lost: { [weak self] why in
+                Task { @MainActor [weak self] in self?.lost(taskID, entryID, token, why) }
             }
             await self?.finish(taskID, entryID, token, outcome)
         }
@@ -316,7 +328,14 @@ public class HTTPDownloadEngine: DownloadEngine {
         store.updateEntry(task: taskID, entry: entryID) {
             $0.receivedBytes = received
             if let expected { $0.expectedBytes = expected }
+            if $0.error != nil { $0.error = nil }
         }
+    }
+
+    /// It has no connection for the moment, and tries again.
+    private func lost(_ taskID: UUID, _ entryID: UUID, _ token: UUID, _ why: String) {
+        guard running[entryID]?.token == token else { return }
+        store.updateEntry(task: taskID, entry: entryID) { $0.error = why }
     }
 
     private func finish(_ taskID: UUID, _ entryID: UUID, _ token: UUID, _ outcome: Job.Outcome) {
@@ -412,6 +431,7 @@ final class FileParts: @unchecked Sendable {
     private var lastNews = Date()
     private var body: HTTPBody?
     private var isLeaving = false
+    private var _thrownAway = 0
 
     init(_ file: URL, record recordFile: URL) {
         (self.file, self.recordFile) = (file, recordFile)
@@ -465,7 +485,17 @@ final class FileParts: @unchecked Sendable {
 
     func reset() { lock.withLock { startOver() } }
 
+    /// How often what was here had to be thrown away.
+    var thrownAway: Int { lock.withLock { _thrownAway } }
+
+    /// The server has answered since the download began.
+    var answered: Bool { lock.withLock { gives != nil } }
+
+    /// Nothing has come for a while.
+    var isQuiet: Bool { lock.withLock { lastNews < Date().addingTimeInterval(-5) } }
+
     private func startOver() {
+        if !here.here.isEmpty { _thrownAway += 1 }
         (here, size, record, gives) = (Parts(), nil, nil, nil)
         for file in [file, recordFile] { try? FileManager.default.removeItem(at: file) }
     }
@@ -568,29 +598,59 @@ struct Job: Sendable {
     /// The task's own rules.
     var policy: NetworkPolicy?
 
-    func run(progress: @escaping @Sendable (Int64, Int64?) -> Void) async -> Outcome {
-        do {
-            return try await attempt(progress: progress)
-        } catch is RangeRejected {
-            // The server could not continue the partial file: start over once.
-            parts.reset()
+    /// Seconds between the tries of a download that has lost its connection; about ten minutes in all.
+    private static let waits: [Double] = [1, 2, 5, 10, 20, 30] + Array(repeating: 60, count: 8)
+
+    /// Fetches what is missing. A file that was coming goes on by itself when its connection is lost, as long as it gets
+    /// further now and then; one that never came says at once what is wrong.
+    /// - Parameter lost: it has no connection, why, and tries again.
+    func run(progress: @escaping @Sendable (Int64, Int64?) -> Void, lost: @escaping @Sendable (String) -> Void = { _ in }) async -> Outcome {
+        var most = parts.received, tries = 0, came = most > 0
+        // Without a validator, or where the file changes, each try begins at the start.
+        let thrownAway = parts.thrownAway
+        func mayBeginAgain() -> Bool { parts.thrownAway - thrownAway < 2 }
+        while true {
+            let end: Outcome, why: String
             do {
-                return try await attempt(progress: progress)
+                end = try await attempt(progress: progress)
+                guard case .httpStatus(let status) = end, [408, 429, 500, 502, 503, 504].contains(status) else { return end }
+                why = "HTTP \(status)"
+            } catch is RangeRejected {
+                parts.reset()
+                guard mayBeginAgain() else { return .failed(L("The server can't resume")) }
+                continue
             } catch {
-                return outcome(for: error)
+                end = outcome(for: error)
+                guard case .failed(let message) = end, Self.isConnection(error) else { return end }
+                why = message
             }
-        } catch {
-            return outcome(for: error)
+            if parts.received > most { (most, tries) = (parts.received, 0) }
+            came = came || parts.answered
+            guard came, request.method.uppercased() == "GET", mayBeginAgain(), tries < Self.waits.count else { return end }
+            lost(why)
+            try? await Task.sleep(nanoseconds: UInt64(Self.waits[tries] * 1_000_000_000))
+            if Task.isCancelled { return .cancelled }
+            tries += 1
         }
     }
 
     private struct RangeRejected: Error {}
+    private struct Incomplete: Error { let received, expected: Int64 }
+
+    /// The connection went, or there is none for the moment.
+    private static func isConnection(_ error: Error) -> Bool {
+        if error is Incomplete { return true }
+        guard let error = error as? HTTPTransportError else { return false }
+        return [.cannotConnect, .timedOut, .tls].contains(error.kind)
+    }
 
     private func outcome(for error: Error) -> Outcome {
-        if error is CancellationError { return .cancelled }
-        if let error = error as? HTTPTransportError { return .failed(Self.message(for: error)) }
-        if error is RangeRejected { return .failed(L("The server can't resume")) }
-        return .failed(error.localizedDescription)
+        switch error {
+        case is CancellationError: .cancelled
+        case let error as HTTPTransportError: .failed(Self.message(for: error))
+        case let error as Incomplete: .failed(L("Incomplete download: \(error.received) bytes received, \(error.expected) expected"))
+        default: .failed(error.localizedDescription)
+        }
     }
 
     /// - Parameter part: nil: all of it.
@@ -688,9 +748,7 @@ struct Job: Sendable {
         await reporter.value
         let received = parts.received, expected = parts.expected
         progress(received, expected)
-        if let expected, received != expected {
-            return .failed(L("Incomplete download: \(received) bytes received, \(expected) expected"))
-        }
+        if let expected, received != expected { throw Incomplete(received: received, expected: expected) }
         parts.keep(nil)
         return .finished(staged: parts.file, suggestedName: name)
     }
