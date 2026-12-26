@@ -234,9 +234,11 @@ struct EngineFiles {
             // All files below, by the paths these functions take.
             let folder = try path.map { try resolve($0) } ?? own(), before = path.map { ($0.hasSuffix("/") ? String($0.dropLast()) : $0) + "/" } ?? ""
             guard let walker = fm.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey]) else { return .array([]) }
+            // A link on the way to the folder may be followed in the one and not in the other.
+            let start = folder.resolvingSymlinksInPath().path.count + 1
             var paths: [JSHostValue] = []
             for case let url as URL in walker where (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
-                paths.append(.string(before + String(url.standardizedFileURL.path.dropFirst(folder.path.count + 1))))
+                paths.append(.string(before + String(url.resolvingSymlinksInPath().path.dropFirst(start))))
             }
             return .array(paths)
         default:
