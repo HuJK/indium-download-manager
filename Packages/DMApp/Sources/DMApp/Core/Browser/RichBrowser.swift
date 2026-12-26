@@ -17,9 +17,7 @@ final class BrowserWindow: Identifiable {
     fileprivate(set) var activeID: UUID?
     /// The toolbar panel that is open (the user's tap or `indium.browser.openPanel`).
     var panel: PluginToolbarItem?
-    /// A download the user has to confirm here (blob:, data:, POST: only this page has them).
-    fileprivate(set) var confirmation: DownloadConfirmation?
-    /// It is on screen (a confirmation can only be asked then).
+    /// It is on screen.
     var isPresented = false
     /// Bumped by `indium.browser.present()`: the plugin's screen shows the browser.
     var presentRequests = 0
@@ -589,26 +587,6 @@ final class RichBrowser {
         else { return download.cancel() } // nobody agreed to it
         model?.webObjectEngine.adopt(download, task: pageDownloads.remove(at: i).task)
     }
-
-    func confirm(_ message: String) async -> Bool {
-        guard window.isPresented else {
-            model?.showBanner(L("Not downloaded: it has to be confirmed in \"\(plugin.manifest.name)\""), about: plugin.id)
-            return false
-        }
-        return await withCheckedContinuation { continuation in
-            window.confirmation = DownloadConfirmation(message: message) { [window] answer in
-                window.confirmation = nil
-                continuation.resume(returning: answer)
-            }
-        }
-    }
-}
-
-/// An alert waiting for the user: download or not.
-struct DownloadConfirmation: Identifiable {
-    let id = UUID()
-    let message: String
-    let answer: @MainActor (Bool) -> Void
 }
 
 /// One tab: a web page, or (restored, not shown yet) just the address it will load.

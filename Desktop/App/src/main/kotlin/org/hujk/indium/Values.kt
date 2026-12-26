@@ -117,7 +117,7 @@ data class PluginWindowScreen(
 data class BrowserScreen(
     val tabs: List<Tab>, val active: String? = null, val isSingle: Boolean, val isPopup: Boolean, val view: String? = null, val host: String? = null, val address: String, val security: String,
     val progress: Double? = null, val canGoBack: Boolean, val canGoForward: Boolean, val tools: List<Tool>, val panel: String? = null, val panelTitle: String? = null,
-    val scripts: List<Script>? = null, val hasScripts: Boolean, val failure: Failure? = null, val warning: Warning? = null, val confirmation: String? = null,
+    val scripts: List<Script>? = null, val hasScripts: Boolean, val failure: Failure? = null, val warning: Warning? = null,
 ) {
     @Serializable data class Tab(val id: String, val title: String)
     @Serializable data class Tool(val id: String, val symbol: String, val title: String, val badge: String? = null, val enabled: Boolean, val isOn: Boolean)

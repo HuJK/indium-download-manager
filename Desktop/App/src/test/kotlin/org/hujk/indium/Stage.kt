@@ -127,7 +127,7 @@ fun main() {
             }
             "web" -> Core.windows.orEmpty().forEach { window ->
                 println("${window.id} ${window.title} page ${window.page} ${window.banner.orEmpty()}")
-                window.browser?.let { println("  view ${it.view} ${it.address} ${it.security} ${it.progress ?: "still"} back ${it.canGoBack} ${it.tabs.map { tab -> tab.title }} ${it.failure ?: ""} ${it.warning?.explanation.orEmpty()} ${it.confirmation.orEmpty()}") }
+                window.browser?.let { println("  view ${it.view} ${it.address} ${it.security} ${it.progress ?: "still"} back ${it.canGoBack} ${it.tabs.map { tab -> tab.title }} ${it.failure ?: ""} ${it.warning?.explanation.orEmpty()}") }
             }
             "play" -> {
                 Core.details?.let { task -> task.files.firstOrNull { it.canPlay }?.let { Core.send("play", "task" to task.task, "item" to it.id, "path" to it.path) } ?: println("nothing to play in ${task.title}") } ?: println("no task is picked")

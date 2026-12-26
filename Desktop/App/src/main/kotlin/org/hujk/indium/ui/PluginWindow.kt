@@ -140,10 +140,6 @@ fun PluginScreen(window: PluginWindowScreen) = CompositionLocalProvider(LocalCov
 
     Banner(window.banner, window.bannerTappable) { send("tapBanner") }
     FormSheets("plugin/${window.id}")
-    browser?.confirmation?.let {
-        CoversPages()
-        AlertDialog(true, { send("confirm", "on" to false) }, t("Download"), it, confirmText = t("Download"), cancelText = t("Cancel"), onConfirm = { send("confirm", "on" to true) }, onCancel = { send("confirm", "on" to false) })
-    }
     Core.question?.takeIf { it.window == window.id }?.let { Question(it) }
 } }
 

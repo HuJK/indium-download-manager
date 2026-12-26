@@ -84,11 +84,6 @@ struct BrowserPane: View {
             // The tabs stay for the next time, but nobody wants to hear them.
             for tab in browser.tabs { tab.page?.pausePlayback() }
         }
-        .alert("Download", isPresented: Binding(get: { browser.window.confirmation != nil }, set: { if !$0 { browser.window.confirmation?.answer(false) } }),
-               presenting: browser.window.confirmation) { confirmation in
-            Button("Download") { confirmation.answer(true) }
-            Button("Cancel", role: .cancel) { confirmation.answer(false) }
-        } message: { Text($0.message) }
     }
 
     @ViewBuilder

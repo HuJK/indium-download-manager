@@ -145,8 +145,6 @@ struct BrowserScreen: Encodable {
     var hasScripts: Bool
     var failure: Failure?
     var warning: Warning?
-    /// What the user is asked about a download that only this page has.
-    var confirmation: String?
 
     @MainActor
     init(_ browser: RichBrowser, panel: String?, _ model: AppModel) {
@@ -187,7 +185,6 @@ struct BrowserScreen: Encodable {
             return Warning(host: $0.host, explanation: $0.explanation, fingerprint: stride(from: 0, to: letters.count, by: 2).map { String(letters[$0..<min($0 + 2, letters.count)]) }.joined(separator: " "),
                            facts: facts, changed: $0.changed, canProceed: $0.canProceed, isRevoked: $0.reason == .revoked)
         }
-        confirmation = browser.window.confirmation?.message
     }
 }
 
@@ -303,7 +300,6 @@ extension Bridge {
             model.certificates.revoke(url, pluginID: browser.plugin.id)
             model.webProxy.dropConnections(to: url)
             tab?.load(url)
-        case "confirm": browser?.window.confirmation?.answer(values["on"]?.boolValue == true)
         case "showDownloads": shell.showDownloads()
         default: return false
         }

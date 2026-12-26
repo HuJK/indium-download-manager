@@ -54,14 +54,6 @@ struct RichBrowserView: View {
                 // The panel is on top now, so the new-task window opens over it.
                 .newTaskSheet(active: true)
         }
-        .alert("Download", isPresented: Binding(get: { browser.window.confirmation != nil },
-                                           set: { if !$0 { browser.window.confirmation?.answer(false) } }),
-               presenting: browser.window.confirmation) { c in
-            Button("Download") { c.answer(true) }
-            Button("Cancel", role: .cancel) { c.answer(false) }
-        } message: { c in
-            Text(c.message)
-        }
     }
 
     @ViewBuilder
