@@ -11,51 +11,79 @@ enum DownloadRoute: Hashable {
 
 struct DownloadsView: View {
     @Environment(AppModel.self) private var model
-    @State private var picksFile = false
-    @State private var deletion: Deletion?
 
     var body: some View {
         @Bindable var model = model
         NavigationStack(path: $model.downloadsPath) {
-            Group {
-                if model.store.tasks.isEmpty {
-                    ContentUnavailableView("No Downloads", systemImage: "arrow.down.circle")
-                } else {
-                    List {
-                        ForEach(model.store.tasks) { task in
-                            NavigationLink(value: DownloadRoute.task(task.id)) { TaskRow(task: task) }
-                                .modifier(TaskActions(task: task, deletion: $deletion))
-                        }
-                    }
-                    .listStyle(.plain)
-                    .asks($deletion)
-                }
+            DownloadsList(tasks: model.store.tasks)
+                .navigationTitle("Downloads")
+                .downloadPages()
+        }
+    }
+}
+
+extension View {
+    /// What the links in the list and on a task's page open.
+    func downloadPages() -> some View {
+        navigationDestination(for: DownloadRoute.self) { route in
+            switch route {
+            case .task(let id): TaskDetailView(taskID: id)
+            case .folder(let id, let folder): FileFolderView(owner: id, folder: folder)
             }
-            .navigationTitle("Downloads")
-            .navigationDestination(for: DownloadRoute.self) { route in
-                switch route {
-                case .task(let id): TaskDetailView(taskID: id)
-                case .folder(let id, let folder): FileFolderView(owner: id, folder: folder)
-                }
+        }
+    }
+}
+
+/// The tasks, and the buttons above them. With a `selection` a row is picked, and its task shown beside the list (WideView);
+/// without one it opens the task's page.
+struct DownloadsList: View {
+    @Environment(AppModel.self) private var model
+    let tasks: [DownloadTask]
+    var selection: Binding<UUID?>?
+    @State private var picksFile = false
+    @State private var deletion: Deletion?
+
+    var body: some View {
+        Group {
+            if tasks.isEmpty {
+                ContentUnavailableView("No Downloads", systemImage: "arrow.down.circle")
+            } else {
+                list.listStyle(.plain).asks($deletion)
             }
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) { DownloadsWindowButton() }
-                // Only while some engine takes files.
-                if !model.fileEndings.isEmpty {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button { picksFile = true } label: { Image(systemName: "document.badge.plus") }
-                            .accessibilityLabel("Open File")
-                    }
-                }
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) { DownloadsWindowButton() }
+            // Only while some engine takes files.
+            if !model.fileEndings.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { model.newTask = NewTaskRequest() } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("New Download")
+                    Button { picksFile = true } label: { Image(systemName: "document.badge.plus") }
+                        .accessibilityLabel("Open File")
                 }
             }
-            .fileImporter(isPresented: $picksFile, allowedContentTypes: model.fileEndings.compactMap { UTType(filenameExtension: $0) }) { result in
-                switch result {
-                case .success(let url): model.openFile(url)
-                case .failure(let error): model.showBanner(error.localizedDescription)
+            ToolbarItem(placement: .primaryAction) {
+                Button { model.newTask = NewTaskRequest() } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("New Download")
+            }
+        }
+        .fileImporter(isPresented: $picksFile, allowedContentTypes: model.fileEndings.compactMap { UTType(filenameExtension: $0) }) { result in
+            switch result {
+            case .success(let url): model.openFile(url)
+            case .failure(let error): model.showBanner(error.localizedDescription)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        if let selection {
+            List(selection: selection) {
+                ForEach(tasks) { TaskRow(task: $0).modifier(TaskActions(task: $0, deletion: $deletion)) }
+            }
+        } else {
+            List {
+                ForEach(tasks) { task in
+                    NavigationLink(value: DownloadRoute.task(task.id)) { TaskRow(task: task) }
+                        .modifier(TaskActions(task: task, deletion: $deletion))
                 }
             }
         }

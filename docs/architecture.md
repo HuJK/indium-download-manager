@@ -1687,6 +1687,16 @@ C、C++、Rust 出錯會結束整個 App，攔不住的就記下是誰、在哪�
 還沒安裝的平常不列出：設定的「搜尋未安裝的插件」（預設開）讓搜尋也找它們，「顯示未安裝的插件」（預設關）直接列出來。分頁上的數字是可以更新的插件數。
 打開「插件管理」每次都重新拉清單。更新源被使用者刪掉的插件也算下架（`PluginRegistry.hasNoSource`）。細節見 [market.md](market.md)。
 
+### 寬螢幕（`WideView`，App；使用者 2026-12-26 定）
+
+- 寬和高都是 regular 時（iPad）並排：左邊側欄，中間清單或設定的分類，右邊任務的資訊或那一項設定。其他時候是標籤列，手機橫放也是。
+- 兩種版面用同一份畫面：`DownloadsList`、`TaskDetailView`、`PluginsView`、`SettingsView` 拆出來的各段。插件的設定（`PluginSettingsView`）多了
+  放在右邊的樣子：沒存的修改放在 `AppModel.settingsDrafts`，換頁再回來還在。
+- 使用者在哪裡都記在 `AppModel`（`selectedTab`、`taskFilter`、`downloadsPath`），視窗變窄變寬時接得上。寬的時候 `downloadsPath` 的第一個是右邊的任務。
+- 直拿放不下三欄（寬度不到 1000）時側欄收起，叫出來蓋在上面。
+- 不用 `NavigationSplitView`：它把同一欄裡兩個畫面的標題列併成一條。也不用 `inspector`：直拿時蓋住清單，轉向時會關掉。
+- 別的地方打開下載頁時（連結、插件），篩選回到「全部」，新的任務才看得到。
+
 ### 多語言
 
 - **app 的文字**：程式裡直接寫英文，英文就是查表的 key。SwiftUI 的文字直接寫，其他地方用 `L("…")`（`DMCore/LocalText.swift`）；

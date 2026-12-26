@@ -7,8 +7,9 @@ struct PluginSettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let plugin: InstalledPlugin
-    /// What the user changed and has not saved: "Save" keeps it, and tells the plugin (architecture, the plugin's areas).
-    @State private var draft: [String: JSONValue] = [:]
+    /// Beside the list of the settings (WideSettings), not a window of its own.
+    var column: Column?
+    @State private var ownDraft: [String: JSONValue] = [:]
     /// Why that could not be saved.
     @State private var failure: String?
     @State private var login: LoginRequest?
@@ -19,6 +20,24 @@ struct PluginSettingsView: View {
     /// A newer side-loaded version that asks for more, open for review (here: a sheet inside the form is lost).
     @State private var reviewing: UserscriptInstallRequest?
     #endif
+
+    struct Column {
+        /// Kept outside: it is still there when the user comes back from another page of the settings.
+        let draft: Binding<[String: JSONValue]>
+        /// Shows the page anew: the fields keep what was typed.
+        let reset: () -> Void
+    }
+
+    /// What the user changed and has not saved: "Save" keeps it, and tells the plugin (architecture, the plugin's areas).
+    private var draft: [String: JSONValue] {
+        get { column?.draft.wrappedValue ?? ownDraft }
+        nonmutating set { if let column { column.draft.wrappedValue = newValue } else { ownDraft = newValue } }
+    }
+
+    private func close() {
+        draft = [:]
+        if let column { column.reset() } else { dismiss() }
+    }
 
     var body: some View {
         NavigationStack {
@@ -52,7 +71,7 @@ struct PluginSettingsView: View {
                     }
                 }
                 PluginFieldsSection(fields: plugin.manifest.fields(.settings),
-                                    values: model.plugins.settingValues(for: plugin.id),
+                                    values: model.plugins.settingValues(for: plugin.id).merging(draft) { $1 },
                                     accounts: plugin.manifest.accounts ?? [],
                                     signedIn: { field in
                                         plugin.manifest.account(field.account).flatMap { model.isSignedIn(plugin, $0) }
@@ -145,21 +164,21 @@ struct PluginSettingsView: View {
                     Section { Button("Remove Plug-in", role: .destructive) { removing = plugin } }
                 }
             }
-            .removePluginAlert($removing) { dismiss() }
+            .removePluginAlert($removing) { close() }
             .asks($deletion)
             .onAppear(perform: loadFolders)
             .navigationTitle(plugin.manifest.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if draft.isEmpty {
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                    if column == nil { ToolbarItem(placement: .confirmationAction) { Button("Done") { close() } } }
                 } else {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { close() } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") {
                             do {
                                 try model.plugins.saveSettings(draft, for: plugin.id)
-                                dismiss()
+                                close()
                             } catch { failure = error.localizedDescription }
                         }
                     }

@@ -155,9 +155,14 @@ final class AppModel {
     var isInForeground = true
     /// Whether the app was really suspended while in the background.
     @ObservationIgnored private let suspension = SuspensionWatch()
-    var selectedTab: AppTab = .downloads
-    /// The pages open in the Downloads tab.
+    /// The page that is open. Downloads opened from elsewhere are all of them, so that the new one is seen (WideView).
+    var selectedTab: AppTab = .downloads { didSet { if selectedTab == .downloads { taskFilter = .all } } }
+    /// Which tasks the list has on a wide screen.
+    var taskFilter: TaskFilter = .all
+    /// The pages open in the Downloads tab. On a wide screen the first is the task beside the list.
     var downloadsPath: [DownloadRoute] = []
+    /// What was changed in a plug-in's settings beside their list, and not saved yet; by plug-in.
+    var settingsDrafts: [String: [String: JSONValue]] = [:]
     /// The plugin a market page's install link asked for; the Plugins tab opens the market on it.
     var marketFocus: MarketFocus?
     #if !STORE_BUILD

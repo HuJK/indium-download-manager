@@ -3,10 +3,29 @@ import DMCore
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.verticalSizeClass) private var height
+
+    /// Room for pages beside each other: an iPad, unless its window is narrow. No iPhone on its side.
+    private var isWide: Bool { width == .regular && height == .regular }
 
     var body: some View {
         @Bindable var model = model
-        TabView(selection: $model.selectedTab) {
+        // What is open over the pages stays when the window gets narrow or wide.
+        ZStack { if isWide { WideView() } else { tabs } }
+        .banner(offset: isWide ? 24 : 64)
+        .crashNotice()
+        // While a plugin's screen is up, it shows the window itself (a sheet can't go under it).
+        .newTaskSheet(active: model.runningPlugin == nil)
+        .fullScreenCover(item: $model.runningPlugin) { plugin in
+            PluginRunnerView(plugin: plugin)
+                .environment(model)
+        }
+    }
+
+    private var tabs: some View {
+        @Bindable var model = model
+        return TabView(selection: $model.selectedTab) {
             DownloadsView()
                 .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
                 .tag(AppTab.downloads)
@@ -16,14 +35,6 @@ struct RootView: View {
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(AppTab.settings)
-        }
-        .banner(offset: 64)
-        .crashNotice()
-        // While a plugin's screen is up, it shows the window itself (a sheet can't go under it).
-        .newTaskSheet(active: model.runningPlugin == nil)
-        .fullScreenCover(item: $model.runningPlugin) { plugin in
-            PluginRunnerView(plugin: plugin)
-                .environment(model)
         }
     }
 }

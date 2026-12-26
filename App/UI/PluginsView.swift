@@ -24,6 +24,7 @@ struct PluginsView: View {
                 }
             }
             .navigationTitle("Plug-ins")
+            .sidebarButton()
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     let updates = model.markets.updates.count
@@ -92,7 +93,7 @@ private struct PluginRow: View {
                 }
             }
             Spacer()
-            if !plugin.builtin || plugin.manifest.settings?.isEmpty == false || plugin.manifest.screen?.browser != nil {
+            if plugin.hasSettingsPage {
                 Button(action: onSettings) { Image(systemName: "slider.horizontal.3") }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Settings")
@@ -162,6 +163,11 @@ struct Chip: View {
 }
 
 /// An installed plugin's picture, or a symbol.
+extension InstalledPlugin {
+    /// Whether there is anything on its page in the settings.
+    var hasSettingsPage: Bool { !builtin || manifest.settings?.isEmpty == false || manifest.screen?.browser != nil }
+}
+
 struct PluginIcon: View {
     let plugin: InstalledPlugin
 

@@ -3,10 +3,69 @@ import DMCore
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+
+    var body: some View {
+        NavigationStack {
+            List {
+                DownloadSettings()
+                Section {
+                    #if !STORE_BUILD
+                    NavigationLink("Sources") { SourcesView() }
+                    #endif
+                    PluginListSettings()
+                } header: {
+                    Text("Plug-ins")
+                }
+                Section {
+                    NavigationLink("Firewall||settings") { AppFirewallView() }
+                }
+                Section("About") {
+                    AboutRows()
+                    NavigationLink("Log") { AppLogView() }
+                    NavigationLink("Open Source Licenses") { LicensesView() }
+                }
+            }
+            .navigationTitle("Settings")
+            #if !STORE_BUILD
+            .addsSource()
+            #endif
+        }
+    }
+}
+
+/// How much is downloaded at a time, and where the progress is shown.
+struct DownloadSettings: View {
+    @Environment(AppModel.self) private var model
     #if STORE_BUILD
     /// The choice that is not unlocked yet: the purchase window is about it.
     @State private var buying: PurchaseNeed?
     #endif
+
+    var body: some View {
+        Section {
+            Picker("Simultaneous Downloads", selection: Binding(get: { model.concurrentDownloads }, set: { choose(concurrent: $0) })) {
+                ForEach([1, 2, 3, 5, 8, 10, 0], id: \.self) { concurrentOption($0) }
+            }
+            #if STORE_BUILD
+            .sheet(item: $buying) { need in
+                PurchaseView(need: need) {
+                    if case .concurrent(let count) = need { model.maxConcurrent = count }
+                }
+                .environment(model)
+            }
+            #endif
+            Picker("Simultaneous Files per Task", selection: Binding(get: { model.filesPerTask }, set: { model.filesPerTask = $0 })) {
+                ForEach([16, 32, 64, 128, 0], id: \.self) { Text($0 == 0 ? L("Unlimited") : "\($0)").tag($0) }
+            }
+        } header: {
+            Text("Downloads")
+        }
+        Section("Show Download Progress") {
+            Toggle("Live Activities", isOn: Binding(get: { model.liveActivityEnabled }, set: { model.liveActivityEnabled = $0 }))
+            Toggle("PiP Progress", isOn: Binding(get: { model.downloadsWindow.opensByItself }, set: { model.downloadsWindow.opensByItself = $0 }))
+                .disabled(!DownloadsWindow.isSupported)
+        }
+    }
 
     /// What is not unlocked opens the purchase window; the setting stays as it is unless it is bought.
     private func choose(concurrent count: Int) {
@@ -25,62 +84,48 @@ struct SettingsView: View {
             Label(title, systemImage: "lock.fill").accessibilityLabel(L("\(title), needs unlocking")).tag(count)
         }
     }
+}
+
+struct PluginListSettings: View {
+    @Environment(AppModel.self) private var model
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Picker("Simultaneous Downloads", selection: Binding(get: { model.concurrentDownloads }, set: { choose(concurrent: $0) })) {
-                        ForEach([1, 2, 3, 5, 8, 10, 0], id: \.self) { concurrentOption($0) }
-                    }
-                    #if STORE_BUILD
-                    .sheet(item: $buying) { need in
-                        PurchaseView(need: need) {
-                            if case .concurrent(let count) = need { model.maxConcurrent = count }
-                        }
-                        .environment(model)
-                    }
-                    #endif
-                    Picker("Simultaneous Files per Task", selection: Binding(get: { model.filesPerTask }, set: { model.filesPerTask = $0 })) {
-                        ForEach([16, 32, 64, 128, 0], id: \.self) { Text($0 == 0 ? L("Unlimited") : "\($0)").tag($0) }
-                    }
-                } header: {
-                    Text("Downloads")
-                }
-                Section("Show Download Progress") {
-                    Toggle("Live Activities", isOn: Binding(get: { model.liveActivityEnabled }, set: { model.liveActivityEnabled = $0 }))
-                    Toggle("PiP Progress", isOn: Binding(get: { model.downloadsWindow.opensByItself }, set: { model.downloadsWindow.opensByItself = $0 }))
-                        .disabled(!DownloadsWindow.isSupported)
-                }
-                Section {
-                    #if !STORE_BUILD
-                    NavigationLink("Sources") { SourcesView() }
-                    #endif
-                    Toggle("Search Uninstalled Plug-ins", isOn: Binding(get: { model.searchesUninstalled }, set: { model.searchesUninstalled = $0 }))
-                    Toggle("Show Uninstalled Plug-ins", isOn: Binding(get: { model.showsUninstalled }, set: { model.showsUninstalled = $0 }))
-                } header: {
-                    Text("Plug-ins")
-                }
-                Section {
-                    NavigationLink("Firewall||settings") {
-                        FirewallView(owner: .app, rules: Binding(get: { model.firewall }, set: { model.firewall = $0 }))
-                    }
-                }
-                Section("About") {
-                    LabeledContent("Version", value: BuildFlavor.appVersion)
-                    LabeledContent("Edition", value: BuildFlavor.current.displayName)
-                    LabeledContent("Supported Runtimes", value: BuildFlavor.current.supportedEnvs.sorted().joined(separator: ", "))
-                    NavigationLink("Log") { AppLogView() }
-                    NavigationLink("Open Source Licenses") { LicensesView() }
-                }
-            }
-            .navigationTitle("Settings")
-            #if !STORE_BUILD
-            .sheet(item: Binding(get: { model.addingSource }, set: { model.addingSource = $0 })) { AddSourceView(request: $0) }
-            #endif
-        }
+        Toggle("Search Uninstalled Plug-ins", isOn: Binding(get: { model.searchesUninstalled }, set: { model.searchesUninstalled = $0 }))
+        Toggle("Show Uninstalled Plug-ins", isOn: Binding(get: { model.showsUninstalled }, set: { model.showsUninstalled = $0 }))
     }
 }
+
+struct AppFirewallView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        FirewallView(owner: .app, rules: Binding(get: { model.firewall }, set: { model.firewall = $0 }))
+    }
+}
+
+struct AboutRows: View {
+    var body: some View {
+        LabeledContent("Version", value: BuildFlavor.appVersion)
+        LabeledContent("Edition", value: BuildFlavor.current.displayName)
+        LabeledContent("Supported Runtimes", value: BuildFlavor.current.supportedEnvs.sorted().joined(separator: ", "))
+    }
+}
+
+#if !STORE_BUILD
+extension View {
+    /// The Add Source window, when `AppModel.addingSource` asks for it.
+    func addsSource() -> some View { modifier(AddSourceSheet()) }
+}
+
+private struct AddSourceSheet: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        content.sheet(item: $model.addingSource) { AddSourceView(request: $0) }
+    }
+}
+#endif
 
 /// The app's own licence and the notices of the third-party code shipped in this build (texts in App/Licenses).
 struct LicensesView: View {
