@@ -1,9 +1,10 @@
 import DMCore
 import DMRuntime
+import DMTestSupport
 import XCTest
 
 final class GopeedTests: XCTestCase {
-    private static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    private static let fixtures = sourceFile(#filePath).deletingLastPathComponent()
         .appendingPathComponent("Fixtures", isDirectory: true)
     /// A third-party extension used for a smoke test. Not copied into the repo (no license).
     private static let twitterExtension = URL(fileURLWithPath:

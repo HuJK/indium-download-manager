@@ -1,6 +1,9 @@
 import CFirewall
 import Foundation
 import XCTest
+#if canImport(Android)
+import Android
+#endif
 @testable import DMCore
 
 final class FirewallTests: XCTestCase {

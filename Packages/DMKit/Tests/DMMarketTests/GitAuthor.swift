@@ -1,5 +1,6 @@
 @testable import DMMarket
 import Foundation
+import XCTest
 
 /// A git repository with a signing key of its own.
 struct GitAuthor {
@@ -31,8 +32,9 @@ struct GitAuthor {
     }
 
     static func run(_ tool: String, _ arguments: [String], in directory: URL) throws -> String {
-        let process = Process(), output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        let process = Process(), output = Pipe(), env = "/usr/bin/env"
+        guard FileManager.default.isExecutableFile(atPath: env) else { throw XCTSkip("no \(tool) on this platform") }
+        process.executableURL = URL(fileURLWithPath: env)
         process.arguments = [tool] + arguments
         process.currentDirectoryURL = directory
         process.standardOutput = output

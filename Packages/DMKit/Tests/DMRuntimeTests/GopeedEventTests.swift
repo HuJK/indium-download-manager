@@ -1,5 +1,6 @@
 import DMCore
 @testable import DMRuntime
+import DMTestSupport
 import XCTest
 
 final class ReadableStreamTests: XCTestCase {
@@ -50,7 +51,7 @@ final class ReadableStreamTests: XCTestCase {
 }
 
 final class GopeedEventTests: XCTestCase {
-    static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    static let fixtures = sourceFile(#filePath).deletingLastPathComponent()
         .appendingPathComponent("Fixtures", isDirectory: true)
     private let logs = LogCollector()
     var tempRoot: URL!
