@@ -143,7 +143,7 @@ final class PluginService {
 
     private var linuxEnvironment: LinuxEnvironment {
         if linux == nil { platform.prepareLinux() }
-        let environment = linux ?? LinuxEnvironment(folder: linuxFolder)
+        let environment = linux ?? LinuxEnvironment(folder: linuxFolder, transport: platform.http)
         linux = environment
         return environment
     }

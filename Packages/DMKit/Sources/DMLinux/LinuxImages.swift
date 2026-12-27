@@ -5,9 +5,6 @@ import CryptoKit
 #else
 import Crypto
 #endif
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 
 /// A base image the Linux environment may use: one arm64 root filesystem, pinned by its hash
 /// (plan section 13 Linux environment).
@@ -72,11 +69,11 @@ public struct LinuxImageCatalog: Sendable {
 /// The images as layers, one file per hash. An archive is checked before it is made one, and not kept.
 public final class LinuxImageStore: @unchecked Sendable {
     public let folder: URL
-    private let session: URLSession
+    private let transport: any HTTPTransport
 
-    public init(folder: URL, session: URLSession = .shared) {
+    public init(folder: URL, transport: any HTTPTransport = URLSessionTransport.shared) {
         self.folder = folder
-        self.session = session
+        self.transport = transport
     }
 
     /// The image's layer, made of its archive first when needed.
@@ -87,21 +84,27 @@ public final class LinuxImageStore: @unchecked Sendable {
         if image.url.isFileURL {
             archive = image.url
         } else {
-            let (temporary, response) = try await session.download(from: image.url)
-            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                try? FileManager.default.removeItem(at: temporary)
-                throw UserFacingError(L("Couldn't download the Linux image (HTTP \(http.statusCode))"))
+            let (response, _) = try await transport.send(HTTPRequest(url: image.url))
+            guard (200..<300).contains(response.status) else {
+                response.body.cancel()
+                throw UserFacingError(L("Couldn't download the Linux image (HTTP \(response.status))"))
             }
-            archive = temporary
+            archive = FileManager.default.temporaryDirectory.appendingPathComponent("image-\(UUID().uuidString)")
+            do { try await response.body.write(to: archive, limit: image.size) } catch {
+                try? FileManager.default.removeItem(at: archive)
+                // More than there should be is not the image either.
+                if (error as? HTTPTransportError)?.kind == .tooLarge { throw Self.isNot(image) }
+                throw error
+            }
         }
         defer { if !image.url.isFileURL { try? FileManager.default.removeItem(at: archive) } }
         let (size, hash) = try Self.digest(archive)
-        guard size == image.size, hash == image.sha256 else {
-            throw UserFacingError(L("The Linux image \"\(image.name)\" doesn't match its hash"))
-        }
+        guard size == image.size, hash == image.sha256 else { throw Self.isNot(image) }
         try Self.make(layer, of: archive)
         return layer
     }
+
+    private static func isNot(_ image: LinuxImage) -> UserFacingError { UserFacingError(L("The Linux image \"\(image.name)\" doesn't match its hash")) }
 
     /// A layer is there as a whole or not at all.
     static func make(_ layer: URL, of archive: URL) throws {

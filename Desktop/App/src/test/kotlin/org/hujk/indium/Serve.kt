@@ -8,8 +8,11 @@ import java.util.concurrent.Executors
 fun main() {
     val server = HttpServer.create(InetSocketAddress("127.0.0.1", 8791), 0)
     server.executor = Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+    // The same again and again. Made byte by byte, 300 MB took half a minute, in which nobody was answered.
+    val some = ByteArray(251 * 256) { (it * 31 + it / 251).toByte() }
     for ((path, size, rate) in listOf(Triple("/slow.bin", 4_000_000, 1_000_000), Triple("/file.bin", 300_000, 100_000_000), Triple("/big.bin", 300_000_000, 100_000_000))) {
-        val body = ByteArray(size) { (it * 31 + it / 251).toByte() }
+        val body = ByteArray(size)
+        for (start in 0 until size step some.size) some.copyInto(body, start, 0, minOf(some.size, size - start))
         server.createContext(path) { exchange ->
             val from = exchange.requestHeaders.getFirst("Range")?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
             println("served $path from $from")
@@ -47,6 +50,18 @@ fun main() {
             add("Set-Cookie", "seen=1; Path=/")
         }
         val bytes = page.replace("<title>Files", if (exchange.requestURI.path == "/page") "<title>Files" else "<title>Second").toByteArray()
+        exchange.sendResponseHeaders(200, bytes.size.toLong())
+        exchange.responseBody.write(bytes)
+        exchange.close()
+    }
+    // A userscript that is newer each time it is asked for, and what it needs.
+    val versions = java.util.concurrent.atomic.AtomicInteger()
+    for ((path, text) in listOf<Pair<String, () -> String>>(
+        "/hello.user.js" to { "// ==UserScript==\n// @name Hello\n// @namespace test\n// @version 1.${versions.incrementAndGet()}\n// @match http://127.0.0.1/*\n// @require http://127.0.0.1:8791/hello.js\n// ==/UserScript==\nhello()\n" },
+        "/hello.js" to { "function hello() { document.title = 'Hello' }\n" })) server.createContext(path) { exchange ->
+        println("served ${exchange.requestURI}")
+        val bytes = text().toByteArray()
+        exchange.responseHeaders.set("Content-Type", "text/javascript")
         exchange.sendResponseHeaders(200, bytes.size.toLong())
         exchange.responseBody.write(bytes)
         exchange.close()

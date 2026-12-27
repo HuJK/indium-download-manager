@@ -262,7 +262,11 @@ fun rememberWritten(value: String, isPicked: Boolean, send: (String) -> Unit): P
 fun Field(value: String, says: String, modifier: Modifier = Modifier, hint: String = "", align: TextAlign = TextAlign.Start, lines: IntRange = 1..1, focus: FocusRequester? = null,
           isSecret: Boolean = false, isCode: Boolean = false, enabled: Boolean = true, onEnter: (() -> Unit)? = null, onChange: (String) -> Unit) {
     val (field, change) = rememberWritten(value, focus != null, onChange)
-    val enter = if (onEnter == null) Modifier else Modifier.onPreviewKeyEvent { event -> (event.key == Key.Enter && event.type == KeyEventType.KeyDown).also { if (it) onEnter() } }
+    val held = remember { Held() }
+    val enter = if (onEnter == null) Modifier else Modifier.onPreviewKeyEvent { event ->
+        val repeats = held.repeats(event)
+        (event.key == Key.Enter && event.type == KeyEventType.KeyDown).also { if (it && !repeats) onEnter() }
+    }
     BasicTextField(field, change, modifier.then(if (focus != null) Modifier.focusRequester(focus) else Modifier).then(enter).semantics { contentDescription = says },
         enabled = enabled, visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
         textStyle = (if (isCode) Fonts.mono else Fonts.body).copy(color = if (enabled) Colors.text else Colors.second, textAlign = align), singleLine = lines.last == 1, minLines = lines.first, maxLines = lines.last, cursorBrush = SolidColor(Colors.accent)) { inner ->

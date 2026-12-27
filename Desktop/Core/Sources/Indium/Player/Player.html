@@ -439,6 +439,8 @@ document.onmousemove = wake;
 let last = { name: "", time: 0 };
 document.onkeydown = (event) => {
   last = { name: event.key, time: performance.now() };
+  // Held: it goes on through the film, or louder. The others are pressed once.
+  if (event.repeat && !event.key.startsWith("Arrow")) return event.preventDefault();
   if (!event.ctrlKey && !event.altKey && !event.metaKey && player.key(event.key)) event.preventDefault();
 };
 document.oncontextmenu = (event) => event.preventDefault();

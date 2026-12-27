@@ -66,7 +66,7 @@ extension Bridge {
         items += [("libcurl", L("curl as changed by curl-impersonate, with BoringSSL, nghttp2, Brotli and Zstandard - curl, MIT, Apache License 2.0, BSD"), "curl"),
                   ("QuickJS-ng", L("JavaScript runtime - MIT"), "quickjs-ng")]
         #if canImport(DMMedia)
-        items += [("FFmpeg", L("Joining, remuxing and converting media, with LAME, libvpx and Opus - GNU LGPL version 2.1 or later, BSD"), "ffmpeg"), ("dav1d, OpenH264, Kvazaar, libxml2, zlib", "BSD, MIT, zlib License", "codecs")]
+        items += [("FFmpeg", L("Joining, remuxing and converting media, with LAME, libvpx and Opus - GNU LGPL version 2.1 or later, BSD"), "ffmpeg"), ("dav1d, OpenH264, Kvazaar, zlib", "BSD, zlib License", "codecs")]
         #endif
         if BuildFlavor.current.supportedEnvs.contains("wasm") { items.append(("Wasmtime", L("WASM runtime, with rustls, Tokio and the Rust libraries they use - Apache License 2.0, MIT, BSD, ISC"), "wasmtime")) }
         #if os(Windows)
@@ -78,7 +78,7 @@ extension Bridge {
         #endif
         if BuildFlavor.current.supportedEnvs.contains("linux") { items.append((L("iSH (ish-arm64 fork)"), L("Emulator and system call layer of the Linux runtime - GNU GPL version 3 + LICENSE.IOS"), "ish")) }
         items += [("Lucide", "ISC License", "lucide"), ("Inter", "SIL Open Font License 1.1", "inter"),
-                  ("Swift, Kotlin, Compose Multiplatform", "Apache License 2.0", "apache"), ("compose-macos-26-ui, Nucleus", "MIT License", "mit"), ("OpenJDK", "GNU GPL version 2, with the Classpath Exception", "openjdk")]
+                  ("Swift, Kotlin, Compose Multiplatform", "Apache License 2.0", "apache"), ("ICU, libxml2", "Unicode License, MIT", "foundation"), ("compose-macos-26-ui, Nucleus", "MIT License", "mit"), ("OpenJDK", "GNU GPL version 2, with the Classpath Exception", "openjdk")]
         return items
     }
 }

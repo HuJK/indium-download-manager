@@ -15,14 +15,15 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 | `test.sh [套件] [測試]` | Mac | 跑編好的測試，每個類別一個程序，十個同時跑 |
 | `screens.sh [pictures\|stage]` | Mac | 編畫面（`Desktop/App`）；畫出每個畫面的圖抓回來 |
 | `stage.sh 腳本 [-Fresh] [-Plugins] [-Share]` | Mac | 真的程式配真的畫面，但沒有視窗，照腳本操作，把圖抓回來。`-Share` 會在開發機上分享一個種子（兩個檔案、兩部影片）給它抓 |
+| `build-libraries.sh [名稱…]` | Mac | 從什麼都沒有的 checkout 編出下面所有的函式庫，照順序；缺什麼先列出來 |
 | `build-curl.sh` | Mac | 用和 iOS 同一份原始碼在開發機上編 libcurl |
 | `build-torrent.sh` | Mac | 用 mingw-w64 編 libtorrent 和 OpenSSL：`indiumtorrent.dll`，9.8 MB。原始碼、設定和 Mac 的一樣 |
 | `build-ffmpeg.sh` | Mac | 用 mingw-w64 編 FFmpeg：`indiumffmpeg.dll`，19 MB |
 | `build-wasm.sh` | Mac | 編 Wasmtime：`indium_wasm.dll`，27 MB |
 | `build-ed2k.sh` | Mac | 編 njMule 的引擎（Rust）：`indiumed2k.dll`，9.8 MB |
 | `build-tls.sh` | Mac | 本機代理的加密（OpenSSL、zlib、Brotli）：`indiumtls.dll`，6 MB。要先跑過 `build-torrent.sh` 和 `build-ffmpeg.sh` |
-| `Linux/build.sh windows-x64` | Mac | 編 Linux 環境：`indium_linux.dll`，6.9 MB。`WORK` 用預設的（放在 repo 外面，檔案裡會留下這台電腦的路徑） |
-| `Packages/DMMedia/build-platform.sh windows-x64` | Mac | 編容器裡的 `/dev/video*`：`indium_media.dll`，15 MB，和檢查顯示卡的 `videotest.exe` |
+| `build-linux.sh` | Mac | 編 Linux 環境（`Linux/build.sh`，連同 dynarmic）：`indium_linux.dll`，6.9 MB。要先跑過 `build-curl.sh` 和 `build-torrent.sh` |
+| `build-devices.sh` | Mac | 編容器裡的 `/dev/video*`（`Packages/DMMedia/build-platform.sh`）：`indium_media.dll`，15 MB，和檢查顯示卡的 `videotest.exe`。要在 `build-ffmpeg.sh` 之前跑 |
 | `get-webview2.sh` | Mac | 從 WebView2 的 SDK 取出標頭檔和 `WebView2Loader.dll`（195 KB）；引擎本身是 Windows 內建的 |
 | `licenses.py` | Mac | 只有 Windows 版才有的 Rust 套件的授權聲明 |
 | `test-mac.sh` | Mac | DMKit 的 macOS 測試，四組同時跑 |
@@ -33,23 +34,37 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 | `setup.ps1` | 開發機 | 裝工具，每個下載都先核對雜湊或簽章 |
 | 其他 `.ps1` | 開發機 | 上面那些用到的 |
 
-編好的 DLL 在 `Packages/*/Binaries/windows-x64`，不進 git（`.gitignore`）；新的 checkout 要先跑過上面那些腳本，或從編過的地方複製過來。
+## 從頭編一次
+
+編好的 DLL 在 `Packages/*/Binaries/windows-x64`，不進 git（`.gitignore`）。新的 checkout 照這個順序：
+
+1. 開發機上跑一次 `setup.ps1`（裝工具），把位址寫進 `machines`（見下面）。
+2. Mac 上要有：mingw-w64、CMake、Ninja、pkgconf、LLVM（都在 Homebrew）、Meson、Python 3，和 rustup 的 Rust 加上目標 `x86_64-pc-windows-gnu`。
+3. 原始碼封存檔放在 `Vendor/.cache`。`build-curl.sh`、`build-devices.sh`、`build-ed2k.sh`、`get-webview2.sh` 缺的會自己下載，
+   libtorrent、Boost、OpenSSL、FFmpeg、libvpx、Opus、LAME 要先放好（Mac 的 `scripts/build-libtorrent.sh`、`scripts/build-ffmpeg.sh` 會抓）。
+   ed2k 和 WASM 的 Rust 套件由 cargo 自己下載。
+   另外要給：`ZLIB_GIT`（zlib 的 clone）、`SQLITE_SRC`（SQLite 的 amalgamation，版本在 `build-linux.sh`）、旁邊的 `ish-arm64`（或 `ISH_SRC`）。
+4. `build-libraries.sh`。
+5. `check.sh Desktop`、`screens.sh`、`on-windows.sh package.ps1`。
+6. 要跑測試的話：`guests.sh`（要 Go），再來是 `check.sh 套件`、`test.sh 套件`。
+
+換了原始碼但檔案的時間比較舊時（例如複製來的 dynarmic），ninja 會以為沒有變，編出來還是舊的。先把 scratch 裡那個函式庫的資料夾移走。
 
 開發機上的東西都在 `C:\indium`。位址放在 `/Volumes/DATA/scratch/indium-windows/machines`（`WINDOWS=使用者@位址`），不進 git。
 
 ## 進度（2026-12-27）
 
-Windows 是和 Linux、Android 合併之後重跑的；另外兩欄是合併之前的。
+Windows 是合併之後，從乾淨的 clone 編出來跑的；另外兩欄是合併之前的。
 
 | | Windows x64 | macOS | Linux x86_64 |
 |---|---|---|---|
-| DMKit（含 WASM 插件） | 595 個，略過 26 | 590 個，略過 17 | 536 個，略過 29（沒有 WASM） |
-| DMCurl | 38 個，略過 1 | 38 個，略過 1 | 這次沒跑 |
+| DMKit（含 WASM 插件） | 618 個，略過 27 | 590 個，略過 17 | 536 個，略過 29（沒有 WASM） |
+| DMCurl | 43 個，略過 1 | 38 個，略過 1 | 這次沒跑 |
 | TorrentKit | 32 個，略過 1 | 33 個，略過 1 | 這次沒跑 |
 | DMMedia | 18 個 | 22 個 | 這次沒跑 |
 | Ed2kKit | 8 個 | 8 個，略過 1 | 這次沒跑 |
-| DMSockets（本機代理） | 21 個，略過 1 | 不適用 | 16 個，略過 1 |
-| DMWebView2（網頁） | 8 個 | 不適用 | 不適用 |
+| DMSockets（本機代理） | 23 個，略過 1 | 不適用 | 16 個，略過 1 |
+| DMWebView2（網頁） | 9 個 | 不適用 | 不適用 |
 
 失敗都是 0。TorrentKit 在 macOS 上有一個測試在機器很忙時超過了時間上的界線，單獨跑兩次都過。
 
@@ -118,7 +133,6 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
 - 不准自動播放的頁面改成靜音：引擎只能整組設定，不能一頁一頁設。
 - **畫面**：視窗庫在網頁上面有一層自己的視窗，滑鼠先到它那裡再轉給我們，所以用 WebView2 的「合成」模式，由我們的視窗顯示並轉送滑鼠。
   沒有人登入的電腦不能用這個模式，那裡用一般視窗，所以**轉送滑鼠和真的畫面還沒測過**。
-- 剛編好的程式第一次開網頁會慢幾秒（最久量到十秒上下），第二次就不會。把執行檔改一個位元組又會慢一次，所以看起來是防毒在檢查沒看過的檔案，沒有證實。
 - 網頁自己開的同網站視窗，第一份文件的起始腳本會晚一點點才跑（引擎沿用原本的 `window`，不會重跑）。
 
 ## 還沒做
@@ -136,4 +150,5 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
 - Foundation 的 `URLSession` 在 Windows 上偶爾讓程式在 `dispatch.dll` 裡當掉。`StreamEngineTests` 遇過一次；2026-12-27 用一個迴圈重現：
   每次開一個新的伺服器、用新的 `URLSession` 抓一次、把伺服器關掉，跑十秒，18 個程式裡當掉 2 個，另外 2 個 50 秒後還沒結束（當時電腦很忙，沒看到它們在等什麼）。伺服器不關的話 8 個都沒事，
   不用 `URLSession`、只用 socket 做同樣的事也沒事。堆疊只看得到 dispatch 自己的執行緒，還沒往下查。
-  app 的下載、插件、市場都用 libcurl，網頁的代理也不經過它；只有安裝油猴腳本（`UserscriptInstaller`）用到 `URLSession`。
+  另外，連到沒有人聽的埠時，它要 60 秒才回報（libcurl 馬上就回報）。
+  所以 Windows 上的 app 不用它：下載、插件、市場、油猴腳本、容器的映像檔都用 libcurl，網頁的代理也不經過它。只有 `DMKit` 自己的測試還會用到。

@@ -5,9 +5,6 @@ import CryptoKit
 #else
 import Crypto
 #endif
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 
 /// The Linux environment as the app keeps it (plan section 13, "how the Linux root is stored"). Under `folder`:
 ///
@@ -28,10 +25,11 @@ public final class LinuxEnvironment: @unchecked Sendable {
     /// Layers a root is being made of right now.
     private var held: [Layers] = []
 
-    public init(folder: URL, catalog: LinuxImageCatalog = .builtIn, session: URLSession = .shared) {
+    /// - Parameter transport: the platform's own; images are fetched with it.
+    public init(folder: URL, catalog: LinuxImageCatalog = .builtIn, transport: any HTTPTransport = URLSessionTransport.shared) {
         self.folder = folder
         self.catalog = catalog
-        self.images = LinuxImageStore(folder: folder.appendingPathComponent("images"), session: session)
+        self.images = LinuxImageStore(folder: folder.appendingPathComponent("images"), transport: transport)
     }
 
     func boot() async throws {

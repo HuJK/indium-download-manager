@@ -18,6 +18,7 @@ import org.hujk.indium.ui.IndiumTheme
 import org.hujk.indium.ui.Keys
 import org.hujk.indium.ui.MainWindow
 import org.hujk.indium.ui.SettingsWindow
+import org.hujk.indium.ui.pluginKey
 import org.jetbrains.skia.EncodedImageFormat
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -30,7 +31,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
  *     until done               a task is in this state (20 s at most)
  *     shot NAME                a picture, in INDIUM_SHOTS
  *     click 120 90             also: right, twice; ctrl or shift after it
- *     key Delete               also with ctrl or shift after it
+ *     key Delete               also with ctrl or shift after it; held: it repeats; plugin: in the first plug-in's window
  *     send pick tasks=all      a command, as the screens send them; "all" are the ids of all tasks
  *     say                      the tasks, in words
  *     rows                     what the page in front has, by the names that `do` takes
@@ -51,7 +52,8 @@ fun main() {
     // What the user sees: the settings lie over the main window, and questions over both.
     fun frontName() = if (own() != null) "own" else if (Core.settings != null) "settings" else "main"
     fun front() = scenes.getValue(frontName())
-    fun page(): String = Core.places!!.let { all -> own()?.pages?.last() ?: frontName().let { name -> all.sheets.lastOrNull { it.window == name }?.pages?.last() ?: (if (name == "settings") all.settings else all.plugins).last() } }
+    // What lies over a plug-in's window is answered first.
+    fun page(): String = Core.places!!.let { all -> all.sheets.lastOrNull { sheet -> Core.windows.orEmpty().any { "plugin/${it.id}" == sheet.window } }?.pages?.last() ?: own()?.pages?.last() ?: frontName().let { name -> all.sheets.lastOrNull { it.window == name }?.pages?.last() ?: (if (name == "settings") all.settings else all.plugins).last() } }
     fun run(milliseconds: Long) {
         val end = System.nanoTime() + milliseconds * 1_000_000
         do {
@@ -90,9 +92,19 @@ fun main() {
             "click" -> press(PointerButton.Primary)
             "twice" -> repeat(2) { press(PointerButton.Primary) }
             "right" -> press(PointerButton.Secondary)
-            "key" -> for (type in listOf(KeyEventType.KeyDown, KeyEventType.KeyUp)) {
-                val event = KeyEvent(keys.getValue(words[1]), type, isCtrlPressed = ctrl, isShiftPressed = shift)
-                if (!front().sendKeyEvent(event)) windowKeys.onKey(event)
+            "key" -> {
+                val key = keys.getValue(words[1])
+                // The window's own, for what nothing in it took.
+                val plugin = if ("plugin" in words) Core.windows.orEmpty().first() else null
+                fun hear(event: KeyEvent) {
+                    if (plugin != null) pluginKey(event, windowKeys, plugin)
+                    else if (!front().sendKeyEvent(event)) { if (frontName() == "main") mainKey(event, windowKeys, Core.home!!) { null } else windowKeys.onKey(event) }
+                }
+                repeat(if ("held" in words) 5 else 1) {
+                    hear(KeyEvent(key, KeyEventType.KeyDown, isCtrlPressed = ctrl, isShiftPressed = shift))
+                    run(40)
+                }
+                hear(KeyEvent(key, KeyEventType.KeyUp, isCtrlPressed = ctrl, isShiftPressed = shift))
             }
             "send" -> Core.send(words[1], *words.drop(2).map { word ->
                 val (key, value) = word.split("=", limit = 2)
@@ -127,6 +139,7 @@ fun main() {
             }
             "web" -> Core.windows.orEmpty().forEach { window ->
                 println("${window.id} ${window.title} page ${window.page} ${window.banner.orEmpty()}")
+                Core.places?.sheets.orEmpty().filter { it.window == "plugin/${window.id}" }.forEach { println("  over it ${Core.pages[it.pages.last()]?.title}") }
                 window.browser?.let { println("  view ${it.view} ${it.address} ${it.security} ${it.progress ?: "still"} back ${it.canGoBack} ${it.tabs.map { tab -> tab.title }} ${it.failure ?: ""} ${it.warning?.explanation.orEmpty()}") }
             }
             "play" -> {
@@ -144,6 +157,7 @@ fun main() {
 
 private val waiting = ConcurrentLinkedQueue<() -> Unit>()
 private val windowKeys = Keys()
-private val keys = mapOf("Delete" to Key.Delete, "Down" to Key.DirectionDown, "Up" to Key.DirectionUp, "A" to Key.A, "Enter" to Key.Enter, "Escape" to Key.Escape)
+private val keys = mapOf("Delete" to Key.Delete, "Down" to Key.DirectionDown, "Up" to Key.DirectionUp, "A" to Key.A, "Enter" to Key.Enter, "Escape" to Key.Escape,
+    "N" to Key.N, "T" to Key.T, "W" to Key.W)
 
 private fun scene(width: Int, height: Int, content: @Composable () -> Unit) = ImageComposeScene(width, height, Density(1f)) { IndiumTheme(windowKeys, false, content) }

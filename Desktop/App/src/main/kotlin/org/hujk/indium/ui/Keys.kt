@@ -15,8 +15,27 @@ import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import org.hujk.indium.Core
 
+/** Tells a key that is pressed from one that is held: the system sends the same for both, again and again, until it is let go. */
+class Held {
+    private val down = mutableMapOf<Key, Long>()
+
+    /** Whether this comes from a key that was down already. To be asked once for each event. */
+    fun repeats(event: KeyEvent, now: Long = System.nanoTime()): Boolean {
+        if (event.type != KeyEventType.KeyDown) {
+            if (event.type == KeyEventType.KeyUp) down.remove(event.key)
+            return false
+        }
+        // Another window may have heard that it was let go. No system waits as long as this before it repeats a key.
+        return down.put(event.key, now)?.let { now - it < 1_200_000_000 } == true
+    }
+}
+
 /** The keys of a window that nothing in it took: a field that is written in comes first. One for each window. */
 class Keys {
+    private val held = Held()
+    /** The key heard last is held. What it does is done once, but for moving about. */
+    var isRepeat = false
+        private set
     private val back = DirectNavigationEventInput()
     /** Sheets lying over the window. */
     private var sheets = 0
@@ -24,9 +43,10 @@ class Keys {
     private var list: ((KeyEvent) -> Boolean)? = null
 
     fun onKey(event: KeyEvent): Boolean {
+        isRepeat = held.repeats(event)
         if (event.type != KeyEventType.KeyDown) return false
         if (event.key == Key.Escape) {
-            back.backCompleted()
+            if (!isRepeat) back.backCompleted()
             return true
         }
         val isCovered = sheets > 0 || Core.question != null || Core.home?.let { it.deletion != null || it.notice != null } == true

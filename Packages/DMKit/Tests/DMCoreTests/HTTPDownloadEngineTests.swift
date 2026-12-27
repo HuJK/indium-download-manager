@@ -15,7 +15,13 @@ final class HTTPDownloadEngineTests: XCTestCase {
     func testStopsWithTheApp() async throws { try await cases().stopsWithTheApp() }
     func testGoesOnAfterALostConnection() async throws { try await cases().goesOnAfterALostConnection() }
     func testBeginsAgainOnlySoOften() async throws { try await cases().beginsAgainOnlySoOften() }
-    func testSaysAtOnceThatNobodyIsThere() async throws { try await cases().saysAtOnceThatNobodyIsThere() }
+    func testSaysAtOnceThatNobodyIsThere() async throws {
+        #if os(Windows)
+        // The app's transport there does (DMCurl, the same case).
+        throw XCTSkip("Foundation hears of a refused connection after a minute on Windows")
+        #endif
+        try await cases().saysAtOnceThatNobodyIsThere()
+    }
     func testAsksAgainAfterASleep() async throws { try await cases().asksAgainAfterASleep() }
     func testChangedFileStartsOver() async throws { try await cases().changedFileStartsOver() }
     func testServerWithoutValidatorStartsOver() async throws { try await cases().serverWithoutValidatorStartsOver() }
