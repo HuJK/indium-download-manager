@@ -53,7 +53,7 @@ fun main() {
     fun frontName() = if (own() != null) "own" else if (Core.settings != null) "settings" else "main"
     fun front() = scenes.getValue(frontName())
     // What lies over a plug-in's window is answered first.
-    fun page(): String = Core.places!!.let { all -> all.sheets.lastOrNull { sheet -> Core.windows.orEmpty().any { it.id == sheet.window } }?.pages?.last() ?: own()?.pages?.last() ?: frontName().let { name -> all.sheets.lastOrNull { it.window == name }?.pages?.last() ?: (if (name == "settings") all.settings else all.plugins).last() } }
+    fun page(): String = Core.places!!.let { all -> all.sheets.lastOrNull { sheet -> Core.windows.orEmpty().any { "plugin/${it.id}" == sheet.window } }?.pages?.last() ?: own()?.pages?.last() ?: frontName().let { name -> all.sheets.lastOrNull { it.window == name }?.pages?.last() ?: (if (name == "settings") all.settings else all.plugins).last() } }
     fun run(milliseconds: Long) {
         val end = System.nanoTime() + milliseconds * 1_000_000
         do {
@@ -139,6 +139,7 @@ fun main() {
             }
             "web" -> Core.windows.orEmpty().forEach { window ->
                 println("${window.id} ${window.title} page ${window.page} ${window.banner.orEmpty()}")
+                Core.places?.sheets.orEmpty().filter { it.window == "plugin/${window.id}" }.forEach { println("  over it ${Core.pages[it.pages.last()]?.title}") }
                 window.browser?.let { println("  view ${it.view} ${it.address} ${it.security} ${it.progress ?: "still"} back ${it.canGoBack} ${it.tabs.map { tab -> tab.title }} ${it.failure ?: ""} ${it.warning?.explanation.orEmpty()}") }
             }
             "play" -> {
