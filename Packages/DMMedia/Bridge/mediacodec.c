@@ -18,15 +18,20 @@ static const struct { uint32_t coded; const char *type, *decoder, *encoder; } co
     {PIX_AV1, "video/av01", "av1_mediacodec", NULL},
 };
 #define COUNT (int)(sizeof(codecs) / sizeof(codecs[0]))
-static bool has_decoder[COUNT], has_encoder[COUNT];
+static bool has_decoder[COUNT], has_encoder[COUNT], passes_over[COUNT];
+
+static bool is_called(AMediaCodec *codec, const char *what) {
+    char *name = NULL;
+    bool const is = AMediaCodec_getName(codec, &name) == AMEDIA_OK && name && strcmp(name, what) == 0;
+    if (name) AMediaCodec_releaseName(codec, name);
+    return is;
+}
 
 static bool is_there(AMediaCodec *codec) {
     if (!codec) return false;
     // The emulator's HEVC decoder gives pictures between two others the time of another one, and nothing at all for a stream
     // with delimiters.
-    char *name = NULL;
-    bool const is_wrong = AMediaCodec_getName(codec, &name) == AMEDIA_OK && name && strcmp(name, "c2.goldfish.hevc.decoder") == 0;
-    if (name) AMediaCodec_releaseName(codec, name);
+    bool const is_wrong = is_called(codec, "c2.goldfish.hevc.decoder");
     AMediaCodec_delete(codec);
     return !is_wrong;
 }
@@ -34,7 +39,10 @@ static bool is_there(AMediaCodec *codec) {
 static void look(void) {
     for (int i = 0; i < COUNT; i++) {
         has_decoder[i] = is_there(AMediaCodec_createDecoderByType(codecs[i].type));
-        has_encoder[i] = codecs[i].encoder && is_there(AMediaCodec_createEncoderByType(codecs[i].type));
+        AMediaCodec *const encoder = codecs[i].encoder ? AMediaCodec_createEncoderByType(codecs[i].type) : NULL;
+        // Android's own for HEVC does not hear it, in Android 10 at least.
+        passes_over[i] = encoder && is_called(encoder, "c2.android.hevc.encoder");
+        has_encoder[i] = is_there(encoder);
     }
 }
 
@@ -50,6 +58,12 @@ static const char *decoder(uint32_t coded) { return find(coded, false); }
 static bool decodes(uint32_t coded) { return decoder(coded) != NULL; }
 static const char *encoder(uint32_t coded) { return find(coded, true); }
 
+static bool only_begins(uint32_t coded) {
+    for (int i = 0; i < COUNT; i++)
+        if (codecs[i].coded == coded) return encoder(coded) && passes_over[i];
+    return false;
+}
+
 static void prepare(AVCodecContext *av, const struct encoder_setup *setup, bool exact) {
     // The one layout that every encoder has to take.
     av->pix_fmt = AV_PIX_FMT_NV12;
@@ -61,5 +75,5 @@ static void prepare(AVCodecContext *av, const struct encoder_setup *setup, bool 
 }
 
 const struct video_hardware mediacodec = {
-    .name = "MediaCodec", .decodes = decodes, .decoder = decoder, .headers = video_headers, .encoder = encoder, .prepare = prepare, .loose_gop = true, .later = true,
+    .name = "MediaCodec", .decodes = decodes, .decoder = decoder, .headers = video_headers, .encoder = encoder, .prepare = prepare, .loose_gop = true, .only_begins = only_begins, .later = true,
 };
