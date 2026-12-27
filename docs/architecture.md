@@ -384,6 +384,40 @@ Task 請內建引擎替它抓東西（第 0 節的「子任務」）。
   把聽連線的、綁了埠沒有 connect 的 UDP socket 換成同樣設定的新的：fd 號碼不變（`dup2`，舊的同時關掉），再登記回 kqueue。
   TCP 連線不換，讓它出錯，由函式庫重連。號碼已經不是同一種 socket 的不動。測試在 `Packages/NativeGate/Tests`（Mac 不會收回，測試自己把 socket 弄壞）。
 
+### Android 上使用者選的資料夾（`files.c`、`Content.kt`）
+
+```
+HTTP、HLS、JS │ BT、ed2k、FFmpeg │ WASM │ Linux
+      └───────────┬──────────────┴──────┘
+                  │  open、rename、readdir…（標準函式，用路徑）
+        ┌─────────▼──────────┐  不是使用者選的
+        │  libIndium.so 的   │─────────────────▶ 系統，一般路徑
+        │  同名函式          │  使用者選的
+        │ （files.c）        │─────────────────▶ Content.kt ─▶ content:// ─▶ 真的 fd
+        └────────────────────┘
+```
+
+Android 給的是 `content://`，不是路徑；引擎只認路徑。`files.c` 接在中間，所以引擎和共用的程式碼都不用知道，也不需要「管理所有檔案」。其他平台沒有這一層。
+
+- **怎麼接上**：Android 替一個函式庫找函式時，先看最先載入的那一個，也就是 `libIndium.so`。`files.c` 裡的函式和系統的同名，跟著它載入的函式庫就都用到它。
+  發佈版只留下 `build-library.sh` 列出的名字，它從 `files.c` 裡開頭是 `CALL` 的行讀出來。
+- **走哪條路只看位置**：使用者選過的資料夾有記錄（`Content.folders`），路徑在裡面就是 `content://`，不在就是系統。不先試再改走另一條；哪一邊拒絕，就是拒絕。
+- 使用者選的資料夾裡：
+
+  | 動作 | 走哪裡 |
+  |---|---|
+  | 開檔、建檔、改名、刪除、列目錄 | `content://` |
+  | `stat`、開資料夾、`mkdir` | 路徑：系統准許每個 app 這樣做 |
+  | 改時間、改權限 | 不做，當作成功（和 FAT 一樣存不了） |
+
+  列目錄走路徑不會報錯，但會少列別的 app 的檔案。
+- **和一般資料夾不同的**：沒有連結；檔名不能有 `: ? " < > | * \`，結尾不能是句點（`EINVAL`）；改名蓋過舊檔時，舊檔先改成暫時的名字，成功了才刪。從這裡改名到別的地方是 `EXDEV`，由呼叫的人複製。
+- **問 Java 的是自己的執行緒**（最多 8 條）：引擎的執行緒可能堆疊很小，或有自己的訊號。
+- **記錄**：系統記得授權，重開機後還在。app 啟動時放掉已經沒有任務和插件在用的（`Content.keep`）。
+- **Android 10** 用 `WRITE_EXTERNAL_STORAGE`，全部走路徑。它的共用儲存空間還會忘記「開檔之後才說的」`O_APPEND`，寫的東西會蓋掉開頭；`files.c` 的 `fcntl` 補上這一點。
+- 量到的（Android 16 模擬器）：大檔案讀寫和路徑差不多；每個小檔案建立約 11 ms、開 3 ms、改名 10 ms、刪除 7 ms，一般路徑是 0.4 到 2.4 ms。別處開檔用完整路徑時沒有差別，用「開著的資料夾加檔名」時多 0.8 µs。
+- 測試：`Android/scripts/test-files.sh`，在 app 裡跑。系統的呼叫一個一個和一般資料夾對照、Foundation、下載引擎的共用測試，以及同一個插件的 JS、WASM、Linux 版。
+
 ### ed2k（`Packages/Ed2kKit`，只有完整版）
 
 - 引擎是 njMule 的 `njmule-engine`（GPL-3.0-or-later，固定 commit），`scripts/build-ed2k.sh` 編成動態 framework `Ed2k.xcframework`，app 和它之間是 C 的接口（`Bridge/ed2kbridge.h`）。

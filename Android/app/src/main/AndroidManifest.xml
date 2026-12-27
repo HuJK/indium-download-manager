@@ -11,8 +11,7 @@
     <!-- So does what plays (FilmPlayer.kt). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
-    <!-- Only asked for when the user picks a folder outside of the app's own: the core knows files by their paths. -->
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- Android 10 only, and only asked for when the user picks a folder outside of the app's own. Later ones need no right (Content.kt). -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
     <!-- The core has its own firewall, and plain HTTP is the user's choice, as on the other platforms. -->

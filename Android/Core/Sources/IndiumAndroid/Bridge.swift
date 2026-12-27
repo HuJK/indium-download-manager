@@ -43,6 +43,9 @@ final class Bridge {
         (questions, visitors) = (Questions(self), Visitors(self))
         model.pluginService.desk.prompter = questions
         model.webPages.presenter = visitors
+        // The folders of the user that nothing uses any more: the system need not keep them for the app.
+        let used = (model.coordinator.layout?.places.paths ?? []) + (model.pluginService.desk.folders?.paths ?? [])
+        Kotlin.ask("keepFolders", ["paths": .array(used.map(JSONValue.string))])
         topics = [
             Topic("home") { [model, shell] in HomeScreen(model, shell) },
             Topic("task") { [weak self] in
@@ -159,6 +162,10 @@ func receive(_ name: UnsafePointer<CChar>, _ json: UnsafePointer<CChar>) -> Unsa
         #if INDIUM_TESTS
         if name == "testWeb" {
             Bridge.shared?.testWeb(values["only"]?.stringValue)
+            return nil
+        }
+        if name == "testFiles", let folder = values["folder"]?.stringValue {
+            Bridge.shared?.testFiles(folder, only: values["only"]?.stringValue)
             return nil
         }
         #endif

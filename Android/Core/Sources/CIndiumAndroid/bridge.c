@@ -1,4 +1,5 @@
 #include "CIndiumAndroid.h"
+#include "files.h"
 
 #include <android/log.h>
 #include <android/looper.h>
@@ -117,7 +118,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *machine, void *reserved) {
         {"begin", "()V", (void *) begin},
         {"receive", "([B[B)[B", (void *) receive},
     };
-    if (call == NULL || (*env)->RegisterNatives(env, core, methods, 2) != JNI_OK)
+    if (call == NULL || (*env)->RegisterNatives(env, core, methods, 2) != JNI_OK || !indium_files_begin(vm, env, "org/hujk/indium/Content"))
         return JNI_ERR;
     return JNI_VERSION_1_6;
 }

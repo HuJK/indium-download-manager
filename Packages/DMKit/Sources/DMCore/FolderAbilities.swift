@@ -82,10 +82,11 @@ public struct FolderAbilities: Hashable, Sendable {
             self = Self(type: "private", caseSensitive: true, normalized: false, forbidden: "", reserved: false, countsBytes: true, sparse: true, permissions: true)
             return
         }
-        // A card or a stick goes to other systems. In the app's own folder on the phone any name can be.
+        // A card or a stick goes to other systems. In the app's own folder on the phone any name can be. Elsewhere there a file
+        // whose name ends with a dot could be made, but not deleted.
         let isCard = shared == "/mnt/media_rw/" || (shared == "/storage/" && !["/storage/emulated", "/storage/self"].contains { place.path.hasPrefix($0) })
         let isOwn = !isCard && place.path.contains("/Android/data/")
-        self = Self(type: isCard ? "card" : "shared", caseSensitive: false, normalized: true, forbidden: isOwn ? "" : Self.foreign, reserved: isCard, countsBytes: true,
+        self = Self(type: isCard ? "card" : "shared", caseSensitive: false, normalized: true, forbidden: isOwn ? "" : Self.foreign, reserved: !isOwn, countsBytes: true,
                     sparse: !isCard, permissions: false)
         #else
         #if os(Linux)

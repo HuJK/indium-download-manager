@@ -12,6 +12,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.webkit.MimeTypeMap
+import org.hujk.indium.ui.strings
 import org.hujk.indium.web.Web
 import org.json.JSONObject
 import java.io.File
@@ -49,6 +50,7 @@ object AndroidSystem {
             "background" -> Background.show(values)
             "remind" -> Background.remind(values)
             "pick" -> Picking.begin(values)
+            "keepFolders" -> Content.keep(values.getJSONArray("paths").strings().toSet())
             "ask" -> ask?.invoke(values) ?: app.mainExecutor.execute { Core.send("answered", "reply" to values.getInt("reply"), "value" to null) }
         }
         return null
@@ -85,8 +87,8 @@ object AndroidSystem {
     fun clipboard(): String? = app.getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(app)?.toString()
 
     /**
-     * The path of a folder the user picked; null: it is none of this device's. Working in it needs the right to all files,
-     * since the core, like every program in it, knows files by their paths only.
+     * The path of a folder the user picked; null: it is none of this device's. The core, like every program in it, knows
+     * files by their paths; `Content` opens what is there.
      */
     fun path(tree: Uri): String? {
         DownloadsProvider.path(tree)?.let { return it }
@@ -107,15 +109,17 @@ object AndroidSystem {
     private fun proxy(): String? = app.getSystemService(ConnectivityManager::class.java).defaultProxy
         ?.takeIf { !it.host.isNullOrEmpty() }?.let { "http://${it.host}:${it.port}" }
 
-    // Files: other apps get them from the same provider as the Files app.
+    // Files: other apps get them from the same provider as the Files app, or from the system's if the user picked their folder.
 
-    fun view(file: File) = open(Intent(Intent.ACTION_VIEW).setDataAndType(DownloadsProvider.address(file), mediaType(file)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    private fun address(file: File) = Content.address(file) ?: DownloadsProvider.address(file)
+
+    fun view(file: File) = open(Intent(Intent.ACTION_VIEW).setDataAndType(address(file), mediaType(file)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
 
     /** The Files app, at this folder, or at the folder a file is in. */
     fun show(file: File) = view(if (file.isDirectory) file else file.parentFile!!)
 
     fun share(file: File) {
-        val address = DownloadsProvider.address(file)
+        val address = address(file)
         val send = Intent(Intent.ACTION_SEND).setType(mediaType(file)).putExtra(Intent.EXTRA_STREAM, address).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         send.clipData = ClipData.newRawUri("", address)
         open(Intent.createChooser(send, null))

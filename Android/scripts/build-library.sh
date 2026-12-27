@@ -12,9 +12,11 @@ options=(--package-path "$INDIUM_ROOT/Android/Core" --scratch-path "$INDIUM_HOME
     # FoundationNetworking's own libcurl, inside of libIndium.so, wants these. Nothing may be left open.
     -Xlinker -lssl -Xlinker -lcrypto -Xlinker -lz -Xlinker --no-undefined
     -Xcc "-I$INDIUM_HOME/curl/$folder/include" "${LINK[@]}")
-# Kotlin calls a few functions by their names. If all the others can be called too, nothing that is not used is left out.
+# Kotlin calls a few functions by their names, and the other libraries find those of files.c instead of the system's. If all
+# the others can be called too, nothing that is not used is left out.
 exports="$INDIUM_HOME/build/library-$abi.exports"
-printf '{ global: Java_*; JNI_OnLoad; local: *; };\n' > "$exports"
+files="$(sed -nE 's/^CALL [A-Za-z0-9_ ]+[ *]([a-z0-9_]+)\(.*/\1;/p' "$INDIUM_ROOT/Android/Core/Sources/CIndiumAndroid/files.c")"
+printf '{ global: Java_*; JNI_OnLoad; %s local: *; };\n' "$(echo $files)" > "$exports"
 [[ "$mode" != release ]] || options+=(-Xlinker "--version-script=$exports" -Xlinker --gc-sections -Xlinker -z -Xlinker nostart-stop-gc)
 swift build "${options[@]}" --product Indium
 products="$(swift build "${options[@]}" --show-bin-path)"

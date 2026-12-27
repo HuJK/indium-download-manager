@@ -134,6 +134,9 @@ public final class SavePlaces: @unchecked Sendable {
         return (folder, isStale)
     }
     #else
+    /// Where they all are, connected or not.
+    public var paths: [String] { lock.withLock { places.map { String(decoding: $0.bookmark, as: UTF8.self) } } }
+
     // There are none: the path has to do.
     private static func bookmark(_ folder: URL) throws -> Data { Data(folder.path.utf8) }
     private static func find(_ bookmark: Data) -> (URL, isStale: Bool)? { (URL(fileURLWithPath: String(decoding: bookmark, as: UTF8.self), isDirectory: true), false) }

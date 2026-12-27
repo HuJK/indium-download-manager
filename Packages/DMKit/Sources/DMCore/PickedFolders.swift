@@ -28,6 +28,11 @@ public final class PickedFolders: @unchecked Sendable {
         folders = file.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode([Folder].self, from: $0) } ?? []
     }
 
+    #if !canImport(Darwin)
+    /// Where they all are, connected or not.
+    public var paths: [String] { places.paths }
+    #endif
+
     public func all(of plugin: String) -> [Folder] { lock.withLock { folders.filter { $0.plugin == plugin } } }
     public func folder(_ id: String) -> Folder? { lock.withLock { folders.first { $0.id == id } } }
     /// "T7", or "T7 > Movies" for a folder of it.
