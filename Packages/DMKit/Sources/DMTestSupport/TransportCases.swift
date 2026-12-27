@@ -50,7 +50,8 @@ public struct TransportCases {
         case "/big":
             return .init(body: big)
         case "/large":
-            return .init(body: large)
+            // As fast as a good network. All at once it is here before anybody could say that it is too much.
+            return .init(body: large, rate: 100 << 20)
         case "/stall":
             return .init(body: big, stallAfter: 1000, stallSeconds: 4)
         default:
@@ -206,7 +207,7 @@ public struct TransportCases {
         let reader = Task {
             for try await _ in other.body { try await Task.sleep(nanoseconds: 3_000_000_000) }
         }
-        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try await Task.sleep(nanoseconds: 2_000_000_000)
         reader.cancel()
         _ = await reader.result
         #if !canImport(FoundationNetworking)
