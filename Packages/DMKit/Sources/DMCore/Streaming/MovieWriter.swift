@@ -150,9 +150,11 @@ struct RecordedTrack: Sendable {
 
     /// Puts one fragment's frames in, replacing what they overlap, as a source buffer does.
     mutating func insert(_ batch: [Frame]) {
-        guard let first = batch.first else { return }
-        let slack = max(first.duration / 4, 0)
-        let from = batch.map(\.pts).min()! - slack, to = batch.map { $0.pts + $0.duration }.max()! - slack
+        guard let first = batch.first, let last = batch.max(by: { $0.pts + $0.duration < $1.pts + $1.duration }) else { return }
+        // Where two fragments meet their times are rounded: up to a quarter of a frame is no overlap. (As long as it is shown: the
+        // first ones of a film may be decoded in no time, `piece`.)
+        let shown = batch.map(\.pts).sorted(), long = shown.count > 1 ? (shown[1] - shown[0], shown[shown.count - 1] - shown[shown.count - 2]) : (first.duration, 0)
+        let from = shown[0] - max(long.0 / 4, 0), to = max(shown[shown.count - 1] + 1, last.pts + last.duration - max(last.duration, long.1) / 4)
         // Usually it simply goes on.
         if let last = frames.last, last.dts < first.dts, last.pts < from, !frames.suffix(32).contains(where: { $0.pts >= from }) {
             frames += batch
@@ -212,15 +214,27 @@ extension RecordedTrack {
                 for fragment in try Fragment.read(try read(at, Int(size)), at: at, inits: current) {
                     guard var track = tracks[fragment.track.key] else { continue }
                     tracks[fragment.track.key] = nil // no copy while it is changed
-                    track.insert(fragment.samples.filter { $0.at + UInt64($0.size) <= length }.map {
+                    let frames = fragment.samples.filter { $0.at + UInt64($0.size) <= length }.map {
                         Frame(dts: $0.dts, pts: $0.dts + $0.cts, duration: $0.duration, at: $0.at, size: $0.size, sync: $0.sync, description: $0.description)
-                    })
+                    }
+                    track.insert(track.isVideo ? frames : heard(frames))
                     tracks[fragment.track.key] = track
                 }
             }
             at += size
         }
         return order.compactMap { tracks[$0] }
+    }
+
+    /// Sound that begins before 0 has decode times that say nothing (`piece`): it is decoded when it is heard.
+    private static func heard(_ frames: [Frame]) -> [Frame] {
+        var frames = frames
+        for i in frames.indices where frames[i].dts > frames[i].pts {
+            let end = i + 1 < frames.count ? frames[i + 1].pts : frames[i].dts + frames[i].duration
+            frames[i].dts = frames[i].pts
+            frames[i].duration = max(1, end - frames[i].pts)
+        }
+        return frames
     }
 
     /// The index of this sample description, added when it is new.

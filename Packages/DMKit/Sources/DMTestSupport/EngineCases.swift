@@ -118,7 +118,8 @@ public struct EngineCases {
 
     /// Somebody plays a file while it downloads.
     public func readsWhatIsPlayed() async throws {
-        let f = try Fixture(transport: transport)
+        // The one that is stuck is to stay so, also where all of this takes long.
+        let f = try Fixture(transport: transport, timeout: 60)
         defer { f.close() }
         let coordinator = TaskCoordinator(store: f.store, layout: f.layout)
         coordinator.register(f.engine)
@@ -596,11 +597,13 @@ final class Fixture {
     let transport: any HTTPTransport
     let maxConnectionsPerHost: Int
     let stopsWithTheApp: Bool
+    let timeout: TimeInterval
     lazy var engine = (stopsWithTheApp ? ForegroundHTTPEngine.self : HTTPDownloadEngine.self)
-        .init(store: store, layout: layout, transport: transport, maxConnectionsPerHost: maxConnectionsPerHost, timeout: 10)
+        .init(store: store, layout: layout, transport: transport, maxConnectionsPerHost: maxConnectionsPerHost, timeout: timeout)
 
-    init(transport: any HTTPTransport, maxConnectionsPerHost: Int = 4, startEngine: Bool = true, stopsWithTheApp: Bool = false) throws {
+    init(transport: any HTTPTransport, maxConnectionsPerHost: Int = 4, startEngine: Bool = true, stopsWithTheApp: Bool = false, timeout: TimeInterval = 10) throws {
         self.stopsWithTheApp = stopsWithTheApp
+        self.timeout = timeout
         root = FileManager.default.temporaryDirectory.appendingPathComponent("engine-\(UUID().uuidString)")
         layout = StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support"))
         store = TaskStore(fileURL: layout.tasksFile)

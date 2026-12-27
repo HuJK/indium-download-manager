@@ -199,7 +199,8 @@ struct Clip {
     }
 
     /// `frames`: their bytes; the first one is at `at` seconds on the segment's own clock.
-    func segment(_ frames: [String], at: Double) -> Data {
+    /// - Parameter length: of a frame, in ticks; nil: a second.
+    func segment(_ frames: [String], at: Double, length: Int64? = nil) -> Data {
         func moof(_ size: Int) -> Data {
             Box("moof") { moof in
                 moof.box("mfhd") { $0.u32(0); $0.u32(1) }
@@ -208,7 +209,7 @@ struct Clip {
                     traf.box("tfdt") { $0.u32(0x100_0000); $0.u64(UInt64(at * Double(scale))) }
                     traf.box("trun") { out in
                         out.u32(0x701); out.u32(UInt32(frames.count)); out.u32(UInt32(size + 8))
-                        frames.forEach { out.u32(UInt32(scale)); out.u32(UInt32($0.utf8.count)); out.u32(0x200_0000) }
+                        frames.forEach { out.u32(UInt32(length ?? scale)); out.u32(UInt32($0.utf8.count)); out.u32(0x200_0000) }
                     }
                 }
             }.data
@@ -542,6 +543,50 @@ final class StreamEngineTests: XCTestCase {
     }
 
     /// A film that is gone on with keeps its head: the player would take another one for another quality.
+    /// Sound that begins before the picture, whose first segment comes after the second. The two meet with a tick too many.
+    func testNoSoundIsLostWhereTwoSegmentsMeet() async throws {
+        let clip = Clip(isVideo: false, scale: 48_000), url = root.appendingPathComponent("film.mp4"), frame: Int64 = 1024
+        func segment(_ first: Int64, _ count: Int64) throws -> URL {
+            let file = root.appendingPathComponent("segment\(first)"), late: Int64 = first == 0 ? 1 : 0
+            try (clip.head + clip.segment((first..<first + count).map { "\($0) " }, at: (Double(first * frame + late) + 0.5) / 48_000, length: frame)).write(to: file)
+            return file
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for order: [Int64] in [[0, 6, 12], [6, 0, 12], [12, 6, 0]] {
+            try? FileManager.default.removeItem(at: url)
+            let film = RecordedFile(url)
+            film.open(buffer: 0, type: "audio/mp4", takes: false)
+            try await film.goOn()
+            // Three frames and a half are before the picture.
+            for first in order { try await film.add([segment(first, 6)], buffer: 0, offset: -3584.0 / 48_000) }
+            _ = try await film.finish()
+            let data = try Data(contentsOf: url), track = try XCTUnwrap(RecordedTrack.read(url).first)
+            XCTAssertEqual(track.frames.map { String(decoding: data[Int($0.at)..<(Int($0.at) + $0.size)], as: UTF8.self) }.joined(), (0..<18).map { "\($0) " }.joined(), "\(order)")
+            // Each when it is heard, and as long as it is.
+            XCTAssertEqual(track.frames.map(\.dts), track.frames.map(\.pts), "\(order)")
+            XCTAssertEqual(track.frames.first?.pts, -3583, "\(order)")
+            XCTAssertTrue(track.frames.allSatisfy { abs($0.duration - frame) <= 1 }, "\(order): \(track.frames.map(\.duration))")
+        }
+    }
+
+    /// The end of a film may be a single frame, shorter than what counts as loaded twice.
+    func testALastSegmentOfOneShortFrameStays() async throws {
+        let clip = Clip(isVideo: false, scale: 96_000), url = root.appendingPathComponent("film.mp4")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let film = RecordedFile(url)
+        film.open(buffer: 0, type: "audio/mp4", takes: false)
+        try await film.goOn()
+        for (i, names) in [["a", "b", "c"], ["d"], ["d"]].enumerated() {
+            let file = root.appendingPathComponent("segment")
+            try (clip.head + clip.segment(names, at: i == 0 ? 0 : (3 * 1024 + 0.5) / 96_000, length: 1024)).write(to: file)
+            try await film.add([file], buffer: 0, offset: 0)
+        }
+        await film.close()
+        let data = try Data(contentsOf: url)
+        XCTAssertEqual(try RecordedTrack.read(url).first?.frames.map { String(decoding: data[Int($0.at)..<(Int($0.at) + $0.size)], as: UTF8.self) }, ["a", "b", "c", "d"])
+        XCTAssertEqual(data.ranges(of: Data("mdat".utf8)).count, 2, "each piece once")
+    }
+
     func testAFilmThatIsGoneOnWithKeepsItsHead() async throws {
         let tracks = [Clip(scale: 15_360), Clip(isVideo: false, scale: 48_000)], url = root.appendingPathComponent("film.mp4")
         func put(_ seconds: Range<Int>) async throws {

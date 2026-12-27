@@ -508,7 +508,8 @@ private struct WrittenTrack {
     mutating func isNew(_ part: Range<Int64>) -> Bool {
         let own = had.firstIndex { $0.info == info } ?? had.count
         if own == had.count { had.append((info, Parts())) }
-        let slack = max(1, timescale / 50)
+        // What is left over by rounding is nothing new; but a piece may be a single short frame.
+        let slack = min(max(1, timescale / 50), Int64(part.count) / 2)
         guard before.missing(in: part).contains(where: { $0.upperBound - $0.lowerBound > slack }) else { return false }
         guard had[own].parts.missing(in: part).contains(where: { $0.upperBound - $0.lowerBound > slack }) else { return false }
         had[own].parts.add(part)
