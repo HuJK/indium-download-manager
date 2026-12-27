@@ -76,6 +76,8 @@ Windows 是合併之後，從乾淨的 clone 編出來跑的；另外兩欄是�
 - **Linux 環境接好了**：插件的容器在 Windows 上透過 app 的核心啟動、下載、照防火牆規則擋連線（按名稱、按位址、按任務，進和出都測過）。
   函式庫是 `Packages/DMKit/Binaries/windows-x64/indium_linux.dll`。
   沒有它，其他部分照樣編得過。
+  模擬器分支自己的測試程式在 Windows 上的結果和 Linux x64 一樣（3981e4dc）：`regress_misaligned` 19 個、`regress_simd` 3029 個全過。
+  `LinuxDaemonEngineTests` 整組跑 144 次（一次十二個），每個程式都正常結束。
 - **BitTorrent**：在 Windows 上用磁力連結抓真的種子、選檔案、做種都測過，中文檔名也對。檔案和連線都要先過 app 的門
   （`Packages/NativeGate/gate_windows.cpp`）：核心會拒絕路徑上的 junction 和符號連結，每個連線先問防火牆。
   憑證只用 app 帶的那份，和 Mac 一樣；libtorrent 在 Windows 上原本會換成系統的，編的時候拿掉了。
