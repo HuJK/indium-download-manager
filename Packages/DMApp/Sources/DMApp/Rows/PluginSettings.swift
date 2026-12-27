@@ -9,7 +9,9 @@ import Observation
 @MainActor
 @Observable
 final class PluginSettings {
-    @ObservationIgnored private let plugin: InstalledPlugin
+    @ObservationIgnored private let opened: InstalledPlugin
+    /// As it is now: it may be updated while this is open.
+    private var plugin: InstalledPlugin { model.plugins.plugin(opened.id) ?? opened }
     @ObservationIgnored private let program: any RowsProgram
     /// It is beside the list of the settings, and stays; else it is a window over another.
     @ObservationIgnored private let isInList: Bool
@@ -27,7 +29,7 @@ final class PluginSettings {
     private var model: AppModel { program.model }
 
     init(_ plugin: InstalledPlugin, _ program: any RowsProgram, isInList: Bool = false) {
-        (self.plugin, self.program, self.isInList) = (plugin, program, isInList)
+        (opened, self.program, self.isInList) = (plugin, program, isInList)
         loadFolders()
         Task { await model.refreshAccounts(plugin) }
     }

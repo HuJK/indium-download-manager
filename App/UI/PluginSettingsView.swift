@@ -6,9 +6,9 @@ import DMCore
 struct PluginSettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    let plugin: InstalledPlugin
+    private let opened: InstalledPlugin
     /// Beside the list of the settings (WideSettings), not a window of its own.
-    var column: Column?
+    private let column: Column?
     @State private var ownDraft: [String: JSONValue] = [:]
     /// Why that could not be saved.
     @State private var failure: String?
@@ -27,6 +27,11 @@ struct PluginSettingsView: View {
         /// Shows the page anew: the fields keep what was typed.
         let reset: () -> Void
     }
+
+    init(plugin: InstalledPlugin, column: Column? = nil) { (opened, self.column) = (plugin, column) }
+
+    /// As it is now: it may be updated while this is open.
+    private var plugin: InstalledPlugin { model.plugins.plugin(opened.id) ?? opened }
 
     /// What the user changed and has not saved: "Save" keeps it, and tells the plugin (architecture, the plugin's areas).
     private var draft: [String: JSONValue] {
