@@ -1,6 +1,7 @@
 package org.hujk.indium
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -10,6 +11,7 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
 import org.hujk.indium.ui.App
@@ -17,12 +19,19 @@ import org.hujk.indium.web.Web
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
+/** The system's window for a folder. One to work in (true) has to be on the device; one that is only copied may be anywhere. */
+private class PickFolder : ActivityResultContract<Boolean, Uri?>() {
+    private val system = ActivityResultContracts.OpenDocumentTree()
+    override fun createIntent(context: Context, input: Boolean) = system.createIntent(context, null).putExtra(Intent.EXTRA_LOCAL_ONLY, input)
+    override fun parseResult(resultCode: Int, intent: Intent?) = system.parseResult(resultCode, intent)
+}
+
 class MainActivity : ComponentActivity() {
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(::open) }
     // For the core (`Picking`).
     private val files = registerForActivityResult(ActivityResultContracts.OpenDocument()) { Picking.picked(it, null) }
-    private val folders = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { Picking.picked(it, if (mayReachFiles()) null else ::askForFiles) }
+    private val folders = registerForActivityResult(PickFolder()) { Picking.picked(it, if (mayReachFiles()) null else ::askForFiles) }
     private val access = registerForActivityResult(ActivityResultContracts.RequestPermission()) { Picking.accessAnswered() }
     private fun mayReachFiles() = Build.VERSION.SDK_INT >= 30 || checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
     private fun askForFiles() = access.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -69,7 +78,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         AndroidSystem.ask = { question.value = it }
         Background.asksPermission = { if (Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS) }
-        Picking.open = { if (it == "file") files.launch(arrayOf("*/*")) else folders.launch(null) }
+        Picking.open = { if (it == "file") files.launch(arrayOf("*/*")) else folders.launch(it == "folder") }
         Web.picksFiles = { intent, then -> chosen?.invoke(null); chosen = then; chooser.launch(intent) }
         isShown = true
         look()
