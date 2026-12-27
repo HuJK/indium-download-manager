@@ -41,26 +41,30 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 1. 開發機上跑一次 `setup.ps1`（裝工具），把位址寫進 `machines`（見下面）。
 2. Mac 上要有：mingw-w64、CMake、Ninja、pkgconf、LLVM（都在 Homebrew）、Meson、Python 3，和 rustup 的 Rust 加上目標 `x86_64-pc-windows-gnu`。
 3. 原始碼封存檔放在 `Vendor/.cache`。`build-curl.sh`、`build-devices.sh`、`build-ed2k.sh`、`get-webview2.sh` 缺的會自己下載，
-   libtorrent、Boost、OpenSSL、FFmpeg、Opus、LAME 要先放好（Mac 的 `scripts/build-libtorrent.sh`、`scripts/build-ffmpeg.sh` 會抓）。
+   libtorrent、Boost、OpenSSL、FFmpeg、libvpx、Opus、LAME 要先放好（Mac 的 `scripts/build-libtorrent.sh`、`scripts/build-ffmpeg.sh` 會抓）。
+   ed2k 和 WASM 的 Rust 套件由 cargo 自己下載。
    另外要給：`ZLIB_GIT`（zlib 的 clone）、`SQLITE_SRC`（SQLite 的 amalgamation，版本在 `build-linux.sh`）、旁邊的 `ish-arm64`（或 `ISH_SRC`）。
 4. `build-libraries.sh`。
 5. `check.sh Desktop`、`screens.sh`、`on-windows.sh package.ps1`。
+6. 要跑測試的話：`guests.sh`（要 Go），再來是 `check.sh 套件`、`test.sh 套件`。
+
+換了原始碼但檔案的時間比較舊時（例如複製來的 dynarmic），ninja 會以為沒有變，編出來還是舊的。先把 scratch 裡那個函式庫的資料夾移走。
 
 開發機上的東西都在 `C:\indium`。位址放在 `/Volumes/DATA/scratch/indium-windows/machines`（`WINDOWS=使用者@位址`），不進 git。
 
 ## 進度（2026-12-27）
 
-Windows 是和 Linux、Android 合併之後重跑的；另外兩欄是合併之前的。
+Windows 是合併之後，從乾淨的 clone 編出來跑的；另外兩欄是合併之前的。
 
 | | Windows x64 | macOS | Linux x86_64 |
 |---|---|---|---|
-| DMKit（含 WASM 插件） | 595 個，略過 26 | 590 個，略過 17 | 536 個，略過 29（沒有 WASM） |
-| DMCurl | 38 個，略過 1 | 38 個，略過 1 | 這次沒跑 |
+| DMKit（含 WASM 插件） | 618 個，略過 27 | 590 個，略過 17 | 536 個，略過 29（沒有 WASM） |
+| DMCurl | 43 個，略過 1 | 38 個，略過 1 | 這次沒跑 |
 | TorrentKit | 32 個，略過 1 | 33 個，略過 1 | 這次沒跑 |
 | DMMedia | 18 個 | 22 個 | 這次沒跑 |
 | Ed2kKit | 8 個 | 8 個，略過 1 | 這次沒跑 |
-| DMSockets（本機代理） | 21 個，略過 1 | 不適用 | 16 個，略過 1 |
-| DMWebView2（網頁） | 8 個 | 不適用 | 不適用 |
+| DMSockets（本機代理） | 23 個，略過 1 | 不適用 | 16 個，略過 1 |
+| DMWebView2（網頁） | 9 個 | 不適用 | 不適用 |
 
 失敗都是 0。TorrentKit 在 macOS 上有一個測試在機器很忙時超過了時間上的界線，單獨跑兩次都過。
 
