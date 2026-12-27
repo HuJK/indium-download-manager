@@ -189,7 +189,9 @@ WebView 夠用，不需要 Cefrium。接口是 `DMWeb` 的 `WebEngine`、`WebPag
 ## 還沒做
 
 - 發佈版沒有正式簽名（用除錯金鑰簽過，全新安裝和蓋過舊版都開得起來）。APK 約 139 MB，壓縮後約 60 MB。
-- 沒有在真手機上跑過。模擬器的 NAT 撐不住 uTP，BitTorrent 的 UDP 傳輸要在真機上確認；ed2k 在 NAT 後面，別人連不進來。
+- 沒有在真手機上跑過。用 `10.0.2.2` 連 Mac 上的做種端時，uTP 會斷斷續續：模擬器把來源位址改寫成
+  `10.0.2.2`，但同一個埠剛送過封包給別人（DHT 每 5 秒一次）就會漏改，Android 丟掉來源是 `127.0.0.1` 的封包。測 BitTorrent 前先關掉 DHT。
+  真手機沒有這一層；ed2k 在 NAT 後面，別人連不進來。
 - ed2k 沒有實際下載過檔案（測試裡兩個引擎之間有）。
 - `.emulecollection`：系統不認得這個類型，app 看的是檔名。別的 app 給的位址裡沒有檔名時（例如系統「檔案」的「下載」分類），要從 Indium 的「打開檔案」開。
 - `Packages/Ed2kKit/patch` 和 `Packages/NativeGate` 改過，Apple 的 ed2k 還沒有用新的重編。

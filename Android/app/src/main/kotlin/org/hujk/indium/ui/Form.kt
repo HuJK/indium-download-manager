@@ -15,7 +15,6 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -180,7 +179,7 @@ private fun LazySectionScope.card(it: JSONObject, key: String, deeds: Deeds, mov
                 }
                 it.text("value")?.let { value -> Caption(value) }
                 for (button in it.list("buttons")) Button(button, deeds)
-                it.optJSONObject("switch")?.let { switch -> CupertinoSwitch(switch.isOn("on"), { on -> deeds.act(switch.text("act"), on) }, Modifier.semantics { contentDescription = switch.getString("title") }) }
+                it.optJSONObject("switch")?.let { switch -> Toggle(switch.getString("title"), switch.isOn("on")) { on -> deeds.act(switch.text("act"), on) } }
                 if (move != null) Handle(move)
             }
         }

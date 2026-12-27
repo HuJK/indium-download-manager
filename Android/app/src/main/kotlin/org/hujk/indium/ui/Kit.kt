@@ -23,6 +23,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.*
@@ -248,8 +249,17 @@ fun LazySectionScope.toggle(title: String, isOn: Boolean, detail: String? = null
         Text(title)
         detail?.let { Caption(it) }
     }
-    CupertinoSwitch(isOn, onChange, Modifier.semantics { contentDescription = title }, enabled = isEnabled)
+    Toggle(title, isOn, isEnabled, onChange)
 }
+
+/** @param says what it is for whoever has the screen read out: with it comes whether it is on, which the drawn one leaves out. */
+@Composable
+fun Toggle(says: String, isOn: Boolean, isEnabled: Boolean = true, onChange: (Boolean) -> Unit) = CupertinoSwitch(isOn, onChange, Modifier.clearAndSetSemantics {
+    contentDescription = says
+    role = Role.Switch
+    toggleableState = ToggleableState(isOn)
+    if (isEnabled) onClick { onChange(!isOn); true } else disabled()
+}, enabled = isEnabled)
 
 /** One of several, in a menu. */
 fun <T> LazySectionScope.pick(title: String, choices: List<Pair<T, String>>, chosen: T, isEnabled: Boolean = true, onPick: (T) -> Unit) = item(null) { space ->
