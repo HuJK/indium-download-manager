@@ -6,9 +6,8 @@ import XCTest
 final class GopeedTests: XCTestCase {
     private static let fixtures = sourceFile(#filePath).deletingLastPathComponent()
         .appendingPathComponent("Fixtures", isDirectory: true)
-    /// A third-party extension used for a smoke test. Not copied into the repo (no license).
-    private static let twitterExtension = URL(fileURLWithPath:
-        "/private/tmp/claude-501/-Users-hujk--claude-spares-spare-Z2YejH/b3ea5be5-9363-4fcb-a858-a64656a83a4e/scratchpad/gpext/twitter")
+    /// A third-party extension used for a smoke test (monkeyWie/gopeed-extension-twitter), where there is a copy. It has no licence to be in this repository.
+    private static let twitterExtension = ProcessInfo.processInfo.environment["INDIUM_GOPEED_EXTENSION"].map { URL(fileURLWithPath: $0, isDirectory: true) }
 
     private let logs = LogCollector()
 
@@ -159,10 +158,7 @@ final class GopeedTests: XCTestCase {
     }
 
     func testTwitterExtensionLoads() async throws {
-        let directory = Self.twitterExtension
-        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("dist/index.js").path) else {
-            throw XCTSkip("Twitter extension not found at \(directory.path)")
-        }
+        guard let directory = Self.twitterExtension else { throw XCTSkip("INDIUM_GOPEED_EXTENSION is not set") }
         let manifest = try GopeedManifest.load(from: directory)
         let host = GopeedExtensionHost(directory: directory, manifest: manifest, storage: MemoryKeyValueStore(),
                                        network: .denyAll, logger: logs.logger, hostVersion: "0.1.0-test")
