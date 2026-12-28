@@ -31,6 +31,7 @@ import dev.nucleusframework.application.nucleusApplication
 import dev.nucleusframework.macoscompose.components.AlertDialog
 import dev.nucleusframework.macoscompose.components.AlertType
 import dev.nucleusframework.macoscompose.window.MacosDecoratedWindow
+import dev.nucleusframework.window.tao.TaoScreenGeometry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -59,12 +60,19 @@ fun main() = nucleusApplication(enableSingleInstance = false) {
     }
 }
 
+/** Not larger than the screen: what a window is moved and closed with would lie outside of it. */
+fun fitting(size: DpSize): DpSize {
+    val room = TaoScreenGeometry.primaryMonitorWorkAreaPx()?.takeIf { it.size == 4 && it[2] > 0 && it[3] > 0 } ?: return size
+    val scale = TaoScreenGeometry.primaryMonitorScaleFactor().takeIf { it > 0 } ?: 1f
+    return DpSize(minOf(size.width, (room[2] / scale).dp), minOf(size.height, (room[3] / scale).dp))
+}
+
 /** A window is as large as the user left it. (Not where: that screen may be gone.) */
 @Composable
 fun rememberKept(name: String, size: DpSize): WindowState {
     val last = remember(name) { Core.kept["window.$name"].orEmpty().split(" ") }
     fun number(i: Int) = last.getOrNull(i)?.toFloatOrNull()?.takeIf { it in 200f..10_000f }?.dp
-    val state = rememberWindowState(if ("max" in last) WindowPlacement.Maximized else WindowPlacement.Floating, position = WindowPosition(Alignment.Center), size = DpSize(number(0) ?: size.width, number(1) ?: size.height))
+    val state = rememberWindowState(if ("max" in last) WindowPlacement.Maximized else WindowPlacement.Floating, position = WindowPosition(Alignment.Center), size = fitting(DpSize(number(0) ?: size.width, number(1) ?: size.height)))
     LaunchedEffect(state) {
         var own = state.size
         snapshotFlow { state.size to state.placement }.collectLatest { (now, placement) ->

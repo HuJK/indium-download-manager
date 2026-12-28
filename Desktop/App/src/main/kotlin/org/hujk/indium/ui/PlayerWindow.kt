@@ -29,6 +29,7 @@ import dev.nucleusframework.macoscompose.components.TitleBar
 import dev.nucleusframework.macoscompose.window.MacosDecoratedWindow
 import org.hujk.indium.Core
 import org.hujk.indium.PlayerScreen
+import org.hujk.indium.fitting
 
 private val keyNames = mapOf(Key.Spacebar to " ", Key.DirectionLeft to "ArrowLeft", Key.DirectionRight to "ArrowRight", Key.DirectionUp to "ArrowUp", Key.DirectionDown to "ArrowDown",
     Key.F to "f", Key.M to "m", Key.Escape to "Escape")
@@ -39,7 +40,7 @@ private val moving = setOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionU
 /** What plays. The film and its controls are a page of the app's own (Core: Player/Player.html). */
 @Composable
 fun NucleusApplicationScope.PlayerWindow(player: PlayerScreen) {
-    val state = rememberWindowState(position = WindowPosition(Alignment.Center), size = DpSize(960.dp, 592.dp))
+    val state = rememberWindowState(position = WindowPosition(Alignment.Center), size = fitting(DpSize(960.dp, 592.dp)))
     LaunchedEffect(player.isFull) { state.placement = if (player.isFull) WindowPlacement.Fullscreen else WindowPlacement.Floating }
     val held = remember { Held() }
     MacosDecoratedWindow({ Core.send("closePlayer") }, state, title = player.title, minimumSize = DpSize(400.dp, 280.dp), onKeyEvent = { playerKey(it, held) }, titleBarHeight = if (player.isFull) 0.dp else 52.dp) {
