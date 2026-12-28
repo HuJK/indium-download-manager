@@ -26,6 +26,8 @@ int indium_crash_begin(const char *path, const char *about);
 #if defined(_WIN32)
 /// Another part of the program (Java) may have put itself in this one's place meanwhile: it comes first again, and tells the other.
 void indium_crash_again(void);
+/// Another part of the program found out by itself that something is wrong, and is about to end it all (Java, on its own threads).
+void indium_crash_gives_up(void);
 #endif
 
 /// The calling thread does this work from now on; one line of text. `before` gets what it did until now, for `leave`; NULL: it does nothing else as
