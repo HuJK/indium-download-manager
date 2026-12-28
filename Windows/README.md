@@ -66,7 +66,10 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 1. 開發機：`on-windows.sh setup.ps1 -Arm64 -AcceptVisualStudioLicense`。Swift 的 arm64 函式庫是 x64 安裝檔附的，由 `unmerge.ps1` 取出。
 2. `machines` 多寫兩行：`WINDOWS_ARM64=使用者@位址`、`WINDOWS_ARM64_PORT=連接埠`。那台只負責跑，不用裝工具。
 3. `build-libraries.sh`、`check.sh 套件`、`screens.sh`、`on-windows.sh package.ps1`。
-4. 要跑測試：`guests.sh`、`to-arm64.sh 套件`，再來是 `test.sh 套件`、`stage.sh`。
+4. 要跑測試：`guests.sh`、`to-arm64.sh 套件`，再來是 `test.sh 套件`、`stage.sh`。`DMWebView2` 的要在那台的桌面上跑（`test.ps1`）：經由 SSH 進去的沒有桌面，那裡等不到網頁。
+
+2026-12-29 在那台跑過的測試，都沒有失敗：DMKit（含容器和 WebAssembly）635 個、DMCurl 43 個、TorrentKit 35 個、DMSockets 23 個、DMMedia 18 個、DMWebView2 10 個、Ed2kKit 8 個。
+（DMMedia 和別的一起跑時，有兩個因為太慢而失敗，單獨跑兩次都過。）
 
 和 x64 不同的地方：
 
@@ -74,6 +77,7 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
   Rust 的函式庫夾著精簡的匯入檔，改名之前要先拿掉（`splitlib.py`）。
 - OpenSSL 沒有 MinGW arm64 的目標，自己補一個（`openssl-mingw-arm64.conf`），組語照樣用。Opus 不能在執行時問處理器，直接當作有 NEON（Windows arm64 都有）。
 - Linux 環境用它自己的 JIT，不需要 dynarmic。x18 是 Windows 的，JIT 本來就不碰。
+- Swift 要用 `--arch`：`--triple` 從 6.4 起不報錯也不理會，照樣編成 x64。
 - Java 用 Microsoft 的 JDK，和 x64 的 Temurin 是同一個版本（25.0.5.1+2）：由 x64 的 `jlink` 拿它的模組來組。
 
 ## 安裝檔
@@ -89,13 +93,14 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 
 ## 在真的桌面上測過的（2026-12-29）
 
-機器是這台 Mac 上的 Windows 11 arm64 虛擬機（800×600、沒有顯示卡），跑的是 **x64 版**（Windows 模擬），滑鼠和鍵盤事件由虛擬機送進去。
+機器是這台 Mac 上的 Windows 11 arm64 虛擬機（800×600、沒有顯示卡），滑鼠和鍵盤事件由虛擬機送進去。**x64 版**（Windows 模擬）全部測過；**arm64 版**測過安裝、啟動、下載、右鍵選單、拖檔案、通知、播放影片、可攜版的啟動和移除。
 
 - 安裝、從開始功能表啟動、移除（登錄檔不留東西，app 的資料留著）；`magnet:`、`.torrent` 從 Windows 打開；從檔案總管拖檔案進來；下載、右鍵選單；通知和點通知（Windows 不准搶鍵盤焦點，所以只讓視窗浮到最上面）；工作列上的進度。
 - 播放器：網頁引擎的「合成」模式、滑鼠、跳轉、全螢幕、Esc、空白鍵。
 - 可攜版：啟動，和放在不能寫的地方。
+- 啟動：裝好後第一次 10 到 20 秒，之後 arm64 不到 2 秒，模擬的 x64 約 3 秒。
 
-當時修掉的：切走焦點就卡死、視窗比螢幕大、拖放沒反應、從來不通知、`magnet:` 沒人接、`Ctrl+N` 疊出好幾個對話框、表格太窄時沒有名稱。
+當時修掉的：切走焦點就卡死、縮小視窗時下載完成不通知、視窗比螢幕大、拖放沒反應、從來不通知、`magnet:` 沒人接、`Ctrl+N` 疊出好幾個對話框、表格太窄時沒有名稱。
 
 第一次啟動時 Windows 防火牆會問一次，因為 BitTorrent 一開程式就開始聽。按 Cancel 也能下載。
 
@@ -191,8 +196,6 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
 
 - 畫面和 app 的部分見 `Desktop/README.md`。
 - 程式沒有簽章，SmartScreen 會警告。
-- arm64：libcurl、Swift 和安裝檔還沒（要先在開發機裝 Visual Studio 的 ARM64 工具）。畫面編好了，還沒跑過。
-  Mac 上編的函式庫 2026-12-29 在 arm64 的 Windows 上都跑過：FFmpeg、影片編解碼（`videotest.exe`，沒有顯示卡）、libtorrent、TLS、WebAssembly、ed2k；Linux 環境只載入過，還沒跑過容器。
 - 編好的 DLL（約 100 MB）以後放在哪裡給別人拿，還沒決定。
 
 查過原因的：
