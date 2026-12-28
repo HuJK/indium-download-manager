@@ -40,6 +40,8 @@ struct codec {
     bool has_come;       // something came out of this decoder
     bool is_finishing;   // no more goes in
     int64_t alive;       // when it was told so, or something came out since
+    int unanswered;      // pictures that went in since something came out
+    int64_t asked;       // when the first of them did
     bool was_taken_away; // for the tests (INDIUM_VIDEO_LOSES_HARDWARE)
 
     // While the hardware decodes: what came since a picture that needs no other, to have it decoded again without. As long
@@ -466,10 +468,13 @@ static bool is_taken_away(struct codec *c, uint64_t number) {
     return at && number == strtoull(at, NULL, 10) && (c->was_taken_away = true);
 }
 
-// Hardware that is to give the rest, and gives nothing for a while, never does.
+// Hardware that is to give the rest, and gives nothing for a while, never does. Nor does a decoder of the system's that takes one
+// picture after the other: none holds back more than 16, which may come in halves.
 static int check_alive(struct codec *c, int error) {
-    if (error == 0) c->alive = av_gettime_relative();
-    return error == AVERROR(EAGAIN) && c->hardware && c->is_finishing && av_gettime_relative() - c->alive > 5000000 ? AVERROR_EXTERNAL : error;
+    int64_t const now = av_gettime_relative();
+    if (error == 0) c->alive = now, c->unanswered = 0;
+    if (error != AVERROR(EAGAIN) || !c->hardware) return error;
+    return (c->is_finishing && now - c->alive > 5000000) || (is_whole(c) && c->unanswered > 32 && now - c->asked > 2000000) ? AVERROR_EXTERNAL : error;
 }
 
 static int receive(struct codec *c, AVFrame *frame) {
@@ -533,6 +538,7 @@ static bool open_whole(struct codec *c) {
         av->extradata_size = (int)c->headers_size;
     }
     c->has_come = false;
+    c->unanswered = 0;
     if (avcodec_open2(av, codec, NULL) == 0) {
         c->by = c->hardware->name;
         av_log(NULL, AV_LOG_INFO, "video device: %s is decoded by %s\n", said(c->coded), c->by);
@@ -580,7 +586,10 @@ static int give_whole(struct codec *c, const AVPacket *packet, int holds) {
 
 static int give(struct codec *c, const AVPacket *packet, int holds) {
     int const error = is_whole(c) ? give_whole(c, packet, holds) : send_packet(c, packet);
-    if (error == 0 && holds & HOLDS_PICTURE) c->inside++;
+    if (error == 0 && holds & HOLDS_PICTURE) {
+        c->inside++;
+        if (c->unanswered++ == 0) c->asked = av_gettime_relative();
+    }
     return error;
 }
 

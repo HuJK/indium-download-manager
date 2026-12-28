@@ -282,6 +282,19 @@ static void say_cards(void) {
     FILE *f = fopen("/proc/driver/nvidia/version", "r");
     if (f && fgets(line, sizeof(line), f)) printf("%s", line);
     if (f) fclose(f);
+    // Cameras are among them, too.
+    for (int i = 0; i < 64; i++) {
+        char path[64];
+        snprintf(path, sizeof(path), "/sys/class/video4linux/video%d/name", i);
+        if (!(f = fopen(path, "r"))) continue;
+        bool const has = fgets(line, sizeof(line), f) != NULL;
+        fclose(f);
+        line[strcspn(line, "\n")] = 0;
+        snprintf(path, sizeof(path), "/dev/video%d", i);
+        f = fopen(path, "r+");
+        printf("card %s: %s%s\n", path, has ? line : "?", f ? "" : ", which this user may not open");
+        if (f) fclose(f);
+    }
 #endif
 }
 
