@@ -6,7 +6,6 @@
 // The texts are written in English; locales/<language>.json next to this file has them in other languages.
 // A page written in one language (without data-translate on <html>) keeps this part in it too.
 const LANGUAGES = ['en', 'zh-Hant'];
-const GAP = '\u3000';
 const here = document.currentScript.src;
 let texts = {}, language = 'en';
 const t = (english, ...values) => (texts[english] || english).replace(/\{(\d)\}/g, (_, i) => values[i]);
@@ -42,16 +41,6 @@ const safeURL = (value) => {
     return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
   } catch { return null; }
 };
-const link = (href, text) => {
-  const url = safeURL(href);
-  if (!url) return el('span', null, text);
-  const a = el('a', null, text);
-  a.href = url;
-  a.rel = 'noopener noreferrer';
-  return a;
-};
-const formatSize = (bytes) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-
 // The same fingerprint the app shows: the first 16 hex digits of SHA-256 over the raw key, in fours.
 async function fingerprint(publicKey) {
   try {
@@ -63,28 +52,35 @@ async function fingerprint(publicKey) {
   } catch { return null; }
 }
 
-// What it may do, in the words the app uses when it asks. An empty list means it did not ask.
-function permissionTags(permissions) {
-  const p = permissions || {}, web = p.web || {}, tags = [];
-  const hosts = (list) => (list.includes('*') ? t('any website') : `${list.slice(0, 4).join(', ')}${list.length > 4 ? '...' : ''}`);
-  const has = (list) => Array.isArray(list) && list.length > 0;
-  if (has(p.network)) tags.push(t('Connects to: {0}', hosts(p.network)));
-  if (has(web.navigate)) tags.push(t('Opens websites: {0}', hosts(web.navigate)));
-  if (has(web.sniff)) tags.push(t('Finds media'));
-  if (web.openApps === 'on' || web.openApps === 'event') tags.push(t('Opens other apps'));
-  if (web.script === 'page') tags.push(t('Runs code in pages\' own environment'));
-  if (p.cookies === 'read') tags.push(t('Reads sign-in data'));
-  else if (p.cookies === 'managed') tags.push(t('Uses sign-in data (added by the app)'));
-  if (p.tasks) tags.push(t('Makes download tasks'));
-  if (p.storage) tags.push(t('Stores data'));
-  if (has(p.sockets)) tags.push(t('Connects (Linux): {0}', p.sockets.join(', ')));
-  return tags;
+// A round button with a picture; its text is for who points at it, and for screen readers.
+function iconLink(cls, path, text) {
+  const a = el('a', `round ${cls}`), svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  line.setAttribute('d', path);
+  svg.append(line);
+  a.append(svg);
+  a.title = text;
+  a.setAttribute('aria-label', text);
+  return a;
+}
+
+// The code as it was reviewed, where its host shows one commit by its number.
+function sourceLink(plugin) {
+  const source = plugin.source || {}, commit = String(source.commit || '');
+  const repo = safeURL(String(source.repo || '').replace(/\.git$/, ''));
+  if (!repo) return null;
+  const a = iconLink('source', 'm8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16', plugin.release && plugin.release.closedSource ? t('The author\'s description') : t('Source'));
+  a.href = /^https:\/\/github\.com\//.test(repo) && /^[0-9a-f]{40}$/.test(commit) ? `${repo}/tree/${commit}` : repo;
+  a.rel = 'noopener noreferrer';
+  return a;
 }
 
 // Opens the app on this plugin (the market screen, with its permissions); the user taps "Install" there.
 // Only markets already added in the app are accepted. Built from fixed parts, not from index text.
 function installLink(listURL, plugin) {
-  const a = el('a', 'install', t('Install in Indium'));
+  const a = iconLink('install', 'M12 4v11m-5-5 5 5 5-5M5 20h14', t('Install in Indium'));
   a.href = `indium://install?list=${encodeURIComponent(listURL)}&id=${encodeURIComponent(String(plugin.id))}`;
   return a;
 }
@@ -136,38 +132,13 @@ function pluginCard(plugin, listURL) {
   const card = el('article', 'card');
   const names = Object.values(plugin.locales || {}).flatMap((texts) => [texts.name, texts.summary]);
   card.dataset.search = [plugin.id, plugin.name, plugin.summary, plugin.author, ...names, ...plugin.original].join(' ').toLowerCase();
-  const title = el('h3', null, plugin.name);
-  title.append(el('span', 'ver', plugin.version));
+  const title = el('div', 'title'), foot = el('div', 'foot'), source = sourceLink(plugin);
+  title.append(el('h3', null, plugin.name), el('span', 'author', plugin.author));
   const head = el('div', 'head');
-  head.append(pluginIcon(plugin, listURL), title, installLink(listURL, plugin));
-  card.append(head, el('p', null, plugin.summary));
-  const meta = el('div', 'meta');
-  meta.append(t('Author: {0}', plugin.author), GAP);
-  if (plugin.source && plugin.source.repo) {
-    const repo = String(plugin.source.repo).replace(/\.git$/, '');
-    const commit = String(plugin.source.commit || '');
-    const tree = /^https:\/\/github\.com\//.test(repo) && /^[0-9a-f]{40}$/.test(commit) ? `${repo}/tree/${commit}` : repo;
-    meta.append(link(tree, plugin.release && plugin.release.closedSource ? t('The author\'s description') : t('Source {0}', commit.slice(0, 12))), GAP);
-  }
-  if (plugin.homepage) meta.append(link(plugin.homepage, t('Home page')), GAP);
-  if (plugin.bundle && plugin.bundle.size) meta.append(formatSize(plugin.bundle.size));
-  card.append(meta);
-  const tags = el('div', 'tags');
-  for (const env of plugin.envs || []) tags.append(el('span', 'tag', t('Environment: {0}', env)));
-  if (plugin.type === 'daemon') tags.append(el('span', 'tag', t('Daemon')));
-  const release = plugin.release || {};
-  if (release.origin === 'build') tags.append(el('span', 'tag', t('Built from source')));
-  else if (release.closedSource) tags.append(el('span', 'tag warn', t('The author\'s file; source not public')));
-  else if (release.verified) tags.append(el('span', 'tag', t('The author\'s file; checked against the source by {0}', release.verified.by)));
-  else tags.append(el('span', 'tag warn', t('The author\'s file; not checked against the source')));
-  if (plugin.compat) tags.append(el('span', 'tag', plugin.compat.startsWith('gopeed') ? t('Gopeed extension') : plugin.compat));
-  for (const text of permissionTags(plugin.permissions)) tags.append(el('span', 'tag', text));
-  card.append(tags);
-  if (plugin.description) {
-    const details = el('details');
-    details.append(el('summary', null, t('Details')), el('p', null, plugin.description));
-    card.append(details);
-  }
+  head.append(pluginIcon(plugin, listURL), title, el('span', 'ver', plugin.version));
+  foot.append(installLink(listURL, plugin));
+  if (source) foot.append(source);
+  card.append(head, el('p', null, plugin.summary), foot);
   return card;
 }
 
@@ -178,8 +149,6 @@ async function showList(container, list, root) {
     section.append(el('h2', null, list.title || list.name));
     if (list.description) section.append(el('p', 'muted', list.description));
   }
-  const meta = el('div', 'meta');
-  section.append(meta);
   container.append(section);
   const print = await fingerprint(list.publicKey);
   const listURL = new URL(list.file, root).href;
@@ -189,20 +158,18 @@ async function showList(container, list, root) {
     const index = await response.json();
     // Delisted plugins stay in the signed list (so apps learn they were pulled) but are not shown.
     const plugins = (index.plugins || []).filter((p) => p.minimumVersion !== 'inf' && p.bundle).map(localized).sort((a, b) => String(a.name).localeCompare(String(b.name), language));
-    meta.textContent = [
-      t('Plug-ins: {0}', plugins.length),
-      t('List address: {0}', listURL),
-      print ? t('Public key fingerprint: {0}', print) : null,
-      index.generatedAt ? t('Updated {0}', new Date(index.generatedAt).toLocaleString(language)) : null,
-    ].filter(Boolean).join(GAP);
+    section.append(el('p', 'count', t('Plug-ins: {0}', plugins.length)));
+    const cards = el('div', 'cards');
+    for (const plugin of plugins) cards.append(pluginCard(plugin, listURL));
     // The app shows what is there and the key's fingerprint; the user adds it (full build only).
-    const add = el('a', null, t('Add as Update Source'));
+    const add = el('a', null, t('Add as Update Source')), about = el('div', 'about');
     add.href = `indium://source?url=${encodeURIComponent(`${listURL}#key=${encodeURIComponent(String(list.publicKey))}`)}`;
-    meta.append(GAP, add);
-    if (!plugins.length) section.append(el('p', 'muted', t('There are no plug-ins in this list yet.')));
-    for (const plugin of plugins) section.append(pluginCard(plugin, listURL));
+    about.append(add);
+    for (const text of [listURL, print ? t('Public key fingerprint: {0}', print) : null, index.generatedAt ? t('Updated {0}', new Date(index.generatedAt).toLocaleString(language)) : null]) {
+      if (text) about.append(el('span', null, text));
+    }
+    section.append(cards, about);
   } catch (error) {
-    meta.textContent = print ? t('Public key fingerprint: {0}', print) : '';
     section.append(el('p', 'error', t('Couldn\'t read {0}: {1}', list.file, error.message)));
   }
 }
