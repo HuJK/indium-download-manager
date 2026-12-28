@@ -13,7 +13,7 @@ x64)
 arm64)
     scratch="$shared/arm64"; arch=aarch64; machine=arm64; rust=aarch64-pc-windows-gnullvm; go=arm64
     aligned='' cxx_library=-lc++ threads=-lpthread # (which GCC adds by itself)
-    LLVM_MINGW="${LLVM_MINGW:-$(find "$shared/tools" -maxdepth 1 -name 'llvm-mingw-*' 2> /dev/null | sort | tail -1)}"
+    LLVM_MINGW="${LLVM_MINGW:-$(find "$shared/tools" -maxdepth 1 -name 'llvm-mingw-*' 2> /dev/null | sort | tail -1 || true)}"
     # (Last: it has a clang without a name for the target, too.)
     export PATH="$PATH:${LLVM_MINGW:-/nowhere}/bin" ;;
 *) echo "INDIUM_CPU: x64 or arm64, not $cpu" >&2; exit 1 ;;
