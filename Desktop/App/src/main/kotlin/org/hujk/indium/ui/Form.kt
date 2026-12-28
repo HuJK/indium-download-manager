@@ -430,6 +430,7 @@ fun NucleusApplicationScope.FormWindow(sheet: PlacesScreen.Sheet) {
     val size = remember { fitting(if (form.web != null) DpSize(560.dp, 720.dp) else DpSize(520.dp, 560.dp)) }
     MacosDecoratedWindow({ form.leading?.act?.let { Core.send("act", "page" to id, "act" to it) } ?: Core.send("closePage", "page" to id) },
         rememberWindowState(position = WindowPosition(Alignment.Center), size = size), title = form.title, icon = org.hujk.indium.icon, minimumSize = DpSize(360.dp, 280.dp), onKeyEvent = keys::onKey) {
+        StaysDrawn()
         IndiumTheme(keys) { FormWindowContent(sheet, id, form) }
     }
 }

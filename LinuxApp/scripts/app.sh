@@ -121,6 +121,7 @@ for step in "$@"; do
         [0-9]*) [[ "$step" =~ ^[0-9.]+$ ]] && sleep "$step" ;;
         tree) [[ -n "${WAYLAND:-}" ]] && swaymsg -t get_tree -r | python3 -I -c 'import json, sys; show = lambda n, d=0: (print("  " * d, n["type"], n.get("app_id"), n["name"], n["rect"]), [show(c, d + 1) for c in n["nodes"] + n["floating_nodes"]]); show(json.load(sys.stdin))' || python3 -I "$INDIUM_ROOT/LinuxApp/test/xtree.py"; echo ;;
         shot:*) picture "$INDIUM_HOME/shots/${step#shot:}.png" ;;
+        run:*) bash -c "${step#run:}" & ;; # beside the app, on the same screen
         again:*) word="${step#again:}"; word="${word//TORRENT/$work/${SEED:-}.torrent}"; start ${word//URL/$url} && echo "started again: code $?" ;;
         *ED2KLINK*) act type "$ed2klink" ;;
         *MAGNET*) act type "$magnet" ;;

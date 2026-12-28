@@ -51,7 +51,7 @@ Linux 自己的程式碼：
 | `core.sh` | 編 `Desktop/Core`（程式本身）和放進網頁程序的函式庫 |
 | `screens.sh [libraries、pictures]` | 編 `Desktop/App`（畫面） |
 | `probe.sh` | 不開視窗跑整個程式：下載到一半結束，重開接著抓，比對檔案 |
-| `app.sh [步驟…]` | 在虛擬螢幕上開真的程式，照步驟點擊、打字、拍照。`WAYLAND=1`：Wayland（sway），否則 X11；`PACKAGED=1`：跑打包好的，`PACKAGED=flatpak`：跑 Flatpak，`PACKAGED=/路徑`：跑那個程式；`SEED=影片`、`ED2K=影片`：本機有 BT 種子、ed2k 使用者端可以抓；`PLUGINS=1`：裝上測試插件和 Linux 環境的範例插件；`VIDEO=1`：Linux 環境的插件一啟動就用 `/dev/video1`、`/dev/video0` 編解碼幾張，結果寫在 app 的紀錄裡，`INDIUM_VAAPI_DEVICE=/dev/null` 假裝有顯示卡、`INDIUM_VIDEO_FAULT=trial-crash`（`trial-abort`、`trial-hang`）假裝它的驅動壞了；`DROP=檔案`：左上角有個小視窗，可以從那裡把檔案拖進來；`INPUT=fcitx5`、`INPUT=ibus`：開著新酷音輸入法（要裝 `fcitx5-chewing fcitx5-frontend-gtk3` 或 `ibus-chewing ibus-gtk3`）。X11 上有裝 openbox 就會用它，沒有的話鍵盤一直留在第一個視窗 |
+| `app.sh [步驟…]` | 在虛擬螢幕上開真的程式，照步驟點擊、打字、拍照。`WAYLAND=1`：Wayland（sway），否則 X11；`PACKAGED=1`：跑打包好的，`PACKAGED=flatpak`：跑 Flatpak，`PACKAGED=/路徑`：跑那個程式；`SEED=影片`、`ED2K=影片`：本機有 BT 種子、ed2k 使用者端可以抓；`PLUGINS=1`：裝上測試插件和 Linux 環境的範例插件；`VIDEO=1`：Linux 環境的插件一啟動就用 `/dev/video1`、`/dev/video0` 編解碼幾張，結果寫在 app 的紀錄裡，`INDIUM_VAAPI_DEVICE=/dev/null` 假裝有顯示卡、`INDIUM_VIDEO_FAULT=trial-crash`（`trial-abort`、`trial-hang`）假裝它的驅動壞了；`DROP=檔案`：左上角有個小視窗，可以從那裡把檔案拖進來；`INPUT=fcitx5`、`INPUT=ibus`：開著新酷音輸入法（要裝 `fcitx5-chewing fcitx5-frontend-gtk3` 或 `ibus-chewing ibus-gtk3`）。步驟 `run:指令` 在同一個螢幕上跑別的程式。X11 上有裝 openbox 就會用它，沒有的話鍵盤一直留在第一個視窗 |
 | `films.sh` | 做測試用的影片 |
 | `gate.sh` | 函式庫的檔案和連線要經過 app：Linux 專有的那幾個系統呼叫的測試 |
 | `build-curl.sh`、`build-ffmpeg.sh`、`build-libtorrent.sh` | 編 `libindiumcurl.so`（瀏覽器指紋）、`libindiumffmpeg.so`、`libindiumtorrent.so`；原始碼、版本、修改都讀 `scripts/` 裡 Apple 版的 |

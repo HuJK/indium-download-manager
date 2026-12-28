@@ -44,6 +44,7 @@ fun NucleusApplicationScope.PlayerWindow(player: PlayerScreen) {
     LaunchedEffect(player.isFull) { state.placement = if (player.isFull) WindowPlacement.Fullscreen else WindowPlacement.Floating }
     val held = remember { Held() }
     MacosDecoratedWindow({ Core.send("closePlayer") }, state, title = player.title, minimumSize = DpSize(400.dp, 280.dp), onKeyEvent = { playerKey(it, held) }, titleBarHeight = if (player.isFull) 0.dp else 52.dp) {
+        StaysDrawn()
         IndiumTheme(remember { Keys() }, dark = true) {
             Scaffold(titleBar = { if (!player.isFull) TitleBar(title = { Text(player.title, style = Fonts.strong, lines = 1) }) }) { edges ->
                 Box(Modifier.padding(if (player.isFull) PaddingValues() else edges).fillMaxSize().background(Color.Black)) { player.view?.let { WebPage(it) } }

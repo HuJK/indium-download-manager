@@ -43,6 +43,7 @@ import org.hujk.indium.ui.MainWindow
 import org.hujk.indium.ui.PlayerWindow
 import org.hujk.indium.ui.PluginWindow
 import org.hujk.indium.ui.SettingsWindow
+import org.hujk.indium.ui.StaysDrawn
 
 /** Swift starts this, on a thread of its own (../Core/Sources/Indium/Java.swift), and ends it: the library's own way out would not let
  *  Swift write down where the downloads are. */
@@ -74,7 +75,10 @@ private fun screens() = nucleusApplication(enableSingleInstance = false) {
     Core.settings?.let { settings ->
         val keys = remember { Keys() }
         MacosDecoratedWindow({ Core.send("closeSettings") }, rememberKept("settings", DpSize(860.dp, 580.dp)), title = t("Settings"), icon = icon,
-            minimumSize = DpSize(680.dp, 420.dp), onKeyEvent = keys::onKey) { IndiumTheme(keys) { SettingsWindow(settings) } }
+            minimumSize = DpSize(680.dp, 420.dp), onKeyEvent = keys::onKey) {
+            StaysDrawn()
+            IndiumTheme(keys) { SettingsWindow(settings) }
+        }
     }
 }
 
@@ -120,6 +124,7 @@ private fun NucleusApplicationScope.Main(home: HomeScreen) {
         title = "Indium", icon = icon, minimumSize = DpSize(720.dp, 420.dp), onKeyEvent = { mainKey(it, keys, home, pasted) }) {
         val clipboard = LocalClipboardManager.current
         SideEffect { pasted = { clipboard.getText()?.text } }
+        StaysDrawn()
         IndiumTheme(keys) {
             MainWindow(home)
             // Quitting stops the downloads.
