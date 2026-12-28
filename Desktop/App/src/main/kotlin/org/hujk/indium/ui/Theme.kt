@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -77,7 +78,7 @@ fun IndiumTheme(keys: Keys, dark: Boolean = isSystemInDarkTheme(), content: @Com
     // The kit's sizes are the iPhone's.
     val sizes = LocalTypography.current.copy(headline = Fonts.strong, body = Fonts.body, callout = Fonts.body, subheadline = Fonts.body, footnote = Fonts.caption, caption1 = Fonts.caption, caption2 = Fonts.caption)
     val asker = remember { Asker() }
-    CompositionLocalProvider(LocalKeys provides keys, LocalAsker provides asker, LocalTypography provides sizes, LocalTextStyle provides Fonts.body, LocalContentColor provides Colors.text) {
+    CompositionLocalProvider(LocalWindowActive provides inFront, LocalKeys provides keys, LocalAsker provides asker, LocalTypography provides sizes, LocalTextStyle provides Fonts.body, LocalContentColor provides Colors.text) {
         Box {
             content()
             Asked(asker)
@@ -85,5 +86,5 @@ fun IndiumTheme(keys: Keys, dark: Boolean = isSystemInDarkTheme(), content: @Com
     }
 }
 
-/** The user works in this window. */
-val inFront @Composable get() = LocalWindowActive.current
+/** The user works in this window. (The kit's `LocalWindowActive` says so of every window, always: IndiumTheme.) */
+val inFront @Composable get() = LocalWindowInfo.current.isWindowFocused
