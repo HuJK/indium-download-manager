@@ -67,9 +67,10 @@ Name: "{autodesktop}\Indium"; Filename: "{app}\Indium.exe"; Tasks: desktopicon
 
 [Registry]
 ; What it can open, for the system's settings ("Default apps").
+; (Taken away from the last to the first.)
+Root: HKA; Subkey: "Software\Indium"; Flags: uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\Indium\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Indium"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Indium\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\Indium.exe,0"
-Root: HKA; Subkey: "Software\Indium"; Flags: uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Indium"; ValueData: "Software\Indium\Capabilities"; Flags: uninsdeletevalue
 #sub Link
   #define Scheme (I == 0) ? "indium" : (I == 1) ? "magnet" : "ed2k"
