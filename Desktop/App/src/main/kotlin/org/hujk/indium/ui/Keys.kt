@@ -2,12 +2,17 @@ package org.hujk.indium.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.navigationevent.DirectNavigationEventInput
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
@@ -39,6 +44,13 @@ class Keys {
     private val back = DirectNavigationEventInput()
     /** Menus, questions and sheets that lie over the window (`CoversPages`). */
     internal var covers = 0
+    /** Fields that are written in. */
+    internal var writes by mutableIntStateOf(0)
+    @OptIn(ExperimentalComposeUiApi::class)
+    internal val writing = PlatformTextInputInterceptor { request, next ->
+        writes++
+        try { next.startInputMethod(request) } finally { writes-- }
+    }
     /** What is open comes first: the window under it does nothing by keys. */
     val isCovered get() = covers > 0 || Core.question != null || Core.home?.let { it.deletion != null || it.notice != null } == true
     /** What the list under them does with a key. */

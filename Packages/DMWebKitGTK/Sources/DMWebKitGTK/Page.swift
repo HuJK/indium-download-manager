@@ -103,6 +103,10 @@ public final class WebKitGTKPage: BrowserPage {
     public nonisolated static func view(of id: String) -> UnsafeMutableRawPointer? { PageCore.show(id) }
     /// Something lies over it: over all of it, or in places (x, y, width, height, radius).
     public nonisolated static func cover(_ id: String, whole: Bool, holes: UnsafeBufferPointer<Float>) { PageCore.cover(id, whole: whole, holes: holes) }
+    /// Whether keys are for it, or for what else is in the window.
+    public nonisolated static func keys(_ id: String, _ on: Bool) { PageCore.keys(id, on) }
+    /// The user pressed on it, which gives it the keys that were for something else.
+    @MainActor public static var takesKeys: ((String) -> Void)?
     /// What it shows now, as a picture's file; the caller frees it.
     public nonisolated static func still(of id: String, _ size: inout Int) -> UnsafeMutableRawPointer? { PageCore.still(id, &size) }
     /// Its place in the window is gone.
