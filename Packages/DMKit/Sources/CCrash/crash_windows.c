@@ -424,16 +424,20 @@ static LONG CALLBACK asked_last(EXCEPTION_POINTERS *what) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+void indium_crash_gives_up(void) {
+    if (!first())
+        return;
+    CONTEXT here;
+    RtlCaptureContext(&here);
+    write_all(SIGABRT, 0, 0);
+    // This function is of no interest; what comes after it, raise() and abort(), neither, but where they are is not known.
+    write_frames(&here, 1);
+    FlushFileBuffers(file);
+}
+
 static void (*abort_before)(int);
 static void aborted(int sig) {
-    if (first()) {
-        CONTEXT here;
-        RtlCaptureContext(&here);
-        write_all(SIGABRT, 0, 0);
-        // This function, raise() and abort() are of no interest, but where they are is not known.
-        write_frames(&here, 1);
-        FlushFileBuffers(file);
-    }
+    indium_crash_gives_up();
     signal(SIGABRT, abort_before != SIG_ERR ? abort_before : SIG_DFL);
     if (abort_before != SIG_DFL && abort_before != SIG_IGN && abort_before != SIG_ERR && abort_before != NULL)
         abort_before(sig);

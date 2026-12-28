@@ -176,7 +176,7 @@ static char *failure(JNIEnv *env, const char *what) {
     return copy != NULL ? strcpy(copy, what) : NULL;
 }
 
-char *indium_java_run(const char *library, const char *const *options, int count, const char *main_class) {
+char *indium_java_run(const char *library, const char *const *options, int count, const char *main_class, void (*gives_up)(void)) {
     Create create = load(library);
     if (create == NULL)
         return failure(NULL, "Java is missing");
@@ -186,6 +186,8 @@ char *indium_java_run(const char *library, const char *const *options, int count
         return failure(NULL, "no memory");
     for (int i = 0; i < count; i++)
         list[i].optionString = (char *) options[i];
+    if (gives_up != NULL)
+        list[count++] = (JavaVMOption) {"abort", (void *) gives_up};
     JavaVMInitArgs arguments = {.version = JNI_VERSION_10, .nOptions = count, .options = list, .ignoreUnrecognized = JNI_FALSE};
     JavaVM *made = NULL;
     JNIEnv *env = NULL;

@@ -99,7 +99,7 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 
 第一次啟動時 Windows 防火牆會問一次，因為 BitTorrent 一開程式就開始聽。按 Cancel 也能下載。
 
-還沒測過的：真的顯示卡、高解析度螢幕、中文輸入法、插件自己的網頁視窗、硬碟滿了的時候。
+還沒測過的：真的顯示卡、高解析度螢幕、中文輸入法、插件自己的網頁視窗、硬碟滿了的時候。放在中文名稱的資料夾裡可以啟動。
 
 ## 進度（2026-12-27）
 
@@ -142,6 +142,8 @@ Windows 是合併之後，從乾淨的 clone 編出來跑的；另外兩欄是�
   容器裡的 `/dev/video0`、`/dev/video1` 也通了：有顯示卡時用 Direct3D 11 解碼、Media Foundation 編碼，沒有就用軟體。
   開發機沒有顯示卡，**硬體解碼和編碼還沒跑過**（有顯示卡的電腦跑 `videotest.exe` 就知道）；Media Foundation 只用 Windows 的軟體編碼器試過 H.264。FFmpeg 自己的 DASH 讀取沒有編進去（要 libxml2）；app 自己下載 DASH 不靠它。
 - **閃退紀錄**：`CCrash/crash_windows.c`。記憶體錯誤、程式庫自己放棄、堆疊爆掉都會記下是哪個插件，下次開啟讀得到。
+  執行時產生的程式碼（Linux 環境、WebAssembly）和它呼叫的函式當掉，Windows 往上找不到路，本來會一聲不響地結束；現在先照同樣的走法走一遍，找不到路的才記（`crash.sh`）。
+  畫面的執行緒當掉由 Java 先處理，它寫完自己的報告（`Log/java-<編號>.txt`）再交給系統，兩份都有。
   兩條執行緒同時當掉時，Swift 自己的回溯會把正在寫紀錄的那條暫停，程式有時就停住不結束（31 次裡遇到 4 次）；現在另一條會叫醒它。
 - 容器問的名稱由系統的 `DnsQuery` 查（`CNameLookup`），所以 VPN 和名稱規則都算數。沒見過的紀錄類型（例如 HTTPS）回答「沒有」。
 
@@ -189,10 +191,9 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
 
 - 畫面和 app 的部分見 `Desktop/README.md`。
 - 程式沒有簽章，SmartScreen 會警告。
-- arm64：函式庫和畫面編好了，libcurl、Swift 和安裝檔還沒（要先在開發機裝 Visual Studio 的 ARM64 工具）。
+- arm64：libcurl、Swift 和安裝檔還沒（要先在開發機裝 Visual Studio 的 ARM64 工具）。畫面編好了，還沒跑過。
+  Mac 上編的函式庫 2026-12-29 在 arm64 的 Windows 上都跑過：FFmpeg、影片編解碼（`videotest.exe`，沒有顯示卡）、libtorrent、TLS、WebAssembly、ed2k；Linux 環境只載入過，還沒跑過容器。
 - 編好的 DLL（約 100 MB）以後放在哪裡給別人拿，還沒決定。
-
-已知但還沒驗證的：閃退紀錄在 Java 也在同一個程式裡的時候沒有實際當過一次（各種當法是用獨立的小程式測的）。
 
 查過原因的：
 

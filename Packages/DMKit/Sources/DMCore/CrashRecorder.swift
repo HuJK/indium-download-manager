@@ -40,6 +40,8 @@ public enum CrashRecorder {
     #if os(Windows)
     /// After another part of the program came that wants to know of crashes, too (Java).
     public static func again() { indium_crash_again() }
+    /// For one that finds out by itself that something is wrong, and is about to end it all.
+    public static let givesUp: @convention(c) () -> Void = { indium_crash_gives_up() }
     #endif
 
     /// Does the work under its label, on this thread.

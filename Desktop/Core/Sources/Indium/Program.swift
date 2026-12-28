@@ -38,7 +38,7 @@ enum Program {
         WasmEngine.translate()
         #endif
         LinuxBackend.translates = true
-        MainActor.assumeIsolated {
+        let log = MainActor.assumeIsolated {
             let files = place("INDIUM_FILES", "app/files")
             #if os(Linux)
             let places = DesktopPlatform.Places(resources: files, own: own, webProcess: place("INDIUM_WEB_PROCESS", "app/web-process"))
@@ -46,8 +46,9 @@ enum Program {
             let places = DesktopPlatform.Places(resources: files, own: own, program: place("INDIUM_LIBRARIES", ""))
             #endif
             Bridge.begin(places, opening: Array(CommandLine.arguments.dropFirst()))
+            return Bridge.shared.model.layout.supportRoot.appendingPathComponent("Log", isDirectory: true)
         }
-        screens.start { failure in
+        screens.start(log: log) { failure in
             // It ends by itself only when something is wrong; else `Bridge.end` ends all.
             MainActor.assumeIsolated { Bridge.shared.end(failure) }
         }

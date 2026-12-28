@@ -1,4 +1,5 @@
 import CIndiumDesktop
+import DMCore
 import Foundation
 
 /// Java, in this process.
@@ -19,7 +20,7 @@ struct Java: Sendable {
         #endif
     }
 
-    private var options: [String] {
+    private func options(_ log: URL) -> [String] {
         #if os(Windows)
         let separator = ";"
         #else
@@ -31,6 +32,8 @@ struct Java: Sendable {
             "--enable-native-access=ALL-UNNAMED",
             // The screens are all there is in Java: little, and mostly short-lived.
             "-XX:+UseSerialGC", "-Xms32m", "-Xmx384m", "-XX:TieredStopAtLevel=1",
+            // What it writes when native code ends the program on one of its threads: not to wherever the program was started from.
+            "-XX:ErrorFile=" + log.appendingPathComponent("java-%p.txt").nativePath,
         ] + screen + (FileManager.default.fileExists(atPath: natives.path) ? ["-Djava.library.path=" + natives.nativePath, "-Dskiko.library.path=" + natives.nativePath] : [])
     }
 
@@ -42,15 +45,23 @@ struct Java: Sendable {
         #endif
     }
 
-    /// - Parameter ended: on the main queue: what went wrong, if anything did.
-    func start(_ ended: @escaping @Sendable (String?) -> Void) {
+    /// - Parameters:
+    ///   - log: the app's folder for what it writes down.
+    ///   - ended: on the main queue: what went wrong, if anything did.
+    func start(log: URL, _ ended: @escaping @Sendable (String?) -> Void) {
         let thread = Thread {
             #if os(Windows)
             indium_keys_one_by_one()
             #endif
-            let words = options.map { strdup($0) }
+            #if os(Windows)
+            // Nobody else hears of that: then it ends all by itself.
+            let givesUp = CrashRecorder.givesUp
+            #else
+            let givesUp: (@convention(c) () -> Void)? = nil
+            #endif
+            let words = options(log).map { strdup($0) }
             let failure = words.map { UnsafePointer($0) }.withUnsafeBufferPointer {
-                indium_java_run(library.nativePath, $0.baseAddress, Int32(words.count), mainClass)
+                indium_java_run(library.nativePath, $0.baseAddress, Int32(words.count), mainClass, givesUp)
             }.map { text in
                 defer { free(text) }
                 return String(cString: text)
