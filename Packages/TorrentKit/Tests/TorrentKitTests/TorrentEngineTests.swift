@@ -958,7 +958,7 @@ final class TorrentEngineTests: XCTestCase {
         let store = TaskStore(fileURL: layout.tasksFile)
         let engine = try TorrentEngine(store: store, layout: layout, options: options)
         engines.append(engine)
-        let coordinator = TaskCoordinator(store: store, layout: layout)
+        let coordinator = TaskCoordinator(store: store, layout: layout, declarations: EngineDeclaration.builtins + [.libtorrent])
         coordinator.register(engine)
         return Client(engine: engine, store: store, layout: layout, coordinator: coordinator)
     }

@@ -10,7 +10,7 @@ import Foundation
 /// what is asked is whether this peer may be a source of this file. Servers and Kad are everybody's, like
 /// BitTorrent's DHT.
 @MainActor
-public final class Ed2kEngine: ForegroundOnlyEngine {
+public final class Ed2kEngine: ForegroundOnlyEngine, ConnectedEngine {
     public nonisolated let ref = EngineRef.ed2k
 
     /// The app was suspended, and iOS may have taken njMule's sockets back: the one it listens on and its UDP (Kad)
@@ -20,6 +20,7 @@ public final class Ed2kEngine: ForegroundOnlyEngine {
     public var idleTimeout: TimeInterval = 30
     /// How we are connected, for the task's page; nil while the engine does not run.
     public private(set) var connection: String?
+    public var connectionText: String? { connection.map { $0.isEmpty ? L("Connecting...") : $0 } }
     /// The port others can reach us at, 0 while it does not run.
     public private(set) var port = 0
 

@@ -205,7 +205,7 @@ struct NewTaskView: View {
                         }
                     }
                 } header: {
-                    if groups.count > 1 { Text("\(Self.name(of: engine)): \(group.lines.count)") }
+                    if groups.count > 1 { Text("\(name(of: engine)): \(group.lines.count)") }
                 }
             }
         }
@@ -303,12 +303,12 @@ struct NewTaskView: View {
     @ViewBuilder
     private var engineSection: some View {
         if let plan = form.givenPlan {
-            Section { LabeledContent("Engine", value: Self.name(of: plan.engine)) }
+            Section { LabeledContent("Engine", value: name(of: plan.engine)) }
         } else {
             Section {
                 Picker("Engine", selection: Binding(get: { form.engine }, set: { form.pick($0); unreadable = [] })) {
                     Text(automaticTitle).tag(String?.none)
-                    ForEach(form.choices, id: \.id) { Text(Self.name(of: $0)).tag(String?.some($0.id)) }
+                    ForEach(form.choices, id: \.id) { Text(name(of: $0)).tag(String?.some($0.id)) }
                 }
                 .disabled(form.held?.replayable == false)
             } footer: {
@@ -325,7 +325,7 @@ struct NewTaskView: View {
         if form.held != nil { return L("Take over the current download") }
         let engines = Set(form.lines.compactMap { $0.engine?.id })
         guard form.engine == nil, engines.count == 1, let lead = form.lead else { return L("Automatic") }
-        return L("Automatic - \(Self.name(of: model.coordinator.engine(lead, outside: form.spot.outside)))")
+        return L("Automatic - \(name(of: model.coordinator.engine(lead, outside: form.spot.outside)))")
     }
 
     @ViewBuilder
@@ -363,12 +363,9 @@ struct NewTaskView: View {
         model.coordinator.selector.declaration(for: handle.engine.id)?.form(with: handle.kind)?.parameters.first?.title ?? L("What's there now")
     }
 
-    static func name(of ref: EngineRef) -> String {
-        switch ref.id {
-        case EngineRef.http.id: L("HTTP (background download)")
-        case EngineRef.libtorrent.id: "BitTorrent"
-        default: ref.displayName
-        }
+    /// An engine that has a plug-in is called after it.
+    private func name(of ref: EngineRef) -> String {
+        ref == .http ? L("HTTP (background download)") : model.plugins.plugin(ref.id)?.manifest.name ?? ref.displayName
     }
 
     // MARK: Sign-in and settings (plan sections 1.7 and 7)

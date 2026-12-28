@@ -12,6 +12,13 @@ public protocol BackgroundPermitProvider: AnyObject {
     func requestPermit()
 }
 
+/// An engine with networks of its own, which says how it is connected: its tasks' pages show it.
+@MainActor
+public protocol ConnectedEngine: DownloadEngine {
+    /// In the user's words; nil while it does not run.
+    var connectionText: String? { get }
+}
+
 /// An engine that only runs while the app is in the foreground. The coordinator stops it when the
 /// app leaves the foreground and lets it pick up again when the app returns.
 @MainActor
@@ -117,6 +124,7 @@ public final class TaskCoordinator: EngineHost {
         self.store = store
         self.layout = layout
         self.selector = EngineSelector(declarations: declarations)
+        declarations.compactMap(\.links).forEach(LinkText.learn)
         self.fallbackID = fallback.id
         self.maxConcurrent = maxConcurrent
         store.onTaskChange = { [weak self] id in
@@ -155,7 +163,7 @@ public final class TaskCoordinator: EngineHost {
     }
 
     /// The app has the engine, but it could not start. What it is for is refused with the reason, and not left to one that
-    /// knows less of it (which would save a `.torrent` file as it is).
+    /// knows less of it (which would save the file its link leads to as it is).
     public func register(_ ref: EngineRef, failed why: Error) { failures[ref.id] = why }
 
     /// The same declaration as another one made it (`EngineDeclaration.gopeed`: the extensions changed).
@@ -177,6 +185,7 @@ public final class TaskCoordinator: EngineHost {
         register(engine)
         selector.declarations.removeAll { $0.ref.id == declaration.ref.id }
         selector.declarations.append(declaration)
+        declaration.links.map(LinkText.learn)
     }
 
     /// Sends `start` again for an engine's tasks that were running when the app last ended: a plugin
@@ -215,6 +224,12 @@ public final class TaskCoordinator: EngineHost {
 
     // MARK: Choosing engines
 
+    /// The engines the app has: those that are there, and those that could not start.
+    var present: EngineSelector { EngineSelector(declarations: selector.declarations.filter { engines[$0.ref.id] != nil || failures[$0.ref.id] != nil }) }
+
+    /// Whether an engine the app has wants the request for itself.
+    public func isForOneAlone(_ request: TaskRequest) -> Bool { present.isForOneAlone(request) }
+
     /// The engines that are there.
     public var available: EngineSelector { EngineSelector(declarations: selector.declarations.filter { engines[$0.ref.id] != nil }) }
 
@@ -223,7 +238,7 @@ public final class TaskCoordinator: EngineHost {
         !["http", "https", "about", "blob", "data", "javascript"].contains(url.scheme?.lowercased() ?? "") && available.takesAddresses(like: url)
     }
 
-    /// Picks the engine for new work. Engines that are declared but not registered (libtorrent
+    /// Picks the engine for new work. Engines that are declared but not registered (one that
     /// failed to start) are not offered.
     public func select(_ choice: EngineChoice, for requests: [TaskRequest], handle: TaskHandleKind? = nil) throws -> EngineSelection {
         return try available.select(choice, for: requests, handle: handle)

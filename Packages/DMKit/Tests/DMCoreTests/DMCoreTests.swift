@@ -30,6 +30,8 @@ final class MatchPatternTests: XCTestCase {
         let magnet = MatchPattern("magnet:?xt=urn:btih:*")!
         XCTAssertTrue(magnet.matches(URL(string: "magnet:?xt=urn:btih:abc&dn=x")!))
         XCTAssertFalse(magnet.matches(URL(string: "https://a.test/?xt=urn:btih:abc")!))
+        XCTAssertTrue(MatchPattern("idk:*")!.matches(URL(string: "idk:?a")!))
+        XCTAssertNil(MatchPattern("localhost:8080/*"))
         XCTAssertTrue(MatchPattern("<all_urls>")!.matches(URL(string: "https://a.b/c")!))
         XCTAssertNil(MatchPattern("https://a*b.com/"))
         XCTAssertNil(MatchPattern("no-scheme"))

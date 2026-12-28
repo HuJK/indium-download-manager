@@ -489,11 +489,11 @@ final class TaskQueueTests: XCTestCase {
     }
 
     func testForegroundOnlyTasksKeepWaitingInTheBackground() async {
-        let fg = FakeForegroundEngine(.libtorrent, store: store)
+        let fg = FakeForegroundEngine(.swarm, store: store)
         coordinator.register(fg)
         let a = task("a"), b = task("b")
         for t in [a, b] { coordinator.add(t) }
-        let torrent = task("t", engine: .libtorrent)
+        let torrent = task("t", engine: .swarm)
         let file = task("f")
         coordinator.add(torrent)
         coordinator.add(file)
@@ -683,7 +683,7 @@ final class BackgroundPermitTests: XCTestCase {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("permit-\(UUID().uuidString)")
         store = TaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
         coordinator = TaskCoordinator(store: store)
-        torrents = FakeForegroundEngine(.libtorrent, store: store)
+        torrents = FakeForegroundEngine(.swarm, store: store)
         http = ContractEngine(.http, store: store)
         coordinator.register(torrents)
         coordinator.register(http)
@@ -696,7 +696,7 @@ final class BackgroundPermitTests: XCTestCase {
     func testStartingForegroundOnlyWorkAsksForAPermit() {
         coordinator.add(task("f"))
         XCTAssertEqual(permits.requests, 0, "background-capable work needs none")
-        coordinator.add(task("t", engine: .libtorrent))
+        coordinator.add(task("t", engine: .swarm))
         XCTAssertEqual(permits.requests, 1)
         XCTAssertEqual(coordinator.foregroundOnlyWork.map(\.title), ["t"])
     }
@@ -704,7 +704,7 @@ final class BackgroundPermitTests: XCTestCase {
     /// The system's progress is the only one shown while a permit is held: it is about every download, until the last.
     func testThePermitIsHeldForEveryDownloadGoingOn() {
         coordinator.maxConcurrent = 2
-        for made in [task("f"), task("t", engine: .libtorrent), task("waits")] { coordinator.add(made) }
+        for made in [task("f"), task("t", engine: .swarm), task("waits")] { coordinator.add(made) }
         XCTAssertEqual(Set(coordinator.permitWork.map(\.title)), ["f", "t"])
         coordinator.engine(store.tasks.first { $0.title == "t" }!.id, state: .completed)
         XCTAssertTrue(coordinator.foregroundOnlyWork.isEmpty)
@@ -714,7 +714,7 @@ final class BackgroundPermitTests: XCTestCase {
     }
 
     func testWithAPermitEnginesKeepRunningUntilItEnds() {
-        coordinator.add(task("t", engine: .libtorrent))
+        coordinator.add(task("t", engine: .swarm))
         coordinator.appDidEnterBackground()
         XCTAssertFalse(torrents.calls.contains("background"), "the permit keeps it going")
         permits.isActive = false
@@ -723,14 +723,14 @@ final class BackgroundPermitTests: XCTestCase {
     }
 
     func testWithoutAPermitEnginesStopAsBefore() {
-        coordinator.add(task("t", engine: .libtorrent))
+        coordinator.add(task("t", engine: .swarm))
         permits.isActive = false
         coordinator.appDidEnterBackground()
         XCTAssertEqual(torrents.calls.last, "background")
     }
 
     func testAPermitEndingInTheForegroundStopsNothing() {
-        coordinator.add(task("t", engine: .libtorrent))
+        coordinator.add(task("t", engine: .swarm))
         coordinator.backgroundPermitEnded()
         XCTAssertFalse(torrents.calls.contains("background"))
     }
@@ -738,7 +738,7 @@ final class BackgroundPermitTests: XCTestCase {
     /// Two things can keep the app running (iOS 26's permit, the Picture in Picture window): the engines stop when
     /// the last one ends.
     func testAPermitEndingWhileSomethingElseKeepsTheAppRunningStopsNothing() {
-        coordinator.add(task("t", engine: .libtorrent))
+        coordinator.add(task("t", engine: .swarm))
         coordinator.appDidEnterBackground()
         coordinator.backgroundPermitEnded()
         XCTAssertFalse(torrents.calls.contains("background"))
@@ -748,7 +748,7 @@ final class BackgroundPermitTests: XCTestCase {
     }
 
     func testAPermitThatComesAfterTheAppLeftStartsWhatStopped() {
-        coordinator.add(task("t", engine: .libtorrent))
+        coordinator.add(task("t", engine: .swarm))
         permits.isActive = false
         coordinator.appDidEnterBackground()
         coordinator.backgroundPermitBegan()
@@ -761,7 +761,7 @@ final class BackgroundPermitTests: XCTestCase {
     func testQueuedForegroundOnlyWorkStartsInTheBackgroundOnlyWithAPermit() async {
         coordinator.maxConcurrent = 1
         coordinator.add(task("f"))
-        coordinator.add(task("t", engine: .libtorrent))
+        coordinator.add(task("t", engine: .swarm))
         let queued = store.tasks.first { $0.title == "t" }!.id
         coordinator.appDidEnterBackground()
         coordinator.engine(store.tasks.first { $0.title == "f" }!.id, state: .completed)
@@ -776,7 +776,7 @@ final class BackgroundPermitTests: XCTestCase {
     func testNoPermitIsAskedForFromTheBackground() async {
         coordinator.maxConcurrent = 1
         coordinator.add(task("f"))
-        coordinator.add(task("t", engine: .libtorrent))
+        coordinator.add(task("t", engine: .swarm))
         coordinator.appDidEnterBackground()
         permits.requests = 0
         coordinator.engine(store.tasks.last!.id, state: .completed)

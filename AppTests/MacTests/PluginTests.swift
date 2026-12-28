@@ -7,6 +7,20 @@ import XCTest
 final class PluginTests: XCTestCase {
     private var model: AppModel { .shared }
 
+    /// What the full edition's two parts bring along (AppTests/MacStoreTests has the opposite).
+    func testLinksAndFilesOfBothParts() throws {
+        let hash = "0123456789abcdef0123456789abcdef"
+        for (link, engine, name) in [("magnet:?xt=urn:btih:\(hash)01234567&dn=A%20film", "builtin/libtorrent", "A film"), ("https://a.test/x.torrent", "builtin/libtorrent", "x.torrent"),
+                                     ("ed2k://|file|a b.bin|7|\(hash)|/", "builtin/ed2k", "a b.bin")] {
+            let url = try XCTUnwrap(LinkText.url(link))
+            XCTAssertEqual(model.coordinator.engines(for: TaskRequest(url: url)).first?.ref.id, engine, link)
+            XCTAssertEqual(FileNames.name(from: url), name)
+            XCTAssertEqual(LinkText.text(of: url), link)
+        }
+        XCTAssertEqual(model.fileEndings, ["emulecollection", "torrent"])
+        XCTAssertEqual(["builtin/libtorrent", "builtin/ed2k"].map { model.plugins.plugin($0)?.manifest.name }, ["BitTorrent", "ed2k"])
+    }
+
     /// A program for Linux, in the app with its own signature: that says whether it may run as the Mac's own code.
     func testLinux() async throws {
         try Stage.requireOwnHome()

@@ -102,7 +102,7 @@ public struct EnginePlan: Sendable {
     public var files: [ResolvedFile] {
         guard var files = answer.files else {
             return [ResolvedFile(name: offer.name.map { FileNames.sanitize($0) } ?? FileNames.name(from: offer.request.url) ?? "",
-                                 size: offer.size ?? Ed2kLink(offer.request.url)?.size, request: offer.request)]
+                                 size: offer.size ?? LinkText.file(of: offer.request.url)?.size, request: offer.request)]
         }
         // Whoever asked for one file named it.
         if !isFolder, files.count == 1, offer.file == nil, let name = offer.name, !name.isEmpty { files[0].name = FileNames.sanitize(name) }
@@ -270,7 +270,7 @@ extension TaskCoordinator {
     /// The engines an address, or a file of this name, may be for, best first.
     /// - Parameter builtInOnly: a page or a plug-in asks: nobody's plug-in hears of it, unless it is named.
     public func engines(for request: TaskRequest, file: String? = nil, builtInOnly: Bool = false) -> [EngineDeclaration] {
-        (file.map(selector.candidates(forFile:)) ?? selector.candidates(for: [request])).filter {
+        (file.map(present.candidates(forFile:)) ?? present.candidates(for: [request])).filter {
             isRegistered($0.ref) && (!builtInOnly || $0.ref.id.hasPrefix("builtin/") && $0.ref.id != EngineRef.gopeed.id)
         }
     }
@@ -309,8 +309,9 @@ extension TaskCoordinator {
             candidates = engines(for: offer.request, file: offer.file?.name, builtInOnly: open.builtInOnly)
         }
         var failure: (engine: EngineDeclaration, error: Error)?
+        let alone = isForOneAlone(offer.request)
         for candidate in candidates {
-            if let failed = failure?.engine, candidate.match(offer.request) < failed.match(offer.request) { break }
+            if let failed = failure?.engine, candidate.match(offer.request, alone: alone) < failed.match(offer.request, alone: alone) { break }
             guard let engine = engine(for: candidate.ref) else { continue }
             asking?(candidate.ref)
             var own = offer

@@ -2,21 +2,28 @@ import Foundation
 
 /// One kind of request an engine takes: a URL scheme, optionally narrowed to file extensions.
 public struct EngineAcceptRule: Hashable, Sendable {
-    /// Lowercased URL schemes ("https", "magnet").
+    /// Lowercased URL schemes ("https").
     public var schemes: Set<String>
-    /// Lowercased path extensions without the dot ("torrent"); nil means any path.
+    /// Lowercased path extensions without the dot ("m3u8"); nil means any path.
     public var extensions: Set<String>?
+    /// Such a request is for this engine and nobody else: who only has a part in others' tasks
+    /// (`EngineDeclaration.joins`) stays out of it.
+    public var alone: Bool
 
-    public init(schemes: Set<String>, extensions: Set<String>? = nil) {
+    public init(schemes: Set<String>, extensions: Set<String>? = nil, alone: Bool = false) {
         self.schemes = Set(schemes.map { $0.lowercased() })
         self.extensions = extensions.map { Set($0.map { $0.lowercased() }) }
+        self.alone = alone
     }
+
+    /// Any address.
+    static let anything = EngineAcceptRule(schemes: ["*"])
 
     /// How specifically this rule matches the request: 0 = no match, 1 = by scheme,
     /// 2 = by scheme and extension. A rule that names the file type wins over a generic one, so a
-    /// link to a `.torrent` file goes to BitTorrent rather than being saved as a file.
+    /// link to a playlist goes to the engine for streams rather than being saved as a file.
     public func match(_ request: TaskRequest) -> Int {
-        guard let scheme = request.url.scheme?.lowercased(), schemes.contains(scheme) else { return 0 }
+        guard let scheme = request.url.scheme?.lowercased(), schemes.contains(scheme) || schemes.contains("*") else { return 0 }
         guard let extensions else { return 1 }
         return extensions.contains(request.url.pathExtension.lowercased()) ? 2 : 0
     }
@@ -52,6 +59,12 @@ public struct EngineDeclaration: Hashable, Sendable {
     /// Requests the engine takes only when it is named: a plugin engine takes the tasks its own
     /// operation logic resolved, whatever their URLs, but is never picked for them automatically.
     public var namedOnly: [EngineAcceptRule]
+    /// Reads the links it takes.
+    public var links: LinkReader?
+    /// What its subtasks are given, unless who asks for them says otherwise.
+    public var subtaskOptions: [String: JSONValue] = [:]
+    /// The files of its own library, on each system: threads of its own begin there, which nobody else is to blame for.
+    public var libraries: Set<String> = []
 
     public init(ref: EngineRef, accepts: [EngineAcceptRule], capabilities: EngineCapabilities,
                 forms: [EngineForm] = [.request], patterns: [String] = [], namedOnly: [EngineAcceptRule] = []) {
@@ -78,7 +91,8 @@ public struct EngineDeclaration: Hashable, Sendable {
 
     /// 0 when the engine cannot take the request, otherwise how specifically it matches
     /// (4 = by a URL pattern).
-    public func match(_ request: TaskRequest, named: Bool = false) -> Int {
+    /// - Parameter alone: somebody wants such requests for themselves (`EngineAcceptRule.alone`).
+    public func match(_ request: TaskRequest, named: Bool = false, alone: Bool = false) -> Int {
         if request.body != nil, !capabilities.requestBody { return 0 }
         if !request.connection.isEmpty {
             let form = form(with: nil)?.parameters ?? []
@@ -86,7 +100,7 @@ public struct EngineDeclaration: Hashable, Sendable {
         }
         let url = request.rawURL ?? request.url
         if patterns.contains(where: { MatchPattern($0)?.matches(url) ?? false }) { return 4 }
-        if joins.contains(where: { MatchPattern($0)?.matches(url) ?? false }), url.pathExtension.lowercased() != "torrent" { return 3 }
+        if !alone, joins.contains(where: { MatchPattern($0)?.matches(url) ?? false }) { return 3 }
         let score = accepts.map { $0.match(request) }.max() ?? 0
         if score == 0, named { return namedOnly.map { $0.match(request) }.max() ?? 0 }
         return score
@@ -128,22 +142,12 @@ extension EngineDeclaration {
 
     /// For what the system's client cannot do: a proxy of its own, a browser's fingerprint, any certificate.
     /// Automatic choice comes to it only then, because it stops with the app.
-    public static let libcurl = EngineDeclaration(
-        ref: .libcurl, accepts: [EngineAcceptRule(schemes: ["http", "https"])],
-        capabilities: EngineCapabilities(background: false, resume: true, requestBody: true), forms: [.connection.several])
-
-    public static let libtorrent = EngineDeclaration(
-        ref: .libtorrent,
-        accepts: [EngineAcceptRule(schemes: ["magnet"]),
-                  EngineAcceptRule(schemes: ["http", "https"], extensions: ["torrent"])],
-        capabilities: EngineCapabilities(background: false, resume: true, requestBody: false),
-        forms: [.get, .file(["torrent"])])
-
-    /// Links to files; the name and the size are in them.
-    public static let ed2k = EngineDeclaration(
-        ref: .ed2k, accepts: [EngineAcceptRule(schemes: [Ed2kLink.scheme])],
-        capabilities: EngineCapabilities(background: false, resume: true, requestBody: false),
-        forms: [.link.several, .file(["emulecollection"])])
+    public static let libcurl: EngineDeclaration = {
+        var made = EngineDeclaration(ref: .libcurl, accepts: [EngineAcceptRule(schemes: ["http", "https"])],
+                                     capabilities: EngineCapabilities(background: false, resume: true, requestBody: true), forms: [.connection.several])
+        made.libraries = ["IndiumCurl", "indiumcurl.dll", "libindiumcurl.so"]
+        return made
+    }()
 
     /// WKDownload: only takes downloads a web view already started.
     public static let webObject = EngineDeclaration(
@@ -160,7 +164,7 @@ extension EngineDeclaration {
         var made = EngineDeclaration(ref: .gopeed, accepts: [], capabilities: EngineCapabilities(background: false, resume: true, requestBody: true),
                                      forms: [.connection, .handle(.content, "content", L("Content made by the plug-in"))],
                                      patterns: urls([GopeedCompat.resolveEvent]),
-                                     namedOnly: [EngineAcceptRule(schemes: ["http", "https", "blob", "magnet", "ed2k"])])
+                                     namedOnly: [.anything])
         made.joins = urls(GopeedCompat.taskEvents)
         return made
     }
@@ -177,8 +181,9 @@ extension EngineDeclaration {
         capabilities: EngineCapabilities(background: true, resume: true, requestBody: false),
         forms: [.get], namedOnly: [EngineAcceptRule(schemes: ["http", "https"])])
 
-    /// The built-in engines, in the order used to break ties.
-    public static let builtins: [EngineDeclaration] = [.http, .libcurl, .hls, .libtorrent, .ed2k, .webObject, .webMSE, .gopeed]
+    /// The core's own engines, in the order used to break ties. The app adds those of its other parts (TorrentKit, Ed2kKit),
+    /// which bring their declarations along.
+    public static let builtins: [EngineDeclaration] = [.http, .libcurl, .hls, .webObject, .webMSE, .gopeed]
 }
 
 /// How the engine for new work is chosen (the `engine` field of a task draft).
@@ -209,15 +214,19 @@ public struct EngineSelector: Sendable {
         return declarations.first { $0.ref.id == id }
     }
 
+    /// Whether an engine wants the request for itself.
+    public func isForOneAlone(_ request: TaskRequest) -> Bool { declarations.contains { $0.accepts.contains { $0.alone && $0.match(request) > 0 } } }
+
     /// Engines that take every request, best first: the most specific match, then engines that run
     /// in the background, then declaration order. Engines that only take a handle are left out, and for several requests
     /// those that take one address.
     public func candidates(for requests: [TaskRequest]) -> [EngineDeclaration] {
         guard !requests.isEmpty else { return [] }
+        let alone = requests.map(isForOneAlone)
         let scored: [(offset: Int, decl: EngineDeclaration, score: Int)] = declarations.enumerated().compactMap {
             guard $0.element.madeByHand, requests.count == 1 || $0.element.takesSeveral else { return nil }
             let decl = $0.element
-            let scores = requests.map { decl.match($0) }
+            let scores = zip(requests, alone).map { decl.match($0, alone: $1) }
             guard let worst = scores.min(), worst > 0 else { return nil }
             return ($0.offset, $0.element, worst)
         }
@@ -282,7 +291,7 @@ public struct EngineSelector: Sendable {
 
 public enum EngineSelectionError: Error, Equatable, LocalizedError {
     case noEngine
-    /// No engine there is takes such addresses: how it begins (`ed2k://`).
+    /// No engine there is takes such addresses: how it begins (`demo://`).
     case unknownScheme(String)
     /// ... or such files: the ending with its dot, or the name of one that has none.
     case unknownFileType(String)

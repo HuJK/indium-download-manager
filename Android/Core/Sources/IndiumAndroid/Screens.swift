@@ -187,7 +187,7 @@ struct TaskScreen: Encodable {
         facts = [Fact(L("Status"), it.state.label)]
         if let phase = model.store.liveProgress[id]?.phase, !phase.isEmpty, it.state == .downloading { facts.append(Fact(L("Stage"), phase)) }
         if let rate = model.rateText([it]) { facts.append(Fact(L("Speed"), rate)) }
-        if it.engine == .ed2k, it.isActive, let connection = model.ed2kConnection { facts.append(Fact(L("Connections"), connection)) }
+        if let connection = model.connection(of: it) { facts.append(Fact(L("Connections"), connection)) }
         facts += [Fact(L("Engine"), it.engine.displayName), Fact(L("Type"), it.kind == .file ? L("File") : it.kind == .folder ? L("Folder") : L("Decided when done"))]
         if let plugin = it.source.pluginID { facts.append(Fact(L("From Plug-in"), model.plugins.plugin(plugin)?.manifest.name ?? plugin)) }
         if let origin = it.source.originURL { facts.append(Fact(L("From Address"), LinkText.text(of: origin))) }

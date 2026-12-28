@@ -24,7 +24,7 @@ public struct EngineRef: Codable, Hashable, Sendable {
             ?? EngineRef(id: id, displayName: c.decode(String.self, forKey: .displayName), backgroundCapable: c.decode(Bool.self, forKey: .backgroundCapable))
     }
 
-    static let builtins = [http, webObject, hls, webMSE, libcurl, libtorrent, ed2k, gopeed]
+    static let builtins = [http, webObject, hls, webMSE, libcurl, gopeed]
 
     /// HTTP(S) downloads: a background URLSession on Apple platforms (`URLSessionEngine`), libcurl
     /// elsewhere (`HTTPDownloadEngine`).
@@ -44,10 +44,6 @@ public struct EngineRef: Codable, Hashable, Sendable {
     public static let webMSE = EngineRef(id: "builtin/webmse", displayName: L("MSE Recording"), backgroundCapable: false)
     /// HTTP through libcurl (DMCurl), with a proxy, a browser's fingerprint or any certificate. Foreground only on iOS.
     public static let libcurl = EngineRef(id: "builtin/libcurl", displayName: "libcurl", backgroundCapable: false)
-    /// BitTorrent (libtorrent, in TorrentKit). Foreground only on iOS.
-    public static let libtorrent = EngineRef(id: "builtin/libtorrent", displayName: "libtorrent", backgroundCapable: false)
-    /// The ed2k and Kad networks (njMule, in Ed2kKit). Foreground only on iOS; the full edition has it.
-    public static let ed2k = EngineRef(id: "builtin/ed2k", displayName: "ed2k", backgroundCapable: false)
     /// The Task every Gopeed extension shares: it runs their event scripts and downloads with subtasks.
     public static let gopeed = EngineRef(id: "builtin/gopeed", displayName: "Gopeed", backgroundCapable: false)
 }

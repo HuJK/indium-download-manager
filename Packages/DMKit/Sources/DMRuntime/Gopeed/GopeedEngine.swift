@@ -103,7 +103,7 @@ public final class GopeedEngine: ForegroundOnlyEngine {
             if let failure { throw failure }
             // Extensions that only change tasks (a proxy for every address) see a link nobody works out, too: in Gopeed
             // any link is a task they hear of.
-            guard request.url.pathExtension.lowercased() != "torrent",
+            guard coordinator?.isForOneAlone(request) != true,
                   let host = extensions.first(where: { host in GopeedCompat.taskEvents.contains { host.handles(event: $0, request: request) } }) else { return nil }
             var answer = EngineAnswer()
             answer.plugin = host.plugin?.id

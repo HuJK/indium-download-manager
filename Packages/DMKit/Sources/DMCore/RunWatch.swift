@@ -35,12 +35,15 @@ public final class RunWatch {
 
     /// - Parameters:
     ///   - about: the app's version and build.
+    ///   - engines: those the app has.
     ///   - boot: when the device was started (seconds).
-    public init(folder: URL, about: String, boot: Int = RunWatch.boot) {
+    public init(folder: URL, about: String, engines: [EngineDeclaration] = EngineDeclaration.builtins, boot: Int = RunWatch.boot) {
         state = folder.appendingPathComponent("run.json")
         record = folder.appendingPathComponent("crash.txt")
         let last = (try? Data(contentsOf: state)).flatMap { try? JSONDecoder().decode(Run.self, from: $0) }
-        crash = (try? String(contentsOf: record, encoding: .utf8)).flatMap(CrashReport.init)
+        var crash = (try? String(contentsOf: record, encoding: .utf8)).flatMap(CrashReport.init)
+        crash?.engines = engines
+        self.crash = crash
         run = Run(about: about, boot: boot)
         if let crash, crash.after < Self.soon { run.soonEnded = (last?.soonEnded ?? 0) + 1 }
         isRepeated = run.soonEnded > 1

@@ -423,7 +423,7 @@ Android 給的是 `content://`，不是路徑；引擎只認路徑。`files.c` �
 
 - 引擎是 njMule 的 `njmule-engine`（GPL-3.0-or-later，固定 commit），`scripts/build-ed2k.sh` 編成動態 framework `Ed2k.xcframework`，app 和它之間是 C 的接口（`Bridge/ed2kbridge.h`）。
 - 每個檔案的防火牆：建置時改三個檔案（`patch/apply.py`，位置對不上就停），來源先問過這個檔案的規則才會加入。整個引擎的規則（使用者在 `builtin/ed2k` 的防火牆設定）在關卡問。
-- `ed2k://|file|…|/` 不是合法的網址，存成 `ed2k:<整條編碼>`，畫面上顯示原本的樣子（`Ed2kLink`、`LinkText`）。大小和檔名在連結裡。
+- `ed2k://|file|…|/` 不是合法的網址，存成 `ed2k:<整條編碼>`，畫面上顯示原本的樣子（`LinkText`，任何 scheme 都一樣）。大小和檔名在連結裡，由 `Ed2kLink`（Ed2kKit）讀。
 - 有任務才啟動，沒有就停。設定在 `App/BuiltinPlugins/ed2k`：速度、連線數、埠、Kad。
 
 ### 被暫停過之後（`SuspensionWatch`，DMCore）
@@ -517,7 +517,20 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
 
 ### 選引擎（`EngineSelector`，DMCore）
 
-每個內建引擎有一份宣告（`EngineDeclaration`）：吃哪些網址（scheme，可以再限定副檔名）、能不能背景、能不能續傳、能不能送請求內容。
+每個引擎有一份宣告（`EngineDeclaration`）：吃哪些網址（scheme，可以再限定副檔名）、能不能背景、能不能續傳、能不能送請求內容。
+
+- 宣告跟著引擎走。DMCore 只有自己的（`EngineDeclaration.builtins`）；BitTorrent 和 ed2k 的在 `TorrentKit`、`Ed2kKit`，
+  `BuildFlavor.engines` 把這個版本裝了的加起來，交給 `TaskCoordinator`。多一種協定不用改共用程式。
+- 宣告裡還有這些，共用程式才不必認得是誰：
+
+| 欄位 | 用途 |
+|---|---|
+| `links`（`LinkReader`） | 從連結讀檔名和大小（磁力的 `dn`、ed2k 的檔名和大小） |
+| `EngineAcceptRule.alone` | 這種網址只給它。只插手別人任務的 Gopeed 擴充（設代理之類）不碰，例如 `.torrent` |
+| `subtaskOptions` | 當子任務時的預設，例如 BitTorrent 不做種 |
+| `libraries` | 自己的函式庫在各系統的檔名，用來看閃退是誰的 |
+
+- 引擎有自己的網路時實作 `ConnectedEngine`，任務頁面顯示它說的連線狀況。
 
 | 寫法 | 行為 |
 |---|---|

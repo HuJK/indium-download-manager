@@ -11,12 +11,5 @@ extension AppModel {
 
     /// The user's rules for ed2k as a whole (Firewall settings of `builtin/ed2k`).
     static func applyEd2kFirewall(_ plugins: PluginRegistry) { Ed2kEngine.apply(plugins.plugin(EngineRef.ed2k.id)?.firewall ?? FirewallRules()) }
-
-    /// How the engine is connected, for a task's page; nil while it does not run.
-    var ed2kConnection: String? { ed2kEngine.connection.map { $0.isEmpty ? L("Connecting...") : $0 } }
-}
-#else
-extension AppModel {
-    var ed2kConnection: String? { nil }
 }
 #endif

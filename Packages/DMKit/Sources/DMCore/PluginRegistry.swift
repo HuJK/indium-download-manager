@@ -85,7 +85,7 @@ public final class PluginRegistry {
     @ObservationIgnored public var onFirewallChange: ((String) -> Void)?
     @ObservationIgnored private var policies: [String: LivePolicy] = [:]
     /// Built-in plugins this build leaves out (their manifest ids).
-    @ObservationIgnored private let excludedBuiltins: Set<String>
+    @ObservationIgnored private let engines: Set<String>?
     /// Plugins the user turned off: they resolve nothing and their engines take no new tasks.
     public private(set) var disabled: Set<String> = []
     /// The lowest version each market still allows, by full plugin id ("<market>/<id>"), from the
@@ -119,11 +119,11 @@ public final class PluginRegistry {
     }
 
     public init(layout: StorageLayout, builtinDirectory: URL?, preinstalled: Preinstalled? = nil, secrets: SecretStore? = nil,
-                excludedBuiltins: Set<String> = [], languages: [String] = Locale.appLanguages) {
+                engines: Set<String>? = nil, languages: [String] = Locale.appLanguages) {
         self.languages = languages
         self.layout = layout
         self.builtinDirectory = builtinDirectory
-        self.excludedBuiltins = excludedBuiltins
+        self.engines = engines
         self.secrets = secrets
         reload()
         if let preinstalled { install(preinstalled) }
@@ -159,7 +159,7 @@ public final class PluginRegistry {
         var found: [InstalledPlugin] = []
         if let builtinDirectory {
             found += scan(builtinDirectory, namespace: "builtin", builtin: true)
-                .filter { !excludedBuiltins.contains($0.manifest.id) }
+                .filter { engines?.contains($0.id) ?? true }
         }
         let fm = FileManager.default
         if let namespaces = try? fm.contentsOfDirectory(at: layout.pluginsDir, includingPropertiesForKeys: nil) {

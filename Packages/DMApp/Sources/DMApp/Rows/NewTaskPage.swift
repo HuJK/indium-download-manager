@@ -44,12 +44,9 @@ final class NewTaskPage {
     private func push(_ other: FormPage) { program.places.push(other, over: page.id) }
     private func name(ofPlugin id: String?) -> String? { id.flatMap { model.plugins.plugin($0)?.manifest.name } }
 
-    static func name(of ref: EngineRef) -> String {
-        switch ref.id {
-        case EngineRef.http.id: L("HTTP (background download)")
-        case EngineRef.libtorrent.id: "BitTorrent"
-        default: ref.displayName
-        }
+    /// An engine that has a plug-in is called after it.
+    private func name(of ref: EngineRef) -> String {
+        ref == .http ? L("HTTP (background download)") : model.plugins.plugin(ref.id)?.manifest.name ?? ref.displayName
     }
 
     private var content: Form {
@@ -145,7 +142,7 @@ final class NewTaskPage {
         let groups = form.groups, isOnly = form.units.count == 1
         return groups.compactMap { group in
             guard let engine = group.engine else { return nil }
-            return Group(groups.count > 1 ? "\(Self.name(of: engine)): \(group.lines.count)" : nil) {
+            return Group(groups.count > 1 ? "\(name(of: engine)): \(group.lines.count)" : nil) {
                 Row.toggle(L("Merge into One Task"), form.merges(engine)) { self.form.merge(engine, $0) }.with { $0.key = "merge/" + engine.id }
                 // The only task's folder is named with the rest of it.
                 if form.merges(engine), !isOnly { Row.field(L("Folder Name"), form.folders[engine.id] ?? "", hint: form.defaultName(group), key: "folder/" + engine.id) { self.form.folders[engine.id] = $0 } }
@@ -209,16 +206,16 @@ final class NewTaskPage {
     // MARK: The engine, and what it is given
 
     private var engine: Group {
-        if let plan = form.givenPlan { return Group { Row.fact(L("Engine"), Self.name(of: plan.engine)) } }
+        if let plan = form.givenPlan { return Group { Row.fact(L("Engine"), name(of: plan.engine)) } }
         let held = form.held
         let note = held.map { !$0.replayable ? L("Only the copy the page gave can be downloaded.") : form.takesHeld ? L("To change the address, headers or cookies, choose an engine to request it again.")
             : L("It will be requested again, and the current download is dropped.") }
         var automatic = L("Automatic")
         if held != nil { automatic = L("Take over the current download") } else if form.engine == nil, Set(form.lines.compactMap { $0.engine?.id }).count == 1, let lead = form.lead {
-            automatic = L("Automatic - \(Self.name(of: model.coordinator.engine(lead, outside: form.spot.outside)))")
+            automatic = L("Automatic - \(name(of: model.coordinator.engine(lead, outside: form.spot.outside)))")
         }
         return Group(note: note) {
-            Row.pick(L("Engine"), [.init(id: nil, title: automatic)] + form.choices.map { .init(id: $0.id, title: Self.name(of: $0)) }, form.engine, isEnabled: held?.replayable != false) {
+            Row.pick(L("Engine"), [.init(id: nil, title: automatic)] + form.choices.map { .init(id: $0.id, title: name(of: $0)) }, form.engine, isEnabled: held?.replayable != false) {
                 self.form.pick($0)
                 (self.unreadable, self.drafts) = ([], [:])
             }

@@ -134,13 +134,18 @@ final class CrashTests: XCTestCase {
     }
 
     func testLibrariesOfTheirOwn() throws {
-        func report(_ lines: String...) throws -> CrashReport { try XCTUnwrap(CrashReport((["signal 11"] + lines).joined(separator: "\n"))) }
-        XCTAssertEqual(try report("frame 0x10 - libsystem_malloc.dylib", "frame 0x20 - Ed2k").cause, .engine("builtin/ed2k", task: nil))
+        func report(_ lines: String...) throws -> CrashReport {
+            var report = try XCTUnwrap(CrashReport((["signal 11"] + lines).joined(separator: "\n")))
+            report.engines = EngineDeclaration.withMadeUp
+            return report
+        }
+        XCTAssertEqual(try report("frame 0x10 - libsystem_malloc.dylib", "frame 0x20 - Flock").cause, .engine("builtin/flock", task: nil))
+        for name in ["IndiumCurl", "indiumcurl.dll", "libindiumcurl.so"] { XCTAssertEqual(try report("frame 0x20 - \(name)").cause, .engine("builtin/libcurl", task: nil)) }
         let ffmpeg = "running ffmpeg\tmarket/a\t"
         XCTAssertEqual(try report("frame 0x20 - IndiumMedia", ffmpeg, "running js\tmarket/b\t").cause, .plugin("market/a"))
         XCTAssertEqual(try report("frame 0x20 - IndiumMedia", ffmpeg, "running ffmpeg\tmarket/b\t").cause, .unknown)
         XCTAssertEqual(try report("frame 0x20 - Indium", ffmpeg).cause, .unknown)
-        XCTAssertEqual(try report("label builtin/libtorrent\t\t").cause, .engine("builtin/libtorrent", task: nil))
+        XCTAssertEqual(try report("label builtin/swarm\t\t").cause, .engine("builtin/swarm", task: nil))
         XCTAssertNil(CrashReport(""))
         XCTAssertNil(CrashReport("about Indium 1\n"))
     }

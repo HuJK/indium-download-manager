@@ -1,7 +1,7 @@
 import Foundation
 
 /// Chrome-extension style URL match pattern, as used by Gopeed's `scripts[].match.urls`.
-/// Grammar: `<all_urls>` | `<scheme>://<host><path>` | `magnet:<pattern>`
+/// Grammar: `<all_urls>` | `<scheme>://<host><path>` | `<scheme>:?<rest>`
 ///   scheme: `*` (http or https), `http`, `https`, `ftp`, ...
 ///   host:   `*` | `*.<domain>` | `<domain>`   (`*.<domain>` also matches `<domain>` itself)
 ///   path:   starts with `/`, `*` matches any run of characters. Like Gopeed, only the path is
@@ -9,11 +9,12 @@ import Foundation
 ///           `/watch/*` matches `/watch?v=1`. Page scripts (`PluginPageScript`, userscripts'
 ///           `@match`) are made with `query: true`: there, as in Chrome, a path with a `?` in it is
 ///           compared with the path and the query (`/search?q=*`).
-///   magnet: `*` matches any run of the text after `magnet:` (`magnet:?xt=urn:btih:*`).
+///   rest:   `*` matches any run of the text after the scheme (`magnet:?xt=urn:btih:*`, `magnet:*`).
 public struct MatchPattern: Hashable, Sendable, CustomStringConvertible {
     public let raw: String
     private let allURLs: Bool
-    private let magnet: String?
+    /// Of links that have no host: what comes after the scheme.
+    private let rest: String?
     private let scheme: String
     private let host: String
     private let path: String
@@ -24,17 +25,17 @@ public struct MatchPattern: Hashable, Sendable, CustomStringConvertible {
         comparesQuery = query
         if raw == "<all_urls>" {
             allURLs = true
-            magnet = nil
+            rest = nil
             scheme = "*"; host = "*"; path = "/*"
             return
         }
         allURLs = false
-        if raw.lowercased().hasPrefix("magnet:"), !raw.hasPrefix("magnet://") {
-            magnet = String(raw.dropFirst("magnet:".count))
-            scheme = "magnet"; host = ""; path = ""
+        if let found = raw.range(of: #"^[a-z][a-z0-9+-]*:(?=[?*])"#, options: [.regularExpression, .caseInsensitive]) {
+            rest = String(raw[found.upperBound...])
+            scheme = raw[found].dropLast().lowercased(); host = ""; path = ""
             return
         }
-        magnet = nil
+        self.rest = nil
         guard let sep = raw.range(of: "://") else { return nil }
         let scheme = String(raw[..<sep.lowerBound]).lowercased()
         let rest = raw[sep.upperBound...]
@@ -52,15 +53,18 @@ public struct MatchPattern: Hashable, Sendable, CustomStringConvertible {
 
     public var description: String { raw }
 
+    /// It is about links that have no host.
+    var hasNoHost: Bool { rest != nil }
+
     /// The schemes it is about.
     var schemes: Set<String> { scheme == "*" ? ["http", "https"] : [scheme] }
 
     public func matches(_ url: URL) -> Bool {
         guard let urlScheme = url.scheme?.lowercased() else { return false }
         if allURLs { return ["http", "https", "ftp", "file"].contains(urlScheme) }
-        if let magnet {
-            guard urlScheme == "magnet", let colon = url.absoluteString.firstIndex(of: ":") else { return false }
-            return Self.glob(magnet, String(url.absoluteString[url.absoluteString.index(after: colon)...]))
+        if let rest {
+            guard urlScheme == scheme, let colon = url.absoluteString.firstIndex(of: ":") else { return false }
+            return Self.glob(rest, String(url.absoluteString[url.absoluteString.index(after: colon)...]))
         }
 
         if scheme == "*" {

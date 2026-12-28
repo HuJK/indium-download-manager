@@ -302,8 +302,6 @@ final class PluginFormatTests: XCTestCase {
         let task = try await finished(try await coordinator.make("https://plain.example.test/a.bin"))
         XCTAssertEqual(task.entries[0].state, .completed, task.entries[0].error ?? "")
         XCTAssertEqual(StubTransport.requests.last { $0.url.host == "plain.example.test" }?.headers["x-by"], "every")
-        let torrent = try await resolve("https://plain.example.test/a.torrent")
-        XCTAssertNotEqual(torrent.engine, .gopeed, "a torrent's files are picked by the user")
         registry.setEnabled(plugin.id, false)
         coordinator.declare(.gopeed(registry.gopeedExtensions))
         let off = try await resolve("https://plain.example.test/a.bin")

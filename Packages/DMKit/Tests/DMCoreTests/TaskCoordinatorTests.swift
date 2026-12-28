@@ -6,7 +6,7 @@ private func req(_ s: String, body: String? = nil) -> TaskRequest {
 }
 
 final class EngineSelectorTests: XCTestCase {
-    private let selector = EngineSelector()
+    private let selector = EngineSelector(declarations: EngineDeclaration.withMadeUp)
 
     private func auto(_ requests: [TaskRequest]) throws -> String {
         guard case .chosen(let ref) = try selector.select(.auto, for: requests) else {
@@ -20,23 +20,23 @@ final class EngineSelectorTests: XCTestCase {
         XCTAssertEqual(try auto([req("http://a.test/f.zip", body: "a=1")]), EngineRef.http.id)
         // A blob: URL comes from a plugin, whose own engine is named for it; no engine takes it otherwise.
         XCTAssertThrowsError(try auto([req("blob:https://a.test/1")]))
-        XCTAssertEqual(try auto([req("magnet:?xt=urn:btih:abc")]), EngineRef.libtorrent.id)
+        XCTAssertEqual(try auto([req("swarm:?abc")]), EngineRef.swarm.id)
     }
 
-    func testATorrentFileLinkGoesToBitTorrentNotToTheBackgroundEngine() throws {
+    func testALinkGoesToTheEngineThatNamesItsEnding() throws {
         // The background engine also takes https, but the rule naming the file type is more specific.
-        XCTAssertEqual(try auto([req("https://a.test/x.torrent")]), EngineRef.libtorrent.id)
-        XCTAssertEqual(try auto([req("https://a.test/X.TORRENT")]), EngineRef.libtorrent.id)
-        XCTAssertEqual(try auto([req("https://a.test/x.torrent?dl=1")]), EngineRef.libtorrent.id)
-        // BitTorrent cannot send a body: a POST for a .torrent is fetched as a file.
-        XCTAssertEqual(try auto([req("https://a.test/x.torrent", body: "id=1")]), EngineRef.http.id)
+        XCTAssertEqual(try auto([req("https://a.test/x.swarm")]), EngineRef.swarm.id)
+        XCTAssertEqual(try auto([req("https://a.test/X.SWARM")]), EngineRef.swarm.id)
+        XCTAssertEqual(try auto([req("https://a.test/x.swarm?dl=1")]), EngineRef.swarm.id)
+        // That engine cannot send a body: a POST for such a file is fetched as a file.
+        XCTAssertEqual(try auto([req("https://a.test/x.swarm", body: "id=1")]), EngineRef.http.id)
     }
 
     func testAskListsEveryEngineThatTakesTheRequestsBackgroundFirst() throws {
         XCTAssertEqual(try selector.select(.ask, for: [req("https://a.test/f.zip")]),
                        .ask([.http, .libcurl]))
-        XCTAssertEqual(try selector.select(.ask, for: [req("https://a.test/x.torrent")]),
-                       .ask([.libtorrent, .http, .libcurl]))
+        XCTAssertEqual(try selector.select(.ask, for: [req("https://a.test/x.swarm")]),
+                       .ask([.swarm, .http, .libcurl]))
     }
 
     /// Only libcurl can do these: who cannot do them does not get the request, not even by name.
@@ -65,8 +65,8 @@ final class EngineSelectorTests: XCTestCase {
 
     func testANamedEngineIsUsedOrRefusedNeverSwapped() throws {
         XCTAssertEqual(try selector.select(.named("builtin/http"), for: [req("https://a.test/f")]), .chosen(.http))
-        XCTAssertThrowsError(try selector.select(.named(EngineRef.libtorrent.id), for: [req("https://a.test/f")])) {
-            XCTAssertEqual($0 as? EngineSelectionError, .engineRejects("libtorrent"))
+        XCTAssertThrowsError(try selector.select(.named(EngineRef.swarm.id), for: [req("https://a.test/f")])) {
+            XCTAssertEqual($0 as? EngineSelectionError, .engineRejects("Swarm"))
         }
         XCTAssertThrowsError(try selector.select(.named("market/nope"), for: [req("https://a.test/f")])) {
             XCTAssertEqual($0 as? EngineSelectionError, .unknownEngine("market/nope"))
@@ -160,7 +160,7 @@ final class TaskCoordinatorTests: XCTestCase {
 
     func testDeletingATaskWithNoEngineJustRemovesTheRecord() {
         let coordinator = TaskCoordinator(store: store)
-        let orphan = task(.libtorrent)
+        let orphan = task(.swarm)
         store.add(orphan)
         coordinator.delete(orphan.id, deleteFiles: false)
         XCTAssertTrue(store.tasks.isEmpty)
@@ -170,7 +170,7 @@ final class TaskCoordinatorTests: XCTestCase {
         let coordinator = TaskCoordinator(store: store)
         let http = FakeEngine(.http)
         let stream = FakeForegroundEngine(.pluginStream)
-        let torrent = FakeForegroundEngine(.libtorrent)
+        let torrent = FakeForegroundEngine(.swarm)
         [http, stream, torrent].forEach(coordinator.register)
 
         // The first "foreground" after launch is passed on: it restarts interrupted entries.
@@ -184,14 +184,14 @@ final class TaskCoordinatorTests: XCTestCase {
     }
 
     func testEnginesThatAreNotRunningAreNotOffered() throws {
-        let coordinator = TaskCoordinator(store: store)
+        let coordinator = TaskCoordinator(store: store, declarations: EngineDeclaration.withMadeUp)
         coordinator.register(FakeEngine(.http))
         coordinator.register(FakeForegroundEngine(.pluginStream))
-        // There is no libtorrent: a magnet link is as unknown as any other, a .torrent link is just a file.
-        for (link, beginning) in [("magnet:?xt=urn:btih:abc", "magnet:"), ("idkurlscheme://thing", "idkurlscheme://")] {
+        // Its engine is not there: such a link is as unknown as any other, and such a file is just a file.
+        for (link, beginning) in [("swarm:?abc", "swarm:"), ("idkurlscheme://thing", "idkurlscheme://")] {
             XCTAssertThrowsError(try coordinator.select(.auto, for: [req(link)])) { XCTAssertEqual($0 as? EngineSelectionError, .unknownScheme(beginning)) }
         }
-        XCTAssertEqual(try coordinator.select(.auto, for: [req("https://a.test/x.torrent")]), .chosen(.http))
+        XCTAssertEqual(try coordinator.select(.auto, for: [req("https://a.test/x.swarm")]), .chosen(.http))
     }
 }
 

@@ -70,14 +70,18 @@ final class Ed2kEngineTests: XCTestCase {
         XCTAssertEqual(link.url.scheme, "ed2k")
         XCTAssertEqual(Ed2kLink(link.url), link)
         XCTAssertEqual(LinkText.text(of: link.url), text)
+        let coordinator = TaskCoordinator(store: store, layout: layout, declarations: EngineDeclaration.builtins + [.ed2k])
         XCTAssertEqual(FileNames.name(from: link.url), link.name)
+        XCTAssertEqual(LinkText.file(of: link.url)?.size, link.size)
         var request = TaskRequest(url: URL(string: "https://a.test/")!)
         XCTAssertTrue(request.set(.url, to: text))
         XCTAssertEqual(request.text(of: .url), text)
         XCTAssertEqual(try JSONDecoder().decode(TaskRequest.self, from: JSONEncoder().encode(request)), request)
-        XCTAssertEqual(EngineSelector().candidates(for: [request]).map(\.ref), [.ed2k])
+        XCTAssertEqual(coordinator.selector.candidates(for: [request]).map(\.ref), [.ed2k])
         // As a browser hands it on.
         XCTAssertEqual(Ed2kLink("ed2k://%7Cfile%7Ca.bin%7C5%7C31D6CFE0D16AE931B73C59D7E0C089C0%7C/")?.name, "a.bin")
+        XCTAssertEqual(LinkText.url("ed2k://%7Cfile%7Ca.bin%7C5%7C31D6CFE0D16AE931B73C59D7E0C089C0%7C/").flatMap(Ed2kLink.init)?.name, "a.bin")
+        XCTAssertEqual(coordinator.selector.candidates(forFile: "a.emulecollection").map(\.ref), [.ed2k])
         for bad in ["ed2k://|server|1.2.3.4|4661|/", "ed2k://|file|a|0|31D6CFE0D16AE931B73C59D7E0C089C0|/", "ed2k://|file|a|5|31D6|/", "https://a.test/"] {
             XCTAssertNil(Ed2kLink(bad), bad)
         }
@@ -165,7 +169,7 @@ final class Ed2kEngineTests: XCTestCase {
         let file = root.appendingPathComponent("in/list.emulecollection")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try text.write(to: file)
-        let coordinator = TaskCoordinator(store: store, layout: layout)
+        let coordinator = TaskCoordinator(store: store, layout: layout, declarations: EngineDeclaration.builtins + [.ed2k])
         coordinator.register(engine)
         let plan = try await coordinator.workOut(EngineOffer(PickedFile(file, engine: .ed2k)))
         XCTAssertEqual(plan.engine, .ed2k)
@@ -178,7 +182,7 @@ final class Ed2kEngineTests: XCTestCase {
     /// Several links in one task: so many at once, what plays first; each stops, goes on and leaves by itself.
     func testATaskOfSeveralFiles() async throws {
         let links = (0..<4).map { link(Data("file \($0)".utf8), "\($0).bin") }
-        let coordinator = TaskCoordinator(store: store, layout: layout)
+        let coordinator = TaskCoordinator(store: store, layout: layout, declarations: EngineDeclaration.builtins + [.ed2k])
         coordinator.filesPerTask = 2
         coordinator.register(engine)
         let lines = links.map { (plan: EnginePlan(.ed2k, EngineOffer(TaskRequest(url: Ed2kLink($0)!.url))), keep: Set<Int>?.none) }

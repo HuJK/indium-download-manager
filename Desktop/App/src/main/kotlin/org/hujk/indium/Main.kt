@@ -112,7 +112,7 @@ fun mainKey(event: KeyEvent, keys: Keys, home: HomeScreen, pasted: () -> String?
         Key.O -> { -> if (home.fileEndings.isNotEmpty()) Core.send("pickFiles") }
         Key.Comma -> { -> Core.send("showSettings") }
         // Not in a field, which takes it before.
-        Key.V -> pasted()?.takeIf { "://" in it || it.startsWith("magnet:") }?.let { { Core.send("newTaskWith", "links" to it.trim()) } } ?: return false
+        Key.V -> pasted()?.takeIf { "://" in it || ":?" in it }?.let { { Core.send("newTaskWith", "links" to it.trim()) } } ?: return false
         else -> return false
     }
     if (!keys.isRepeat) act()

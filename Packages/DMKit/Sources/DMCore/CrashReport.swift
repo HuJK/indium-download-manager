@@ -62,15 +62,14 @@ public struct CrashReport: Sendable, Equatable {
         case unknown
     }
 
-    /// Libraries that are files of their own, and make threads the app does not see begin.
-    private static let engines = ["Ed2k": EngineRef.ed2k.id, "IndiumCurl": EngineRef.libcurl.id,
-                                  "indiumed2k.dll": EngineRef.ed2k.id, "indiumtorrent.dll": EngineRef.libtorrent.id, "indiumcurl.dll": EngineRef.libcurl.id]
-    private static let media: Set = ["IndiumMedia", "indiumffmpeg.dll", "indium_media.dll"]
+    /// Libraries that are files of their own, and make threads the app does not see begin: the engines', and the media core.
+    public var engines = EngineDeclaration.builtins
+    private static let media: Set = ["IndiumMedia", "indiumffmpeg.dll", "indium_media.dll", "libindiumffmpeg.so"]
 
     public var cause: Cause {
         if let label { return Self.cause(label) }
         for frame in frames {
-            if let engine = Self.engines[frame.image] { return .engine(engine, task: nil) }
+            if let engine = engines.first(where: { $0.libraries.contains(frame.image) }) { return .engine(engine.ref.id, task: nil) }
             // Its own threads work for one of those who use it; with several nobody knows for whom.
             if Self.media.contains(frame.image) {
                 let users = Set(running.filter { ["ffmpeg", "linux.video"].contains($0.engine) }.map(Self.cause))

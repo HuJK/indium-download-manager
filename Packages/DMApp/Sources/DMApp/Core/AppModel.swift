@@ -155,12 +155,12 @@ final class AppModel {
         self.layout = layout
         let place = layout.supportRoot.appendingPathComponent("Log", isDirectory: true)
         log = LogFile(place.appendingPathComponent("log.jsonl"))
-        lastRun = RunWatch(folder: place, about: "Indium \(BuildFlavor.appVersion) \(BuildFlavor.current), \(platform.systemName)")
+        lastRun = RunWatch(folder: place, about: "Indium \(BuildFlavor.appVersion) \(BuildFlavor.current), \(platform.systemName)", engines: BuildFlavor.engines)
         do { try lastRun.begin() } catch { NSLog("[crash] nothing can be written down: \(error)") }
         let store = TaskStore(fileURL: layout.tasksFile)
         self.store = store
         let wanted = UserDefaults.standard.object(forKey: Self.maxConcurrentKey) as? Int ?? Self.defaultMaxConcurrent
-        let coordinator = TaskCoordinator(store: store, layout: layout, maxConcurrent: wanted)
+        let coordinator = TaskCoordinator(store: store, layout: layout, declarations: BuildFlavor.engines, maxConcurrent: wanted)
         self.coordinator = coordinator
         maxConcurrent = wanted
         let files = UserDefaults.standard.object(forKey: Self.filesPerTaskKey) as? Int ?? Self.defaultFilesPerTask
@@ -180,8 +180,8 @@ final class AppModel {
                 .init(directory: $0.appendingPathComponent("PreinstalledPlugins"), namespace: OfficialSource.store.id)
             },
             secrets: platform.secrets,
-            // These only declare their engine's settings: no engine, no plugin.
-            excludedBuiltins: Set((BuildFlavor.hasBitTorrent ? [] : ["libtorrent"]) + (BuildFlavor.hasEd2k ? [] : ["ed2k"])))
+            // The built-in ones are the settings of engines: no engine, no plug-in.
+            engines: Set(BuildFlavor.engines.map(\.ref.id)))
         self.plugins = plugins
         let settled = Self.settle(lastRun, plugins, store, log)
         notice = settled.notice
@@ -331,6 +331,9 @@ final class AppModel {
     // MARK: Tasks
 
     func engine(for ref: EngineRef) -> DownloadEngine? { coordinator.engine(for: ref) }
+
+    /// How the engine of a task that is going on is connected, if it has networks of its own.
+    func connection(of task: DownloadTask) -> String? { task.isActive ? (engine(for: task.engine) as? ConnectedEngine)?.connectionText : nil }
 
     /// The user sees the app: at its start, and again whenever they come back to it.
     /// - Parameter afterSuspension: the system had stopped the app meanwhile.

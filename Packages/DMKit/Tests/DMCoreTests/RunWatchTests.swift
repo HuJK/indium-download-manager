@@ -64,9 +64,9 @@ final class RunWatchTests: XCTestCase {
             store.add(task)
             return task.id
         }
-        let bt = add([.downloading, .completed, .failed], .libtorrent), seeds = add([.seeding], .libtorrent), waits = add([.queued], .libtorrent)
-        let done = add([.completed], .libtorrent), other = add([.downloading], .ed2k)
-        XCTAssertEqual(store.hold { $0.engine == .libtorrent }, [bt, seeds, waits])
+        let bt = add([.downloading, .completed, .failed], .swarm), seeds = add([.seeding], .swarm), waits = add([.queued], .swarm)
+        let done = add([.completed], .swarm), other = add([.downloading], .flock)
+        XCTAssertEqual(store.hold { $0.engine == .swarm }, [bt, seeds, waits])
         func states(_ id: UUID) -> [TaskState]? { store.task(id)?.entries.map(\.state) }
         XCTAssertEqual(states(bt), [.paused, .completed, .failed])
         XCTAssertEqual(states(seeds), [.completed])

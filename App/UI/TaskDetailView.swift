@@ -45,7 +45,7 @@ struct TaskDetailView: View {
                     LabeledContent("Status", value: task.state.label)
                     if let phase = model.store.liveProgress[task.id]?.phase, !phase.isEmpty, task.state == .downloading { LabeledContent("Stage", value: phase) }
                     if let rate = model.rateText([task]) { LabeledContent("Speed", value: rate) }
-                    if task.engine == .ed2k, task.isActive, let connection = model.ed2kConnection { LabeledContent("Connections", value: connection) }
+                    if let connection = model.connection(of: task) { LabeledContent("Connections", value: connection) }
                     LabeledContent("Engine") { EngineBadge(engine: task.engine) }
                     LabeledContent("Type", value: task.kind.label)
                     if let plugin = task.source.pluginID {

@@ -42,12 +42,9 @@ public enum FileNames {
         return stem.lowercased().hasSuffix(".tar") && stem.count > 4 ? String(stem.dropLast(4)) : stem
     }
 
-    /// A file name taken from the URL's last path component, or nil if it has none.
+    /// The file name a link says itself, or the URL's last path component; nil if it has none.
     public static func name(from url: URL) -> String? {
-        if let link = Ed2kLink(url) { return link.name }
-        if url.scheme?.lowercased() == "magnet" {
-            return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "dn" }?.value.flatMap { $0.isEmpty ? nil : sanitize($0) }
-        }
+        if let file = LinkText.file(of: url) { return file.name }
         let last = url.lastPathComponent
         guard !last.isEmpty, last != "/" else { return nil }
         return sanitize(last.removingPercentEncoding ?? last)

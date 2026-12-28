@@ -52,7 +52,7 @@ final class NewTaskTests: XCTestCase {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("new-task-\(UUID().uuidString)")
         layout = StorageLayout(downloadsRoot: root.appendingPathComponent("Docs"), supportRoot: root.appendingPathComponent("Support"))
         store = TaskStore(fileURL: layout.tasksFile)
-        coordinator = TaskCoordinator(store: store, layout: layout)
+        coordinator = TaskCoordinator(store: store, layout: layout, declarations: EngineDeclaration.withMadeUp)
         coordinator.register(HTTPDownloadEngine(store: store, layout: layout, transport: URLSessionTransport.shared, maxConnectionsPerHost: 50))
         server = try TestHTTPServer { [load] request in
             if request.path.hasPrefix("/missing") { return .init(status: 404) }
@@ -176,7 +176,7 @@ final class NewTaskTests: XCTestCase {
     func testOnlySomeEnginesTakeSeveral() throws {
         let one = try plug("one") { _ in EngineAnswer() }, several = try plug("several", [try JSONDecoder().decode(PluginParameter.self, from: Data(#""url[]""#.utf8))]) { _ in EngineAnswer() }
         let selector = coordinator.selector
-        for (ref, takes) in [(EngineRef.http, true), (.libcurl, true), (.ed2k, true), (.libtorrent, false), (.hls, false), (.gopeed, false), (one.ref, false), (several.ref, true)] {
+        for (ref, takes) in [(EngineRef.http, true), (.libcurl, true), (.flock, true), (.swarm, false), (.hls, false), (.gopeed, false), (one.ref, false), (several.ref, true)] {
             XCTAssertEqual(selector.declaration(for: ref.id)?.takesSeveral, takes, ref.id)
         }
         let both = [request("/1"), request("/2")]
@@ -474,47 +474,69 @@ final class NewTaskTests: XCTestCase {
                        ["https://a.test/1", "https://a.test/2", "HTTP://b.test/3", "magnet:?xt=urn:btih:ab&dn=A film", "ed2k://|file|a b.bin|1|00|/", "https://a.test/a b"])
     }
 
-    /// The app knows links and files by what the engines that are there take: BitTorrent's and ed2k's are no exception.
+    /// The app knows links and files by what the engines that are there take, and nothing of those it might have.
     func testWhatNobodyTakesIsUnknownWhateverItIs() async throws {
-        let web = URL(string: "https://a.test/x.torrent")!
+        let web = URL(string: "https://a.test/x.swarm")!, flock = "flock://|a b.bin|7|/"
         func why(_ link: String) async -> String? {
             guard let url = LinkText.url(link) else { return "no address" }
             do { _ = try await coordinator.workOut(EngineOffer(TaskRequest(url: url))); return nil } catch { return error.localizedDescription }
         }
-        let ed2k = "ed2k://|file|a b.bin|1|0123456789abcdef0123456789abcdef|/"
-        for (link, beginning) in [("magnet:?xt=urn:btih:ab", "magnet:"), (ed2k, "ed2k://"), ("ed2k://|server|10.0.0.1|4661|/", "ed2k://"),
+        for (link, beginning) in [("swarm:?a", "swarm:"), (flock, "flock://"), ("magnet:?xt=urn:btih:ab", "magnet:"), ("ed2k://|file|a b.bin|1|0123456789abcdef0123456789abcdef|/", "ed2k://"),
                                   ("idkurlscheme://thing", "idkurlscheme://"), ("IDK://|a b|/", "idk://")] {
             let said = await why(link)
             XCTAssertEqual(said?.lowercased(), "unknown url scheme: " + beginning, link)
             XCTAssertFalse(coordinator.takesLinks(like: try XCTUnwrap(LinkText.url(link))), link)
         }
-        for name in ["a.torrent", "a.emulecollection", "a.idkfileext"] {
-            let ending = (name as NSString).pathExtension
-            XCTAssertEqual(coordinator.refusal(of: .picked(name), file: name)?.localizedDescription, "Unknown file type: .\(ending)")
+        for name in ["a.swarm", "a.flocks", "a.torrent", "a.emulecollection", "a.idkfileext"] {
+            XCTAssertEqual(coordinator.refusal(of: .picked(name), file: name)?.localizedDescription, "Unknown file type: .\((name as NSString).pathExtension)")
         }
         XCTAssertEqual(coordinator.refusal(of: .picked("README"), file: "README")?.localizedDescription, "Unknown file type: README")
         // A web address is a file like any other.
         XCTAssertNil(coordinator.refusal(of: TaskRequest(url: web)))
         XCTAssertFalse(coordinator.takesLinks(like: web))
+        XCTAssertFalse(coordinator.isForOneAlone(TaskRequest(url: web)))
 
         // The same with somebody for them.
-        coordinator.register(Answering(.libtorrent, store) { _ in EngineAnswer() })
-        coordinator.register(Answering(.ed2k, store) { _ in EngineAnswer() })
-        for link in ["magnet:?xt=urn:btih:ab", ed2k] {
+        coordinator.register(Answering(.swarm, store) { _ in EngineAnswer() })
+        coordinator.register(Answering(.flock, store) { _ in EngineAnswer() })
+        for link in ["swarm:?a", flock] {
             let said = await why(link)
             XCTAssertNil(said)
             XCTAssertTrue(coordinator.takesLinks(like: try XCTUnwrap(LinkText.url(link))), link)
         }
-        XCTAssertNil(coordinator.refusal(of: .picked("a.torrent"), file: "a.torrent"))
-        XCTAssertEqual(coordinator.engines(for: TaskRequest(url: web)).first?.ref, .libtorrent)
+        XCTAssertNil(coordinator.refusal(of: .picked("a.swarm"), file: "a.swarm"))
+        XCTAssertEqual(coordinator.engines(for: TaskRequest(url: web)).first?.ref, .swarm)
+        XCTAssertTrue(coordinator.isForOneAlone(TaskRequest(url: web)))
+    }
+
+    /// Who only has a part in others' tasks stays out of what an engine wants for itself, as long as that engine is there.
+    func testWhatAnEngineWantsForItself() throws {
+        coordinator.register(Answering(.gopeed, store) { _ in EngineAnswer() })
+        var joins = EngineDeclaration.gopeed
+        joins.joins = ["*://*/*"]
+        coordinator.declare(joins)
+        let files = ["x.zip", "x.swarm"].map { TaskRequest(url: URL(string: "https://a.test/" + $0)!) }
+        XCTAssertEqual(files.map { coordinator.engines(for: $0).first?.ref }, [.gopeed, .gopeed])
+        coordinator.register(Answering(.swarm, store) { _ in EngineAnswer() })
+        XCTAssertEqual(files.map { coordinator.engines(for: $0).first?.ref }, [.gopeed, .swarm])
+    }
+
+    /// What a link says itself, where nobody else says anything.
+    func testNamesAndSizesInLinks() throws {
+        let flock = try XCTUnwrap(LinkText.url("flock://|a b.bin|7|/")), swarm = try XCTUnwrap(LinkText.url("swarm:?a&dn=A%20film"))
+        XCTAssertEqual(LinkText.file(of: flock), .init(name: "a b.bin", size: 7))
+        XCTAssertEqual([flock, swarm, URL(string: "idk:?dn=b")!].map(FileNames.name(from:)), ["a b.bin", "A film", nil])
+        let plan = EnginePlan(.flock, EngineOffer(TaskRequest(url: flock)))
+        XCTAssertEqual(plan.files.map(\.name), ["a b.bin"])
+        XCTAssertEqual(plan.files.map(\.size), [7])
     }
 
     func testAnEngineThatCouldNotStartSaysWhy() async {
-        coordinator.register(.libtorrent, failed: UserFacingError("no port"))
-        for offer in [EngineOffer(TaskRequest(url: URL(string: "magnet:?xt=urn:btih:ab")!)), EngineOffer(TaskRequest(url: URL(string: "https://a.test/x.torrent")!))] {
-            do { _ = try await coordinator.workOut(offer); XCTFail("it was taken") } catch { XCTAssertEqual(error.localizedDescription, "no port") }
+        coordinator.register(.swarm, failed: UserFacingError("no port"))
+        for link in ["swarm:?a", "https://a.test/x.swarm"] {
+            do { _ = try await coordinator.workOut(EngineOffer(TaskRequest(url: URL(string: link)!))); XCTFail("it was taken") } catch { XCTAssertEqual(error.localizedDescription, "no port") }
         }
-        XCTAssertEqual(coordinator.refusal(of: .picked("a.torrent"), file: "a.torrent")?.localizedDescription, "no port")
+        XCTAssertEqual(coordinator.refusal(of: .picked("a.swarm"), file: "a.swarm")?.localizedDescription, "no port")
         XCTAssertNil(coordinator.refusal(of: TaskRequest(url: URL(string: "https://a.test/x.zip")!)))
         XCTAssertEqual(coordinator.refusal(of: .picked("a.idk"), file: "a.idk")?.localizedDescription, "Unknown file type: .idk")
     }

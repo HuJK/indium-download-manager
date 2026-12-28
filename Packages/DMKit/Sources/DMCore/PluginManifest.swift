@@ -155,9 +155,9 @@ public enum PluginFieldPlace: Sendable {
 public struct PluginAccepts: Codable, Hashable, Sendable {
     /// Match patterns (`*://example.com/watch/*`, see `MatchPattern`).
     public var urls: [String]?
-    /// URL schemes ("magnet").
+    /// URL schemes ("ipfs").
     public var schemes: [String]?
-    /// Path extensions without the dot ("torrent").
+    /// Path extensions without the dot ("nzb").
     public var extensions: [String]?
 
     public init(urls: [String]? = nil, schemes: [String]? = nil, extensions: [String]? = nil) {

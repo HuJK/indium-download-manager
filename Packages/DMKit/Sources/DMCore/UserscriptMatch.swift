@@ -24,8 +24,8 @@ public enum UserscriptMatch {
 
     /// Whether `MatchPattern` reads the pattern as Tampermonkey does.
     static func isStrict(_ raw: String) -> Bool {
-        guard MatchPattern(raw, query: true) != nil else { return false }
-        if raw == "<all_urls>" || raw.lowercased().hasPrefix("magnet:") { return true }
+        guard let pattern = MatchPattern(raw, query: true) else { return false }
+        if raw == "<all_urls>" || pattern.hasNoHost { return true }
         guard let separator = raw.range(of: "://") else { return false }
         let scheme = raw[..<separator.lowerBound]
         if scheme != "*", scheme.contains("*") { return false }

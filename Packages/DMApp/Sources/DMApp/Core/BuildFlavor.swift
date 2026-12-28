@@ -1,6 +1,12 @@
 import DMLinux
 import Foundation
 import DMCore
+#if HAS_BITTORRENT
+import TorrentKit
+#endif
+#if HAS_ED2K
+import Ed2kKit
+#endif
 
 /// App Store build vs full build (AltStore PAL and other channels), fixed at compile time (see project.yml).
 enum BuildFlavor: String {
@@ -25,6 +31,18 @@ enum BuildFlavor: String {
 
     /// Users have a list of update sources of their own (Settings > Sources).
     var canManageSources: Bool { self == .full }
+
+    /// The engines this build has. A part that is linked in brings its own; the rest of the app learns from this what there is.
+    static let engines: [EngineDeclaration] = {
+        var all = EngineDeclaration.builtins
+        #if HAS_BITTORRENT
+        all.append(.libtorrent)
+        #endif
+        #if HAS_ED2K
+        all.append(.ed2k)
+        #endif
+        return all
+    }()
 
     /// BitTorrent (libtorrent) is linked into the full build only (user decision 2026-12-20).
     static var hasBitTorrent: Bool {

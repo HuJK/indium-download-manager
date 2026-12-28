@@ -214,8 +214,7 @@ extension TaskCoordinator {
         var descriptor = TaskDescriptor(engine: ref.id, input: entries[0].request.url.absoluteString,
                                         name: entries[0].name.isEmpty ? nil : entries[0].name,
                                         requests: entries.map { .request($0.request) }, options: order.options)
-        // Nobody would stop it: a subtask is done when its files are there.
-        if ref.id == EngineRef.libtorrent.id, descriptor.options["seeding"] == nil { descriptor.options["seeding"] = .string("off") }
+        descriptor.options.merge(selector.declaration(for: ref.id)?.subtaskOptions ?? [:]) { given, _ in given }
         descriptor.firewall = inheritedRules(parent) + (order.firewall.map { [$0] } ?? [])
         var task = DownloadTask(title: entries[0].name.isEmpty ? (entries[0].request.url.host ?? "download") : entries[0].name,
                                 kind: entries.count > 1 ? .folder : ref.taskKind, engine: ref,
