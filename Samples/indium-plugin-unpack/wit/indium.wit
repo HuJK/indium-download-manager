@@ -93,6 +93,9 @@ interface log {
 /// What the program should know of the plug-in and the user.
 interface context {
   use types.{any};
+  /// The version of the plug-in API the app has (`1.0.0`): of these functions, and of `plugin.json`. Which ones a plug-in
+  /// works with, it says there (`apiVersion`).
+  api-version: func() -> string;
   settings: func() -> list<tuple<string, any>>;
   /// What the user reads, best first.
   languages: func() -> list<string>;

@@ -337,7 +337,7 @@ final class ProgramTests: XCTestCase {
             "headers": .object(["X-Probe": .string("1")]), "options": .object(["depth": .number(2)]),
         ]))
         let context = try await result("context")
-        XCTAssertEqual(context, .object(["word": .string("one"), "languages": .array([.string("fr"), .string("en")]), "language": .string("en"),
+        XCTAssertEqual(context, .object(["api": .string(PluginAPI.version.description), "word": .string("one"), "languages": .array([.string("fr"), .string("en")]), "language": .string("en"),
                                          "texts": .object(["Hi": .string("Hello")])]))
         let folder = try await result("folder")
         XCTAssertEqual(folder, .object(["text": .string("hello there"), "size": .number(11), "old": .bool(false), "outside": .bool(true)]))

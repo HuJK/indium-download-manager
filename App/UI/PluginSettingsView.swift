@@ -55,6 +55,9 @@ struct PluginSettingsView: View {
                         Text("This version can't be installed any more; one already installed still works.")
                     }
                 }
+                if model.plugins.isIncompatible(plugin.id) {
+                    Section { Label("Not supported by this version", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                }
                 if !plugin.builtin {
                     Section {
                         Toggle("Enabled", isOn: Binding(get: { model.plugins.isEnabled(plugin.id) },

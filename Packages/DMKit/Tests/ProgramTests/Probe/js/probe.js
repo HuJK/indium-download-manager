@@ -15,7 +15,7 @@ const server = () => indium.settings.server;
 const text = (bytes) => new TextDecoder().decode(bytes);
 
 const scenarios = {
-  context: async () => ({ word: indium.settings.word, languages: indium.languages, language: indium.language, texts: indium.texts }),
+  context: async () => ({ api: indium.apiVersion, word: indium.settings.word, languages: indium.languages, language: indium.language, texts: indium.texts }),
 
   begin: async (t, start) => ({
     files: start.files, kind: start.kind, name: start.name, saved: start.saved, children: start.children, pages: start.pages, choose: start.choose,

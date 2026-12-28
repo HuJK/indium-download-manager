@@ -8,7 +8,7 @@ usage: market-tool <command> [options]
 
 For plugin authors:
 
-  publish <plugin-dir> --store <owner/repo> [--list store] [--key <file.pub>] [--yes]
+  publish <plugin-dir> --store <owner/repo> [--list <name>] [--key <file.pub>] [--yes]
           [--prebuilt <plugin.tar or folder> [--closed-source]]
       Release the plugin and open a pull request at the store: build the bundle, sign a release commit
       that names it, push it as a tag, and send the registry file. With --prebuilt, your own build is

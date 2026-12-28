@@ -21,8 +21,8 @@ own = (site / "official-lists.md").read_text(encoding="utf-8")
 # official-lists.md: first the sentence on this store's lists, then, below a line, the section on which to choose.
 sentence, own = own.split("\n---\n", 1)
 for old, new in [
-    ("--store OWNER/REPO --list index", "--store indium-app/indium-app-website --list store"),
-    ("lists/index/", "lists/store/"),
+    ("--store OWNER/REPO --list index", "--store indium-app/indium-app-website --list extra"),
+    ("lists/index/", "lists/extra/"),
 ]:
     if old not in guide:
         sys.exit(f"CONTRIBUTING.md no longer has: {old}")

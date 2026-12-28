@@ -56,6 +56,7 @@ final class PluginSettings {
             model.markets.revocationMessage(plugin).map { warning in
                 Group(note: L("This version can't be installed any more; one already installed still works.")) { Row.note(warning, color: "red").with { $0.symbol = "exclamationmark.triangle.fill" } }
             }
+            if model.plugins.isIncompatible(plugin.id) { Group { Row.note(L("Not supported by this version"), color: "red").with { $0.symbol = "exclamationmark.triangle.fill" } } }
             if !plugin.builtin { Group { Row.toggle(L("Enabled"), model.plugins.isEnabled(plugin.id)) { self.model.setEnabled(self.plugin, $0) } } }
             missing
             fields

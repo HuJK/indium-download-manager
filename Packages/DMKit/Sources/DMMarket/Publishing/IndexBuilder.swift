@@ -14,7 +14,7 @@ public enum IndexBuilder {
         /// Leave out plugins whose bundle is missing instead of failing.
         public var skipMissingBundles: Bool
         /// The index file's name in `output`: one site can publish several signed lists
-        /// (the official market's `store.json` and `full.json`).
+        /// (the official market's `se.json` and `extra.json`).
         public var indexName: String
         /// The index currently published for this market. When given, every plugin it lists must
         /// still be in the registry (plugins leave by `minimumVersion: "inf"`, never by deletion,

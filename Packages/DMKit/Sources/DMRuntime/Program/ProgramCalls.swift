@@ -17,7 +17,7 @@ package protocol ProgramOwner: EngineReportOwner {
 ///
 /// `now` is answered at once, on the program's own thread; `ask` when it is done.
 package final class ProgramCalls: @unchecked Sendable {
-    package static let atOnce = ["log.write", "context.settings", "context.languages", "context.language", "context.texts",
+    package static let atOnce = ["log.write", "context.apiVersion", "context.settings", "context.languages", "context.language", "context.texts",
                                  "report.progress", "report.files", "report.state", "report.save", "report.setFileName",
                                  "storage.get", "storage.set", "storage.remove", "storage.keys", "files.info",
                                  "crypto.digest", "crypto.hmac", "crypto.encrypt", "crypto.decrypt"]
@@ -113,6 +113,7 @@ package final class ProgramCalls: @unchecked Sendable {
         switch method {
         case "log.write":
             context.logger.plugin(params["level"]?.stringValue.flatMap(PluginLogLevel.init(rawValue:)) ?? .info, params["message"]?.stringValue ?? "")
+        case "context.apiVersion": return .string(PluginAPI.version.description)
         case "context.settings": return .object(lock.withLock { settings }.compactMapValues { JSHostValue(json: $0) })
         case "context.languages": return .array(context.plugin.languages.map { .string($0) })
         case "context.language": return context.plugin.manifest.textLanguage.map { .string($0) } ?? .null

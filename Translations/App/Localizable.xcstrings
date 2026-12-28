@@ -1847,6 +1847,77 @@
         }
       }
     },
+    "\"%@\" needs plug-in API %@; this version has %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%1$@“ benötigt die Plug-in-API %2$@; diese Version hat %3$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” needs plug-in API %2$@; this version has %3$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%1$@» necesita la API de plugins %2$@; esta versión tiene la %3$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %1$@ » nécessite l’API de modules %2$@ ; cette version a la %3$@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” richiede l’API dei plugin %2$@; questa versione ha la %3$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%1$@」にはプラグインAPI %2$@が必要です。このバージョンは%3$@です"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@”에는 플러그인 API %2$@이(가) 필요합니다. 이 버전은 %3$@입니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” precisa da API de plug-ins %2$@; esta versão tem a %3$@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для «%1$@» нужен API плагинов %2$@; в этой версии — %3$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@”需要插件 API %2$@，此版本是 %3$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%1$@」需要插件 API %2$@，此版本是 %3$@"
+          }
+        }
+      }
+    },
     "\"%@\" isn't connected" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22379,132 +22450,132 @@
         }
       }
     },
-    "Indium Official Store" : {
+    "Indium Plug-in List (SE)" : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Offizieller Indium-Store"
+            "value" : "Indium-Plug-in-Liste (SE)"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tienda oficial de Indium"
+            "value" : "Lista de plugins de Indium (SE)"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Boutique officielle d’Indium"
+            "value" : "Liste de modules Indium (SE)"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Store ufficiale di Indium"
+            "value" : "Elenco plugin di Indium (SE)"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Indium公式ストア"
+            "value" : "Indiumプラグインリスト(SE)"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Indium 공식 스토어"
+            "value" : "Indium 플러그인 목록(SE)"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Loja oficial do Indium"
+            "value" : "Lista de plug-ins do Indium (SE)"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Официальный магазин Indium"
+            "value" : "Список плагинов Indium (SE)"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Indium 官方商店"
+            "value" : "Indium 插件列表(SE)"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Indium 官方商店"
+            "value" : "Indium 插件列表(SE)"
           }
         }
       }
     },
-    "Indium Official Store (Extended)" : {
+    "Indium Plug-in Store (Extra)" : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Offizieller Indium-Store (erweitert)"
+            "value" : "Indium-Plug-in-Store (Extra)"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tienda oficial de Indium (ampliada)"
+            "value" : "Tienda de plugins de Indium (Extra)"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Boutique officielle d’Indium (étendue)"
+            "value" : "Boutique de modules Indium (Extra)"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Store ufficiale di Indium (esteso)"
+            "value" : "Store dei plugin di Indium (Extra)"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Indium公式ストア（拡張）"
+            "value" : "Indiumプラグインストア(Extra)"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Indium 공식 스토어(확장)"
+            "value" : "Indium 플러그인 스토어(Extra)"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Loja oficial do Indium (estendida)"
+            "value" : "Loja de plug-ins do Indium (Extra)"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Официальный магазин Indium (расширенный)"
+            "value" : "Магазин плагинов Indium (Extra)"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Indium 官方商店（扩展）"
+            "value" : "Indium 插件商店(Extra)"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Indium 官方商店（延伸）"
+            "value" : "Indium 插件商店(Extra)"
           }
         }
       }

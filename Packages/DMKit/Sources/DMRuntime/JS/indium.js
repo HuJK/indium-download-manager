@@ -150,6 +150,7 @@
 //     indium.fs: the plugin's own data folder, shared by its tasks.
 //
 //   Both: indium.settings (values), indium.storage.get/set/remove/keys, indium.log(...)
+//     indium.apiVersion: the version of all this ('1.0.0'), for a plug-in that works with several (plugin.json, `apiVersion`).
 //     indium.languages: what the user reads, best first, like navigator.languages (["zh-Hant-TW", "en-US"]).
 //     indium.language: the one of the plugin's own languages the app shows its name and settings in, for texts
 //       that go with them; null when that is plugin.json's and it does not say which language it is.
@@ -604,6 +605,7 @@
 
   const indium = Object.assign({
     MessageError,
+    apiVersion: now('context.apiVersion'),
     languages: Object.freeze(now('context.languages')),
     language: now('context.language'),
     texts: Object.freeze(now('context.texts')),

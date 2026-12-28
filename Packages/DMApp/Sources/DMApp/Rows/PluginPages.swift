@@ -40,12 +40,12 @@ extension RowsProgram {
     }
 
     private func row(_ plugin: InstalledPlugin) -> Row {
-        let isOn = model.plugins.isEnabled(plugin.id), needs = model.plugins.missingSettings(for: plugin.id) + model.accountsNeedingLogin(plugin)
+        let isOn = model.plugins.isActive(plugin.id), needs = model.plugins.missingSettings(for: plugin.id) + model.accountsNeedingLogin(plugin)
         var chips: [Row.Chip] = []
         if plugin.namespace == OfficialSource.unsigned.id { chips.append(.init(text: L("Unsigned"), color: "orange")) }
         chips += plugin.parts.map { .init(text: $0, color: "blue") }
         if let revoked = model.markets.revocationNote(plugin) { chips.append(.init(text: revoked, color: "red")) }
-        if !isOn { chips.append(.init(text: L("Disabled"), color: "gray")) }
+        if model.plugins.isIncompatible(plugin.id) { chips.append(.init(text: L("Not supported by this version"), color: "red")) } else if !isOn { chips.append(.init(text: L("Disabled"), color: "gray")) }
         if isOn, !needs.isEmpty { chips.append(.init(text: needs.contains { $0.kind == .account } ? L("Sign-in Needed") : L("Setup Needed"), color: "orange")) }
         var buttons: [Action] = []
         if plugin.hasSettingsPage { buttons.append(Action(L("Settings"), "slider.horizontal.3") { self.openSettings(of: plugin) }) }
@@ -238,8 +238,9 @@ final class PluginManager {
         let isOn = model.plugins.isEnabled(plugin.id)
         let row = Row.card(plugin.manifest.name, key: plugin.id, symbol: plugin.symbol, color: "blue", detail: update.map { "\(plugin.manifest.version) \u{2192} \($0.entry.version)" } ?? plugin.manifest.version,
                            chips: plugin.namespace == OfficialSource.unsigned.id ? [.init(text: L("Unsigned"), color: "orange")] : []) { self.program.openSettings(of: plugin) }.with {
-            ($0.picture, $0.isPale) = (plugin.picture, !isOn)
-            if let warning = model.markets.revocationMessage(plugin) { $0.more = [warning] }
+            ($0.picture, $0.isPale) = (plugin.picture, !model.plugins.isActive(plugin.id))
+            let warnings = [model.markets.revocationMessage(plugin), model.plugins.isIncompatible(plugin.id) ? L("Not supported by this version") : nil].compactMap { $0 }
+            if !warnings.isEmpty { $0.more = warnings }
             if let update { offer(update, &$0) }
             if plugin.builtin { $0.value = L("Built-in") } else { $0.switch = (L("Enable \"\(plugin.manifest.name)\""), isOn, { self.model.setEnabled(plugin, $0) }) }
         }

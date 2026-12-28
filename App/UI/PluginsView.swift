@@ -16,7 +16,8 @@ struct PluginsView: View {
                 ForEach(model.plugins.plugins) { plugin in
                     PluginRow(plugin: plugin, revoked: model.markets.revocationNote(plugin),
                               reason: model.plugins.revocationReason(plugin.id),
-                              enabled: model.plugins.isEnabled(plugin.id),
+                              fits: !model.plugins.isIncompatible(plugin.id),
+                              enabled: model.plugins.isActive(plugin.id),
                               needs: model.plugins.missingSettings(for: plugin.id) + model.accountsNeedingLogin(plugin)) {
                         model.run(plugin)
                     } onSettings: {
@@ -59,6 +60,8 @@ private struct PluginRow: View {
     let revoked: String?
     /// The market's reason, shown under the summary (the chip says what happened).
     let reason: String?
+    /// It works with this app (`isIncompatible`).
+    let fits: Bool
     let enabled: Bool
     /// Required settings not filled in (plan section 6: the plugin "needs setting up").
     let needs: [PluginField]
@@ -87,7 +90,7 @@ private struct PluginRow: View {
                     if plugin.namespace == OfficialSource.unsigned.id { Chip(text: L("Unsigned"), color: .orange) }
                     ForEach(partLabels, id: \.self) { Chip(text: $0, color: .blue) }
                     if let revoked { Chip(text: revoked, color: .red) }
-                    if !enabled { Chip(text: L("Disabled"), color: .gray) }
+                    if !fits { Chip(text: L("Not supported by this version"), color: .red) } else if !enabled { Chip(text: L("Disabled"), color: .gray) }
                     if enabled, !needs.isEmpty {
                         Chip(text: needs.contains { $0.kind == .account } ? L("Sign-in Needed") : L("Setup Needed"), color: .orange)
                     }

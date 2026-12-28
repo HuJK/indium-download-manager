@@ -16,6 +16,8 @@ public struct PluginManifest: Hashable, Sendable {
     public var id: String
     public var name: String
     public var version: String
+    /// The versions of the plug-in API it works with; nil: the first (`runs(on:)`).
+    public var apiVersion: PluginAPIRange?
     public var author: String?
     public var summary: String?
     /// Icon file inside the plugin folder.
@@ -749,7 +751,7 @@ public struct GopeedCompat: Codable, Hashable, Sendable {
 
 extension PluginManifest: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, name, version, author, summary, icon, homepage, type, operation, engine, runtime
+        case id, name, version, apiVersion, author, summary, icon, homepage, type, operation, engine, runtime
         // They belong to an area.
         case accepts, newTask
         case settings, taskOptions, taskInfo, accounts, compat, gopeed, unsupported, userscript
@@ -763,6 +765,7 @@ extension PluginManifest: Codable {
         id = try c.decode(String.self, forKey: .id)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? id
         version = try c.decodeIfPresent(String.self, forKey: .version) ?? "0"
+        apiVersion = try c.decodeIfPresent(PluginAPIRange.self, forKey: .apiVersion)
         author = try c.decodeIfPresent(String.self, forKey: .author)
         summary = try c.decodeIfPresent(String.self, forKey: .summary)
         icon = try c.decodeIfPresent(String.self, forKey: .icon)
@@ -803,6 +806,7 @@ extension PluginManifest: Codable {
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
         try c.encode(version, forKey: .version)
+        try c.encodeIfPresent(apiVersion, forKey: .apiVersion)
         try c.encodeIfPresent(author, forKey: .author)
         try c.encodeIfPresent(summary, forKey: .summary)
         try c.encodeIfPresent(icon, forKey: .icon)

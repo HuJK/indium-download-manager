@@ -169,5 +169,13 @@ final class IndexTests: XCTestCase {
         XCTAssertFalse(entry.canRun(availableEnvs: ["js"]))
         XCTAssertTrue(entry.canRun(availableEnvs: ["js", "python@3.13"], appVersion: "1.10.0"))
         XCTAssertFalse(entry.canRun(availableEnvs: ["js", "python@3.13"], appVersion: "1.9"))
+
+        entry.envs = ["js"]
+        XCTAssertEqual(["1.0.0", "1.3.0", "2.0.0"].map { entry.canRun(availableEnvs: ["js"], apiVersion: PluginAPIVersion($0)!) }, [true, true, false], "one that does not say is for the first")
+        entry.apiVersion = try JSONDecoder().decode(PluginAPIRange.self, from: Data(#"{ "min": "2.1.0", "max": "3.0.0" }"#.utf8))
+        XCTAssertEqual(["1.0.0", "2.0.0", "2.1.0", "3.4.0", "4.0.0"].map { entry.canRun(availableEnvs: ["js"], apiVersion: PluginAPIVersion($0)!) }, [false, false, true, true, false])
+        XCTAssertEqual(try JSONDecoder().decode(MarketEntry.self, from: JSONEncoder().encode(entry)).apiVersion, entry.apiVersion)
+        entry.compat = "gopeed@2"
+        XCTAssertTrue(entry.canRun(availableEnvs: ["js"], apiVersion: PluginAPIVersion(9, 0, 0)), "the app converts it for itself")
     }
 }

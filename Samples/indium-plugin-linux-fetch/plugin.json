@@ -2,6 +2,7 @@
   "id": "linux-fetch",
   "name": "Multi-Connection Download (Linux Sample)",
   "version": "0.1.1",
+  "apiVersion": "1.0.0",
   "type": "daemon",
   "language": "en",
   "description": "A downloader that runs in the Linux environment: it splits an HTTP file into parts and fetches them over several connections at once. A sample daemon plug-in for the Linux environment.",

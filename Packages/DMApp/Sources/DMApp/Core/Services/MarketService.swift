@@ -232,11 +232,11 @@ final class MarketService {
         return .found(source, entry.localized(for: plugins.languages))
     }
 
-    /// Whether this build can run the plugin (runtime environments, compat layer, app version).
+    /// Whether this build can run the plugin (runtime environments, compat layer, app version, plug-in API).
     func isSupported(_ entry: MarketEntry) -> Bool {
         let compatOK = entry.compat == nil || [GopeedConversion.compat, UserscriptConversion.compat].contains(entry.compat)
         return compatOK && entry.canRun(availableEnvs: BuildFlavor.current.supportedEnvs,
-                                        appVersion: BuildFlavor.appVersion)
+                                        appVersion: BuildFlavor.appVersion, apiVersion: plugins.apiVersion)
     }
 
     func installed(_ entry: MarketEntry, from source: MarketSource) -> InstalledPlugin? {
@@ -361,20 +361,20 @@ final class MarketService {
 }
 
 /// The sources a new installation has: two signed lists on the same site (indium-app.github.io), each
-/// with its own signing key. `store.json` is what the App Store build offers; `full.json` holds plugins
+/// with its own signing key. `se.json` is what the App Store build offers; `extra.json` holds plugins
 /// only the full build can offer. The private keys are secrets of the `signing` environment in
 /// indium-app/indium-app-website. The names show only where the user manages sources (the full build).
 enum OfficialSource {
     static let store = UpdateSource(
         id: "official",
-        name: L("Indium Official Store"),
-        indexURL: URL(string: "https://indium-app.github.io/store.json")!,
+        name: L("Indium Plug-in List (SE)"),
+        indexURL: URL(string: "https://indium-app.github.io/se.json")!,
         publicKey: "96M0DV73VoCd3lxAZ/89P6w43pGkzJzRD1CeE4mTS5I=")
 
-    static let extended = UpdateSource(
-        id: "official-full",
-        name: L("Indium Official Store (Extended)"),
-        indexURL: URL(string: "https://indium-app.github.io/full.json")!,
+    static let extra = UpdateSource(
+        id: "official-extra",
+        name: L("Indium Plug-in Store (Extra)"),
+        indexURL: URL(string: "https://indium-app.github.io/extra.json")!,
         publicKey: "e14R3WKHXcsIDSIf9b8bzPn8JTOnOsnpPu7sRWg0/hA=")
 
     /// Plugin folders and userscripts the user installs from files; nobody signed or reviewed them.
@@ -383,7 +383,7 @@ enum OfficialSource {
     static func presets(for flavor: BuildFlavor) -> [UpdateSource] {
         switch flavor {
         case .store: return [store]
-        case .full: return [store, extended, unsigned]
+        case .full: return [store, extra, unsigned]
         }
     }
 }

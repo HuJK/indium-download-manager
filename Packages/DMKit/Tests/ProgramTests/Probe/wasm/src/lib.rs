@@ -179,7 +179,7 @@ fn load(url: &str) -> pages::Load {
 async fn scenario(name: &str, begin: &Begin) -> Result<Option<Value>, Error> {
     let task = &begin.task;
     Ok(Some(match name {
-        "context" => json!({ "word": setting("word"), "languages": context::languages(), "language": context::language(), "texts": texts(&context::texts()) }),
+        "context" => json!({ "api": context::api_version(), "word": setting("word"), "languages": context::languages(), "language": context::language(), "texts": texts(&context::texts()) }),
         "begin" => {
             let files: Vec<_> = begin.files.iter().map(|f| json!({ "name": f.name, "path": f.path, "size": f.size })).collect();
             let kind = match begin.kind {

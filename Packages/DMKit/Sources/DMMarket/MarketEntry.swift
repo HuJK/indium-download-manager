@@ -103,6 +103,8 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
     public var type: String?
     public var compat: String?
     public var minAppVersion: String?
+    /// As in the plug-in's `plugin.json`.
+    public var apiVersion: PluginAPIRange?
     /// The lowest version the market still allows. Versions below it are revoked: they cannot be
     /// installed again; copies already installed keep running with a warning (user decision
     /// 2026-12-21). `"inf"` (`PluginVersion.delisted`) delists the plugin: every version is revoked
@@ -173,6 +175,7 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
         type = try c.decodeIfPresent(String.self, forKey: .type)
         compat = try c.decodeIfPresent(String.self, forKey: .compat)
         minAppVersion = try c.decodeIfPresent(String.self, forKey: .minAppVersion)
+        apiVersion = try c.decodeIfPresent(PluginAPIRange.self, forKey: .apiVersion)
         minimumVersion = try c.decodeIfPresent(String.self, forKey: .minimumVersion)
         revocationReason = try c.decodeIfPresent(String.self, forKey: .revocationReason)
         permissions = try c.decode(MarketJSON.self, forKey: .permissions)
@@ -219,9 +222,9 @@ public struct MarketEntry: Codable, Hashable, Sendable, Identifiable {
     /// Every environment the plugin needs.
     public var requiredEnvs: Set<String> { Set(envs) }
 
-    /// True when the app provides every required environment and is new enough.
-    public func canRun(availableEnvs: Set<String>, appVersion: String? = nil) -> Bool {
-        guard requiredEnvs.isSubset(of: availableEnvs) else { return false }
+    /// True when the app provides every required environment, is new enough and has a plug-in API it works with.
+    public func canRun(availableEnvs: Set<String>, appVersion: String? = nil, apiVersion api: PluginAPIVersion = PluginAPI.version) -> Bool {
+        guard requiredEnvs.isSubset(of: availableEnvs), compat != nil || (apiVersion ?? .first).contains(api) else { return false }
         guard let minimum = minAppVersion, let appVersion else { return true }
         return Self.compareVersions(appVersion, minimum) != .orderedAscending
     }

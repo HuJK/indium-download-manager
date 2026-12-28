@@ -31,8 +31,8 @@ final class EndToEndTests: XCTestCase {
 
     private let author = TestAuthor()
 
-    private func bundle(id: String, version: String, permissions: String = #"{"network":["api.example.com"]}"#) throws -> Data {
-        let manifest = #"{"id":"\#(id)","name":"Demo","version":"\#(version)","author":"tester","summary":"Demo plugin","minAppVersion":"0.4","type":"task","operation":{"env":"js","entry":"a.js","permissions":\#(permissions)}}"#
+    private func bundle(id: String, version: String, api: String = #""1.0.0""#, permissions: String = #"{"network":["api.example.com"]}"#) throws -> Data {
+        let manifest = #"{"id":"\#(id)","name":"Demo","version":"\#(version)","author":"tester","summary":"Demo plugin","minAppVersion":"0.4","apiVersion":\#(api),"type":"task","operation":{"env":"js","entry":"a.js","permissions":\#(permissions)}}"#
         return try TarArchive.write([.file("a.js", Data("1".utf8)), .file("plugin.json", Data(manifest.utf8))])
     }
 
@@ -54,6 +54,13 @@ final class EndToEndTests: XCTestCase {
                                options: .init(market: MarketInfo(id: "tool-market", name: "Tool Market"), serial: serial, bundleURLs: urls, previous: previous))
     }
 
+    func testNobodyIsMadeForAnAPIToCome() throws {
+        let root = try makeTemporaryDirectory()
+        let now = PluginAPI.version, next = PluginAPIVersion(now.major, now.minor + 1, 0)
+        try put("demo", try bundle(id: "demo", version: "1.0.0", api: #"{"min":"1.0.0","max":"\#(next)"}"#), in: root)
+        XCTAssertThrowsError(try build(root, serial: 1)) { XCTAssertTrue($0.localizedDescription.contains("apiVersion is 1.0.0-\(next)"), $0.localizedDescription) }
+    }
+
     /// The store's pipeline (what build-index and sign do) feeding the client.
     func testToolPipelineProducesIndexTheClientAccepts() async throws {
         let root = try makeTemporaryDirectory()
@@ -69,6 +76,7 @@ final class EndToEndTests: XCTestCase {
         // Everything people see comes from the plugin's own plugin.json.
         let listed = try XCTUnwrap(built.entry(id: "demo"))
         XCTAssertEqual([listed.name, listed.version, listed.summary, listed.author, listed.minAppVersion], ["Demo", "1.0.0", "Demo plugin", "tester", "0.4"])
+        XCTAssertEqual(listed.apiVersion?.description, "1.0.0")
         XCTAssertEqual(listed.envs, ["js"])
         XCTAssertEqual(try listed.reviewedPermissions().network.map(\.raw), ["api.example.com"])
         let sha = Digest.sha256Hex(packed)

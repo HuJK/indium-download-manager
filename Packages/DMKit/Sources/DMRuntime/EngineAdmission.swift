@@ -34,6 +34,9 @@ extension PluginRegistry {
         guard declared.contains(name) || other.map({ declared.contains($0.id) || declared.contains($0.manifest.id) }) == true else {
             throw UserFacingError(L("\"\(manifest.name)\" doesn't declare that it uses the engine of \"\(other?.manifest.name ?? name)\" (permissions.engines)"))
         }
+        if other == nil, let there = plugins.first(where: { ($0.id == name || $0.manifest.id == name) && isIncompatible($0.id) }) {
+            throw UserFacingError(L("\"\(there.manifest.name)\": \(L("Not supported by this version"))"))
+        }
         guard let other, let ref = other.engineRef else { throw UserFacingError(L("Install and enable the plug-in \"\(name)\" first; \"\(manifest.name)\" uses its engine")) }
         return ref.id
     }

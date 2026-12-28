@@ -832,9 +832,18 @@ URLSession 引擎的細節：
   - 裝過的 id 記在 `PluginState/preinstalled.json`，所以使用者移除的不會再出現。
   - 更新 app 時，附的版本比裝著的新才換；設定、停用、防火牆都留著。
   - 圖示用 `scripts/draw-plugin-icons.swift` 畫。
-  - 內建插件（`builtin/`）只剩 BitTorrent 和 ed2k 兩份設定，不能停用和移除。測試插件（`Samples/indium-plugin-hello`）不放進 app，從官方插件目錄安裝。
+  - 內建插件（`builtin/`）只剩 BitTorrent 和 ed2k 兩份設定，不能停用和移除。測試插件（`Samples/indium-plugin-hello`）不放進 app，在官方的插件商店(Extra)。
 - **圖示**：`plugin.json` 的 `icon`。裝好的從插件資料夾讀（`PluginIcon`），還沒裝的從插件目錄抓（`OfferIcon`、`MarketService.icon`），
   照清單裡的雜湊檢查，存在 `Library/Caches/Market/icons`。作者的圖先看尺寸、縮成要顯示的大小才解開（`PluginPicture`）。
+- **API 版本**（使用者 2026-12-28 定；`PluginAPI`、`PluginAPIRange`，DMCore）：`PluginAPI.version`，現在是 `1.0.0`。
+  - **什麼時候增加**：看 `indium.wit`、`indium.*` 和 `plugin.json`。第一個數字是不相容的更動，也就是照舊版寫的插件可能會壞：拿掉、改名、改參數或意思。
+    第二個是增加了東西，第三個是修正。
+  - 插件寫能用的範圍：`"apiVersion": "1.2.0"` 是從 1.2.0 起、第一個數字一樣的版本，沒寫是 `1.0.0`。能用不只一個第一個數字的寫
+    `{ "min": "1.2.0", "max": "2.0.0" }`，到第一個數字和 `max` 一樣的為止。`max` 不能省略：沒有人知道以後的版本會怎樣。
+  - 不在範圍裡的不能安裝（`PluginRegistry.install`）。App 更新後才不在範圍裡的留著但不執行（`isIncompatible`，`isActive` 是 false），使用者的開關不動，更新到合的版本就恢復。
+  - 內建的（`builtin/`）和 App 自己轉換的（`compat`）不看。
+  - 程式讀得到現在是哪一版：`context.apiVersion`，JS 是 `indium.apiVersion`。
+  - 第一個數字增加的時候，`PluginAPITests.testOurOwnFit` 會指出這個 repo 裡哪些插件還沒說它能用。
 - 插件可以停用（插件設定頁的「啟用」）：引擎拿掉，也不再問它連結和檔案。
 
 ### 宣告的欄位與標準設定頁
@@ -1854,7 +1863,7 @@ macOS 14 起，只有 Apple 晶片。核心和大部分的畫面跟 iPhone 是�
 | | Indium SE（`STORE_BUILD`） | 完整版（`FULL_BUILD`） |
 |---|---|---|
 | 發佈管道 | App Store | 歐盟的 AltStore PAL（預計），其他地區用 AltStore、SideStore 等 |
-| 更新源 | 固定 `store.json`，沒有設定頁 | 設定 → 更新源：預裝官方兩份清單和「未簽名插件」，都可以刪除、停用、新增 |
+| 更新源 | 固定 `se.json`，沒有設定頁 | 設定 → 更新源：預裝官方兩份清單和「未簽名插件」，都可以刪除、停用、新增 |
 | 從資料夾安裝插件 | 程式碼整段編譯掉 | 有（更新源「未簽名插件」開著時），標示為「未簽名」 |
 | BitTorrent | 沒有：不連結 TorrentKit，沒有註冊 `magnet:` 和 `.torrent` | 有（`HAS_BITTORRENT`） |
 | 防火牆 | 固定擋 5353 和 49152，可以再加規則 | 預設沒有規則 |

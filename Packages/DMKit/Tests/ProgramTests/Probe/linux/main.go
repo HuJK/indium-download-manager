@@ -255,7 +255,7 @@ func scenario(name string, begin object) any {
 	listening := func() { tell("report.progress", with(object{"progress": object{"received": 0, "phase": "listening"}})) }
 	switch name {
 	case "context":
-		return object{"word": setting("word"), "languages": must(ask("context.languages", object{})), "language": must(ask("context.language", object{})),
+		return object{"api": must(ask("context.apiVersion", object{})), "word": setting("word"), "languages": must(ask("context.languages", object{})), "language": must(ask("context.language", object{})),
 			"texts": must(ask("context.texts", object{}))}
 	case "begin":
 		first := obj(items(obj(begin["descriptor"])["requests"])[0])

@@ -267,6 +267,10 @@ public struct RegistryEntry: Hashable, Sendable {
             throw fail("plugin.json cannot be read: \(error)")
         }
         guard manifest.id == id else { throw fail("plugin.json is for \"\(manifest.id)\"") }
+        // Nobody can have tried it with one that is still to come.
+        if let range = manifest.apiVersion, range.max > PluginAPI.version {
+            throw fail("apiVersion is \(range), and there is none after \(PluginAPI.version) yet")
+        }
         do {
             if port == nil, let texts = try PluginTexts.read(files: files.filter { $0.kind == .file }.map { ($0.path, $0.data) }) {
                 manifest.locales = (manifest.locales ?? [:]).merging(texts) { _, file in file }
@@ -297,6 +301,7 @@ public struct RegistryEntry: Hashable, Sendable {
                                 homepage: manifest.homepage, envs: Array(Set(manifest.requiredEnvs)).sorted(), port: nil, texts: manifest)
         entry.description = more.description
         entry.minAppVersion = more.minAppVersion
+        entry.apiVersion = manifest.apiVersion
         entry.compat = manifest.compat
         entry.type = manifest.type == .daemon ? "daemon" : nil
         entry.permissions = try JSONDecoder().decode(MarketJSON.self, from: JSONEncoder().encode(manifest.allPermissions))

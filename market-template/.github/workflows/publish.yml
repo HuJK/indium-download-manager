@@ -5,10 +5,9 @@
 # job refuses a version whose file changed. Only new releases are built, or, for lists that accept
 # "prebuilt" in market.json, downloaded from their author.
 #
-# A store can publish several lists from one site, each signed with its own key: the official store has
-# store.json (what the App Store build offers) and full.json (plugins that would be hard to get through
-# App Store review; only the full build shows it). market.json "lists" names them; each is lists/<name>/
-# and is published as <name>.json.
+# A store can publish several lists from one site, each signed with its own key: the official one has
+# se.json and extra.json. market.json "lists" names them; each is lists/<name>/ and is published as
+# <name>.json.
 #
 # Job layout (keep it this way):
 #   plan     lists lists and plugins                          no secrets

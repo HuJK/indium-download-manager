@@ -189,7 +189,7 @@ func Scenario(begin indium_plugin_engine.Begin) any {
 	task := begin.Task
 	switch name := Host(begin.Descriptor.Requests[0].Url); name {
 	case "context":
-		return Object{"word": setting("word"), "languages": indium_plugin_context.Languages(), "language": Or(indium_plugin_context.Language()),
+		return Object{"api": indium_plugin_context.ApiVersion(), "word": setting("word"), "languages": indium_plugin_context.Languages(), "language": Or(indium_plugin_context.Language()),
 			"texts": Texts(indium_plugin_context.Texts())}
 	case "begin":
 		files := List{}

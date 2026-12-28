@@ -17,7 +17,7 @@
 - 每個新版本是一個改 `commit` 的 PR，由維護者審查；清單可以開 `autoApprove`，讓沒有要更多權限的更新自動合併。
 - 合併後，CI 把插件包放進登錄 repo 的 release，產生清單，用 Ed25519 簽章，部署到 GitHub Pages。發佈過的版本不再重做，也不能換內容。
 - 名稱、版本、摘要、權限從插件包裡的 `plugin.json` 讀，登錄檔不重複寫。
-- 一個站台可以有好幾份清單，每份用自己的金鑰簽章，例如官方市場的 `store.json` 和 `full.json`（見「官方市場與自訂市場」）。
+- 一個站台可以有好幾份清單，每份用自己的金鑰簽章，例如官方市場的 `se.json` 和 `extra.json`（見「官方市場與自訂市場」）。
 - 插件包以 sha256 驗證，可以放在不受信任的鏡像（GitHub 在中國大陸不穩定）。
 - 所有市場使用同一格式。Indium SE 內建官方市場；完整版有一份更新源清單，貼上網址就能新增別人的市場，任何人都能複製範本自架市場。
 
@@ -58,6 +58,7 @@
       "author": "OWNER",
       "envs": ["js"],
       "minAppVersion": "0.3",
+      "apiVersion": "1.0.0",
       "permissions": { "network": ["example.com", "*.example.com"], "tasks": true },
       "source": { "repo": "https://github.com/OWNER/example-plugin", "commit": "3f9c…（40 碼）" },
       "release": {
@@ -128,6 +129,7 @@ App 在插件列表、插件設定頁和打開插件時提醒「已下架」或�
 | `envs` | 是 | 需要的執行環境，例如 `"js"`、`"python@3.13"`、`"linux"`。App 用它判斷能否執行（`MarketEntry.canRun(availableEnvs:appVersion:)`）。不能執行的插件，App 顯示「此版本不支援」，不能安裝。 |
 | `compat` | 否 | 相容層，例如 `"gopeed@2"`、`"userscript@1"`（使用者腳本）。 |
 | `minAppVersion` | 否 | 最低 App 版本（以點分隔的數字比較）。App 現在是 0.3.0，寫 `1.0` 的插件會顯示「此版本不支援」。 |
+| `apiVersion` | 否 | 能用的插件 API 版本，照 `plugin.json` 的：`"1.0.0"` 或 `{ "min": "1.0.0", "max": "2.0.0" }`，沒有是 `"1.0.0"`。App 的版本（`PluginAPI.version`）不在範圍裡時顯示「此版本不支援」。`max` 大於 `market-tool` 知道的版本時不收。 |
 | `permissions` | 是 | 審查過的權限，格式和插件的 `permissions` 一樣（DMCore 的 `AreaPermissions`；也認第一版寫在最外層的 `navigate`），用 `entry.reviewedPermissions()` 讀。由 CI 從審過的 `plugin.json` 取出（移植的擴充從登錄檔的 `port.permissions`）。這是插件的上限：App 把插件每一區的權限壓到這個範圍（見「用戶端檢查」最後的表）。 |
 | `source` | 是 | `{ repo, commit, path? }`：https repo、40 碼的發佈用 commit、monorepo 內的子目錄。 |
 | `release` | 有 `bundle` 就必填 | 插件包從哪裡來，見下一節。 |
@@ -363,19 +365,20 @@ App 端的責任（不在 DMMarket 內），以及 v0.3 做到哪裡：
 ## 官方市場與自訂市場
 
 - 官方市場在 `https://indium-app.github.io/`，分兩份清單，金鑰不同：
-  - `store.json`（市場 ID `official`，完整版的更新源裡叫「Indium 官方商店」）：Indium SE 和完整版都有。
-  - `full.json`（市場 ID `official-full`，更新源裡叫「Indium 官方商店（延伸）」）：比較難上架 App Store 的插件，只有完整版有。
+  - `se.json`（市場 ID `official`，更新源裡叫「Indium 插件列表(SE)」，網頁在 `/se/`）：Indium SE 和完整版都有。
+  - `extra.json`（市場 ID `official-extra`，更新源裡叫「Indium 插件商店(Extra)」，網頁在 `/extra/`）：比較難上架 App Store 的插件，只有完整版有。
+  - 網頁上只寫名稱，不解釋兩份差在哪裡；「上架說明」的連結只放在 Extra 那一頁（使用者 2026-12-28 定）。
   - 兩把正式公鑰在 `Packages/DMApp/Sources/DMApp/Core/Services/MarketService.swift` 的 `OfficialSource`（2026-12-22 產生）；私鑰是 `indium-app/indium-app-website` 的 `signing` 環境裡的 secret。
 - **更新源**（`SourceList`、`UpdateSource`，DMMarket；使用者 2026-12-22 定）：一行一個，像 SideStore。
-  - Indium SE 固定只有 `store.json`，沒有設定頁，畫面上也不顯示更新源的名稱。
-  - 完整版預裝三條：`store.json`、`full.json`、「未簽名插件」（`local`，沒有網址和公鑰：從資料夾或 `.user.js` 安裝的）。
+  - Indium SE 固定只有 `se.json`，沒有設定頁，畫面上也不顯示更新源的名稱。
+  - 完整版預裝三條：`se.json`、`extra.json`、「未簽名插件」（`local`，沒有網址和公鑰：從資料夾或 `.user.js` 安裝的）。
     地位相同，都可以刪除、停用、啟用、加回。清單存在 `markets.json`；預設三條的網址和公鑰永遠用 App 裡的，換版本就會跟著換。
   - 新增別人的：貼一行網址（`SourceAddress`）。可以是清單（`…/index.json`），也可以是網站首頁。公鑰寫在網址後面（`#key=<base64>`），
     沒寫就從網站的 `lists.json` 拿，都沒有才要使用者填。App 先抓清單、驗簽章，列出名稱、插件數和公鑰指紋，使用者比對後才新增。
     第一次是相信網站給的公鑰，之後清單換了公鑰就不採用。
   - **順序有意義**：各更新源的插件合成一張清單，名稱或 id 相同時用排在前面的更新源的（`PluginOffer.merged`）；
     已經裝了的（不管從哪裡裝）不再列出，除非它已下架。更新只看它原本的更新源。
-  - ID 是插件的命名空間，所以不能用 `official`、`official-full`、`local`、`builtin`；刪掉的更新源如果還有插件裝著，
+  - ID 是插件的命名空間，所以不能用 `official`、`official-extra`、`local`、`builtin`；刪掉的更新源如果還有插件裝著，
     同一個 ID 要同一把公鑰才能加回，別人不能接手那些插件。
   - 目錄網頁上的「加入更新源」是 `indium://source?url=<編碼過的網址，含 #key=>`，只會打開填好的新增畫面。
 - 所有市場同一格式，任何人都可以 fork `market-template/` 自架。

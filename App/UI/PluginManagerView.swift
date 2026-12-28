@@ -127,10 +127,13 @@ private struct InstalledRow: View {
                         if let warning = model.markets.revocationMessage(plugin) {
                             Text(warning).font(.caption).foregroundStyle(.red).lineLimit(3)
                         }
+                        if model.plugins.isIncompatible(plugin.id) {
+                            Text("Not supported by this version").font(.caption).foregroundStyle(.red).lineLimit(3)
+                        }
                         if plugin.namespace == OfficialSource.unsigned.id { Chip(text: L("Unsigned"), color: .orange) }
                     }
                 }
-                .opacity(enabled ? 1 : 0.55)
+                .opacity(model.plugins.isActive(plugin.id) ? 1 : 0.55)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }

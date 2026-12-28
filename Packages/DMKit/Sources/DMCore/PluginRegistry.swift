@@ -102,6 +102,8 @@ public final class PluginRegistry {
     public private(set) var logs: [String: [LogLine]] = [:]
     @ObservationIgnored private var logFiles: [String: LogFile] = [:]
 
+    /// The plug-in API the app has.
+    @ObservationIgnored public let apiVersion: PluginAPIVersion
     /// What the user reads, best first. iOS starts the app again when it changes.
     @ObservationIgnored public let languages: [String]
 
@@ -119,8 +121,9 @@ public final class PluginRegistry {
     }
 
     public init(layout: StorageLayout, builtinDirectory: URL?, preinstalled: Preinstalled? = nil, secrets: SecretStore? = nil,
-                engines: Set<String>? = nil, languages: [String] = Locale.appLanguages) {
+                engines: Set<String>? = nil, languages: [String] = Locale.appLanguages, apiVersion: PluginAPIVersion = PluginAPI.version) {
         self.languages = languages
+        self.apiVersion = apiVersion
         self.layout = layout
         self.builtinDirectory = builtinDirectory
         self.engines = engines
@@ -179,8 +182,12 @@ public final class PluginRegistry {
     /// The user's on/off switch.
     public func isEnabled(_ id: String) -> Bool { !disabled.contains(id) }
 
-    /// May run: turned on. A market's revocation doesn't stop a plugin that is already installed.
-    public func isActive(_ id: String) -> Bool { isEnabled(id) }
+    /// May run: turned on, and made for this app. A market's revocation doesn't stop a plugin that is already installed.
+    public func isActive(_ id: String) -> Bool { isEnabled(id) && !isIncompatible(id) }
+
+    /// The installed version is for another version of the plug-in API: the app changed. It stays, with all it keeps, and
+    /// runs again when there is a version of it that fits.
+    public func isIncompatible(_ id: String) -> Bool { plugin(id).map { !$0.builtin && !$0.manifest.runs(on: apiVersion) } ?? false }
 
     /// True when the installed version is below its market's minimum version, or its update source was
     /// removed. Built-in plugins are never revoked.
@@ -319,6 +326,7 @@ public final class PluginRegistry {
         guard Self.isValidComponent(manifest.id), Self.isValidComponent(namespace), namespace != "builtin" else {
             throw PluginRegistryError.invalidID("\(namespace)/\(manifest.id)")
         }
+        try manifest.check(api: apiVersion)
         let target = layout.pluginsDir.appendingPathComponent(namespace).appendingPathComponent(manifest.id)
         let fm = FileManager.default
         try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
