@@ -5,6 +5,8 @@ root, out = map(pathlib.Path, sys.argv[1:3])
 shutil.rmtree(out, ignore_errors=True)
 for source, name in [("App/BuiltinPlugins", "BuiltinPlugins"), ("App/PreinstalledPlugins", "PreinstalledPlugins"), ("App/Licenses", "Licenses"), ("Desktop/App/licenses", "Licenses")]:
     shutil.copytree(root / source, out / name, dirs_exist_ok=True)
+for windows in ["mingw", "rust-windows", "vcruntime", "webview2"]:
+    (out / f"Licenses/{windows}.txt").unlink()
 
 tables = {"en": {}}
 for key, entry in json.loads((root / "Translations/App/Localizable.xcstrings").read_text())["strings"].items():

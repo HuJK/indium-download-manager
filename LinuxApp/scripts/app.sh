@@ -7,6 +7,8 @@
 # PLUGINS=1: with the plug-ins that the tests of Desktop/App and of this folder have, and the sample that runs in the Linux environment (of
 #   guests.sh; its image is fetched): "type mfetch://HOST/any.bin".
 # DROP=FILE: it can be dragged from the upper left corner: "mousemove 20 20 mousedown 1", "mousemove 500 400", "mouseup 1".
+# INPUT=fcitx5|ibus: with that input method, set to Chewing: "type su3cl3" and "key Return" write two characters. Over GTK's module; on Wayland
+#   fcitx5 is reached by the window protocol.
 # SEED=NAME: a film of films.sh is on BitTorrent; "type MAGNET" writes its link, "again:TORRENT" opens its file.
 # APP_HOME keeps the app's data between runs; else it begins empty.
 set -euo pipefail
@@ -34,6 +36,8 @@ else
     for _ in $(seq 50); do [[ -s "$work/display" ]] && break; sleep 0.1; done
     export DISPLAY=":$(cat "$work/display")"
     xsetroot -solid '#5b7a99' 2>/dev/null || true
+    # Without one, keys stay with the first window.
+    ! command -v openbox > /dev/null || openbox > "$INDIUM_HOME/logs/openbox.txt" 2>&1 &
 fi
 picture() { if [[ -n "${WAYLAND:-}" ]]; then grim "$1"; else import -window root "$1"; fi; }
 # xdotool's words that are used here, for both.
@@ -93,6 +97,14 @@ fi
 dbus-daemon --session --nofork --print-address=5 5> "$work/bus" 2> /dev/null &
 until [[ -s "$work/bus" ]]; do sleep 0.05; done
 export DBUS_SESSION_BUS_ADDRESS="$(cat "$work/bus")"
+case "${INPUT:-}" in
+    fcitx5)
+        mkdir -p "$HOME/.config/fcitx5"; printf '[Behavior]\nActiveByDefault=True\n' > "$HOME/.config/fcitx5/config"
+        printf '[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=chewing\n[Groups/0/Items/0]\nName=keyboard-us\nLayout=\n[Groups/0/Items/1]\nName=chewing\nLayout=\n[GroupOrder]\n0=Default\n' > "$HOME/.config/fcitx5/profile"
+        [[ -n "${WAYLAND:-}" ]] || export GTK_IM_MODULE=fcitx
+        fcitx5 > "$INDIUM_HOME/logs/input.txt" 2>&1 & sleep 2 ;;
+    ibus) export GTK_IM_MODULE=ibus; ibus-daemon --xim --panel disable > "$INDIUM_HOME/logs/input.txt" 2>&1 & sleep 2; ibus engine chewing || echo "no Chewing for ibus" ;;
+esac
 start() {
     # (As its desktop file has it: files from outside are handed in.)
     if [[ "${PACKAGED:-}" == flatpak ]]; then flatpak run --user --filesystem="$INDIUM_OWN" --env=INDIUM_HOME="$INDIUM_OWN" --file-forwarding org.hujk.indium @@u "$@" @@; return; fi

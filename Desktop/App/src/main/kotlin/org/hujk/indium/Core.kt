@@ -23,12 +23,14 @@ object Core {
     var windows by mutableStateOf<List<PluginWindowScreen>?>(null)
     var player by mutableStateOf<PlayerScreen?>(null)
     var pointer by mutableStateOf<PointerScreen?>(null)
+    var keyTaker by mutableStateOf<KeyTakerScreen?>(null)
 
     @JvmStatic private external fun receive(name: ByteArray, json: ByteArray)
     @JvmStatic private external fun text(key: ByteArray): ByteArray?
     @JvmStatic private external fun view(page: ByteArray): Long
     @JvmStatic private external fun viewLeft(page: ByteArray)
     @JvmStatic private external fun viewCover(page: ByteArray, whole: Boolean, holes: FloatArray)
+    @JvmStatic private external fun viewKeys(page: ByteArray, on: Boolean)
     @JvmStatic private external fun viewStill(page: ByteArray): ByteArray?
 
     /** The system's view of a web page, for a place in a window, until `leaveView`; 0: there is none. Only on the screens' thread. */
@@ -36,6 +38,8 @@ object Core {
     fun leaveView(page: String) = viewLeft(page.toByteArray())
     /** Something lies over it: over all of it, or in places: x, y, width, height and radius of each. Such a view may be above all that Compose draws. */
     fun coverView(page: String, whole: Boolean, holes: FloatArray = FloatArray(0)) = viewCover(page.toByteArray(), whole, holes)
+    /** Whether keys are for it, or for what else is in its window. */
+    fun keysToView(page: String, on: Boolean) = viewKeys(page.toByteArray(), on)
     /** What it shows now, as a picture's file. */
     fun stillOfView(page: String) = viewStill(page.toByteArray())
 
@@ -94,6 +98,7 @@ object Core {
             "show/windows" -> show<List<PluginWindowScreen>>(value) { windows = it }
             "show/player" -> show<PlayerScreen>(value) { player = it }
             "show/pointer" -> show<PointerScreen>(value) { pointer = it }
+            "show/keyTaker" -> show<KeyTakerScreen>(value) { keyTaker = it }
             "show/kept" -> decoder.decodeFromString<Map<String, String>?>(value)?.let { all -> later { kept = all } }
             "show/asked" -> {}
             "progress", "notify" -> {}

@@ -51,7 +51,7 @@ Linux 自己的程式碼：
 | `core.sh` | 編 `Desktop/Core`（程式本身）和放進網頁程序的函式庫 |
 | `screens.sh [libraries、pictures]` | 編 `Desktop/App`（畫面） |
 | `probe.sh` | 不開視窗跑整個程式：下載到一半結束，重開接著抓，比對檔案 |
-| `app.sh [步驟…]` | 在虛擬螢幕上開真的程式，照步驟點擊、打字、拍照。`WAYLAND=1`：Wayland（sway），否則 X11；`PACKAGED=1`：跑打包好的，`PACKAGED=flatpak`：跑 Flatpak，`PACKAGED=/路徑`：跑那個程式；`SEED=影片`、`ED2K=影片`：本機有 BT 種子、ed2k 使用者端可以抓；`PLUGINS=1`：裝上測試插件和 Linux 環境的範例插件；`DROP=檔案`：左上角有個小視窗，可以從那裡把檔案拖進來 |
+| `app.sh [步驟…]` | 在虛擬螢幕上開真的程式，照步驟點擊、打字、拍照。`WAYLAND=1`：Wayland（sway），否則 X11；`PACKAGED=1`：跑打包好的，`PACKAGED=flatpak`：跑 Flatpak，`PACKAGED=/路徑`：跑那個程式；`SEED=影片`、`ED2K=影片`：本機有 BT 種子、ed2k 使用者端可以抓；`PLUGINS=1`：裝上測試插件和 Linux 環境的範例插件；`DROP=檔案`：左上角有個小視窗，可以從那裡把檔案拖進來；`INPUT=fcitx5`、`INPUT=ibus`：開著新酷音輸入法（要裝 `fcitx5-chewing fcitx5-frontend-gtk3` 或 `ibus-chewing ibus-gtk3`）。X11 上有裝 openbox 就會用它，沒有的話鍵盤一直留在第一個視窗 |
 | `films.sh` | 做測試用的影片 |
 | `gate.sh` | 函式庫的檔案和連線要經過 app：Linux 專有的那幾個系統呼叫的測試 |
 | `build-curl.sh`、`build-ffmpeg.sh`、`build-libtorrent.sh` | 編 `libindiumcurl.so`（瀏覽器指紋）、`libindiumffmpeg.so`、`libindiumtorrent.so`；原始碼、版本、修改都讀 `scripts/` 裡 Apple 版的 |
@@ -107,7 +107,7 @@ Linux 自己的程式碼：
 - `.rpm` 用函式庫的名稱說它要什麼，不寫套件名稱，所以同一個檔案兩邊都能裝。H.264 的解碼器只是建議安裝：使用者不要建議套件的話，影片只有聲音。
 - AppImage：
   - WebKitGTK 把輔助程式的路徑寫死在函式庫裡。`native/places.c` 站在它呼叫的幾個函式前面，把路徑換成 AppImage 裡的；函式庫之間靠 `RPATH` 互找，不設 `LD_LIBRARY_PATH`，免得傳給別的程式。
-  - 輸入法的模組（ibus、fcitx5）也在裡面。系統有 bubblewrap 就用系統的，沒有才用自己帶的。
+  - 輸入法的模組（ibus、fcitx5）也在裡面，兩個都在 X11 或 Wayland 打過中文。系統有 bubblewrap 就用系統的，沒有才用自己帶的。
   - Ubuntu 只准有名字的程式關住網頁，所以在 Ubuntu 上，AppImage 和 `.tar.xz` 一樣沒有沙盒。
   - 要有 FUSE 才能直接開；沒有的話加 `--appimage-extract-and-run`。
   - 裡面的 WebKitGTK 不會跟著系統更新，它有安全更新時要重做一份。
@@ -137,5 +137,5 @@ Linux 自己的程式碼：
 ## 還沒做
 
 - 影片的硬體解碼。網頁裡的 `alert` 分不出是哪個框架。
-- 播放器沒有自動測試，用 `app.sh` 看過；桌面環境只在 sway 和沒有視窗管理員的 X11 試過，GNOME、KDE 沒試。
+- 播放器沒有自動測試，用 `app.sh` 看過；桌面環境只在 sway 和 openbox（X11）試過，GNOME、KDE 沒試。
 - Debian、較新的 Ubuntu 只問過 apt 裝不裝得起來，沒有真的在上面跑；Arch 沒試過。Fedora、openSUSE 只在容器裡試過，沒有真的桌面和顯示卡。

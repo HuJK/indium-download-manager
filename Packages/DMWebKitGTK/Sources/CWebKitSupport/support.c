@@ -113,8 +113,11 @@ static gboolean frame_event(GtkWidget *frame, GdkEvent *event, gpointer none) {
 /// The window had each key before the page did. What the page does not use WebKit hands on, a moment later, as the same event, to the
 /// window again: a shortcut would count twice, and Ctrl as held if it comes back after it was let go. Such a key is only for the page
 /// (which wants it back), and so is one that an input method hands on again.
+static gboolean is_kept;
+
 static gboolean window_event(GtkWidget *window, GdkEvent *event, gpointer none) {
     (void) none;
+    is_kept = FALSE;
     static struct { guint32 time; guint16 code; GdkEventType type; } known[32];
     static unsigned next;
     if (event->type != GDK_KEY_PRESS && event->type != GDK_KEY_RELEASE)
@@ -124,7 +127,8 @@ static gboolean window_event(GtkWidget *window, GdkEvent *event, gpointer none) 
             gtk_window_propagate_key_event(GTK_WINDOW(window), &event->key);
             return TRUE;
         }
-    if (WEBKIT_IS_WEB_VIEW(gtk_window_get_focus(GTK_WINDOW(window)))) {
+    is_kept = WEBKIT_IS_WEB_VIEW(gtk_window_get_focus(GTK_WINDOW(window)));
+    if (is_kept) {
         known[next].time = event->key.time;
         known[next].code = event->key.hardware_keycode;
         known[next].type = event->type;
@@ -133,13 +137,64 @@ static gboolean window_event(GtkWidget *window, GdkEvent *event, gpointer none) 
     return FALSE;
 }
 
+/// The screens let the key go on: GTK gives it to the page.
+static gboolean window_key(GtkWidget *window, GdkEventKey *event, gpointer none) {
+    (void) window, (void) event, (void) none;
+    is_kept = FALSE;
+    return FALSE;
+}
+
+/// They kept it. Their library asks its own input method first, whoever has the focus, and that takes every key that writes something.
+static void window_event_after(GtkWidget *window, GdkEvent *event, gpointer none) {
+    (void) none;
+    if (is_kept && (event->type == GDK_KEY_PRESS || event->type == GDK_KEY_RELEASE)) {
+        is_kept = FALSE;
+        gtk_window_propagate_key_event(GTK_WINDOW(window), &event->key);
+    }
+}
+
+/// The page's input method has put that of the screens off, and their library puts it on only when the window comes to the front.
+static void window_focus(GtkWidget *window, GtkWidget *focus, gpointer none) {
+    (void) none;
+    static gboolean was_page;
+    gboolean is_page = WEBKIT_IS_WEB_VIEW(focus), was = was_page;
+    was_page = is_page;
+    if (is_page || !was || !gtk_window_is_active(GTK_WINDOW(window)))
+        return;
+    GdkEvent *event = gdk_event_new(GDK_FOCUS_CHANGE);
+    event->focus_change.window = g_object_ref(gtk_widget_get_window(window));
+    event->focus_change.in = TRUE;
+    gtk_widget_event(window, event);
+    gdk_event_free(event);
+}
+
+void indium_frame_keys(GtkWidget *frame, bool on) {
+    g_object_set_data(G_OBJECT(frame), "keys", on ? frame : NULL);
+    GtkWidget *window = gtk_widget_get_toplevel(frame), *view = gtk_bin_get_child(GTK_BIN(frame));
+    if (!GTK_IS_WINDOW(window) || view == NULL)
+        return;
+    if (on)
+        gtk_widget_grab_focus(view);
+    else if (gtk_window_get_focus(GTK_WINDOW(window)) == view)
+        gtk_window_set_focus(GTK_WINDOW(window), NULL);
+}
+
 static void frame_moved(GtkWidget *frame, GtkWidget *before, gpointer none) {
     (void) before, (void) none;
     GtkWidget *window = gtk_widget_get_toplevel(frame);
-    if (!GTK_IS_WINDOW(window) || g_object_get_data(G_OBJECT(window), "indium-keys") != NULL)
+    if (!GTK_IS_WINDOW(window))
+        return;
+    if (g_object_get_data(G_OBJECT(frame), "keys") != NULL)
+        indium_frame_keys(frame, true);
+    if (g_object_get_data(G_OBJECT(window), "indium-keys") != NULL)
         return;
     g_object_set_data(G_OBJECT(window), "indium-keys", window);
     g_signal_connect(window, "event", G_CALLBACK(window_event), NULL);
+    // After the library's own.
+    g_signal_connect(window, "key-press-event", G_CALLBACK(window_key), NULL);
+    g_signal_connect(window, "key-release-event", G_CALLBACK(window_key), NULL);
+    g_signal_connect(window, "event-after", G_CALLBACK(window_event_after), NULL);
+    g_signal_connect_after(window, "set-focus", G_CALLBACK(window_focus), NULL);
 }
 
 GtkWidget *indium_view_frame(void) {

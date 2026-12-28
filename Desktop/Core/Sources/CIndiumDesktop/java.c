@@ -18,6 +18,7 @@ extern void indium_receive(const char *name, const char *json);
 extern char *indium_text(const char *key);
 extern void *indium_view(const char *page);
 extern void indium_view_left(const char *page);
+extern void indium_view_keys(const char *page, bool on);
 extern void indium_view_cover(const char *page, bool whole, const float *holes, int count);
 extern void *indium_view_still(const char *page, intptr_t *size);
 
@@ -138,6 +139,14 @@ static void JNICALL view_cover(JNIEnv *env, jclass type, jbyteArray page, jboole
     free(a);
 }
 
+static void JNICALL view_keys(JNIEnv *env, jclass type, jbyteArray page, jboolean on) {
+    (void) type;
+    char *a = from_java(env, page);
+    if (a != NULL)
+        indium_view_keys(a, on);
+    free(a);
+}
+
 static jbyteArray JNICALL view_still(JNIEnv *env, jclass type, jbyteArray page) {
     (void) type;
     char *a = from_java(env, page);
@@ -203,6 +212,7 @@ char *indium_java_run(const char *library, const char *const *options, int count
         {"view", "([B)J", (void *) view},
         {"viewLeft", "([B)V", (void *) view_left},
         {"viewCover", "([BZ[F)V", (void *) view_cover},
+        {"viewKeys", "([BZ)V", (void *) view_keys},
         {"viewStill", "([B)[B", (void *) view_still},
     };
     if (found == NULL || (*env)->RegisterNatives(env, found, methods, sizeof methods / sizeof *methods) != JNI_OK)

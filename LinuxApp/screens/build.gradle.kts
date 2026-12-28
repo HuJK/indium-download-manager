@@ -19,6 +19,9 @@ val screens = configurations.create("screens") {
 
 dependencies {
     screens("dev.nucleusframework:compose-macos-ui:1.1.0")
+    // Its windows. (It asks for 2.5.2: ../../Desktop/App/build.gradle.kts.)
+    screens("dev.nucleusframework:nucleus.decorated-window-tao:2.5.18")
+    screens("dev.nucleusframework:nucleus.nucleus-application:2.5.18")
     screens("org.jetbrains.compose.desktop:desktop-jvm-linux-${providers.gradleProperty("cpu").get()}:1.12.0")
     screens("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 }
@@ -32,8 +35,9 @@ tasks.register("names") {
 /// By group, too: two of them have a runtime-desktop-1.12.0.jar.
 tasks.register("libraries") {
     doLast {
+        val all = screens.incoming.artifacts.artifacts // (Before the old ones go: this fails without the network.)
         val out = file(providers.gradleProperty("out").get()).apply { deleteRecursively(); mkdirs() }
-        for (library in screens.incoming.artifacts.artifacts) {
+        for (library in all) {
             val id = library.id.componentIdentifier as ModuleComponentIdentifier
             library.file.copyTo(out.resolve("${id.group}.${id.module}-${id.version}.jar"))
         }
