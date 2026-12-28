@@ -211,11 +211,13 @@ func viewCover(_ page: UnsafePointer<CChar>, _ whole: Bool, _ holes: UnsafePoint
     #endif
 }
 
-/// Keys are for a view, or for what the screens have in its window. (On Windows each has them by itself.)
+/// Keys are for a view, or for what the screens have in its window.
 @_cdecl("indium_view_keys")
 func viewKeys(_ page: UnsafePointer<CChar>, _ on: Bool) {
     #if os(Linux)
     WebKitGTKPage.keys(String(cString: page), on)
+    #elseif HAS_WEB
+    WebView2Page.keys(String(cString: page), on)
     #endif
 }
 
@@ -272,7 +274,7 @@ struct PointerScreen: Encodable {
 }
 #endif
 
-#if os(Linux)
+#if os(Linux) || HAS_WEB
 /// The page that took the keys while something of the screens had them, and how often one has: they do not hear of a press on it.
 @MainActor @Observable
 final class KeyTaker {
@@ -280,7 +282,13 @@ final class KeyTaker {
     private(set) var page = ""
     private(set) var count = 0
 
-    func begin() { WebKitGTKPage.takesKeys = { [unowned self] in (page, count) = ($0, count + 1) } }
+    func begin() {
+        #if os(Linux)
+        WebKitGTKPage.takesKeys = { [unowned self] in (page, count) = ($0, count + 1) }
+        #else
+        WebView2Page.takesKeys = { [unowned self] in (page, count) = ($0, count + 1) }
+        #endif
+    }
 }
 
 struct KeyTakerScreen: Encodable {

@@ -252,6 +252,8 @@ struct Page {
     Ref<IDCompositionTarget> target;
     Ref<ICoreWebView2> web;
     bool isClosed = false;
+    /// The system's keyboard focus is in it; it gets it back.
+    bool hasKeys = false, isOwedKeys = false;
     std::vector<Task> waiting;
 
     void tell(char const *what, std::string const &a = "", std::string const &b = "", int64_t number = 0, int64_t wait = 0) const {
@@ -686,6 +688,22 @@ void made(PageRef const &page, std::wstring const &agent, std::wstring const &su
         if (is.WasKeyDown) return;
         if (auto const page = weak.lock()) page->tell("key", name);
     }), true).it, &token);
+    // `focused`: the keys are the page's now, whatever had them in its window.
+    auto const focus = [weak](bool has) {
+        return Ref<ICoreWebView2FocusChangedEventHandler>(new Handler<ICoreWebView2FocusChangedEventHandler, ICoreWebView2Controller *, IUnknown *>(IID_ICoreWebView2FocusChangedEventHandler, [weak, has](ICoreWebView2Controller *, IUnknown *) {
+            auto const page = weak.lock();
+            if (!page) return;
+            page->hasKeys = has;
+            // The user went to another window: when they come back, Windows gives the focus to the window around the page.
+            bool is_seen;
+            if (!has && GetForegroundWindow() != GetAncestor(window_of(*page, is_seen), GA_ROOT)) page->isOwedKeys = true;
+            if (!has) return;
+            page->isOwedKeys = false;
+            page->tell("focused");
+        }), true);
+    };
+    page->controller->add_GotFocus(focus(true).it, &token);
+    page->controller->add_LostFocus(focus(false).it, &token);
     if (page->composition) {
         composer->CreateVisual(page->visual.out());
         page->composition->put_RootVisualTarget(page->visual.it);
@@ -925,6 +943,17 @@ void indium_web_do(int64_t page, char const *what, int64_t number) {
         else if (action == "reload") page.web->Reload();
         else if (action == "stop") page.web->Stop();
         else if (action == "focus") page.controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        else if (action == "keys") {
+            // The engine keeps the system's focus when the window around it is clicked: what is typed there would go to the site. So the window takes
+            // it, and gives it back. (Not one that another program has. The two threads share their input, as one's window is in the other's.)
+            bool is_seen;
+            HWND const window = GetAncestor(window_of(page, is_seen), GA_ROOT);
+            bool const is_front = is_seen && GetForegroundWindow() == window;
+            if (number == 0 && page.hasKeys) {
+                page.isOwedKeys = true;
+                if (is_front) SetFocus(window);
+            } else if (number != 0 && page.isOwedKeys && is_front) page.controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
         else if (action == "tools") page.web->OpenDevToolsWindow();
         else if (action == "mute") {
             if (auto const web = AS(page.web, ICoreWebView2_8)) web->put_IsMuted(TRUE);

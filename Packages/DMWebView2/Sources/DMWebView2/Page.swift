@@ -565,6 +565,7 @@ public final class WebView2Page: BrowserPage {
         case "certificate": judges(event)
         case "key": Self.keyPressed(id, event.a)
         case "cursor": Self.pointerChanged(id, Int(event.number))
+        case "focused": Self.takesKeys(id)
         case "unloadable": stays(WebFailure(url: URL(string: event.a), message: event.a, code: .badURL, isProvisional: true))
         default: break
         }
@@ -794,6 +795,11 @@ public final class WebView2Page: BrowserPage {
     public nonisolated static func view(of id: String) -> UnsafeMutableRawPointer? { Int64(id).flatMap(indium_web_view) }
     /// Its place in the window is gone.
     public nonisolated static func leave(_ id: String) { if let number = Int64(id) { indium_web_view_left(number) } }
+
+    /// Whether keys are for it, or for what else is in its window.
+    public nonisolated static func keys(_ id: String, _ on: Bool) { if let number = Int64(id) { indium_web_do(number, "keys", on ? 1 : 0) } }
+    /// It has the keys now, whatever had them there.
+    public static var takesKeys: @MainActor (_ page: String) -> Void = { _ in }
 
     /// The mouse is where the page wants another pointer: one of the system's (IDC_...), or 0.
     public static var pointerChanged: @MainActor (_ page: String, _ pointer: Int) -> Void = { _, _ in }

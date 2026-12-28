@@ -100,7 +100,9 @@ fun WebPage(page: String, modifier: Modifier = Modifier) = key(page) {
         val taken = Core.keyTaker?.takeIf { it.page == page }?.count
         val before = remember { taken }
         LaunchedEffect(taken) { if (taken != before) focus.clearFocus() }
-        LaunchedEffect(hasKeys) { if (view[0] != 0L) Core.keysToView(page, hasKeys) }
+        // (Windows gives them to the window when the user comes back to it.)
+        val isBack = !isLinux && inFront
+        LaunchedEffect(hasKeys, isBack) { if (view[0] != 0L) Core.keysToView(page, hasKeys) }
         still?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
     }
     val isCovered = (covers?.whole ?: 0) > 0

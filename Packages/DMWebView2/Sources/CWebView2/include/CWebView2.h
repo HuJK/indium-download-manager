@@ -33,7 +33,7 @@ void indium_web_listen(int64_t page, const char *_Nonnull event);
 
 /// headers: "Name: value\r\n..."
 void indium_web_load(int64_t page, const char *_Nonnull url, const char *_Nonnull method, const char *_Nonnull headers, const void *_Nullable body, size_t size);
-/// "back", "forward", "reload", "stop", "focus", "tools" (the developer's), "mute", "clear" (all that sites left; `cleared` with the number).
+/// "back", "forward", "reload", "stop", "focus", "keys" (0: they are for something else in its window, 1: no longer), "tools" (the developer's), "mute", "clear" (all that sites left; `cleared` with the number).
 void indium_web_do(int64_t page, const char *_Nonnull what, int64_t number);
 
 /// How large it is while nobody sees it (0: as it is).
