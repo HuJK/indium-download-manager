@@ -4,7 +4,7 @@
 #
 # The fork's sources (deps/dynarmic with them, for x64) have to be in $INDIUM_HOME/build/ish, and Boost's archive in
 # $INDIUM_HOME/downloads; nothing is fetched. From the Mac:
-#     rsync -a --exclude .git --exclude 'build*/' --include deps/build-dynarmic.sh --exclude deps/linux --exclude app ish-arm64-x64/ HOST:.../build/ish/
+#     rsync -a --exclude .git --exclude 'build*/' --include deps/build-dynarmic.sh --exclude deps/linux --exclude app ish-arm64/ HOST:.../build/ish/
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 work="$INDIUM_HOME/build/environment" boost="$INDIUM_HOME/build/boost-headers" dynarmic="$INDIUM_HOME/build/dynarmic" log="$INDIUM_HOME/logs/dynarmic.txt"

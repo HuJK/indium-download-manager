@@ -9,12 +9,13 @@ struct Java: Sendable {
     var natives: URL
     var mainClass: String
 
-    /// Dropped files come in an event of AWT's, which it refuses to make where it is told that there is no screen.
-    private var headless: String {
+    /// Dropped files come in an event of AWT's, which it refuses to make where it is told that there is no screen. (On Linux it would go to X11
+    /// for one, which not every desktop has: the screens tell it otherwise for a moment, Main.kt.)
+    private var screen: [String] {
         #if os(Windows)
-        "false"
+        ["-Djava.awt.headless=false"]
         #else
-        "true"
+        ["-Djava.awt.headless=true", "--add-opens=java.desktop/java.awt=ALL-UNNAMED"]
         #endif
     }
 
@@ -30,8 +31,7 @@ struct Java: Sendable {
             "--enable-native-access=ALL-UNNAMED",
             // The screens are all there is in Java: little, and mostly short-lived.
             "-XX:+UseSerialGC", "-Xms32m", "-Xmx384m", "-XX:TieredStopAtLevel=1",
-            "-Djava.awt.headless=" + headless,
-        ] + (FileManager.default.fileExists(atPath: natives.path) ? ["-Djava.library.path=" + natives.nativePath, "-Dskiko.library.path=" + natives.nativePath] : [])
+        ] + screen + (FileManager.default.fileExists(atPath: natives.path) ? ["-Djava.library.path=" + natives.nativePath, "-Dskiko.library.path=" + natives.nativePath] : [])
     }
 
     private var library: URL {
