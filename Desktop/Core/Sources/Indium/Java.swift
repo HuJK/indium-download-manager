@@ -51,9 +51,6 @@ struct Java: Sendable {
     func start(log: URL, _ ended: @escaping @Sendable (String?) -> Void) {
         let thread = Thread {
             #if os(Windows)
-            indium_keys_one_by_one()
-            #endif
-            #if os(Windows)
             // Nobody else hears of that: then it ends all by itself.
             let givesUp = CrashRecorder.givesUp
             #else

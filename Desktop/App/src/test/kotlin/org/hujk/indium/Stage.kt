@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
  *     say                      the tasks, in words
  *     rows                     what the page in front has, by the names that `do` takes
  *     do NAME value            what a row or a button of it does; the end of its name is enough ("_" for a space)
+ *     back                     leaves the page in front
  *     again WORD...            the program is started once more, with these words
  *     web                      the windows of plug-ins, and what their browsers show
  *     play                     the first film of the task that is picked, and what the player shows
@@ -118,6 +119,7 @@ fun main() {
                     for (row in group.rows) println("  ${row.kind} ${row.title}: ${(row.value ?: row.detail).orEmpty().take(70)}${if (row.on) " on" else ""}${if (row.disabled) " off" else ""} ${row.more.joinToString()} [${row.buttons.joinToString { it.title }}] <${row.act.orEmpty()}>")
                     group.note?.let { println("     ($it)") }
                 }
+                form.file?.let { println("  text ${File(it).name} ${File(it).length()}: ${runCatching { File(it).useLines { lines -> lines.first { line -> line.isNotBlank() } }.trim().take(90) }.getOrDefault("MISSING")}") }
             }
             "do" -> {
                 val form = Core.pages[page()]!!
@@ -127,6 +129,7 @@ fun main() {
                 if (act == null) println("no ${words[1]} on ${form.title}: ${acts.joinToString()}")
                 else Core.send("act", "page" to page(), "act" to act, "value" to words.drop(2).joinToString(" ").let { when (it) { "" -> null; "on" -> true; "off" -> false; else -> it.replace("\\n", "\n") } })
             }
+            "back" -> Core.send("closePage", "page" to page())
             "again" -> {
                 val begun = System.nanoTime()
                 val other = ProcessBuilder(listOf(ProcessHandle.current().info().command().get()) + words.drop(1)).inheritIO().start()

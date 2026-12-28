@@ -24,6 +24,9 @@ dependencies {
     implementation(if (cpu == "x64") compose.desktop.currentOs else "org.jetbrains.compose.desktop:desktop-jvm-windows-$cpu:1.12.0")
     // The Mac's look. What is wrong in it is mended in a fork of ours (README.md).
     implementation("dev.nucleusframework:compose-macos-ui:1.1.0")
+    // Its windows. (It asks for 2.5.2, which hangs on Windows when the focus changes while a key is dealt with, or an input method is.)
+    implementation("dev.nucleusframework:nucleus.decorated-window-tao:2.5.18")
+    implementation("dev.nucleusframework:nucleus.nucleus-application:2.5.18")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     // Compose has it with it: ui/EscapeKey.kt.
     implementation("androidx.navigationevent:navigationevent-compose:1.1.1")
