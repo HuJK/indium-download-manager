@@ -4,7 +4,7 @@ import PackageDescription
 // The web engine on Windows: WebView2 (Edge's Chromium, part of the system) behind the web port (DMKit/DMWeb), as DMApple's is WebKit.
 // - CWebView2:  WebView2's COM interfaces, as few calls of C; the web views' own thread
 // - DMWebView2: what the port means, mostly said in the engine's DevTools protocol
-// WebView2's header and loader come from its SDK (Windows/scripts/get-webview2.sh): Binaries/include, Binaries/windows-x64.
+// WebView2's header and loader come from its SDK (Windows/scripts/get-webview2.sh): Binaries/include, Binaries/windows-<cpu>.
 let package = Package(
     name: "DMWebView2",
     products: [.library(name: "DMWebView2", targets: ["DMWebView2"])],

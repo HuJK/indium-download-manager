@@ -49,7 +49,8 @@ import dev.nucleusframework.macoscompose.theme.GlassMaterialSize
 import dev.nucleusframework.macoscompose.theme.LocalSidebarHide
 import dev.nucleusframework.macoscompose.theme.LocalSidebarWidth
 import dev.nucleusframework.macoscompose.theme.macosGlassMaterial
-import dev.nucleusframework.window.tao.TaoDragAndDropPayload
+import java.awt.datatransfer.DataFlavor
+import java.awt.dnd.DropTargetDropEvent
 import org.hujk.indium.Core
 import org.hujk.indium.HomeScreen
 import org.hujk.indium.QuestionScreen
@@ -112,7 +113,8 @@ private fun Modifier.opensDropped(): Modifier {
     val target = remember {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
-                val files = (event.nativeEvent as? TaoDragAndDropPayload)?.files.orEmpty()
+                val brought = (event.nativeEvent as? DropTargetDropEvent)?.transferable?.takeIf { it.isDataFlavorSupported(DataFlavor.javaFileListFlavor) }
+                val files = (brought?.getTransferData(DataFlavor.javaFileListFlavor) as? List<*>).orEmpty().map { it.toString() }
                 if (files.isNotEmpty()) Core.send("open", "what" to files)
                 return files.isNotEmpty()
             }

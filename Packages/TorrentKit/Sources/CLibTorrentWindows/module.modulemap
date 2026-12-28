@@ -1,4 +1,4 @@
-// Binaries/windows-x64 (made by Windows/scripts/build-torrent.sh); the DLL has to be next to the program that runs.
+// Binaries/windows-<cpu> (made by Windows/scripts/build-torrent.sh); the DLL has to be next to the program that runs.
 module CLibTorrent {
     header "../../Bridge/ltbridge.h"
     link "indiumtorrent"

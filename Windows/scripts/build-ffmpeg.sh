@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the media core for Windows x64 on the Mac, with mingw-w64 (Homebrew): indiumffmpeg.dll and .lib, FFmpeg with its tools
-# ffmpeg and ffprobe, made to run inside the app, in Packages/DMMedia/Binaries/windows-x64. The same as ../../scripts/build-ffmpeg.sh
+# Builds the media core for Windows on the Mac, with mingw-w64 (cpu.sh): indiumffmpeg.dll and .lib, FFmpeg with its tools
+# ffmpeg and ffprobe, made to run inside the app, in Packages/DMMedia/Binaries/windows-<cpu>. The same as ../../scripts/build-ffmpeg.sh
 # makes for Apple's systems, from the same sources, with the same parts (its lists are read from there), except that H.264 is encoded
 # by OpenH264, HEVC by Kvazaar, and AV1 decoded by dav1d, as on Linux. What is behind the Linux environment's /dev/video* is another
 # library (../../Packages/DMMedia/build-platform.sh).
@@ -9,14 +9,13 @@
 #
 #   MEDIA_CACHE   a folder with the archives (Vendor/.cache of a checkout that has built the Mac's); nothing is fetched
 #   ZLIB          the sources of zlib (default: those build-curl.sh unpacked)
-# The codecs that Apple's build does not have are in $work/codecs: CODECS_ONLY=1 WORK=... build-platform.sh windows-x64 (wants meson).
+# The codecs that Apple's build does not have are in $work/codecs: CODECS_ONLY=1 WORK=... build-platform.sh windows-<cpu> (wants meson).
 set -euo pipefail
 top="$(cd "$(dirname "$0")/../.." && pwd)"
-scratch="${INDIUM_WINDOWS_SCRATCH:-/Volumes/DATA/scratch/indium-windows}"
-work="$scratch/media"; cache="${MEDIA_CACHE:-$top/Vendor/.cache}"; zlib="${ZLIB:-$scratch/curl-src/zlib}"
-apple="$top/scripts/build-ffmpeg.sh"; bridge="$top/Packages/DMMedia/Bridge"; gate="$top/Packages/NativeGate"; out="$top/Packages/DMMedia/Binaries/windows-x64"
-src="$work/src"; prefix="$work/prefix"; codecs="$work/codecs"; tool=x86_64-w64-mingw32; jobs="$(sysctl -n hw.ncpu)"
-dlltool="${DLLTOOL:-$(brew --prefix llvm)/bin/llvm-dlltool}"
+. "$(dirname "$0")/cpu.sh"
+work="$scratch/media"; cache="${MEDIA_CACHE:-$top/Vendor/.cache}"; zlib="${ZLIB:-$shared/curl-src/zlib}"
+apple="$top/scripts/build-ffmpeg.sh"; bridge="$top/Packages/DMMedia/Bridge"; gate="$top/Packages/NativeGate"; out="$top/Packages/DMMedia/Binaries/$platform"
+src="$work/src"; prefix="$work/prefix"; codecs="$work/codecs"; jobs="$(sysctl -n hw.ncpu)"
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 [ -f "$codecs/prefix/lib/libopenh264.a" ] || die "the codecs are not in $codecs"
 export PATH="$codecs/nasm:$PATH"
@@ -45,8 +44,7 @@ fresh() { cmp -s "$1" "$2" || cp "$1" "$2"; }
 fresh "$bridge/http.c" "$src/ffmpeg/libavformat/http.c"
 fresh "$bridge/indium.c" "$src/ffmpeg/libavformat/indium.c"
 
-# The last: Windows aligns the stack to 16 bytes, and GCC does not know it. What it keeps there for AVX it moves as if it were 32.
-flags="-ffile-prefix-map=$work/= -ffile-prefix-map=$scratch/= -D_WIN32_WINNT=0x0A00 -Wa,-muse-unaligned-vector-move"
+flags="-ffile-prefix-map=$work/= -ffile-prefix-map=$shared/= -D_WIN32_WINNT=0x0A00 $aligned"
 step() { # name, folder, command: once, unless it failed
     [ -f "$work/$1.done" ] && return
     mkdir -p "$2"
@@ -56,15 +54,18 @@ step() { # name, folder, command: once, unless it failed
 }
 step zlib "$work/zlib" "$tool-gcc -O2 $flags -c '$zlib'/*.c && rm -f gz*.o && $tool-ar rcs '$prefix/lib/libz.a' *.o && cp '$zlib/zlib.h' '$zlib/zconf.h' '$prefix/include/'"
 printf 'Name: zlib\nDescription: zlib\nVersion: 1.3\nLibs: -L%s/lib -lz\nCflags: -I%s/include\n' "$prefix" "$prefix" > "$prefix/lib/pkgconfig/zlib.pc"
-step opus "$work/opus" "cmake -S '$src/opus' -B . -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_C_COMPILER=$tool-gcc '-DCMAKE_INSTALL_PREFIX=$prefix' -DCMAKE_INSTALL_LIBDIR=lib \
-    '-DCMAKE_C_FLAGS=$flags' -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF -DBUILD_SHARED_LIBS=OFF -DOPUS_STACK_PROTECTOR=OFF -DOPUS_FORTIFY_SOURCE=OFF && ninja install"
+# (Opus has no way to ask a Windows on arm64 about its processor. All of them have NEON.)
+opus=''; [ "$cpu" = x64 ] || opus='-DOPUS_MAY_HAVE_NEON=OFF -DOPUS_PRESUME_NEON=ON' opus_flags='-DOPUS_ARM_MAY_HAVE_NEON -DOPUS_ARM_MAY_HAVE_NEON_INTR'
+step opus "$work/opus" "cmake -S '$src/opus' -B . -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=$arch -DCMAKE_C_COMPILER=$tool-gcc '-DCMAKE_INSTALL_PREFIX=$prefix' -DCMAKE_INSTALL_LIBDIR=lib \
+    '-DCMAKE_C_FLAGS=$flags${opus_flags:+ $opus_flags}' $opus -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF -DBUILD_SHARED_LIBS=OFF -DOPUS_STACK_PROTECTOR=OFF -DOPUS_FORTIFY_SOURCE=OFF && ninja install"
 step lame "$work/lame" "CFLAGS='-O2 $flags' '$src/lame/configure' --host=$tool '--prefix=$prefix' --disable-shared --enable-static --disable-frontend --disable-decoder --disable-dependency-tracking && make -j$jobs && make install"
-step vpx "$work/vpx" "CROSS=$tool- '$src/vpx/configure' --target=x86_64-win64-gcc --as=nasm '--prefix=$prefix' '--extra-cflags=$flags' '--extra-cxxflags=$flags' \
+vpx='x86_64-win64-gcc --as=nasm'; [ "$cpu" = x64 ] || vpx=arm64-win64-gcc
+step vpx "$work/vpx" "CROSS=$tool- '$src/vpx/configure' --target=$vpx '--prefix=$prefix' '--extra-cflags=$flags' '--extra-cxxflags=$flags' \
     --enable-runtime-cpu-detect --disable-examples --disable-tools --disable-docs --disable-unit-tests --disable-shared --enable-static --enable-pic --disable-webm-io --disable-libyuv \
     --enable-vp8 --enable-vp9 --enable-vp9-highbitdepth && python3 -I '$bridge/unpath.py' vpx_config.c '$work/' '$scratch/' && make -j$jobs && make install"
 # -mcmodel=small: otherwise a variable of another file is reached through a pointer the linker keeps once for all copies of a tool.
-step configure "$work/ffmpeg" "PKG_CONFIG_LIBDIR='$prefix/lib/pkgconfig:$codecs/prefix/lib/pkgconfig' '$src/ffmpeg/configure' --prefix='$prefix' --enable-cross-compile --cross-prefix=$tool- --target-os=mingw32 --arch=x86_64 --strip=true --host-cc=cc --pkg-config=pkg-config \
-    --extra-cflags='$flags -mcmodel=small -I$prefix/include -I$bridge' --extra-ldflags='-L$prefix/lib' --extra-libs='-lm -lstdc++' --pkg-config-flags=--static \
+step configure "$work/ffmpeg" "PKG_CONFIG_LIBDIR='$prefix/lib/pkgconfig:$codecs/prefix/lib/pkgconfig' '$src/ffmpeg/configure' --prefix='$prefix' --enable-cross-compile --cross-prefix=$tool- --target-os=mingw32 --arch=$arch --strip=true --host-cc=cc --pkg-config=pkg-config \
+    --extra-cflags='$flags -mcmodel=small -I$prefix/include -I$bridge' --extra-ldflags='-L$prefix/lib' --extra-libs='-lm $cxx_library' --pkg-config-flags=--static \
     --disable-everything --disable-autodetect --disable-shared --enable-static --disable-doc --disable-debug --disable-ffplay --enable-indev=lavfi --enable-small \
     --enable-w32threads --enable-zlib --enable-libvpx --enable-libopus --enable-libmp3lame --enable-libdav1d --enable-libopenh264 --enable-libkvazaar \
     --enable-parsers --enable-bsfs --enable-demuxer='$DEMUXERS' --enable-muxer='$MUXERS' --enable-decoder='$DECODERS' --enable-encoder='$ENCODERS' \

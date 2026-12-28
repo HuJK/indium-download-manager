@@ -73,6 +73,7 @@ import org.hujk.indium.FormGroup
 import org.hujk.indium.FormLine
 import org.hujk.indium.FormScreen
 import org.hujk.indium.PlacesScreen
+import org.hujk.indium.fitting
 import org.hujk.indium.t
 import org.jetbrains.skia.Codec
 import org.jetbrains.skia.Data
@@ -426,7 +427,7 @@ fun NucleusApplicationScope.FormWindow(sheet: PlacesScreen.Sheet) {
     val id = sheet.pages.last()
     val form = Core.pages[id] ?: return
     val keys = remember { Keys() }
-    val size = remember { if (form.web != null) DpSize(560.dp, 720.dp) else DpSize(520.dp, 560.dp) }
+    val size = remember { fitting(if (form.web != null) DpSize(560.dp, 720.dp) else DpSize(520.dp, 560.dp)) }
     MacosDecoratedWindow({ form.leading?.act?.let { Core.send("act", "page" to id, "act" to it) } ?: Core.send("closePage", "page" to id) },
         rememberWindowState(position = WindowPosition(Alignment.Center), size = size), title = form.title, icon = org.hujk.indium.icon, minimumSize = DpSize(360.dp, 280.dp), onKeyEvent = keys::onKey) {
         IndiumTheme(keys) { FormWindowContent(sheet, id, form) }

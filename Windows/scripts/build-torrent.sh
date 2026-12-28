@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds libtorrent with OpenSSL and the C bridge (Packages/TorrentKit/Bridge) for Windows x64 on the Mac, with mingw-w64 (Homebrew):
-# indiumtorrent.dll and .lib, in Packages/TorrentKit/Binaries/windows-x64. The versions, the settings and the changes are
+# Builds libtorrent with OpenSSL and the C bridge (Packages/TorrentKit/Bridge) for Windows on the Mac, with mingw-w64 (cpu.sh):
+# indiumtorrent.dll and .lib, in Packages/TorrentKit/Binaries/windows-<cpu>. The versions, the settings and the changes are
 # those of scripts/libtorrent-source.sh; only what is asked of Windows is another (Packages/NativeGate/gate_windows.cpp).
 #
 #   Windows/scripts/build-torrent.sh [--force]
@@ -8,16 +8,14 @@
 # TORRENT_CACHE is a folder with the sources (Vendor/.cache of a checkout that has built the Mac's).
 set -euo pipefail
 top="$(cd "$(dirname "$0")/../.." && pwd)"
-work="${INDIUM_WINDOWS_SCRATCH:-/Volumes/DATA/scratch/indium-windows}/torrent"
+. "$(dirname "$0")/cpu.sh"
+work="$scratch/torrent"
 cache="${TORRENT_CACHE:-$top/Vendor/.cache}"
-bridge="$top/Packages/TorrentKit/Bridge"; gate="$top/Packages/NativeGate"; out="$top/Packages/TorrentKit/Binaries/windows-x64"
-tool=x86_64-w64-mingw32
-# (GNU's writes the paths of this computer into the library.)
-dlltool="${DLLTOOL:-$(brew --prefix llvm)/bin/llvm-dlltool}"
+bridge="$top/Packages/TorrentKit/Bridge"; gate="$top/Packages/NativeGate"; out="$top/Packages/TorrentKit/Binaries/$platform"
 jobs="$(sysctl -n hw.ncpu)"
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 value() { sed -n "s/^$1=//p" "$top/scripts/libtorrent-source.sh"; }
-for name in $tool-g++ cmake ninja perl; do command -v "$name" > /dev/null || die "$name is missing (brew install mingw-w64 cmake ninja)"; done
+for name in $tool-g++ cmake ninja perl; do command -v "$name" > /dev/null || die "$name is missing (brew install mingw-w64 cmake ninja; cpu.sh)"; done
 
 mkdir -p "$work/src" "$out"
 [ "${1:-}" != --force ] || rm -rf "$work/src" "$work/build" "$work/openssl"
@@ -72,13 +70,14 @@ replace "$lt/src/udp_tracker_connection.cpp" 1 'indium_blocks(*tracker_req' "$fi
 # OpenSSL: the options of the Mac's.
 if [ ! -f "$work/openssl/openssl/lib/libssl.a" ]; then
     echo 'OpenSSL'
+    ssl_target=(mingw64); [ "$cpu" = x64 ] || ssl_target=("--config=$top/Windows/scripts/openssl-mingw-arm64.conf" mingwarm64)
     rm -rf "$work/openssl"; mkdir -p "$work/openssl/build"
-    (cd "$work/openssl/build" && perl "$openssl/Configure" mingw64 "--cross-compile-prefix=$tool-" no-shared no-module no-engine no-legacy no-apps no-tests no-docs no-autoload-config no-ui-console no-filenames \
+    (cd "$work/openssl/build" && perl "$openssl/Configure" "${ssl_target[@]}" "--cross-compile-prefix=$tool-" no-shared no-module no-engine no-legacy no-apps no-tests no-docs no-autoload-config no-ui-console no-filenames \
         --openssldir=/nonexistent/openssl --libdir=lib --prefix=/openssl && make -j "$jobs" build_libs && make install_dev "DESTDIR=$work/openssl") > "$work/openssl.log" 2>&1 || { tail -30 "$work/openssl.log"; die 'OpenSSL'; }
 fi
 
 ssl="$work/openssl/openssl"
-[ -f "$work/build/build.ninja" ] || cmake -S "$bridge" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+[ -f "$work/build/build.ninja" ] || cmake -S "$bridge" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=$arch \
     -DCMAKE_C_COMPILER=$tool-gcc -DCMAKE_CXX_COMPILER=$tool-g++ -DCMAKE_RC_COMPILER=$tool-windres -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_STANDARD_REQUIRED=ON -DCMAKE_CXX_EXTENSIONS=OFF \
     -DCMAKE_POLICY_DEFAULT_CMP0167=OLD "-DLIBTORRENT_SOURCE_DIR=$lt" "-DGATE=$gate" "-DBOOST_ROOT=$boost" "-DBoost_INCLUDE_DIR=$boost" -DBoost_NO_BOOST_CMAKE=ON -DBoost_NO_SYSTEM_PATHS=ON \
     -DOPENSSL_USE_STATIC_LIBS=TRUE "-DOPENSSL_ROOT_DIR=$ssl" "-DOPENSSL_INCLUDE_DIR=$ssl/include" "-DOPENSSL_SSL_LIBRARY=$ssl/lib/libssl.a" "-DOPENSSL_CRYPTO_LIBRARY=$ssl/lib/libcrypto.a" \
@@ -96,7 +95,7 @@ $around"
 { echo 'LIBRARY indiumtorrent.dll'; echo EXPORTS; $tool-nm "$work/build/libltbridge.a" 2> /dev/null | sed -n 's/^[0-9a-f]* T \(ltb_[a-z0-9_]*\)$/    \1/p' | sort -u; } > "$work/indiumtorrent.def"
 $tool-g++ -shared -static -s -Wl,--gc-sections -Wl,--exclude-all-symbols -o "$out/indiumtorrent.dll" "$work/indiumtorrent.def" -Wl,--whole-archive "$work/build/libltbridge.a" -Wl,--no-whole-archive \
     "$work/build/libtorrent/libtorrent-rasterbar.a" "$ssl/lib/libssl.a" "$ssl/lib/libcrypto.a" -liphlpapi -lws2_32 -lcrypt32 -lbcrypt -lntdll -ldbghelp -ladvapi32 -luser32
-"$dlltool" -m i386:x86-64 -d "$work/indiumtorrent.def" -l "$out/indiumtorrent.lib" -D indiumtorrent.dll
+import_library "$work/indiumtorrent.def" "$out/indiumtorrent.lib" indiumtorrent.dll
 leaks="$(strings "$out"/indiumtorrent.* | grep -F -e "$HOME" -e "$top" -e "$work" | sort -u || true)"
 [ -z "$leaks" ] || die "paths of this computer are in it:
 $leaks"

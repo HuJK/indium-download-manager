@@ -1,4 +1,4 @@
-// Binaries/windows-x64 (made by Windows/scripts/build-wasm.sh); the DLL has to be next to the program that runs.
+// Binaries/windows-<cpu> (made by Windows/scripts/build-wasm.sh); the DLL has to be next to the program that runs.
 module CIndiumWasm {
     header "../../../../Wasm/include/indium_wasm.h"
     link "indium_wasm"

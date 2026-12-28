@@ -1,4 +1,7 @@
 import groovy.json.JsonSlurper
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 
 // The screens of Windows and Linux. The program itself is ../Core, which starts Java for these.
@@ -9,13 +12,16 @@ plugins {
     id("org.jetbrains.compose") version "1.12.0"
 }
 
-version = "0.1"
 val repository: File = rootDir.parentFile.parentFile
+/// Which Windows it is for, x64 or arm64 (Windows/scripts/env.ps1). What is arm64's has it in its name.
+val cpu: String = System.getenv("INDIUM_CPU") ?: "x64"
+val mark = if (cpu == "x64") "" else "-$cpu"
+version = Regex("MARKETING_VERSION: \"(.*)\"").find(repository.resolve("project.yml").readText())!!.groupValues[1]
 
 kotlin { jvmToolchain(25) }
 
 dependencies {
-    implementation(compose.desktop.currentOs)
+    implementation(if (cpu == "x64") compose.desktop.currentOs else "org.jetbrains.compose.desktop:desktop-jvm-windows-$cpu:1.12.0")
     // The Mac's look. What is wrong in it is mended in a fork of ours (README.md).
     implementation("dev.nucleusframework:compose-macos-ui:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
@@ -76,31 +82,57 @@ val appFiles = tasks.register<AppFiles>("appFiles") {
     )
     copied.from(places.map { it.keys })
     version = project.version.toString()
-    out = layout.buildDirectory.dir("app/files")
+    out = layout.buildDirectory.dir("app$mark/files")
 }
 
-/// The screens and all they use. Two of the libraries' files have the same name: each gets its group's before it.
+/// The screens and all they use. Two of the libraries' files have the same name: each gets its group's before it. What is not Java's in them, for
+/// all systems, comes out: of this one's into a folder, from which it is taken as it is. (Else each library writes it into a folder of the user's.)
 abstract class Libraries : DefaultTask() {
     @get:InputFiles abstract val files: ConfigurableFileCollection
     @get:Input abstract val names: MapProperty<String, String>
+    /// This system's name in the window library's.
+    @get:Input abstract val system: Property<String>
     @get:OutputDirectory abstract val out: DirectoryProperty
+    @get:OutputDirectory abstract val natives: DirectoryProperty
 
     @TaskAction
     fun make() {
         val folder = out.get().asFile
-        folder.deleteRecursively()
-        folder.mkdirs()
-        for (file in files) if (file.extension == "jar") file.copyTo(folder.resolve(names.get()[file.path] ?: file.name))
+        val others = natives.get().asFile
+        for (one in listOf(folder, others)) one.apply { deleteRecursively(); mkdirs() }
+        for (file in files) if (file.extension == "jar") {
+            val drawing = file.name.startsWith("skiko-awt-runtime-")
+            val to = folder.resolve(names.get()[file.path] ?: file.name)
+            ZipFile(file).use { zip ->
+                val (native, rest) = zip.entries().toList().filter { !it.isDirectory }.partition { it.name.startsWith("nucleus/native/") || drawing && !it.name.startsWith("META-INF/") }
+                for (one in native) if (one.name.endsWith(".dll") || one.name.endsWith(".dat")) {
+                    val place = one.name.split("/")
+                    if (drawing || place[2] == system.get()) others.resolve(place.last()).outputStream().use { zip.getInputStream(one).copyTo(it) }
+                }
+                when {
+                    native.isEmpty() -> file.copyTo(to)
+                    drawing -> {}
+                    else -> ZipOutputStream(to.outputStream()).use { made ->
+                        for (one in rest) {
+                            made.putNextEntry(ZipEntry(one.name).apply { time = 0 })
+                            zip.getInputStream(one).copyTo(made)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
-/// All that ../Core needs of this: build/app/lib and build/app/files.
+/// All that ../Core needs of this: build/app/lib, build/app/native and build/app/files.
 val libraries = tasks.register<Libraries>("libraries") {
     files.from(tasks.jar, configurations.runtimeClasspath)
     names = configurations.runtimeClasspath.flatMap { it.incoming.artifacts.resolvedArtifacts }.map { all ->
         all.mapNotNull { found -> (found.id.componentIdentifier as? ModuleComponentIdentifier)?.let { found.file.path to "${it.group}.${found.file.name}" } }.toMap()
     }
-    out = layout.buildDirectory.dir("app/lib")
+    system = if (cpu == "x64") "win32-x64" else "win32-aarch64"
+    out = layout.buildDirectory.dir("app$mark/lib")
+    natives = layout.buildDirectory.dir("app$mark/native")
 }
 tasks.register("app") { dependsOn(appFiles, libraries) }
 
@@ -110,8 +142,8 @@ val testJar = tasks.register<Jar>("testJar") {
     from(sourceSets.test.get().output)
 }
 tasks.register<Sync>("stage") {
-    from(libraries, testJar)
-    into(layout.buildDirectory.dir("stage"))
+    from(libraries.flatMap { it.out }, testJar)
+    into(layout.buildDirectory.dir("stage$mark"))
 }
 
 /// Pictures of the screens with made-up contents, without the program: gradle pictures, in build/pictures.

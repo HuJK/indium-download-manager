@@ -4,14 +4,14 @@
 set -euo pipefail
 version=1.0.4402.50 sha256=ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b
 top="$(cd "$(dirname "$0")/../.." && pwd)"
-scratch="${INDIUM_WINDOWS_SCRATCH:-/Volumes/DATA/scratch/indium-windows}"
-package="${WEBVIEW2_NUPKG:-$scratch/webview2/webview2.nupkg}"; out="$top/Packages/DMWebView2/Binaries"
+. "$(dirname "$0")/cpu.sh"
+package="${WEBVIEW2_NUPKG:-$shared/webview2/webview2.nupkg}"; out="$top/Packages/DMWebView2/Binaries"
 if [ ! -f "$package" ]; then
     mkdir -p "$(dirname "$package")"
     curl -fsSL --retry 3 -A curl -o "$package" "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg"
 fi
 [ "$(shasum -a 256 "$package" | cut -d' ' -f1)" = "$sha256" ] || { echo "error: $package is not WebView2 $version" >&2; exit 1; }
-mkdir -p "$out/include" "$out/windows-x64"
+mkdir -p "$out/include" "$out/$platform"
 unzip -p "$package" build/native/include/WebView2.h > "$out/include/WebView2.h"
-unzip -p "$package" build/native/x64/WebView2Loader.dll > "$out/windows-x64/WebView2Loader.dll"
+unzip -p "$package" "build/native/$cpu/WebView2Loader.dll" > "$out/$platform/WebView2Loader.dll"
 ls -l "$out"/* | awk 'NF > 8 { print $5, $9 }'

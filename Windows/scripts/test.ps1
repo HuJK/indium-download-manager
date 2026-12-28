@@ -3,9 +3,8 @@
 # What they said is in C:\indium\logs; shown are the counts, and what failed.
 param([Parameter(Mandatory)] [string] $Package, [Parameter(ValueFromRemainingArguments)] [string[]] $Tests)
 . "$PSScriptRoot\env.ps1"
-$products = "$root\src\Packages\$Package\.build\out\Products\Debug-windows-x86_64"
-$library = Get-ChildItem "$platform\Windows.platform\Developer\Library" | ForEach-Object { Get-ChildItem "$($_.FullName)\usr" -Directory -Filter 'bin64' } | ForEach-Object FullName
-$env:Path = "$products;$($ours -join ';');$($library -join ';');$env:Path"
+$products = Products "$root\src\Packages\$Package"
+$env:Path = "$products;$($ours -join ';');$($testing -join ';');$env:Path"
 $env:INDIUM_GUESTS = "$root\guests"
 if (Test-Path "$root\guests\host\peer.exe") { $env:INDIUM_NJMULE = "$root\guests\host\peer.exe" }
 $logs = "$root\logs"

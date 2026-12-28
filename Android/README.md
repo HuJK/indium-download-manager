@@ -123,7 +123,7 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 
 Foundation 在 Android 上的問題：
 
-- `UserDefaults` 寫到 `/Apple/Library/Preferences`，寫不進去（CFKnownLocations.c）。`Bridge.swift` 的 `SavedSettings` 自己存成 `settings.plist`。
+- `UserDefaults` 寫到 `/Apple/Library/Preferences`，寫不進去（CFKnownLocations.c）。`SavedSettings`（`Packages/DMApp`，桌面版也用）自己存成 `settings.plist`。
 - 不知道系統的語言。文字由 app 先挑好語言，放到 Foundation 找得到的地方。
 
 ## 網頁

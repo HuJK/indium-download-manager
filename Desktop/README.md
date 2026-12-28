@@ -38,6 +38,8 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 | Esc 不會關選單和對話框 | Nucleus（視窗庫，2.5.2 和 3.0 都是） | 在我們的視窗裡接上（`ui/Keys.kt`），不用 fork |
 | 選單的文字不用視窗的字型 | compose-macos-26-ui | 我們放進去的文字自己指定（`ui/Kit.kt`） |
 | 側欄的項目沒有數字、表格是卡片的樣子 | 沒有這個功能 | 自己畫（`MainWindow.kt`、`TaskTable.kt`） |
+| 按鍵時焦點剛好切走（Alt+Tab、Win 鍵），視窗就永遠卡死 | Nucleus 裡的 tao（只有 Windows） | 焦點訊息等按鍵處理完再送（`CIndiumDesktop/windows.c`，`indium_keys_one_by_one`），不用 fork |
+| 元件庫的 `LocalWindowActive` 永遠是真的，不知道視窗在不在前面 | compose-macos-26-ui | 由 Compose 的 `isWindowFocused` 給它（`IndiumTheme`） |
 | 視窗庫結束時直接結束整個行程 | Nucleus | 不用它的結束，由 Swift 存好再結束 |
 
 ## 測試
@@ -51,8 +53,8 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 
 | | Windows | Linux |
 |---|---|---|
-| `indium:` 連結和 `.torrent` 檔的關聯、安裝程式 | 還沒有 | 有（`LinuxApp/README.md`） |
+| `indium:` 連結和 `.torrent` 檔的關聯、安裝程式 | 有（`Windows/README.md`） | 有（`LinuxApp/README.md`） |
 
 快速查看、把檔案拖出去，兩邊都還沒有。
 
-Windows 上要有真的視窗才看得到、還沒有人看過的（Linux 用 `LinuxApp/scripts/app.sh` 在虛擬螢幕上看過）：網頁和播放器的畫面、在網頁上按滑鼠和打字、游標的形狀、拖檔案進來、通知、工作列的進度、記住的視窗大小。
+Windows 上要有真的視窗才看得到的，2026-12-29 在虛擬機看過了（`Windows/README.md`）；還沒看過的是在插件的網頁上打字、游標的形狀。Linux 用 `LinuxApp/scripts/app.sh` 在虛擬螢幕上看過。

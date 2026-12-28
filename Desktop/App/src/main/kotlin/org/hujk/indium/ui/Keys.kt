@@ -37,8 +37,10 @@ class Keys {
     var isRepeat = false
         private set
     private val back = DirectNavigationEventInput()
-    /** Sheets lying over the window. */
-    private var sheets = 0
+    /** Menus, questions and sheets that lie over the window (`CoversPages`). */
+    internal var covers = 0
+    /** What is open comes first: the window under it does nothing by keys. */
+    val isCovered get() = covers > 0 || Core.question != null || Core.home?.let { it.deletion != null || it.notice != null } == true
     /** What the list under them does with a key. */
     private var list: ((KeyEvent) -> Boolean)? = null
 
@@ -49,7 +51,6 @@ class Keys {
             if (!isRepeat) back.backCompleted()
             return true
         }
-        val isCovered = sheets > 0 || Core.question != null || Core.home?.let { it.deletion != null || it.notice != null } == true
         return !isCovered && list?.invoke(event) == true
     }
 
@@ -61,15 +62,6 @@ class Keys {
         DisposableEffect(dispatcher) {
             dispatcher.addInput(back)
             onDispose { dispatcher.removeInput(back) }
-        }
-    }
-
-    @Composable
-    fun Sheet(onEscape: () -> Unit) {
-        OnEscape(onEscape)
-        DisposableEffect(Unit) {
-            sheets++
-            onDispose { sheets-- }
         }
     }
 

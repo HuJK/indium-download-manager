@@ -12,7 +12,12 @@ let crypto: [Target.Dependency] = [.product(name: "Crypto", package: "swift-cryp
 // BitTorrent, ed2k, FFmpeg and WebAssembly: libraries that the scripts of Windows/ and LinuxApp/ make. Without them the rest builds.
 func has(_ kit: String, _ library: String) -> Bool {
     #if os(Windows)
-    return FileManager.default.fileExists(atPath: Context.packageDirectory + "/../../Packages/\(kit)/Binaries/windows-x64/\(library).lib")
+    #if arch(arm64)
+    let cpu = Context.environment["INDIUM_CPU"] ?? "arm64"
+    #else
+    let cpu = Context.environment["INDIUM_CPU"] ?? "x64"
+    #endif
+    return FileManager.default.fileExists(atPath: Context.packageDirectory + "/../../Packages/\(kit)/Binaries/windows-\(cpu)/\(library).lib")
     #else
     // The folders that the linker is given.
     return (Context.environment["INDIUM_LIBRARIES"] ?? "").split(separator: ":").contains { FileManager.default.fileExists(atPath: "\($0)/lib\(library).so") }

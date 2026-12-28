@@ -40,10 +40,16 @@ func place(of library: String) -> String? {
 let hasWasm = FileManager.default.fileExists(atPath: Context.packageDirectory + "/Binaries/IndiumWasm.xcframework")
 let wasmLibrary = Target.binaryTarget(name: "CIndiumWasm", path: "Binaries/IndiumWasm.xcframework"), wasmSettings: [LinkerSetting] = []
 #elseif os(Windows)
+/// Which Windows is built for, x64 or arm64: the name of its folder in Binaries (Windows/scripts/env.ps1 says it).
+#if arch(arm64)
+let platform = "windows-" + (Context.environment["INDIUM_CPU"] ?? "arm64")
+#else
+let platform = "windows-" + (Context.environment["INDIUM_CPU"] ?? "x64")
+#endif
 // A DLL (../../Windows/scripts/build-wasm.sh).
-let hasWasm = FileManager.default.fileExists(atPath: Context.packageDirectory + "/Binaries/windows-x64/indium_wasm.lib")
+let hasWasm = FileManager.default.fileExists(atPath: Context.packageDirectory + "/Binaries/\(platform)/indium_wasm.lib")
 let wasmLibrary = Target.systemLibrary(name: "CIndiumWasm", path: "Sources/CIndiumWasmWindows")
-let wasmSettings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/windows-x64"])]
+let wasmSettings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/" + platform])]
 #else
 // Linux and Android: a shared library (../../LinuxApp/scripts/build-wasm.sh, ../../Android/scripts/build-wasm.sh).
 let hasWasm = place(of: "libindium_wasm.so") != nil
@@ -59,10 +65,10 @@ let hasXML = false
 #endif
 
 /// The Linux environment's library. Apple's is an xcframework in the repository. Windows has a DLL (../../Linux/build.sh
-/// windows-x64), which has to be found next to the program that runs; Linux and Android a shared library.
+/// windows-x64 or -arm64), which has to be found next to the program that runs; Linux and Android a shared library.
 /// Without it the rest builds.
 #if os(Windows)
-let libraries = Context.packageDirectory + "/Binaries/windows-x64"
+let libraries = Context.packageDirectory + "/Binaries/" + platform
 let hasLinux = FileManager.default.fileExists(atPath: libraries + "/indium_linux.lib")
 let linuxLibrary: [Target] = [.target(name: "CNameLookup")] + (hasLinux ? [.systemLibrary(name: "CIndiumLinux", path: "Sources/CIndiumLinuxWindows")] : [])
 let linuxDependencies: [Target.Dependency] = ["CNameLookup"] + (hasLinux ? ["CIndiumLinux"] : [])

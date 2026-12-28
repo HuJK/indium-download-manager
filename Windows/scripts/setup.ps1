@@ -1,7 +1,7 @@
 # Installs what the core is built with, on the Windows build machine. Run again: what is there already is left alone.
 # Nothing is started before its hash or its signature is checked. Visual Studio's license has to be accepted by the user:
-# without -AcceptVisualStudioLicense its part is refused.
-param([switch] $AcceptVisualStudioLicense)
+# without -AcceptVisualStudioLicense its part is refused. With -Arm64 also what the programs for arm64 are made with, on this x64 machine.
+param([switch] $AcceptVisualStudioLicense, [switch] $Arm64)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = 'C:\indium'
@@ -49,6 +49,15 @@ if (-not (Test-Path "$root\BuildTools\VC\Auxiliary\Build\vcvars64.bat")) {
     Write-Host "Build Tools: exit code $($process.ExitCode)$(if ($process.ExitCode -eq 3010) { ' (asks for a restart)' })"
     if ($process.ExitCode -notin 0, 3010) { throw 'the Build Tools were not installed' }
 }
+# The same for arm64 (403 MB to download, under the same license).
+if ($Arm64 -and -not (Get-ChildItem "$root\BuildTools\VC\Tools\MSVC\*\bin\Hostx64\arm64\link.exe" -ErrorAction SilentlyContinue)) {
+    if (-not $AcceptVisualStudioLicense) { throw 'the license of the Visual Studio Build Tools was not accepted' }
+    Write-Host 'install the tools for arm64'
+    $process = Start-Process "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe" -Wait -PassThru -ArgumentList 'modify', '--installPath', "$root\BuildTools",
+        '--quiet', '--norestart', '--nocache', '--add', 'Microsoft.VisualStudio.Component.VC.Tools.ARM64'
+    Write-Host "for arm64: exit code $($process.ExitCode)$(if ($process.ExitCode -eq 3010) { ' (asks for a restart)' })"
+    if ($process.ExitCode -notin 0, 3010) { throw 'the tools for arm64 were not installed' }
+}
 
 # Swift, for this user.
 $swift = "$env:LOCALAPPDATA\Programs\Swift"
@@ -77,6 +86,14 @@ function Expand-Tool([string] $name, [string] $exe, [string] $url, [string] $fil
     "$name is there"
 }
 Expand-Tool 'jdk' 'bin\java.exe' 'https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip' 'OpenJDK25U-jdk_x64_windows_hotspot_25.0.5.1_2.zip' '849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b'
+# What goes with the program for arm64: Java (Temurin has none for it; this is the same version as the other, which puts it together), and
+# Swift's libraries, which the toolchain brought along.
+if ($Arm64) {
+    Expand-Tool 'jdk-arm64' 'jmods\java.base.jmod' 'https://aka.ms/download-jdk/microsoft-jdk-25.0.5.1-windows-aarch64.zip' 'microsoft-jdk-25.0.5.1-windows-aarch64.zip' 'a0fc659c6770e2c1a59329ae7dc5d080d4cc83230a62d78f7ffc77502ac3bba8'
+    if (-not (Test-Path "$root\swift-arm64\swiftCore.dll")) {
+        & "$PSScriptRoot\unmerge.ps1" (Get-ChildItem "$swift\Redistributables" -Recurse -Filter 'rtl.shared.arm64.msm' | Sort-Object FullName | Select-Object -Last 1).FullName "$root\swift-arm64"
+    }
+}
 Expand-Tool 'gradle' 'bin\gradle.bat' 'https://services.gradle.org/distributions/gradle-9.9.4-bin.zip' 'gradle-9.9.4-bin.zip' 'b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b'
 Expand-Tool 'cmake' 'bin\cmake.exe' 'https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-windows-x86_64.zip' 'cmake-4.5.2-windows-x86_64.zip' '146cb18047db605762c0ac1297fc52236d6d03ac0b866a40bbd680534d96d01d'
 Expand-Tool 'ninja' 'ninja.exe' 'https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip' 'ninja-win-1.13.2.zip' '07FC8261B42B20E71D1720B39068C2E14FFCEE6396B76FB7A795FB460B78DC65'
@@ -95,6 +112,14 @@ if (-not (Test-Path "$root\nasm\nasm.exe")) {
     }
 }
 'nasm is there'
+# Makes the installer (package.ps1). "Portable": nothing is registered.
+if (-not (Test-Path "$root\inno\ISCC.exe")) {
+    $exe = Get-Checked 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' 'innosetup-7.1.1-x64.exe' `
+        '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
+    Start-Process $exe -Wait -ArgumentList '/PORTABLE=1', '/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$root\inno"
+    if (-not (Test-Path "$root\inno\ISCC.exe")) { throw 'Inno Setup was not installed' }
+}
+'Inno Setup is there'
 
 Get-ChildItem "$swift\Toolchains", "$swift\Platforms", "$swift\Runtimes" -ErrorAction SilentlyContinue | ForEach-Object FullName
 '{0:N0} GB free' -f ((Get-PSDrive C).Free / 1GB)

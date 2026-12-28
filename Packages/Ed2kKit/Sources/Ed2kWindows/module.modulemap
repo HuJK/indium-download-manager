@@ -1,4 +1,4 @@
-// Binaries/windows-x64 (made by Windows/scripts/build-ed2k.sh); the DLL has to be next to the program that runs.
+// Binaries/windows-<cpu> (made by Windows/scripts/build-ed2k.sh); the DLL has to be next to the program that runs.
 module Ed2k {
     header "../../Bridge/ed2kbridge.h"
     link "indiumed2k"

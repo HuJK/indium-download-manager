@@ -113,34 +113,6 @@ final class Bridge {
     func closeNewTask(_ page: NewTaskPage) { if newTask === page { shell.overlay.newTaskClosed() } }
 }
 
-/// Keeps what is in `UserDefaults`: Foundation writes it to `/Apple/Library/Preferences` on Android, where nobody can
-/// (swift-corelibs-foundation 6.4.4, CFKnownLocations.c).
-@MainActor
-private final class SavedSettings {
-    private let file: URL
-    private var saved: NSDictionary = [:]
-
-    init(_ file: URL) {
-        self.file = file
-        guard let data = try? Data(contentsOf: file), let all = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return }
-        for (key, value) in all { UserDefaults.standard.set(value, forKey: key) }
-        saved = now
-    }
-
-    private var now: NSDictionary {
-        UserDefaults.standard.dictionaryRepresentation().filter { !$0.key.hasPrefix("Apple") && !$0.key.hasPrefix("NS") } as NSDictionary
-    }
-
-    func save() {
-        let now = now
-        guard now != saved else { return }
-        do {
-            Records.shared.keep(data: try PropertyListSerialization.data(fromPropertyList: now, format: .xml, options: 0), in: file)
-            saved = now
-        } catch { Kotlin.log("the settings cannot be saved: \(error)", error: true) }
-    }
-}
-
 extension Topic {
     convenience init(_ name: String, _ make: @escaping @MainActor () -> (any Encodable)?) { self.init(name, on: Kotlin.self, make) }
 }
