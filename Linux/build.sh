@@ -5,7 +5,7 @@
 #                              and iOS devices, all arm64
 #   build.sh PLATFORM [OUT]    a shared library and its header, in the folder OUT, for
 #                              linux-arm64, linux-x64      on such a machine or in such a container
-#                              android-arm64, windows-x64, windows-arm64   cross-built; the last was never run
+#                              android-arm64, windows-x64, windows-arm64   cross-built
 #
 #   ISH_SRC          the fork's checkout (default: ../../ish-arm64 next to this repo)
 #   WORK             the build folder (default: ./.build-linux)
