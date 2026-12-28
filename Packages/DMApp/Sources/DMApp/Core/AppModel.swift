@@ -155,7 +155,7 @@ final class AppModel {
         self.layout = layout
         let place = layout.supportRoot.appendingPathComponent("Log", isDirectory: true)
         log = LogFile(place.appendingPathComponent("log.jsonl"))
-        lastRun = RunWatch(folder: place, about: "Indium \(BuildFlavor.appVersion) \(BuildFlavor.current), \(platform.systemName)", engines: BuildFlavor.engines)
+        lastRun = RunWatch(folder: place, about: "Indium \(BuildFlavor.versionText) \(BuildFlavor.current), \(platform.systemName)", engines: BuildFlavor.engines)
         do { try lastRun.begin() } catch { NSLog("[crash] nothing can be written down: \(error)") }
         let store = TaskStore(fileURL: layout.tasksFile)
         self.store = store

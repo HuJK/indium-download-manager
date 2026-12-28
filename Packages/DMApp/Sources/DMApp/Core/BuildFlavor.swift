@@ -80,4 +80,11 @@ enum BuildFlavor: String {
     static var appVersion: String {
         Bundle.app.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
+
+    /// Until it is nil, what is stored and the plug-ins' interface change without a word (docs/architecture.md, "Alpha"). It is no part of
+    /// the version, which stores, packages and plug-ins want in numbers.
+    static let stage: String? = "alpha"
+
+    /// The version as people read it.
+    static var versionText: String { [appVersion, stage].compactMap { $0 }.joined(separator: " ") }
 }

@@ -1,6 +1,6 @@
 # Indium Download Manager
 
-開源的 iOS 下載管理器，目前是 v0.3（開發中的下一版是 0.4）。以 [GNU GPL 第 3 版](LICENSE) 授權，另外允許經由 App Store 這類商店發佈（[LICENSE.APPSTORE.md](LICENSE.APPSTORE.md)）、允許插件用任何授權（[LICENSE.PLUGINS.md](LICENSE.PLUGINS.md)）。功能重點：
+開源的 iOS 下載管理器，目前是 0.4.0 alpha。以 [GNU GPL 第 3 版](LICENSE) 授權，另外允許經由 App Store 這類商店發佈（[LICENSE.APPSTORE.md](LICENSE.APPSTORE.md)）、允許插件用任何授權（[LICENSE.PLUGINS.md](LICENSE.PLUGINS.md)）。功能重點：
 
 - **背景下載**：iPhone、iPad 上用 URLSession，App 不在前景時也會繼續下載。斷線、睡眠之後自己接著抓。
 - **插件**：插件只能從有審核的插件目錄安裝。
@@ -11,7 +11,7 @@
 > 網址 scheme 是 `indium://`。
 > 內建的官方插件目錄在 `https://indium-app.github.io/`，分 `se.json`（插件列表(SE)）和 `extra.json`（插件商店(Extra)）兩份清單，後者只有完整版有。
 
-## 開發中（還沒發佈）
+## v0.4 新增（alpha）
 
 - **多語言**：App 有英文、繁體中文、簡體中文、日文、韓文、西班牙文、法文、德文、義大利文、葡萄牙文（巴西）和俄文，跟著系統的語言，也可以在 iOS 的「設定 → Indium → 語言」單獨改。插件可以附任意語言的翻譯。
 - **改名成 Indium**：見上面。改了 Bundle ID，所以模擬器或手機上會是另一個 app，舊版的任務和插件不會帶過來。

@@ -52,6 +52,16 @@
 - `Packages/NativeGate`：自己開檔、自己連線的函式庫和 app 之間的關卡，見「開檔關卡」。
 - `App/`：畫面，和接上 Apple 系統的部分。`UI` 是 iPhone、iPad、Mac 共用的，`iOS`、`Mac` 是各自的，`Apple` 是三個都用的系統功能。
 
+### Alpha
+
+現在是 alpha 版（使用者 2026-12-29 定）。到它結束為止：
+
+- 存起來的格式、檔案的位置要改就直接改，不寫升級的程式，也不測。更新之後設定和任務可能要重來。
+- 插件的 API 怎麼改都是 `1.0.0`（見「插件」的「API 版本」）。
+
+標記在 `BuildFlavor.stage`，「關於」和閃退紀錄寫成「0.4.0 alpha」；拿掉那一行的值就是結束。版本本身（`MARKETING_VERSION`）只有數字：App Store、deb、rpm 只收數字，
+插件的 `minAppVersion` 也用它比。GitHub 的 tag 寫成 `v0.4.0-alpha`，並標成 Pre-release。
+
 ### App 的四層
 
 使用者 2026-12-26 定：一份程式碼要能編出五個平台（iOS、macOS、Android、Windows、Linux），接口照 iOS 的樣子訂；手機和電腦的邏輯分開，因為電腦是多視窗。
@@ -839,7 +849,7 @@ URLSession 引擎的細節：
   - 內建插件（`builtin/`）只剩 BitTorrent 和 ed2k 兩份設定，不能停用和移除。測試插件（`Samples/indium-plugin-hello`）不放進 app，在官方的插件商店(Extra)。
 - **圖示**：`plugin.json` 的 `icon`。裝好的從插件資料夾讀（`PluginIcon`），還沒裝的從插件目錄抓（`OfferIcon`、`MarketService.icon`），
   照清單裡的雜湊檢查，存在 `Library/Caches/Market/icons`。作者的圖先看尺寸、縮成要顯示的大小才解開（`PluginPicture`）。
-- **API 版本**（使用者 2026-12-28 定；`PluginAPI`、`PluginAPIRange`，DMCore）：`PluginAPI.version`，現在是 `1.0.0`。
+- **API 版本**（使用者 2026-12-28 定；`PluginAPI`、`PluginAPIRange`，DMCore）：`PluginAPI.version`，現在是 `1.0.0`。Alpha 期間固定是它，下面的規則從 alpha 結束開始算。
   - **什麼時候增加**：看 `indium.wit`、`indium.*` 和 `plugin.json`。第一個數字是不相容的更動，也就是照舊版寫的插件可能會壞：拿掉、改名、改參數或意思。
     第二個是增加了東西，第三個是修正。
   - 插件寫能用的範圍：`"apiVersion": "1.2.0"` 是從 1.2.0 起、第一個數字一樣的版本，沒寫是 `1.0.0`。能用不只一個第一個數字的寫

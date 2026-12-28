@@ -45,7 +45,7 @@ extension Bridge {
         FormPage { [unowned self] in
             Form(L("About")) {
                 Group {
-                    Row.fact(L("Version"), BuildFlavor.appVersion)
+                    Row.fact(L("Version"), BuildFlavor.versionText)
                     Row.fact(L("Edition"), BuildFlavor.current.displayName)
                     Row.fact(L("Supported Runtimes"), BuildFlavor.current.supportedEnvs.sorted().joined(separator: ", "))
                     Row.link(L("Open Source Licenses")) { self.places.push(self.licensesPage(self.licenses), on: .settings) }

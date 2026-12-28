@@ -21,7 +21,7 @@ extension Bridge {
                     Row.link(L("Firewall||settings")) { self.places.push(FirewallPages(self, .app, get: { self.model.firewall }, set: { self.model.firewall = $0 }).page, on: .settings) }
                 }
                 Group(L("About")) {
-                    Row.fact(L("Version"), BuildFlavor.appVersion)
+                    Row.fact(L("Version"), BuildFlavor.versionText)
                     Row.fact(L("Edition"), BuildFlavor.current.displayName)
                     Row.fact(L("Supported Runtimes"), BuildFlavor.current.supportedEnvs.sorted().joined(separator: ", "))
                     Row.link(L("Log")) { self.places.push(FormPage { Form(L("Log")).with { $0.log = self.log(of: nil) } }, on: .settings) }
