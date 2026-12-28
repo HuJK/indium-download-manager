@@ -109,7 +109,8 @@ final class Bridge {
         #if HAS_WEB && os(Windows)
         Pointer.shared.begin()
         topics.append(Topic("pointer") { PointerScreen(.shared) })
-        #elseif os(Linux)
+        #endif
+        #if os(Linux) || HAS_WEB
         KeyTaker.shared.begin()
         topics.append(Topic("keyTaker") { KeyTakerScreen(.shared) })
         #endif
