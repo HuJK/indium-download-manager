@@ -50,7 +50,12 @@ Copy-Item "$root\src\Packages\DMWebView2\Binaries\windows-$cpu\WebView2Loader.dl
 $parts = if ($cpu -eq 'x64') { @() } else { '--module-path', "$root\jdk-$cpu\jmods" }
 & "$root\jdk\bin\jlink.exe" @parts --add-modules java.base,java.desktop,java.logging,java.management,java.prefs,jdk.unsupported --strip-debug --no-header-files --no-man-pages --compress zip-6 --output "$app\runtime"
 if ($LASTEXITCODE -ne 0) { exit 1 }
-Copy-Item "$app\runtime\legal\java.base\LICENSE" "$app\app\files\Licenses\openjdk.txt"
+# Its license wants to be told where the source of exactly this build is. (Microsoft's names only the commit.)
+$java = @{}
+Get-Content "$root\jdk$(if ($cpu -ne 'x64') { "-$cpu" })\release" | ForEach-Object { if ($_ -match '^(\w+)="(.*)"$') { $java[$matches[1]] = $matches[2] } }
+$source = if ($java.SOURCE_REPO) { $java.SOURCE_REPO -replace '\.git$' } elseif ($java.IMPLEMENTOR -eq 'Microsoft') { 'https://github.com/microsoft/openjdk-jdk25u' }
+if (-not $source -or $java.SOURCE -notmatch '^\.:git:([0-9a-f]{12,40})$') { 'it is not known where the source of Java is'; exit 1 }
+[IO.File]::WriteAllText("$app\app\files\Licenses\openjdk.txt", "OpenJDK $($java.JAVA_RUNTIME_VERSION), built by $($java.IMPLEMENTOR) ($($java.IMPLEMENTOR_VERSION)) of this source:`n$source/tree/$($matches[1])`n`nOnly the modules that Indium uses are here (jlink). The notices of what is in them are in runtime\legal beside Indium.exe.`n`n" + [IO.File]::ReadAllText("$app\runtime\legal\java.base\LICENSE"))
 # Its own programs are not needed.
 Get-ChildItem "$app\runtime\bin" -Filter *.exe | Remove-Item
 

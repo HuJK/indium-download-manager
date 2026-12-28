@@ -118,6 +118,7 @@ fun main() {
                     for (row in group.rows) println("  ${row.kind} ${row.title}: ${(row.value ?: row.detail).orEmpty().take(70)}${if (row.on) " on" else ""}${if (row.disabled) " off" else ""} ${row.more.joinToString()} [${row.buttons.joinToString { it.title }}] <${row.act.orEmpty()}>")
                     group.note?.let { println("     ($it)") }
                 }
+                form.file?.let { println("  text ${File(it).name} ${File(it).length()}: ${runCatching { File(it).useLines { lines -> lines.first { line -> line.isNotBlank() } }.trim().take(90) }.getOrDefault("MISSING")}") }
             }
             "do" -> {
                 val form = Core.pages[page()]!!

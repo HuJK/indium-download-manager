@@ -75,10 +75,15 @@ extension Bridge {
         #if HAS_WEB
         items.append(("WebView2", "BSD 3-Clause", "webview2"))
         #endif
+        items += [("mingw-w64, GCC, LLVM", "MIT, BSD, GNU GPL version 3 with the GCC Runtime Library Exception, Apache License 2.0", "mingw"),
+                  ("Microsoft Visual C++ Runtime", "Microsoft Software License Terms", "vcruntime")]
         #endif
         if BuildFlavor.current.supportedEnvs.contains("linux") { items.append((L("iSH (ish-arm64 fork)"), L("Emulator and system call layer of the Linux runtime - GNU GPL version 3 + LICENSE.IOS"), "ish")) }
+        #if arch(x86_64)
+        if BuildFlavor.current.supportedEnvs.contains("linux") { items.append(("dynarmic", "0BSD, MIT, BSD", "dynarmic")) }
+        #endif
         items += [("Lucide", "ISC License", "lucide"), ("Inter", "SIL Open Font License 1.1", "inter"),
-                  ("Swift, Kotlin, Compose Multiplatform", "Apache License 2.0", "apache"), ("ICU, libxml2", "Unicode License, MIT", "foundation"), ("compose-macos-26-ui, Nucleus", "MIT License", "mit"), ("OpenJDK", "GNU GPL version 2, with the Classpath Exception", "openjdk")]
+                  ("Swift, Kotlin, Compose Multiplatform", "Apache License 2.0", "apache"), ("Skia", "BSD 3-Clause, MIT, FreeType License", "skia"), ("ICU, libxml2", "Unicode License, MIT", "foundation"), ("compose-macos-26-ui, Nucleus", "MIT License", "mit"), ("OpenJDK", "GNU GPL version 2, with the Classpath Exception", "openjdk")]
         #if os(Linux)
         // An AppImage has them in it (LinuxApp/scripts/licenses.py).
         if let file = licenseText("system"), FileManager.default.fileExists(atPath: file.path) { items.append(("WebKitGTK, GStreamer, GTK", "GNU LGPL, GNU GPL, BSD, MIT", "system")) }
