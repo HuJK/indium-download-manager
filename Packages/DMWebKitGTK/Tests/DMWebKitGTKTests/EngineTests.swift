@@ -240,7 +240,8 @@ final class EngineTests: XCTestCase {
             let frame = PageCore.show(id)!.assumingMemoryBound(to: GtkWidget.self)
             let hears: @convention(c) (gpointer, UnsafeMutablePointer<GdkEventKey>, gpointer) -> gboolean = { _, event, heard in
                 Unmanaged<Heard>.fromOpaque(heard).takeUnretainedValue().add((event.pointee.type == GDK_KEY_PRESS ? "down " : "up ") + String(cString: gdk_keyval_name(event.pointee.keyval)))
-                return 0
+                // The screens' library keeps what its input method takes: each key that writes something.
+                return event.pointee.keyval == guint(GDK_KEY_y) ? 1 : 0
             }
             for signal in ["key-press-event", "key-release-event"] { Gtk.connect(window!, signal, heard, unsafeBitCast(hears, to: Gtk.Handler.self)) }
             gtk_container_add(UnsafeMutableRawPointer(window!).assumingMemoryBound(to: GtkContainer.self), frame)
@@ -257,6 +258,19 @@ final class EngineTests: XCTestCase {
         let seen = try await page.call("return seen.join(' ')", [:], in: .page, frame: nil)
         XCTAssertEqual(seen, "Control t x")
         XCTAssertEqual(heard.all.suffix(2), ["down x", "up x"])
+        // One that the window keeps is still for the page, but not while a field of the window is written in.
+        func type(_ value: Int32, _ code: UInt16) async throws {
+            press([(true, value, code, 0), (false, value, code, 0)])
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        try await type(GDK_KEY_y, 29)
+        Gtk.run { PageCore.keys(id, false) }
+        try await type(GDK_KEY_z, 52)
+        try await type(GDK_KEY_y, 29)
+        Gtk.run { PageCore.keys(id, true) }
+        try await type(GDK_KEY_w, 25)
+        let rest = try await page.call("return seen.join(' ')", [:], in: .page, frame: nil)
+        XCTAssertEqual(rest, "Control t x y w")
         withExtendedLifetime(heard) { page.close() }
         Gtk.run { gtk_widget_destroy(window) }
         try await Task.sleep(nanoseconds: 100_000_000)

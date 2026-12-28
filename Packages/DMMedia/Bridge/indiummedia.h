@@ -72,6 +72,15 @@ void indium_media_resume(void);
 // The devices that decode and encode video for the Linux environment, by the same libraries: a `struct ilx_video`
 // (Linux/include/indium_linux.h).
 INDIUM_MEDIA_API const void *indium_media_video(void);
+// On Windows and Linux only, where the drivers of graphics cards work inside of the app: before `indium_media_video`, once.
+//   file      where is kept which of them ended the app; its folder is there. NULL: that is not remembered
+//   about     the app's version: another one begins anew
+//   argument  the hardware is tried in another process first, which is the app's program with this argument and one more. It is to
+//             give that one to `indium_media_video_trial` before it does anything else. NULL: nothing is tried
+//   crashed   native code ended the app the last time, and it may have been a driver's
+INDIUM_MEDIA_API void indium_media_video_guard(const char *file, const char *about, const char *argument, int crashed);
+// Ends the process.
+INDIUM_MEDIA_API void indium_media_video_trial(const char *work);
 // FFmpeg's version.
 INDIUM_MEDIA_API const char *indium_media_version(void);
 

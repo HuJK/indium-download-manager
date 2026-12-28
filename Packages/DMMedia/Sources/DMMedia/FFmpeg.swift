@@ -23,6 +23,27 @@ public struct FFmpeg: MediaCore {
     /// What decodes and encodes video for the Linux environment (`LinuxBackend.setVideo`).
     public static var videoDevices: UnsafeRawPointer { indium_media_video() }
 
+    #if os(Windows) || os(Linux)
+    /// The first of the program's arguments when it is only to try the video hardware; the other is for `tryVideo`.
+    public static let trial = "--try-video"
+
+    /// A graphics card's driver works inside of the app here, and may end it. So the hardware is tried in another process first, which
+    /// is the program again (`trial`), and what ended the app all the same is not used again. Once, before `videoDevices` do anything.
+    /// - Parameters:
+    ///   - file: where that is remembered, in a folder that is there.
+    ///   - about: the app's version: another one tries again.
+    ///   - crashed: native code ended the app the last time, and it may have been a driver (`CrashReport.mayBeDriver`).
+    public static func guardVideo(file: URL, about: String, crashed: Bool) {
+        file.withUnsafeFileSystemRepresentation { indium_media_video_guard($0, about, trial, crashed ? 1 : 0) }
+    }
+
+    /// Before anything else is there. A driver's fault ends this process and nothing more.
+    public static func tryVideo(_ work: String) -> Never {
+        indium_media_video_trial(work)
+        exit(0)
+    }
+    #endif
+
     @discardableResult
     public func run(_ job: MediaJob) async throws -> Data {
         try Task.checkCancellation()

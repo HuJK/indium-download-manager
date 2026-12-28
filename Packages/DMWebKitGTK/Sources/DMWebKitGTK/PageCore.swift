@@ -139,12 +139,20 @@ final class PageCore: @unchecked Sendable {
         if let frame = frames[id]?.last { indium_frame_cover(frame, whole, holes.baseAddress, Int32(holes.count / 5)) }
     }
 
+    /// The pages that keys are not for, by `keys`.
+    private static var keyless: Set<String> = []
+
+    static func keys(_ id: String, _ on: Bool) {
+        if on { keyless.remove(id) } else { keyless.insert(id) }
+        if let frame = frames[id]?.last { indium_frame_keys(frame, on) }
+    }
+
     static func still(_ id: String, _ size: inout Int) -> UnsafeMutableRawPointer? { frames[id]?.last.flatMap { indium_frame_still($0, &size) } }
 
     static func leave(_ id: String) {
         guard let frame = frames[id]?.first else { return }
         frames[id]!.removeFirst()
-        if frames[id]!.isEmpty { frames[id] = nil }
+        if frames[id]!.isEmpty { (frames[id], _) = (nil, keyless.remove(id)) }
         if let core = all.values.first(where: { $0.id == id }), gtk_widget_get_parent(core.widget) == frame { core.takeOut() }
         gtk_widget_destroy(frame)
         Gtk.unref(frame)
@@ -283,7 +291,13 @@ final class PageCore: @unchecked Sendable {
             core.hasMixedContent = true
             core.tellSecurity()
         }
+        let pressed: @convention(c) (View, gpointer, gpointer) -> gboolean = { _, _, data in
+            let core = PageCore.core(data)
+            if keyless.contains(core.id) { core.tell { page in WebKitGTKPage.takesKeys?(page.id) } }
+            return 0
+        }
         return [
+            ("button-press-event", unsafeBitCast(pressed, to: Gtk.Handler.self)),
             ("notify::uri", unsafeBitCast(property, to: Gtk.Handler.self)), ("notify::title", unsafeBitCast(property, to: Gtk.Handler.self)),
             ("notify::is-loading", unsafeBitCast(property, to: Gtk.Handler.self)), ("notify::estimated-load-progress", unsafeBitCast(property, to: Gtk.Handler.self)),
             ("load-changed", unsafeBitCast(load, to: Gtk.Handler.self)), ("load-failed", unsafeBitCast(failed, to: Gtk.Handler.self)),

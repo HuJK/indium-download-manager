@@ -130,6 +130,10 @@ data class BrowserScreen(
 @Serializable
 data class PointerScreen(val page: String, val shape: String)
 
+/** The web page that took the keys from what had them in its window, and how often one did. */
+@Serializable
+data class KeyTakerScreen(val page: String, val count: Int)
+
 /** The player's window. */
 @Serializable
 data class PlayerScreen(val title: String, val view: String? = null, val isFull: Boolean, val calls: Int)

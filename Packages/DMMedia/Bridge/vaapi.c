@@ -1,6 +1,10 @@
 // VA-API: Linux with a graphics card of Intel's or AMD's (videohardware.h). valibrary.c finds the system's libva.
+#include <libavutil/hwcontext.h>
+#include <libavutil/hwcontext_vaapi.h>
 #include <libavutil/opt.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include "videohardware.h"
 
 static bool decodes(uint32_t coded) { return coded != PIX_MPEG4; }
@@ -28,7 +32,24 @@ static void prepare(AVCodecContext *av, const struct encoder_setup *setup, bool 
     if (setup->coded == PIX_HEVC) av->profile = AV_PROFILE_HEVC_MAIN;
 }
 
+static bool is_there(void) {
+    for (int i = 0; device_name(i); i++)
+        if (access(device_name(i), F_OK) == 0) return true;
+    return false;
+}
+
+static const char *driver(void) {
+    static char name[200];
+    AVBufferRef *device = NULL;
+    for (int i = 0; device_name(i) && !device; i++) av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VAAPI, device_name(i), NULL, 0);
+    if (!device) return "VA-API";
+    const char *says = vaQueryVendorString(((AVVAAPIDeviceContext *)((AVHWDeviceContext *)device->data)->hwctx)->display);
+    snprintf(name, sizeof(name), "%s", says ? says : "VA-API");
+    av_buffer_unref(&device);
+    return name;
+}
+
 const struct video_hardware vaapi = {
     .name = "VA-API", .decodes = decodes, .device = AV_HWDEVICE_TYPE_VAAPI, .device_name = device_name, .pictures = AV_PIX_FMT_VAAPI,
-    .encoder = encoder, .uploads = true, .prepare = prepare,
+    .encoder = encoder, .uploads = true, .prepare = prepare, .driver = driver, .is_there = is_there,
 };

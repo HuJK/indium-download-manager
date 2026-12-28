@@ -211,6 +211,14 @@ func viewCover(_ page: UnsafePointer<CChar>, _ whole: Bool, _ holes: UnsafePoint
     #endif
 }
 
+/// Keys are for a view, or for what the screens have in its window. (On Windows each has them by itself.)
+@_cdecl("indium_view_keys")
+func viewKeys(_ page: UnsafePointer<CChar>, _ on: Bool) {
+    #if os(Linux)
+    WebKitGTKPage.keys(String(cString: page), on)
+    #endif
+}
+
 /// What a view shows now, as a picture's file, to `free`.
 @_cdecl("indium_view_still")
 func viewStill(_ page: UnsafePointer<CChar>, _ size: UnsafeMutablePointer<Int>) -> UnsafeMutableRawPointer? {
@@ -261,6 +269,24 @@ final class Pointer {
 struct PointerScreen: Encodable {
     var page, shape: String
     @MainActor init(_ pointer: Pointer) { (page, shape) = (pointer.page, pointer.shape) }
+}
+#endif
+
+#if os(Linux)
+/// The page that took the keys while something of the screens had them, and how often one has: they do not hear of a press on it.
+@MainActor @Observable
+final class KeyTaker {
+    static let shared = KeyTaker()
+    private(set) var page = ""
+    private(set) var count = 0
+
+    func begin() { WebKitGTKPage.takesKeys = { [unowned self] in (page, count) = ($0, count + 1) } }
+}
+
+struct KeyTakerScreen: Encodable {
+    var page: String
+    var count: Int
+    @MainActor init(_ taker: KeyTaker) { (page, count) = (taker.page, taker.count) }
 }
 #endif
 

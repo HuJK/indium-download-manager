@@ -19,6 +19,8 @@ GtkWidget *indium_view_frame(void);
 /// Where the frame lets through what the screens draw: everywhere, or in some places: x, y, width, height and the corners' radius of
 /// each. None: nowhere.
 void indium_frame_cover(GtkWidget *frame, bool whole, const float *holes, int count);
+/// Whether keys are for the page in it, as soon as it is in a window, or for the screens.
+void indium_frame_keys(GtkWidget *frame, bool on);
 /// What a frame shows now, as a picture (BMP); NULL: nothing, or the screens are above it anyway. The caller frees it (`g_free`).
 void *indium_frame_still(GtkWidget *frame, size_t *size);
 /// An entry of a context menu.

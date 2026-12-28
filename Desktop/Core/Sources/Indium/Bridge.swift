@@ -39,6 +39,7 @@ final class Bridge {
         platform = DesktopPlatform(places)
         settings = SavedSettings(platform.layout.supportRoot.appendingPathComponent("settings.plist"))
         model = AppModel(platform)
+        platform.guardVideo(after: model.lastRun.crash)
         shell = DesktopShell(model, windows)
         surroundings = Surroundings(model, shell)
         model.shell = shell
@@ -108,6 +109,9 @@ final class Bridge {
         #if HAS_WEB && os(Windows)
         Pointer.shared.begin()
         topics.append(Topic("pointer") { PointerScreen(.shared) })
+        #elseif os(Linux)
+        KeyTaker.shared.begin()
+        topics.append(Topic("keyTaker") { KeyTakerScreen(.shared) })
         #endif
         topics.forEach { $0.look() }
         places.sendAll()

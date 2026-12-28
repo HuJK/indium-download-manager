@@ -24,6 +24,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalFocusManager
 import dev.nucleusframework.window.tao.NativeView
 import dev.nucleusframework.window.tao.nucleusGtkPlatformView
 import dev.nucleusframework.window.tao.nucleusHwndPlatformView
@@ -72,14 +73,21 @@ fun Modifier.overPages(): Modifier {
 @Composable
 fun WebPage(page: String, modifier: Modifier = Modifier) = key(page) {
     val covers = LocalCovers.current
+    val keys = LocalKeys.current
+    val focus = LocalFocusManager.current
     var place by remember { mutableStateOf(Rect.Zero) }
     var still by remember { mutableStateOf<ImageBitmap?>(null) }
     val pointer = when (Core.pointer?.takeIf { it.page == page }?.shape) { "hand" -> PointerIcon.Hand; "text" -> PointerIcon.Text; "crosshair" -> PointerIcon.Crosshair; else -> PointerIcon.Default }
     Box(modifier.fillMaxSize().onGloballyPositioned { place = it.boundsInWindow() }.pointerHoverIcon(pointer)) {
         // One for this place, however often the library asks.
         val view = remember { LongArray(1) }
+        // What lies over it, and a field of the window, have them first.
+        fun hasKeys() = (covers?.whole ?: 0) == 0 && keys.writes == 0
         fun get(): Long {
-            if (view[0] == 0L) view[0] = Core.view(page)
+            if (view[0] == 0L) {
+                view[0] = Core.view(page)
+                Core.keysToView(page, hasKeys())
+            }
             return view[0]
         }
         fun leave() {
@@ -87,6 +95,12 @@ fun WebPage(page: String, modifier: Modifier = Modifier) = key(page) {
             view[0] = 0
         }
         NativeView({ if (isLinux) nucleusGtkPlatformView(::get, onDispose = ::leave) else nucleusHwndPlatformView(::get, onDispose = ::leave) }, Modifier.fillMaxSize())
+        val hasKeys = hasKeys()
+        // The field that was written in is left.
+        val taken = Core.keyTaker?.takeIf { it.page == page }?.count
+        val before = remember { taken }
+        LaunchedEffect(taken) { if (taken != before) focus.clearFocus() }
+        LaunchedEffect(hasKeys) { if (view[0] != 0L) Core.keysToView(page, hasKeys) }
         still?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
     }
     val isCovered = (covers?.whole ?: 0) > 0

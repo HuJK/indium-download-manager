@@ -8,7 +8,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -75,6 +77,7 @@ object Colors {
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun IndiumTheme(keys: Keys, dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) = MacosTheme(darkTheme = dark) {
     keys.Connected()
@@ -82,9 +85,11 @@ fun IndiumTheme(keys: Keys, dark: Boolean = isSystemInDarkTheme(), content: @Com
     val sizes = LocalTypography.current.copy(headline = Fonts.strong, body = Fonts.body, callout = Fonts.body, subheadline = Fonts.body, footnote = Fonts.caption, caption1 = Fonts.caption, caption2 = Fonts.caption)
     val asker = remember { Asker() }
     CompositionLocalProvider(LocalWindowActive provides inFront, LocalKeys provides keys, LocalAsker provides asker, LocalTypography provides sizes, LocalTextStyle provides Fonts.body, LocalContentColor provides Colors.text) {
-        Box {
-            content()
-            Asked(asker)
+        InterceptPlatformTextInput(keys.writing) {
+            Box {
+                content()
+                Asked(asker)
+            }
         }
     }
 }

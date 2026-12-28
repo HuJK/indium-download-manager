@@ -64,7 +64,18 @@ public struct CrashReport: Sendable, Equatable {
 
     /// Libraries that are files of their own, and make threads the app does not see begin: the engines', and the media core.
     public var engines = EngineDeclaration.builtins
-    private static let media: Set = ["IndiumMedia", "indiumffmpeg.dll", "indium_media.dll", "libindiumffmpeg.so"]
+    private static let devices: Set = ["indium_media.dll", "libindium_media.so"]
+    private static let media = devices.union(["IndiumMedia", "indiumffmpeg.dll", "libindiumffmpeg.so"])
+    /// The program itself and what its screens run in, on computers.
+    private static let program: Set = ["Indium.exe", "Indium", "indium", "jvm.dll", "libjvm.so"]
+
+    /// On a computer a graphics card's driver works inside of the app, for the video devices: it may have been that. It was while they
+    /// called it, or on a thread that nobody of the app's made.
+    public var mayBeDriver: Bool {
+        guard label == nil else { return false }
+        if frames.contains(where: { Self.devices.contains($0.image) }) { return true }
+        return !frames.contains { frame in Self.program.contains(frame.image) || Self.media.contains(frame.image) || engines.contains { $0.libraries.contains(frame.image) } }
+    }
 
     public var cause: Cause {
         if let label { return Self.cause(label) }

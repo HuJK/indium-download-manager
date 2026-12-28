@@ -1707,15 +1707,23 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
     - Linux 的 libva 和 NVIDIA 的函式庫用到時才找（`valibrary.c`），沒有的機器一樣能開。NVIDIA 的驅動沒有 VA-API，所以另外接。
     - MPEG-4 一律用軟體，MPEG-2 在 Android 也是：Android 自己的 MPEG-4 解碼器不認得 B 畫格，會不聲不響給錯的畫面。
     - 左邊或上面有裁切的影片，VideoToolbox、MediaCodec、V4L2 不一定說得出畫面從哪裡開始，改用軟體。
-    - 對 FFmpeg 的修改在 `Packages/DMMedia/patches/`（MediaCodec 的指定關鍵畫格、10 位元、卡住時放棄）。
+    - 對 FFmpeg 的修改在 `Packages/DMMedia/patches/`（MediaCodec 的指定關鍵畫格、10 位元、卡住時放棄；V4L2 的停頓；Media Foundation 的舊 Intel 驅動、等待的上限）。
   - 軟體有什麼：iOS 和 Mac 用 App 裡那份 FFmpeg（`scripts/build-ffmpeg.sh`），沒有 H.264、HEVC 的軟體編碼器。其他平台編成一個函式庫
     （`Packages/DMMedia/build-platform.sh`，App 用 `ilx_set_video(indium_media_video())` 接上）：解 H.264、HEVC、VP8、VP9、AV1、MPEG-2、MPEG-4，
     編 H.264（OpenH264）、HEVC（Kvazaar）、VP8、VP9。
   - 硬體中途失敗時（App 進背景、驅動重啟），換清單上的下一個接手，最後是軟體；只有那一個時就重開它。解碼從上一張關鍵畫面重解一次，已經交出去的不再交；
     編碼把還沒出來的畫面重編，從那裡起是新的一段。程式看不出來，一張也不少。
+  - **驅動當掉或卡住時**（`videoguard.c`）：Windows 和 Linux 的顯示卡驅動在 App 的程序裡，它當掉 App 就跟著結束。iOS、Mac、Android 的在系統的另一個程序裡，
+    V4L2 的在核心裡，當掉只是一個錯誤，由上一項接手，不用另外處理。
+    - **先在別的程序試**：App 每次執行，每種工作（解或編、格式、後端，編碼再加上尺寸）第一次用硬體之前，把自己的程式再開一次（`Indium --try-video …`，`Program.main` 的第一件事），
+      在那裡編或解幾張。沒有做完就結束、超過 10 秒、或硬體的部分超過 4 秒，這次執行就不用那個硬體。試跑開不起來不算硬體的錯。結果不留到下次，所以更新驅動不用另外處理。
+    - **記得誰當過**：硬體工作時記在 `Support/Log/video.txt`（`works`），做完擦掉。App 當掉、而且可能是驅動（`CrashReport.mayBeDriver`）時，下次啟動改成 `fault`，
+      同一版驅動不再用那個硬體做那種工作；App 換版本就重新來過。App 是被關掉的不算。
+    - 還是會結束 App 的只剩試跑正常、之後才當的驅動，每種工作一次。驅動卡住而不回來時，App 自己攔不住，只有 Windows 的編碼會在 5 秒後放棄（`patches/ffmpeg-mediafoundation.patch`）。
   - **在一台機器上確認硬體**：`build-platform.sh` 也編出 `videotest`，直接執行就會列出每種格式由誰編解碼、和軟體的結果是否每張相同。
     環境變數：`INDIUM_VIDEO_HARDWARE` 只用哪個（`none` 是都不用）、`INDIUM_VAAPI_DEVICE` 用哪張卡、`INDIUM_VIDEO_LOG=1` 印出選了誰、
-    `INDIUM_VIDEO_LOSES_HARDWARE=<編號>` 假裝硬體在那一張失去（測試用）。
+    `INDIUM_VIDEO_LOSES_HARDWARE=<編號>` 假裝硬體在那一張失去（測試用），`INDIUM_VIDEO_FAULT` 假裝驅動在試跑時（`trial-crash`、`trial-abort`、`trial-hang`）或在那一張（編號）當掉。
+    它也先試跑，`INDIUM_VIDEO_UNTRIED=1` 就不試。
   - 上限：同時 8 個，緩衝區一共 384 MB。
 - **檔名**：App 的資料夾裡外看到的一樣（`FolderAbilities`），磁碟放不下的名稱給 `EINVAL`、`EILSEQ`、`ENAMETOOLONG`，連結、管線、裝置給 `EPERM`。
   容器自己的根目錄收 Linux 的所有名稱。每個掛載點能放什麼在 `/sys/fs/indium/<major>:<minor>/`，`/proc/self/mounts` 寫 `direct` 或 `escape`。
@@ -1786,7 +1794,7 @@ C、C++、Rust 出錯會結束整個 App，攔不住的就記下是誰、在哪�
   MetricKit 送來的報告也寫進去。
 - **紀錄**（`LogFile`）：一行一個 JSON，有時間、誰寫的（`plugin`、`app`）、等級、內容，留 300 筆。`PluginLogger` 直接呼叫是 App 寫的，`.plugin()` 是插件寫的，插件寫不出 `fatal`。
 - **查是哪個函式**：`scripts/trace-crash.py` 吃分享出來的紀錄，用建置識別碼找程式。獨立的 framework 編譯時在 `Vendor/symbols` 留一份帶名稱的。
-- Windows 上 `CCrash` 還沒有內容。
+- Windows 的在 `crash_windows.c`。
 
 ### 權限（plugin.json）
 

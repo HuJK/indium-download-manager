@@ -20,7 +20,7 @@
 #include <libavutil/time.h>
 #include <libswscale/swscale.h>
 #include "indiumhost.h"
-#include "videohardware.h"
+#include "videoguard.h"
 
 #define MAX_KEPT (64u << 20)
 #define MAX_HEADERS (64u << 10)
@@ -43,6 +43,7 @@ struct codec {
     int unanswered;      // pictures that went in since something came out
     int64_t asked;       // when the first of them did
     bool was_taken_away; // for the tests (INDIUM_VIDEO_LOSES_HARDWARE)
+    struct guarded *work; // the hardware may be at work for this
 
     // While the hardware decodes: what came since a picture that needs no other, to have it decoded again without. As long
     // as any before the last such picture is not out, from the one before.
@@ -80,9 +81,10 @@ static int thread_count(void) {
 }
 
 static const struct video_hardware *chosen_hardware[8];
+static const char *only_hardware;
 
 static void choose_hardware(void) {
-    const char *names = getenv("INDIUM_VIDEO_HARDWARE");
+    const char *names = only_hardware ? only_hardware : getenv("INDIUM_VIDEO_HARDWARE");
     int count = 0;
     for (int h = 0; video_hardware[h] && count < COUNT(chosen_hardware) - 1; h++)
         if (!names || strstr(names, video_hardware[h]->name)) chosen_hardware[count++] = video_hardware[h];
@@ -127,6 +129,9 @@ static const struct video_hardware *hardware_at(int index) {
     pthread_once(&once, choose_hardware);
     return chosen_hardware[index];
 }
+
+// The hardware is only tried here (videoguard.c): what it does not do is left.
+static bool is_trial(void) { return only_hardware && !is_without; }
 
 static int place_of(const struct video_hardware *hardware) {
     int h = 0;
@@ -393,10 +398,17 @@ no:
 }
 
 // The first way that is there, behind the one that failed; the last is without hardware.
+static bool begin_hardware_decoder(struct codec *c, const struct video_hardware *hardware) {
+    if (!can_decode(c->coded, hardware) || !guard_begin(&c->work, hardware, c->coded, NULL)) return false;
+    if (try_decoder(c, hardware)) return true;
+    guard_end(&c->work);
+    return false;
+}
+
 static bool begin_decoder(struct codec *c, const struct video_hardware *failed) {
     for (int h = place_behind(failed); hardware_at(h); h++)
-        if (can_decode(c->coded, hardware_at(h)) && try_decoder(c, hardware_at(h))) return true;
-    return try_decoder(c, NULL);
+        if (begin_hardware_decoder(c, hardware_at(h))) return true;
+    return !is_trial() && try_decoder(c, NULL);
 }
 
 #if defined(__aarch64__) && defined(__linux__)
@@ -629,8 +641,9 @@ static bool fall_back(struct codec *c, uint64_t number) {
         avcodec_free_context(&c->av);
         c->hardware = NULL;
         forget_device(failed);
+        guard_end(&c->work);
         // Where there is nothing else it is begun again: a system takes a codec away from one app for another.
-        if (!begin_decoder(c, failed) && (c->tries++ == 3 || !try_decoder(c, failed))) return false;
+        if (!begin_decoder(c, failed) && (c->tries++ == 3 || !begin_hardware_decoder(c, failed))) return false;
         int const error = replay(c, number);
         if (!is_hardware_error(c, error)) return error == 0;
     }
@@ -644,6 +657,7 @@ bool codec_decode(struct codec *c, const void *data, size_t size, uint64_t numbe
         av_packet_free(&packet);
         return false;
     }
+    guard_test(c->work, number);
     memcpy(packet->data, data, size);
     packet->pts = packet->dts = (int64_t)number;
     int const holds = look(c->coded, packet->data, size);
@@ -814,10 +828,18 @@ static bool try_encoder(struct codec *c, const AVCodec *codec, const struct vide
 }
 
 // As with decoders.
+static bool begin_hardware_encoder(struct codec *c, const struct video_hardware *hardware) {
+    const AVCodec *const codec = find_hardware_encoder(c->coded, hardware);
+    if (!codec || !guard_begin(&c->work, hardware, c->coded, &c->setup)) return false;
+    if (try_encoder(c, codec, hardware)) return true;
+    guard_end(&c->work);
+    return false;
+}
+
 static bool begin_encoder(struct codec *c, const struct video_hardware *failed) {
     for (int h = place_behind(failed); hardware_at(h); h++)
-        if (try_encoder(c, find_hardware_encoder(c->coded, hardware_at(h)), hardware_at(h))) return true;
-    return try_encoder(c, find_encoder(c->coded), NULL);
+        if (begin_hardware_encoder(c, hardware_at(h))) return true;
+    return !is_trial() && try_encoder(c, find_encoder(c->coded), NULL);
 }
 
 struct codec *codec_open_encoder(const struct encoder_setup *setup) {
@@ -966,14 +988,16 @@ static bool encode_again(struct codec *c) {
         avcodec_free_context(&c->av);
         c->hardware = NULL;
         forget_device(failed);
+        guard_end(&c->work);
         // As with decoders: the only one there is may have been taken away for a moment.
-        if (!begin_encoder(c, failed) && (c->tries++ == 3 || !try_encoder(c, find_hardware_encoder(c->coded, failed), failed))) return false;
+        if (!begin_encoder(c, failed) && (c->tries++ == 3 || !begin_hardware_encoder(c, failed))) return false;
         int const error = encode_held(c);
         if (!error || !c->hardware) return !error;
     }
 }
 
 bool codec_encode(struct codec *c, const void *memory, struct layout layout, uint64_t number, bool key) {
+    guard_test(c->work, number);
     // Everything failed: maybe not any more.
     if (!c->av && (!begin_encoder(c, NULL) || encode_held(c) != 0)) return false;
     if (c->hardware && c->hardware->loose_gop && c->setup.gop > 0 && c->since_key >= c->setup.gop) key = true;
@@ -1018,6 +1042,8 @@ void codec_finish(struct codec *c) {
 const char *codec_by(struct codec *c) { return c->by ? c->by : "nobody"; }
 
 void codec_use_hardware(bool may) { is_without = !may; }
+
+void codec_use_only(const char *name) { only_hardware = name; }
 
 bool codec_is_busy(struct codec *c) { return c->hardware && c->hardware->later && c->av && (c->inside > 0 || c->is_finishing); }
 
@@ -1100,6 +1126,7 @@ void codec_close(struct codec *c) {
     av_frame_free(&c->frame);
     av_packet_free(&c->packet);
     avcodec_free_context(&c->av);
+    guard_end(&c->work);
     sws_freeContext(c->scaler);
     free(c);
 }

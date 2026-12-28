@@ -1,0 +1,127 @@
+--- a/libavcodec/mfenc.c
++++ b/libavcodec/mfenc.c
+@@ -75,6 +75,93 @@
+ #define MF_TIMEBASE (AVRational){1, 10000000}
+ // Sentinel value only used by us.
+ #define MF_INVALID_TIME AV_NOPTS_VALUE
++
++/* One event that is waited for, but not for ever: GetEvent() has no limit, and an
++ * encoder whose driver hangs never has another one. */
++typedef struct MFWait {
++    IMFAsyncCallback callback;
++    LONG refs;
++    IMFMediaEventGenerator *from;
++    HANDLE done;
++    IMFMediaEvent *event;
++    HRESULT hr;
++} MFWait;
++
++static ULONG STDMETHODCALLTYPE mf_wait_add(IMFAsyncCallback *cb)
++{
++    return InterlockedIncrement(&((MFWait *)cb)->refs);
++}
++
++static ULONG STDMETHODCALLTYPE mf_wait_release(IMFAsyncCallback *cb)
++{
++    MFWait *w = (MFWait *)cb;
++    ULONG refs = InterlockedDecrement(&w->refs);
++    if (!refs) {
++        if (w->event)
++            IMFMediaEvent_Release(w->event);
++        IMFMediaEventGenerator_Release(w->from);
++        CloseHandle(w->done);
++        av_free(w);
++    }
++    return refs;
++}
++
++static HRESULT STDMETHODCALLTYPE mf_wait_query(IMFAsyncCallback *cb, REFIID id, void **out)
++{
++    if (!IsEqualGUID(id, &IID_IUnknown) && !IsEqualGUID(id, &IID_IMFAsyncCallback)) {
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    mf_wait_add(cb);
++    *out = cb;
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE mf_wait_parameters(IMFAsyncCallback *cb, DWORD *flags, DWORD *queue)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT STDMETHODCALLTYPE mf_wait_invoke(IMFAsyncCallback *cb, IMFAsyncResult *result)
++{
++    MFWait *w = (MFWait *)cb;
++    w->hr = IMFMediaEventGenerator_EndGetEvent(w->from, result, &w->event);
++    SetEvent(w->done);
++    return S_OK;
++}
++
++#define MF_WAIT_MS 5000
++
++static HRESULT mf_get_event(IMFMediaEventGenerator *from, IMFMediaEvent **event)
++{
++    static IMFAsyncCallbackVtbl table = {
++        mf_wait_query, mf_wait_add, mf_wait_release, mf_wait_parameters, mf_wait_invoke,
++    };
++    MFWait *w;
++    /* Mostly there is one already. */
++    HRESULT hr = IMFMediaEventGenerator_GetEvent(from, MF_EVENT_FLAG_NO_WAIT, event);
++    if (hr != MF_E_NO_EVENTS_AVAILABLE)
++        return hr;
++    if (!(w = av_mallocz(sizeof(*w))))
++        return E_OUTOFMEMORY;
++    w->callback.lpVtbl = &table;
++    w->refs = 1;
++    w->from = from;
++    IMFMediaEventGenerator_AddRef(from);
++    w->done = CreateEventW(NULL, TRUE, FALSE, NULL);
++    hr = IMFMediaEventGenerator_BeginGetEvent(from, &w->callback, NULL);
++    if (!FAILED(hr)) {
++        if (WaitForSingleObject(w->done, MF_WAIT_MS) != WAIT_OBJECT_0) {
++            hr = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
++        } else {
++            hr = w->hr;
++            *event = w->event;
++            w->event = NULL;
++        }
++    }
++    mf_wait_release(&w->callback);
++    return hr;
++}
+ 
+ static int mf_wait_events(AVCodecContext *avctx)
+ {
+@@ -86,9 +173,9 @@
+     while (!(c->async_need_input || c->async_have_output || c->draining_done || c->async_marker)) {
+         IMFMediaEvent *ev = NULL;
+         MediaEventType ev_id = 0;
+-        HRESULT hr = IMFMediaEventGenerator_GetEvent(c->async_events, 0, &ev);
++        HRESULT hr = mf_get_event(c->async_events, &ev);
+         if (FAILED(hr)) {
+-            av_log(avctx, AV_LOG_ERROR, "IMFMediaEventGenerator_GetEvent() failed: %s\n",
++            av_log(avctx, AV_LOG_ERROR, "no event from the encoder: %s\n",
+                    ff_hr_str(hr));
+             return AVERROR_EXTERNAL;
+         }
+@@ -226,7 +313,7 @@
+ {
+     MFContext *c = avctx->priv_data;
+     HRESULT hr;
+-    IMFMediaType *type;
++    IMFMediaType *type = NULL;
+     int ret;
+ 
+     hr = IMFTransform_GetOutputCurrentType(c->mft, c->out_stream_id, &type);
+@@ -973,7 +1060,8 @@
+ 
+     av_log(avctx, AV_LOG_VERBOSE, "output types:\n");
+     for (n = 0; ; n++) {
+-        IMFMediaType *type;
++        /* Intel's encoder of 2018 releases what is in here when there are no more types. */
++        IMFMediaType *type = NULL;
+         int64_t score = -1;
+ 
+         hr = IMFTransform_GetOutputAvailableType(c->mft, c->out_stream_id, n, &type);
