@@ -33,6 +33,7 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 | `test-mac.sh` | Mac | DMKit 的 macOS 測試，四組同時跑 |
 | `guests.sh` | Mac | 編容器裡的測試程式（要 Go），帶到跑測試的機器 |
 | `to-arm64.sh [套件…]` | Mac | 把開發機編好的 arm64 成品和原始碼帶到 arm64 機器，那台除了 SSH 什麼都不用裝 |
+| `crash.sh` | Mac | 閃退紀錄的測試（`test/crash.c`）：13 種當掉或不該算當掉的情形，不用 Swift |
 | `sync.sh`、`on-windows.sh` | Mac | 傳原始碼；在開發機上跑一個 `.ps1`（`INDIUM_CPU` 會一起帶過去） |
 | `package.ps1` | 開發機 | 做出可以直接執行的 `C:\indium\app`，再做成安裝程式和可攜版，放在 `C:\indium\packages` |
 | `run.ps1` | 開發機 | 開真的視窗並截圖。要有人登入才有桌面，SSH 裡開不了 |
