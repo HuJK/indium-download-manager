@@ -15,9 +15,10 @@ export INDIUM_WEB_PROCESS="$build/web-process" NO_AT_BRIDGE=1 GSETTINGS_BACKEND=
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 # Each case is a process of its own, with a screen of its own: side by side.
 run() {
-    mkdir -p "$work/$1/run"; chmod 700 "$work/$1/run"
+    # (Its name without spaces: WebKitGTK cannot confine its pages when the folder for a session's files has any.)
+    local run="$work/${1// /-}/run"; mkdir -p "$work/$1" "$run"; chmod 700 "$run"
     local which="DMWebKitGTKTests.WebPortTests"; [[ "$1" != test* ]] || which="DMWebKitGTKTests.EngineTests/$1"
-    (cd "$bin" && CASE="$1" XDG_RUNTIME_DIR="$work/$1/run" timeout 50 dbus-run-session -- xvfb-run -a ./DMWebKitGTKTests-test-runner "$which") > "$work/$1/log" 2>&1 && code=0 || code=$?
+    (cd "$bin" && CASE="$1" XDG_RUNTIME_DIR="$run" timeout 50 dbus-run-session -- xvfb-run -a ./DMWebKitGTKTests-test-runner "$which") > "$work/$1/log" 2>&1 && code=0 || code=$?
     echo $code > "$work/$1/code"
 }
 if [[ -n "${1:-}" ]]; then cases=("$1"); else mapfile -t cases < <(sed -n '/var all:/,/^    }/p' "$INDIUM_ROOT/Packages/DMKit/Sources/DMTestSupport/WebPortCases.swift" | grep -oE '\("[^"]+"' | tr -d '("'

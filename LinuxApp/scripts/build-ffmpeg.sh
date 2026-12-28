@@ -68,7 +68,7 @@ step vpx "$WORK/vpx" "'$SRC/vpx/configure' --target=$vpx '--prefix=$prefix' '--e
     --enable-runtime-cpu-detect --disable-examples --disable-tools --disable-docs --disable-unit-tests --disable-shared --enable-static --enable-pic --disable-webm-io --disable-libyuv \
     --enable-vp8 --enable-vp9 --enable-vp9-highbitdepth && python3 -I '$BRIDGE/unpath.py' vpx_config.c '$INDIUM_HOME/' '$SWIFT_HOME' && make -j$JOBS && make install"
 step configure "$WORK/ffmpeg" "PKG_CONFIG_LIBDIR='$prefix/lib/pkgconfig:$WORK/codecs/prefix/lib/pkgconfig:$XML/lib/pkgconfig:$(pkg-config --variable pc_path pkg-config)' '$SRC/ffmpeg/configure' --prefix='$prefix' --target-os=linux --arch=$cpu --strip=true \
-    --extra-cflags='$flags -I$prefix/include -I$BRIDGE' --extra-ldflags='-L$prefix/lib' --extra-libs='-lm -lstdc++' --pkg-config-flags=--static \
+    --extra-cflags='$flags -I$prefix/include -I$XML/include -I$BRIDGE' --extra-ldflags='-L$prefix/lib' --extra-libs='-lm -lstdc++' --pkg-config-flags=--static \
     --disable-everything --disable-autodetect --disable-shared --enable-static --enable-pic --disable-doc --disable-debug --disable-ffplay --enable-indev=lavfi --enable-small \
     --enable-pthreads --enable-zlib --enable-iconv --enable-libxml2 --enable-libvpx --enable-libopus --enable-libmp3lame --enable-libdav1d --enable-libopenh264 --enable-libkvazaar \
     --enable-parsers --enable-bsfs --enable-demuxer='$DEMUXERS' --enable-muxer='$MUXERS' --enable-decoder='$DECODERS' --enable-encoder='$ENCODERS' \

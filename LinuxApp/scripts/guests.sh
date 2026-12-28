@@ -12,6 +12,7 @@ tests="$top/Packages/DMKit/Tests/DMLinuxTests"
 for name in files asker jail listen call; do (cd "$tests/$name" && GOOS=linux GOARCH=arm64 go build -trimpath -o "$out/$name" .); done
 (cd "$top/Packages/DMMedia/Tests/DMMediaTests/video" && GOOS=linux GOARCH=arm64 go build -trimpath -o "$out/video" .)
 # Its `tree` runs on the computer itself.
-mkdir -p "$out/host" && (cd "$tests/files" && GOOS=linux GOARCH=amd64 go build -trimpath -o "$out/host/files" .)
+case "$(ssh -o BatchMode=yes "$LINUX" uname -m)" in x86_64) cpu=amd64 ;; aarch64) cpu=arm64 ;; *) echo "not for that machine's processor"; exit 1 ;; esac
+mkdir -p "$out/host" && (cd "$tests/files" && GOOS=linux GOARCH=$cpu go build -trimpath -o "$out/host/files" .)
 bash "$top/Samples/indium-plugin-linux-fetch/build.sh" "$out/linux-fetch.zip"
 rsync -a --delete "$out/" "$LINUX:${INDIUM_LINUX_HOME:-/root/indium/linux}/guests/"
