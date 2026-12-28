@@ -297,7 +297,7 @@ fun Scrolling(modifier: Modifier = Modifier, content: @Composable ColumnScope.()
 @Composable
 fun Sheet(width: Dp, height: Dp?, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     CoversPages()
-    LocalKeys.current.Sheet(onClose)
+    OnEscape(onClose)
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (Colors.dark) 0.45f else 0.2f))
         // Nothing below gets the clicks.
         .clickable(remember { MutableInteractionSource() }, null) {}.padding(24.dp), Alignment.Center) {

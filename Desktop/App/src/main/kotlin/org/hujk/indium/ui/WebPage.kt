@@ -43,9 +43,14 @@ class Covers {
 
 val LocalCovers = compositionLocalOf<Covers?> { null }
 
-/** As long as this is there, something lies over the pages. */
+/** As long as this is there, something lies over the window and its pages. */
 @Composable
 fun CoversPages() {
+    val keys = LocalKeys.current
+    DisposableEffect(keys) {
+        keys.covers++
+        onDispose { keys.covers-- }
+    }
     val covers = LocalCovers.current ?: return
     DisposableEffect(covers) {
         covers.whole++

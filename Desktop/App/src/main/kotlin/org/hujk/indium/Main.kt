@@ -114,7 +114,7 @@ private fun NucleusApplicationScope.Main(home: HomeScreen) {
 /** What a key does in the main window, once for each time it is pressed. */
 fun mainKey(event: KeyEvent, keys: Keys, home: HomeScreen, pasted: () -> String?): Boolean {
     if (keys.onKey(event)) return true
-    if (event.type != KeyEventType.KeyDown || !event.isCtrlPressed) return false
+    if (event.type != KeyEventType.KeyDown || !event.isCtrlPressed || keys.isCovered) return false
     val act: () -> Unit = when (event.key) {
         Key.N -> { -> Core.send("newTask") }
         Key.O -> { -> if (home.fileEndings.isNotEmpty()) Core.send("pickFiles") }
