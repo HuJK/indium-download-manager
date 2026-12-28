@@ -99,7 +99,7 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 
 第一次啟動時 Windows 防火牆會問一次，因為 BitTorrent 一開程式就開始聽。按 Cancel 也能下載。
 
-還沒測過的：真的顯示卡、高解析度螢幕、中文輸入法、插件自己的網頁視窗、硬碟滿了的時候。
+還沒測過的：真的顯示卡、高解析度螢幕、中文輸入法、插件自己的網頁視窗、硬碟滿了的時候。放在中文名稱的資料夾裡可以啟動。
 
 ## 進度（2026-12-27）
 
@@ -191,7 +191,8 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
 
 - 畫面和 app 的部分見 `Desktop/README.md`。
 - 程式沒有簽章，SmartScreen 會警告。
-- arm64：函式庫和畫面編好了，libcurl、Swift 和安裝檔還沒（要先在開發機裝 Visual Studio 的 ARM64 工具）。
+- arm64：libcurl、Swift 和安裝檔還沒（要先在開發機裝 Visual Studio 的 ARM64 工具）。畫面編好了，還沒跑過。
+  Mac 上編的函式庫 2026-12-29 在 arm64 的 Windows 上都跑過：FFmpeg、影片編解碼（`videotest.exe`，沒有顯示卡）、libtorrent、TLS、WebAssembly、ed2k；Linux 環境只載入過，還沒跑過容器。
 - 編好的 DLL（約 100 MB）以後放在哪裡給別人拿，還沒決定。
 
 查過原因的：
