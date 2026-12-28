@@ -11,6 +11,8 @@ import Foundation
 ///     Indium.exe               the program
 ///     app/files/               texts, scripts, plug-ins, licences (`Bundle.app`)
 ///     app/lib/*.jar            the screens
+///     app/native/              what is not Java's in them (Windows)
+///     app/portable             this copy keeps all that is its own beside itself, in Data/ (Windows/scripts/package.ps1)
 ///     runtime/                 Java
 @main
 enum Program {
@@ -23,11 +25,13 @@ enum Program {
             // While it is worked on, the parts are elsewhere.
             surroundings[variable].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? folder.appendingPathComponent(path, isDirectory: true)
         }
-        let screens = Java(home: place("INDIUM_JAVA", "runtime"), libraries: place("INDIUM_SCREENS", "app/lib"),
+        let screens = Java(home: place("INDIUM_JAVA", "runtime"), libraries: place("INDIUM_SCREENS", "app/lib"), natives: place("INDIUM_NATIVE", "app/native"),
                               mainClass: surroundings["INDIUM_MAIN"] ?? "org/hujk/indium/MainKt")
-        // The one that runs opens it. One with files of its own (while it is worked on) is another program.
+        let own = surroundings["INDIUM_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? (FileManager.default.fileExists(atPath: folder.appendingPathComponent("app/portable").path) ? folder.appendingPathComponent("Data", isDirectory: true) : nil)
+        // The one that runs opens it. One with files of its own is another program.
         let opens = CommandLine.arguments.dropFirst().map { strdup($0) }
-        let name = surroundings["INDIUM_HOME"].map { $0.utf8.reduce(5381) { ($0 &* 33) ^ Int($1) } }.map { "\($0)" } ?? "app"
+        let name = own.map { $0.path.utf8.reduce(5381) { ($0 &* 33) ^ Int($1) } }.map { "\($0)" } ?? "app"
         guard opens.map({ UnsafePointer($0) }).withUnsafeBufferPointer({ indium_first(name, $0.baseAddress, Int32($0.count)) }) else { exit(0) }
         // A computer lets a program make code: plug-ins run as such (the iPhone interprets them).
         #if canImport(DMWasm)
@@ -35,7 +39,7 @@ enum Program {
         #endif
         LinuxBackend.translates = true
         MainActor.assumeIsolated {
-            let files = place("INDIUM_FILES", "app/files"), own = surroundings["INDIUM_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            let files = place("INDIUM_FILES", "app/files")
             #if os(Linux)
             let places = DesktopPlatform.Places(resources: files, own: own, webProcess: place("INDIUM_WEB_PROCESS", "app/web-process"))
             #else

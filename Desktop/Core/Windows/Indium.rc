@@ -1,9 +1,11 @@
 #include <winver.h>
+// Made by Windows/scripts/package.ps1: VERSION_NUMBERS and VERSION_TEXT, of project.yml's.
+#include "indium_version.h"
 1 ICON "Indium.ico"
 1 24 "Indium.manifest"
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION VERSION_NUMBERS
+PRODUCTVERSION VERSION_NUMBERS
 FILEOS 0x40004
 FILETYPE 0x1
 {
@@ -14,8 +16,8 @@ FILETYPE 0x1
             VALUE "FileDescription", "Indium"
             VALUE "ProductName", "Indium"
             VALUE "OriginalFilename", "Indium.exe"
-            VALUE "FileVersion", "0.1"
-            VALUE "ProductVersion", "0.1"
+            VALUE "FileVersion", VERSION_TEXT
+            VALUE "ProductVersion", VERSION_TEXT
         }
     }
     BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }

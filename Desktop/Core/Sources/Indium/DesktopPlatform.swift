@@ -25,7 +25,7 @@ final class DesktopPlatform: Platform {
     struct Places {
         /// The app's files (App/build.gradle.kts).
         var resources: URL
-        /// For tests: everything of the app's, and the downloads, in this folder.
+        /// The portable version, and tests: everything of the app's, and the downloads, in this folder.
         var own: URL?
         #if os(Linux)
         /// The folder with the library for WebKit's web processes (Packages/DMWebKitGTK), and nothing else.

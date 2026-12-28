@@ -5,6 +5,8 @@ import Foundation
 struct Java: Sendable {
     var home: URL
     var libraries: URL
+    /// What is not Java's in them, if it is apart (App/build.gradle.kts).
+    var natives: URL
     var mainClass: String
 
     private var options: [String] {
@@ -20,7 +22,7 @@ struct Java: Sendable {
             // The screens are all there is in Java: little, and mostly short-lived.
             "-XX:+UseSerialGC", "-Xms32m", "-Xmx384m", "-XX:TieredStopAtLevel=1",
             "-Djava.awt.headless=true",
-        ]
+        ] + (FileManager.default.fileExists(atPath: natives.path) ? ["-Djava.library.path=" + natives.nativePath, "-Dskiko.library.path=" + natives.nativePath] : [])
     }
 
     private var library: URL {

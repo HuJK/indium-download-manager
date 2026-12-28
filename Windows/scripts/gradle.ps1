@@ -1,6 +1,7 @@
 # Builds the screens (Desktop/App): gradle.ps1 app | pictures [-Ptexts=...]. Everything it downloads and makes stays in C:\indium.
 # Gradle's helper goes on for ten minutes, for the next time: it is started outside of this SSH session, which ends all of its own.
-param([switch] $Inner, [string] $Cpu, [Parameter(ValueFromRemainingArguments)] [string[]] $Words)
+[CmdletBinding(PositionalBinding = $false)]
+param([switch] $Inner, [string] $Cpu, [Parameter(Position = 0, ValueFromRemainingArguments)] [string[]] $Words)
 $log = 'C:\indium\logs\gradle.txt'; $end = 'C:\indium\logs\gradle.end'
 if (-not $Inner) {
     New-Item -ItemType Directory -Force C:\indium\logs | Out-Null

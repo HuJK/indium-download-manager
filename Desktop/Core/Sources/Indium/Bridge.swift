@@ -31,6 +31,11 @@ final class Bridge {
     private init(_ places: DesktopPlatform.Places) {
         Locale.appLanguages = DesktopPlatform.languages(places)
         if let files = Bundle(path: places.texts(in: Locale.appLanguages[0]).path) { Bundle.app = files }
+        // The portable version where nobody may write: a folder of all users, a disk that is read only.
+        if let own = places.own, !Self.canWrite(own) {
+            DesktopPlatform.complain(L("This folder can't be written to") + "\n" + own.nativePath)
+            exit(1)
+        }
         platform = DesktopPlatform(places)
         settings = SavedSettings(platform.layout.supportRoot.appendingPathComponent("settings.plist"))
         model = AppModel(platform)
@@ -42,6 +47,12 @@ final class Bridge {
         (questions, visitors) = (Questions(self), Visitors(self))
         model.pluginService.desk.prompter = questions
         model.webPages.presenter = visitors
+    }
+
+    private static func canWrite(_ folder: URL) -> Bool {
+        let trial = folder.appendingPathComponent(".\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: trial) }
+        return (try? FileManager.default.createDirectory(at: trial, withIntermediateDirectories: true)) != nil
     }
 
     static func begin(_ places: DesktopPlatform.Places, opening: [String]) {
