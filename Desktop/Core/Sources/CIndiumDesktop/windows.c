@@ -406,6 +406,9 @@ void indium_front(const char *title) {
         return;
     if (IsIconic(window))
         ShowWindow(window, SW_RESTORE);
+    // Only the program that had the last input may do this, and the click on a notification went to the system. So: input that is none.
+    INPUT none = {.type = INPUT_MOUSE};
+    SendInput(1, &none, sizeof none);
     SetForegroundWindow(window);
 }
 
