@@ -1,5 +1,5 @@
 # In a container of another system (../scripts/elsewhere.sh).
-set -uo pipefail
+set -uo pipefail # (with it, `grep -q` will not do: what it reads from may end by its going away)
 bad=0
 wrong() { echo "FAILED  $system: $*"; bad=1; }
 right() { [[ $bad != 0 ]] || echo "ok      $system: $*"; }
@@ -22,7 +22,7 @@ look() { # which package, its program: a web page on Wayland, as root, whom the 
 }
 
 if [[ -f "$appimage" ]]; then
-    ! ldconfig -p | grep -q libwebkit2gtk-4.1 || wrong "WebKitGTK is there already: that is no trial of the AppImage"
+    ! ldconfig -p | grep libwebkit2gtk-4.1 > /dev/null || wrong "WebKitGTK is there already: that is no trial of the AppImage"
     look appimage "$appimage"
     right "the AppImage was started"
 fi
@@ -30,7 +30,7 @@ $get "$rpm" > /tmp/said 2>&1 || { tail -20 /tmp/said; wrong "the .rpm is not ins
 [[ -z "$(rpm -V indium)" ]] || wrong "$(rpm -V indium)"
 ! ldd /usr/lib/indium/Indium | grep 'not found' || wrong "libraries"
 desktop-file-validate /usr/share/applications/org.hujk.indium.desktop || wrong "its desktop file"
-for type in x-scheme-handler/{indium,magnet,ed2k} application/x-bittorrent; do XDG_DATA_DIRS=/usr/share gio mime "$type" | grep -q org.hujk.indium.desktop || wrong "not opened with it: $type"; done
+for type in x-scheme-handler/{indium,magnet,ed2k} application/x-bittorrent; do XDG_DATA_DIRS=/usr/share gio mime "$type" | grep org.hujk.indium.desktop > /dev/null || wrong "not opened with it: $type"; done
 look rpm /usr/bin/indium
 with="$(rpm -qa --qf '%{NAME} %{VERSION}\n' | grep -E '^(webkit2gtk4.1|libwebkit2gtk-4_1-0) ')"
 $lose indium > /tmp/said 2>&1 || { tail -20 /tmp/said; wrong "it is not removed"; }
