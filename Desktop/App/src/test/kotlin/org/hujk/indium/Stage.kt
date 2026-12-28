@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
  *     say                      the tasks, in words
  *     rows                     what the page in front has, by the names that `do` takes
  *     do NAME value            what a row or a button of it does; the end of its name is enough ("_" for a space)
+ *     back                     leaves the page in front
  *     again WORD...            the program is started once more, with these words
  *     web                      the windows of plug-ins, and what their browsers show
  *     play                     the first film of the task that is picked, and what the player shows
@@ -128,6 +129,7 @@ fun main() {
                 if (act == null) println("no ${words[1]} on ${form.title}: ${acts.joinToString()}")
                 else Core.send("act", "page" to page(), "act" to act, "value" to words.drop(2).joinToString(" ").let { when (it) { "" -> null; "on" -> true; "off" -> false; else -> it.replace("\\n", "\n") } })
             }
+            "back" -> Core.send("closePage", "page" to page())
             "again" -> {
                 val begun = System.nanoTime()
                 val other = ProcessBuilder(listOf(ProcessHandle.current().info().command().get()) + words.drop(1)).inheritIO().start()
