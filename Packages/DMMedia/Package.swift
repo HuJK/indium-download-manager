@@ -5,7 +5,7 @@ import PackageDescription
 // Vendor/IndiumMedia.xcframework; Bridge/ is built into it. Android and Linux have the same in
 // libindiumffmpeg.so (Android/scripts/build-ffmpeg.sh, LinuxApp/scripts/build-ffmpeg.sh), and what is behind the Linux
 // environment's /dev/video* in libindium_media.so (build-platform.sh); their folders go to the build as `-Xlinker -L...`.
-// Windows has both as DLLs in Binaries/windows-x64 (Windows/scripts/build-ffmpeg.sh).
+// Windows has both as DLLs in Binaries/windows-<cpu> (Windows/scripts/build-ffmpeg.sh).
 #if os(macOS)
 let media: Target = .binaryTarget(name: "IndiumMedia", path: "../../Vendor/IndiumMedia.xcframework")
 let sockets: [Target.Dependency] = [], testsForApple: [String] = []
@@ -14,9 +14,15 @@ let settings: [LinkerSetting] = []
 #else
 let media: Target = .systemLibrary(name: "IndiumMedia")
 #if os(Windows)
+/// Which Windows is built for, x64 or arm64: the name of its folder in Binaries (Windows/scripts/env.ps1 says it).
+#if arch(arm64)
+let platform = "windows-" + (Context.environment["INDIUM_CPU"] ?? "arm64")
+#else
+let platform = "windows-" + (Context.environment["INDIUM_CPU"] ?? "x64")
+#endif
 /// What the app asks with there; its tests take it as well.
 let client: [Package.Dependency] = [.package(path: "../DMCurl")], usesClient: [Target.Dependency] = [.product(name: "DMCurl", package: "DMCurl")]
-let settings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/windows-x64"])]
+let settings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/" + platform])]
 #else
 let client: [Package.Dependency] = [], usesClient: [Target.Dependency] = []
 let settings: [LinkerSetting] = []

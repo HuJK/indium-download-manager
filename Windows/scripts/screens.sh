@@ -4,8 +4,9 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 scratch=${INDIUM_WINDOWS_SCRATCH:-/Volumes/DATA/scratch/indium-windows}
+case ${INDIUM_CPU:-x64} in x64) mark= ;; *) mark=-$INDIUM_CPU ;; esac
 . "$scratch/machines"
-log="$scratch/logs/win-screens.txt"
+log="$scratch/logs/win-screens$mark.txt"
 "$here/sync.sh" > /dev/null
 code=0
 set -- "${1:-app}" "${2:-}"

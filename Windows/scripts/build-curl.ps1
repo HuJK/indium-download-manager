@@ -1,10 +1,10 @@
-# The Windows end of build-curl.sh: C:\indium\curl-src.tar becomes C:\indium\Vendor\windows-x64.
+# The Windows end of build-curl.sh: C:\indium\curl-src.tar becomes C:\indium\Vendor\windows-<cpu>.
 # -Relink: with what was built before.
 param([switch] $Relink)
 . "$PSScriptRoot\env.ps1"
 $ErrorActionPreference = 'Continue'
 $env:Path = "$root\cmake\bin;$root\ninja;$root\nasm;$env:Path"
-$src = "$root\curl-src"; $work = "$root\curl-build"; $out = "$root\Vendor\windows-x64"; $prefix = "$work\prefix"
+$src = "$root\curl-src"; $work = "$root\curl-build$mark"; $out = $vendor; $prefix = "$work\prefix"
 if (-not $Relink -and (Test-Path $work)) { Remove-Item -Recurse -Force $work }
 New-Item -ItemType Directory -Force $src, $work, $out, $prefix | Out-Null
 & tar.exe -xf "$root\curl-src.tar" -C $src
@@ -14,6 +14,7 @@ $p = & $slashed $prefix; $s = & $slashed $src; $w = & $slashed $work
 # Swift's clang: the changes to BoringSSL are not for Microsoft's compiler.
 $common = @('-GNinja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl', "-DCMAKE_INSTALL_PREFIX=$p", '-DCMAKE_INSTALL_LIBDIR=lib',
     "-DCMAKE_PREFIX_PATH=$p", '-DBUILD_SHARED_LIBS=OFF', '-DBUILD_TESTING=OFF', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5')
+if ($cpu -eq 'arm64') { $common += '-DCMAKE_SYSTEM_NAME=Windows', '-DCMAKE_SYSTEM_PROCESSOR=ARM64', '-DCMAKE_C_COMPILER_TARGET=arm64-pc-windows-msvc', '-DCMAKE_CXX_COMPILER_TARGET=arm64-pc-windows-msvc', '-DCMAKE_ASM_COMPILER_TARGET=arm64-pc-windows-msvc' }
 # The libraries name their files in their messages: without the folders of this computer.
 $map = "/Brepro /clang:-ffile-prefix-map=$s=src /clang:-ffile-prefix-map=$w=build -Wno-unused-command-line-argument"
 function Build([string] $name, [string] $folder, [string[]] $targets, [string[]] $more) {
@@ -58,7 +59,7 @@ $has = & dumpbin.exe /nologo /linkermember:1 $curl | ForEach-Object { ("$_".Trim
 $names = Get-Content "$src\names.txt" | Where-Object { $has -ccontains $_ }
 if ($names -cnotcontains 'curl_easy_impersonate') { "libcurl cannot take on a browser's fingerprint"; exit 1 }
 [IO.File]::WriteAllLines("$work\indiumcurl.def", @('LIBRARY indiumcurl.dll', 'EXPORTS') + ($names | ForEach-Object { "    $_" }))
-& link.exe /nologo /dll /machine:x64 /release /opt:ref /opt:icf /brepro "/def:$work\indiumcurl.def" "/out:$out\indiumcurl.dll" "/implib:$out\indiumcurl.lib" "/wholearchive:$curl" $ssl $crypto `
+& link.exe /nologo /dll /machine:$cpu /release /opt:ref /opt:icf /brepro "/def:$work\indiumcurl.def" "/out:$out\indiumcurl.dll" "/implib:$out\indiumcurl.lib" "/wholearchive:$curl" $ssl $crypto `
     $lib.nghttp2 $lib.zstd $lib.brotlidec $lib.brotlicommon "$prefix\zlib.lib" ws2_32.lib crypt32.lib bcrypt.lib advapi32.lib iphlpapi.lib normaliz.lib secur32.lib 2>&1 | ForEach-Object { "$_" }
 if ($LASTEXITCODE -ne 0) { exit 1 }
 New-Item -ItemType Directory -Force "$out\include\indiumcurl" | Out-Null

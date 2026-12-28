@@ -9,9 +9,15 @@ import PackageDescription
 // - DMSockets: the connections (SocketLink), what the proxy asks of a platform (SocketProxyNetwork), and the one proxy for all of an app's
 //              web views, where there can be no more (Crossing)
 #if os(Windows)
+/// Which Windows is built for, x64 or arm64: the name of its folder in Binaries (Windows/scripts/env.ps1 says it).
+#if arch(arm64)
+let platform = "windows-" + (Context.environment["INDIUM_CPU"] ?? "arm64")
+#else
+let platform = "windows-" + (Context.environment["INDIUM_CPU"] ?? "x64")
+#endif
 // CTLS is a DLL there (Windows/scripts/build-tls.sh).
 let tls: [Target] = [.systemLibrary(name: "CTLS", path: "Sources/CTLSWindows")]
-let settings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/windows-x64"])]
+let settings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/" + platform])]
 #else
 // (Android is built on Linux as well: its folders are in INDIUM_LIBRARIES.)
 let isInCurl = (Context.environment["INDIUM_LIBRARIES"] ?? "").split(separator: ":").contains { FileManager.default.fileExists(atPath: "\($0)/../include/indiumcurl/ctls.h") }

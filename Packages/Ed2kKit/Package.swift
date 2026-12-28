@@ -9,8 +9,14 @@ import PackageDescription
 #if os(Linux)
 let library = Target.systemLibrary(name: "Ed2k"), settings: [LinkerSetting] = []
 #elseif os(Windows)
+/// Which Windows is built for, x64 or arm64: the name of its folder in Binaries (Windows/scripts/env.ps1 says it).
+#if arch(arm64)
+let platform = "windows-" + (Context.environment["INDIUM_CPU"] ?? "arm64")
+#else
+let platform = "windows-" + (Context.environment["INDIUM_CPU"] ?? "x64")
+#endif
 let library = Target.systemLibrary(name: "Ed2k", path: "Sources/Ed2kWindows")
-let settings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/windows-x64"])]
+let settings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/" + platform])]
 #else
 let library = Target.binaryTarget(name: "Ed2k", path: "../../Vendor/Ed2k.xcframework"), settings: [LinkerSetting] = []
 #endif

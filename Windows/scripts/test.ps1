@@ -3,7 +3,7 @@
 # What they said is in C:\indium\logs; shown are the counts, and what failed.
 param([Parameter(Mandatory)] [string] $Package, [Parameter(ValueFromRemainingArguments)] [string[]] $Tests)
 . "$PSScriptRoot\env.ps1"
-$products = "$root\src\Packages\$Package\.build\out\Products\Debug-windows-x86_64"
+$products = Products "$root\src\Packages\$Package"
 $library = Get-ChildItem "$platform\Windows.platform\Developer\Library" | ForEach-Object { Get-ChildItem "$($_.FullName)\usr" -Directory -Filter 'bin64' } | ForEach-Object FullName
 $env:Path = "$products;$($ours -join ';');$($library -join ';');$env:Path"
 $env:INDIUM_GUESTS = "$root\guests"

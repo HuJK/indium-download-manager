@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds libcurl for Windows (x64) on the build machine: C:\indium\Vendor\windows-x64\{indiumcurl.dll,indiumcurl.lib,include}. The same
+# Builds libcurl for Windows on the build machine: C:\indium\Vendor\windows-<cpu>\{indiumcurl.dll,indiumcurl.lib,include}. The same
 # sources, versions and patches as on iOS (scripts/build-curl.sh, read from there), made ready here.
 # Certificates are judged with Windows' own store.
 #   CURL_CACHE   where the sources are (default: Vendor/.cache); what is missing is downloaded

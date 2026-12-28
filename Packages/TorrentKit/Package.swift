@@ -10,8 +10,14 @@ import PackageDescription
 // - TorrentKit:  TorrentSession (thin Swift wrapper over the bridge) and TorrentEngine (DownloadEngine)
 // - bt-seed:     macOS tool that seeds a file or folder on localhost for manual testing
 #if os(Windows)
+/// Which Windows is built for, x64 or arm64: the name of its folder in Binaries (Windows/scripts/env.ps1 says it).
+#if arch(arm64)
+let platform = "windows-" + (Context.environment["INDIUM_CPU"] ?? "arm64")
+#else
+let platform = "windows-" + (Context.environment["INDIUM_CPU"] ?? "x64")
+#endif
 let library = Target.systemLibrary(name: "CLibTorrent", path: "Sources/CLibTorrentWindows")
-let settings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/windows-x64"])]
+let settings: [LinkerSetting] = [.unsafeFlags(["-L" + Context.packageDirectory + "/Binaries/" + platform])]
 #elseif os(Linux)
 // Its folder goes to the build as `-Xlinker -L...`.
 let library = Target.systemLibrary(name: "CLibTorrent")

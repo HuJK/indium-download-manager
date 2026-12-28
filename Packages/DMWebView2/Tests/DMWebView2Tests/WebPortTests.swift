@@ -7,7 +7,12 @@ import XCTest
 /// WebView2 behind the web port.
 @MainActor
 final class WebPortTests: XCTestCase {
-    static let loader = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Binaries/windows-x64/WebView2Loader.dll").standardizedFileURL
+    #if arch(arm64)
+    static let platform = "windows-arm64"
+    #else
+    static let platform = "windows-x64"
+    #endif
+    static let loader = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Binaries/\(platform)/WebView2Loader.dll").standardizedFileURL
 
     static func engine(_ folder: URL, _ key: SocketProxyKey = SocketProxyKey()) -> WebView2Engine { WebView2Engine(.init(data: folder, loader: loader), key: key, schemes: ["ext"]) }
 

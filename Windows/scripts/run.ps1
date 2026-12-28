@@ -4,9 +4,9 @@
 # Over SSH there is no screen: the windows are there, but only what they draw themselves can be seen.
 param([int] $For = 12, [string] $Name = 'run', [switch] $Fresh, [string] $Open = '')
 . "$PSScriptRoot\env.ps1"
-$products = "$root\src\Desktop\Core\.build\out\Products\Debug-windows-x86_64"
-$app = "$root\src\Desktop\App\build\app"
-$env:INDIUM_JAVA = "$root\jdk"; $env:INDIUM_SCREENS = "$app\lib"; $env:INDIUM_FILES = "$app\files"; $env:INDIUM_HOME = "$root\try"
+$products = Products "$root\src\Desktop\Core"
+$app = "$root\src\Desktop\App\build\app$mark"
+$env:INDIUM_JAVA = "$root\jdk"; $env:INDIUM_SCREENS = "$app\lib"; $env:INDIUM_NATIVE = "$app\native"; $env:INDIUM_FILES = "$app\files"; $env:INDIUM_HOME = "$root\try"
 $env:Path = "$products;$($ours -join ';');$env:Path"
 if ($Fresh -and (Test-Path "$root\try")) { Remove-Item -Recurse -Force "$root\try" }
 New-Item -ItemType Directory -Force "$root\shots", "$root\try", "$root\logs" | Out-Null
