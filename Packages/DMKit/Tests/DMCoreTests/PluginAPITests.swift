@@ -1,3 +1,4 @@
+import DMTestSupport
 import XCTest
 @testable import DMCore
 
@@ -109,7 +110,7 @@ final class PluginAPITests: XCTestCase {
 
     /// The plug-ins in this repository: when the API changes, they have to say that they work with it.
     func testOurOwnFit() throws {
-        let top = sourceRoot(), fm = FileManager.default
+        let top = (0..<5).reduce(sourceFile(#filePath)) { url, _ in url.deletingLastPathComponent() }, fm = FileManager.default
         var found = 0
         for folder in ["App/PreinstalledPlugins", "Samples"] {
             for plugin in try fm.contentsOfDirectory(at: top.appendingPathComponent(folder), includingPropertiesForKeys: nil)
@@ -120,6 +121,4 @@ final class PluginAPITests: XCTestCase {
         }
         XCTAssertGreaterThan(found, 4)
     }
-
-    private func sourceRoot(_ file: String = #filePath) -> URL { URL(fileURLWithPath: file).appendingPathComponent("../../../../..").standardizedFileURL }
 }
