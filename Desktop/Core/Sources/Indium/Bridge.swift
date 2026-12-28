@@ -26,11 +26,13 @@ final class Bridge {
     let details = DetailsPlace()
     private var topics: [Topic] = []
     private var isEnding = false
+    let settings: SavedSettings
 
     private init(_ places: DesktopPlatform.Places) {
         Locale.appLanguages = DesktopPlatform.languages(places)
         if let files = Bundle(path: places.texts(in: Locale.appLanguages[0]).path) { Bundle.app = files }
         platform = DesktopPlatform(places)
+        settings = SavedSettings(platform.layout.supportRoot.appendingPathComponent("settings.plist"))
         model = AppModel(platform)
         shell = DesktopShell(model, windows)
         surroundings = Surroundings(model, shell)
@@ -120,9 +122,9 @@ final class Bridge {
             // Where the downloads are is written a moment later.
             try? await Task.sleep(for: .milliseconds(300))
             model.store.saveNow()
+            settings.save()
             #if os(Linux)
             // At once: with threads of Java, of WebKit and of the Linux environment about, the libraries' own clearing up ends in a crash.
-            UserDefaults.standard.synchronize()
             _exit(failure == nil ? 0 : 1)
             #else
             exit(failure == nil ? 0 : 1)
@@ -232,6 +234,7 @@ func receive(_ name: UnsafePointer<CChar>, _ json: UnsafePointer<CChar>) {
             guard let bridge = Bridge.shared else { return }
             if name == "began" { return bridge.screensBegan() }
             bridge.perform(name, (try? JSONDecoder().decode(JSONValue.self, from: data))?.objectValue ?? [:])
+            bridge.settings.save()
         }
     }
 }
