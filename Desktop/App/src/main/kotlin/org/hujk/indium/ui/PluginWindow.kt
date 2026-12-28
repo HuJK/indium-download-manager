@@ -97,8 +97,7 @@ fun pluginKey(event: KeyEvent, keys: Keys, window: PluginWindowScreen): Boolean 
 @Composable
 fun PluginScreen(window: PluginWindowScreen) = CompositionLocalProvider(LocalCovers provides remember { Covers() }) { Box(Modifier.fillMaxSize()) {
     fun send(name: String, vararg values: Pair<String, Any?>) = Core.send(name, "window" to window.id, *values)
-    val isFront = inFront
-    LaunchedEffect(isFront) { Core.send("front", "window" to "plugin/${window.id}", "on" to isFront) }
+    SaysWhenInFront("plugin/${window.id}")
 
     val browser = window.browser?.takeIf { window.showsBrowser }
     Scaffold(titleBar = {

@@ -4,8 +4,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.InterceptPlatformTextInput
@@ -21,6 +23,7 @@ import dev.nucleusframework.macoscompose.theme.LocalTextStyle
 import dev.nucleusframework.macoscompose.theme.LocalTypography
 import dev.nucleusframework.macoscompose.theme.LocalWindowActive
 import dev.nucleusframework.macoscompose.theme.MacosTheme
+import org.hujk.indium.Core
 
 /** Inter is the free font closest to the Mac's own, which may only be used there. What it lacks (Chinese) the system's fonts have. */
 private val inter: FontFamily by lazy {
@@ -93,3 +96,11 @@ fun IndiumTheme(keys: Keys, dark: Boolean = isSystemInDarkTheme(), content: @Com
 
 /** The user works in this window. (The kit's `LocalWindowActive` says so of every window, always: IndiumTheme.) */
 val inFront @Composable get() = LocalWindowInfo.current.isWindowFocused
+
+/** Tells the core whether the user works in this window. Not with what is drawn: a window that is put away is not drawn any more, and the core would
+ *  believe that the user still looks at it, and not say that a download is done. */
+@Composable
+fun SaysWhenInFront(window: String) {
+    val here = LocalWindowInfo.current
+    LaunchedEffect(window, here) { snapshotFlow { here.isWindowFocused }.collect { Core.send("front", "window" to window, "on" to it) } }
+}

@@ -12,7 +12,7 @@ work="$scratch/media/codecs"; out="$top/Packages/DMMedia/Binaries/$platform"
 CACHE="${MEDIA_CACHE:-$top/Vendor/.cache}" WORK="$work" LDFLAGS="$threads" "$top/Packages/DMMedia/build-platform.sh" "$platform" "$work/out"
 mkdir -p "$out"
 cp "$work/out/indium_media.dll" "$out/"
-{ echo 'LIBRARY indium_media.dll'; echo EXPORTS; $tool-objdump -p "$out/indium_media.dll" | sed -n 's/^.* \(indium_media_[a-z]*\)$/    \1/p' | sort -u; } > "$work/indium_media.def"
+{ echo 'LIBRARY indium_media.dll'; echo EXPORTS; $tool-objdump -p "$out/indium_media.dll" | sed -n 's/^.* \(indium_media_[a-z_]*\)$/    \1/p' | sort -u; } > "$work/indium_media.def"
 import_library "$work/indium_media.def" "$out/indium_media.lib" indium_media.dll
 leaks="$(strings "$out"/indium_media.* | grep -F -e "$HOME" -e "$top" -e "$shared" | sort -u | head -5 || true)"
 [ -z "$leaks" ] || { printf 'error: paths of this computer are in it:\n%s\n' "$leaks" >&2; exit 1; }

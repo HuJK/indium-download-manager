@@ -25,17 +25,18 @@ extension Process {
     public static func pack(_ folder: URL, _ names: [String] = ["."], to archive: URL) throws -> Bool {
         let process = Process()
         #if os(Windows)
-        // The files there do not say which of them are programs.
+        // The files there do not say which of them are programs. (And a path as this one makes may be longer than Windows takes any other.)
         let script = """
-        import sys, tarfile
+        import os, sys, tarfile
         out, folder, *names = sys.argv[1:]
+        def at(n): return chr(92) * 2 + '?' + chr(92) + os.path.abspath(folder + '/' + n)
         def root(i):
             i.uid = i.gid = 0; i.uname = i.gname = 'root'; i.linkname = i.linkname.replace(chr(92), '/')
-            if i.isreg(): i.mode = 0o755 if open(folder + '/' + i.name, 'rb').read(4) == b'\\x7fELF' else 0o644
+            if i.isreg(): i.mode = 0o755 if open(at(i.name), 'rb').read(4) == b'\\x7fELF' else 0o644
             if i.isdir(): i.mode = 0o755
             return i
         with tarfile.open(out, 'w:gz' if out.endswith('gz') else 'w') as t:
-            for n in names: t.add(folder + '/' + n, n, filter=root)
+            for n in names: t.add(at(n), n, filter=root)
         """
         guard process.set("python", ["-I", "-c", script, archive.path, folder.path] + names) else { return false }
         #else

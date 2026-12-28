@@ -61,9 +61,3 @@ $leaks"
 $tool-objdump -h "$out/indiumffmpeg.dll" | awk '$2 ~ /^\.tool/ { print $2, $3 }'
 $tool-objdump -p "$out/indiumffmpeg.dll" | awk '/DLL Name/ { print $3 }' | grep -v api-ms-win-crt | sort | tr '\n' ' '; echo
 ls -l "$out" | awk 'NR > 1 { print $5, $9 }'
-
-# The devices are the other library's (build-platform.sh); it needs a list that Microsoft's linker reads.
-if [ -f "$out/indium_media.dll" ]; then
-    printf 'LIBRARY indium_media.dll\nEXPORTS\n    indium_media_video\n    indium_media_version\n' > "$work/link/devices.def"
-    import_library "$work/link/devices.def" "$out/indium_media.lib" indium_media.dll
-fi

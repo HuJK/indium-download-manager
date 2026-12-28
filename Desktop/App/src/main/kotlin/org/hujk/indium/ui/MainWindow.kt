@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,8 +60,7 @@ import org.hujk.indium.t
 @Composable
 fun MainWindow(home: HomeScreen) = Box(Modifier.fillMaxSize().opensDropped()) {
     var columns by remember { mutableStateOf(ColumnVisibility.All) }
-    val isFront = inFront
-    LaunchedEffect(isFront) { Core.send("front", "window" to "main", "on" to isFront) }
+    SaysWhenInFront("main")
     val title = home.filters.firstOrNull { it.id == home.page }?.title.orEmpty()
     val plugins = Core.places?.plugins.orEmpty()
     val form = Core.pages[plugins.lastOrNull()]
