@@ -24,7 +24,7 @@ if ($builds) {
     $env:Path = "$toolchain\usr\bin;$runtime\usr\bin;$root\git\cmd;$env:Path"
 } else {
     $runtimes = "$root\swift-$cpu"; $testing = "$root\testing-$cpu"
-    $env:Path = "$runtimes;$env:Path"
+    $env:Path = "$runtimes;$root\python;$env:Path"
 }
 # What build-curl.sh made.
 $vendor = "$root\Vendor\windows-$cpu"

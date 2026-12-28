@@ -7,7 +7,9 @@ $redist = Get-ChildItem "$root\BuildTools\VC\Redist\MSVC" -Recurse -Directory -F
 Copy-Item "$redist\*.dll" "$root\swift-arm64"
 New-Item -ItemType Directory -Force "$root\testing-arm64" | Out-Null
 $testing | ForEach-Object { Copy-Item "$_\*.dll" "$root\testing-arm64" }
-$what = @('swift-arm64', 'testing-arm64', 'jdk-arm64', 'Vendor/windows-arm64')
+# The tests make their archives with Python: the one that Swift brought along (x64, which Windows for arm64 runs as well).
+if (-not (Test-Path "$root\python\python.exe")) { Copy-Item -Recurse (Get-ChildItem "$swift\Python-*\usr\bin" | Select-Object -Last 1).FullName "$root\python" }
+$what = @('python', 'swift-arm64', 'testing-arm64', 'jdk-arm64', 'Vendor/windows-arm64')
 foreach ($package in $Packages) {
     $folder = if ($package -eq 'Desktop') { 'src/Desktop/Core' } else { "src/Packages/$package" }
     $what += "$folder/.build/arm64/out/Products/Debug-windows-aarch64"
