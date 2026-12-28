@@ -13,6 +13,7 @@
 //	files names <dir> <name>...      what making a file of each name says
 //	files cut <path>                 maps a file, cuts it, and waits with it mapped until it is killed
 //	files beyond <path>              reads what was cut off a file it has mapped (Linux ends the program there)
+//	files fault                      reads where nothing is, and takes care of that
 //	files pipes <dir>                what named pipes do (pipes.go)
 //	files hashes                     hashes of many lengths, each from another place in memory
 package main
@@ -64,6 +65,9 @@ func main() {
 		cut(os.Args[2])
 	case "beyond":
 		beyond(os.Args[2])
+	case "fault":
+		defer func() { fmt.Println("caught:", recover() != nil) }()
+		fmt.Println(*(*int)(unsafe.Pointer(uintptr(len(os.Args)))))
 	case "pipes":
 		pipes(os.Args[2])
 	case "pipe-end":

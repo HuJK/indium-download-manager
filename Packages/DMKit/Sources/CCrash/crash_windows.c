@@ -1,5 +1,6 @@
-// crash.c for Windows: what nobody took care of comes to the filter of unhandled exceptions, and abort() to its signal. (A handler of
-// all exceptions would be asked too early: WebAssembly's traps, the Linux environment's page faults and Java's are none.)
+// crash.c for Windows: what nobody took care of comes to the filter of unhandled exceptions, and abort() to its signal. (WebAssembly's
+// traps, the Linux environment's page faults and Java's are no crashes: a handler of all exceptions leaves them alone, but for those
+// Windows would lose on its way to the filter, `is_lost`.)
 #if defined(_WIN32)
 
 #include "CCrash.h"
@@ -290,17 +291,22 @@ static void write_all(int sig, DWORD code, uintptr_t address) {
     done(&line);
 }
 
+#if defined(_M_X64) || defined(__x86_64__)
+#define PC Rip
+#define SP Rsp
+#define CALL 1
+#define UNWINDS_AT(call, after) (after)
+#else
+#define PC Pc
+#define SP Sp
+#define CALL 4
+#define UNWINDS_AT(call, after) (call)
+#endif
+
 // The last thing: it asks the system, which may be in the middle of something. What is written before is safe already.
 static void write_frames(const CONTEXT *from, int skip) {
     struct line line = {.length = 0};
     CONTEXT at = *from;
-#if defined(_M_X64) || defined(__x86_64__)
-#define PC Rip
-#define SP Rsp
-#else
-#define PC Pc
-#define SP Sp
-#endif
     for (int i = 0; i < 64 && at.PC != 0; i++) {
         if (i >= skip) {
             add(&line, "frame ");
@@ -363,6 +369,61 @@ static LONG WINAPI unhandled(EXCEPTION_POINTERS *what) {
     return filter_before != NULL ? filter_before(what) : EXCEPTION_CONTINUE_SEARCH;
 }
 
+// Windows looks for who takes care of an exception from function to function, up to where the thread began: the filter is asked there. Code
+// that was made while the program runs (the Linux environment's, WebAssembly's) mostly does not say how to get out of it. It is taken for a
+// function that calls nobody, the way is lost, and the program ends without a word. This goes the same way before.
+static bool is_lost(const CONTEXT *from) {
+    ULONG_PTR low, high;
+    GetCurrentThreadStackLimits(&low, &high);
+    CONTEXT at = *from;
+    bool was_known = true;
+    for (int i = 0; at.SP >= low && at.SP < high; i++) {
+        // (What comes after a call is not always the same part of a function as the call.)
+        DWORD64 base, before = at.SP, pc = i == 0 ? at.PC : at.PC - CALL;
+        PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(pc, &base, NULL);
+        if (function != NULL) {
+            void *data;
+            DWORD64 frame;
+            // Somebody is asked: the one who takes care of it, or the filter.
+            if (RtlVirtualUnwind(UNW_FLAG_EHANDLER, base, UNWINDS_AT(pc, at.PC), function, &at, &data, &frame, NULL) != NULL)
+                return false;
+            if (at.SP <= before && i > 0)
+                return true;
+        } else if (!was_known) {
+            return true;
+        } else {
+#if defined(_M_X64) || defined(__x86_64__)
+            at.Rip = *(const DWORD64 *) at.Rsp;
+            at.Rsp += 8;
+#else
+            at.Pc = at.Lr;
+#endif
+        }
+        was_known = function != NULL;
+    }
+    return true;
+}
+
+// Asked after all others that are asked first: those who cause faults on purpose have had their turn.
+static LONG CALLBACK asked_last(EXCEPTION_POINTERS *what) {
+    static _Thread_local bool is_looking;
+    DWORD code = what->ExceptionRecord->ExceptionCode;
+    // The system's own errors. (The others are thrown, and somebody waits for them.)
+    if ((code >> 28 != 0xC && code != EXCEPTION_BREAKPOINT) || is_looking)
+        return EXCEPTION_CONTINUE_SEARCH;
+    DWORD error = GetLastError();
+    is_looking = true;
+    bool lost = is_lost(what->ContextRecord);
+    is_looking = false;
+    SetLastError(error);
+    if (!lost)
+        return EXCEPTION_CONTINUE_SEARCH;
+    // As it would have ended.
+    UnhandledExceptionFilter(what);
+    TerminateProcess(GetCurrentProcess(), code);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static void (*abort_before)(int);
 static void aborted(int sig) {
     if (first()) {
@@ -399,6 +460,9 @@ int indium_crash_begin(const char *path, const char *about) {
         head[i] = about[i] == '\n' ? ' ' : about[i];
     began = GetTickCount64();
     find_images();
+    static bool is_asked;
+    if (!is_asked)
+        is_asked = AddVectoredExceptionHandler(0, asked_last) != NULL;
     indium_crash_again();
     // The caller's own stack may run over, too.
     mine(true);

@@ -3,6 +3,8 @@ import DMCore
 import Foundation
 #if canImport(Android)
 import Android
+#elseif os(Windows)
+import WinSDK
 #endif
 
 let words = CommandLine.arguments
@@ -24,8 +26,31 @@ func onThread(_ stack: Int = 1 << 20, _ work: @escaping () -> Void) -> Never {
     }
 }
 
+func fault() { UnsafeMutablePointer<Int>(bitPattern: 0x5000)!.pointee = 1 }
+
+#if os(Windows)
+/// Code that is made while the program runs, and does not say how to get out of it (as the Linux environment's): it calls `work`, or without
+/// one goes wrong itself.
+func made(_ work: (@convention(c) () -> Void)?) {
+    #if arch(arm64)
+    let words: [UInt32] = work == nil ? [0xa9be_7bfd, 0xaa1f_03fe, 0xd28a_0001, 0xf900_0021, 0xa8c2_7bfd, 0xd65f_03c0] : [0xa9be_7bfd, 0xd63f_0000, 0xa8c2_7bfd, 0xd65f_03c0]
+    let code = words.withUnsafeBytes(Array.init)
+    #else
+    let code: [UInt8] = [0x48, 0x83, 0xec, 0x28] + (work == nil ? [0x48, 0xc7, 0x04, 0x25, 0, 0x50, 0, 0, 1, 0, 0, 0] : [0xff, 0xd1]) + [0x48, 0x83, 0xc4, 0x28, 0xc3]
+    #endif
+    let place = VirtualAlloc(nil, 4096, DWORD(MEM_COMMIT | MEM_RESERVE), DWORD(PAGE_EXECUTE_READWRITE))!
+    place.copyMemory(from: code, byteCount: code.count)
+    FlushInstructionCache(GetCurrentProcess(), place, 4096)
+    unsafeBitCast(place, to: (@convention(c) ((@convention(c) () -> Void)?) -> Void).self)(work)
+}
+#endif
+
 switch words[2] {
-case "memory": onThread { CrashRecorder.run(label) { UnsafeMutablePointer<Int>(bitPattern: 0x5000)!.pointee = 1 } }
+case "memory": onThread { CrashRecorder.run(label) { fault() } }
+#if os(Windows)
+case "made": onThread { CrashRecorder.run(label) { made(nil) } }
+case "made-calls": onThread { CrashRecorder.run(label) { made { fault() } } }
+#endif
 case "abort": onThread { CrashRecorder.run(label) { abort() } }
 case "trap": onThread { CrashRecorder.mark(label); fatalError("asked to") }
 case "stack": onThread { CrashRecorder.run(label) { print(deeper(0)) } }
@@ -52,7 +77,7 @@ case "group":
     CrashRecorder.ask { 7 }
     onThread { abort() }
 case "two":
-    for i in 0 ..< 8 { Thread { CrashRecorder.run(RunLabel("js", plugin: "market/p\(i)")) { Thread.sleep(forTimeInterval: 0.1); UnsafeMutablePointer<Int>(bitPattern: 0x5000)!.pointee = 1 } }.start() }
+    for i in 0 ..< 8 { Thread { CrashRecorder.run(RunLabel("js", plugin: "market/p\(i)")) { Thread.sleep(forTimeInterval: 0.1); fault() } }.start() }
     while true { Thread.sleep(forTimeInterval: 1) }
 default: print("fine")
 }

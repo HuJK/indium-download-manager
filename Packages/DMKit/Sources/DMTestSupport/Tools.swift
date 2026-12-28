@@ -1,3 +1,4 @@
+import DMCore
 import Foundation
 
 extension Process {
@@ -51,4 +52,14 @@ extension Process {
         process.waitUntilExit()
         return process.terminationStatus == 0
     }
+}
+
+/// As in the app: programs in WebAssembly and in the Linux environment cause faults on purpose, and have to get by the one who writes down
+/// crashes. (On Windows, where it is asked before it is known whether somebody takes care of one.)
+public enum CrashesAreRecorded {
+    public static let begin: Void = {
+        #if os(Windows)
+        try? CrashRecorder.begin(file: FileManager.default.temporaryDirectory.appendingPathComponent("crash-\(ProcessInfo.processInfo.processIdentifier).txt"), about: "tests")
+        #endif
+    }()
 }

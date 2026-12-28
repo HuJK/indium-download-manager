@@ -34,6 +34,23 @@ public final class WebView2Engine: WebEngine {
         (self.places, self.key, self.schemes) = (places, key, schemes)
         crossing = Crossing(SocketProxyNetwork(key: key))
         Web.begin(places.loader)
+        Task.detached(priority: .utility) { [data = places.data] in
+            for mark in (try? FileManager.default.contentsOfDirectory(at: data, includingPropertiesForKeys: nil)) ?? [] where mark.pathExtension == Self.going { Self.remove(mark) }
+        }
+    }
+
+    /// A folder that is to go has a file with its name and this ending beside it. The app may be quit before it is gone: then it goes at the
+    /// next start.
+    private nonisolated static let going = "gone"
+
+    /// Whether the folder is gone, and the mark with it.
+    @discardableResult
+    private nonisolated static func remove(_ mark: URL) -> Bool {
+        let folder = mark.deletingPathExtension()
+        try? FileManager.default.removeItem(at: folder)
+        guard !FileManager.default.fileExists(atPath: folder.path) else { return false }
+        try? FileManager.default.removeItem(at: mark)
+        return true
     }
 
     public func profile(_ id: UUID) -> any WebProfile {
@@ -47,11 +64,11 @@ public final class WebView2Engine: WebEngine {
 
     public func removeProfile(_ id: UUID) async {
         await profiles.removeValue(forKey: id)?.end()
-        // Its last process may still be letting go of a file.
-        for _ in 0..<20 where FileManager.default.fileExists(atPath: folder(id).path) {
-            if (try? FileManager.default.removeItem(at: folder(id))) != nil { break }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
+        guard FileManager.default.fileExists(atPath: folder(id).path) else { return }
+        let mark = folder(id).appendingPathExtension(Self.going)
+        try? Data().write(to: mark)
+        // Its last process may still be letting go of a file; on a busy computer that takes a while.
+        for _ in 0..<300 where !Self.remove(mark) { try? await Task.sleep(nanoseconds: 100_000_000) }
     }
 
     public func makePage(_ profile: any WebProfile, _ options: BrowserPageOptions) -> any BrowserPage {

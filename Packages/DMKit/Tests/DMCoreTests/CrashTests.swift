@@ -109,6 +109,18 @@ final class CrashTests: XCTestCase {
         }
     }
 
+    #if os(Windows)
+    /// Windows would lose them without a word. (What must not be taken for one: Windows/test/crash.c.)
+    func testCodeThatWasMadeAtRunTime() throws {
+        for how in ["made", "made-calls"] {
+            let (signal, report) = try end(how)
+            XCTAssertEqual(signal, SIGSEGV, how)
+            XCTAssertEqual(report?.address, "0x5000", how)
+            XCTAssertEqual(report?.cause, .plugin("market/broken"), how)
+        }
+    }
+    #endif
+
     #if !os(Windows)
     func testWhatIsSentFromOutsideStillEndsIt() throws {
         let (signal, report) = try end("sent")

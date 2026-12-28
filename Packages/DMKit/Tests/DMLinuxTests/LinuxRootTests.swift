@@ -21,6 +21,7 @@ final class LinuxRootTests: XCTestCase {
 
     override func setUpWithError() throws {
         guard LinuxBackend.isAvailable else { throw XCTSkip("no Linux backend on this platform") }
+        CrashesAreRecorded.begin
         root = fm.temporaryDirectory.appendingPathComponent("linux-root-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
     }
@@ -122,6 +123,18 @@ final class LinuxRootTests: XCTestCase {
         // The host gets no such files: not every host has them.
         let store = try fm.subpathsOfDirectory(atPath: root.path).filter { $0.contains("/data/") }
         for path in store { XCTAssertEqual(try fm.attributesOfItem(atPath: root.appendingPathComponent(path).path)[.type] as? FileAttributeType, .typeRegular, path) }
+        let closed = await environment.close(root: guest)
+        XCTAssertTrue(closed)
+    }
+
+    /// A program goes to where nothing is, and takes care of that itself.
+    func testAProgramsOwnFault() async throws {
+        let base = root.appendingPathComponent("base")
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        try program(into: base)
+        let environment = try environment(pack(base, as: "base.tar.gz")), guest = try await environment.open(key: "fault", image: "alpine:3.22.8", overlay: nil)
+        let said = try await say(["/bin/files", "fault"], in: guest, environment.backend)
+        XCTAssertEqual(said, "caught: true\n")
         let closed = await environment.close(root: guest)
         XCTAssertTrue(closed)
     }
