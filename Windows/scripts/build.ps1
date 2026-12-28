@@ -8,5 +8,7 @@ if ($Test) {
 } else {
     $words = @('build') + $swiftpm + $(if ($Package -ne 'Desktop') { '--build-tests' }) + $Rest
 }
+# (Swift also links what runs here, a package's description: without this each is linked with its own.)
+if ($cpu -ne 'x64') { Remove-Item env:LIB }
 & swift.exe @words 2>&1 | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $_.TargetObject } else { $_ } }
 exit $LASTEXITCODE

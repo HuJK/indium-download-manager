@@ -17,6 +17,8 @@ $numbers = (@($version.Split('.')) + '0', '0', '0' | Select-Object -First 4) -jo
 & rc.exe /nologo /i "$root\tmp" /fo "$root\tmp\Indium$mark.res" Windows\Indium.rc
 if ($LASTEXITCODE -ne 0) { exit 1 }
 $link = @('-Xlinker', "$root\tmp\Indium$mark.res", '-Xlinker', '/SUBSYSTEM:WINDOWS', '-Xlinker', '/ENTRY:mainCRTStartup', '-Xlinker', '/MANIFEST:NO')
+# (Swift also links what runs here, a package's description: without this each is linked with its own.)
+if ($cpu -ne 'x64') { Remove-Item env:LIB }
 & swift.exe build -c release --product Indium @swiftpm @link 2>&1 | ForEach-Object { "$_" } | Out-File "$root\logs\package$mark.txt" -Encoding utf8
 if ($LASTEXITCODE -ne 0) { Get-Content "$root\logs\package$mark.txt" | Select-String 'error' | Select-Object -First 20 | ForEach-Object { "$_" }; exit 1 }
 $products = Products "$root\src\Desktop\Core" 'Release'

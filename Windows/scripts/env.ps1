@@ -42,6 +42,7 @@ $seed = New-Object byte[] 4096; [Security.Cryptography.RandomNumberGenerator]::C
 $env:JAVA_TOOL_OPTIONS = "-Djava.security.egd=file:/C:/indium/tmp/seed-$PID"
 $swiftpm = @('--cache-path', "$root\cache\swiftpm", '-Xcc', "-I$vendor\include", '-Xlinker', "/LIBPATH:$vendor",
     '-Xcc', "-I$root\jdk\include", '-Xcc', "-I$root\jdk\include\win32")
-if ($cpu -ne 'x64') { $swiftpm += '--triple', "$arch-unknown-windows-msvc", '--scratch-path', ".build\$cpu" }
+# (--triple is passed over in silence by what builds packages since Swift 6.4.)
+if ($cpu -ne 'x64') { $swiftpm += '--arch', $arch, '--scratch-path', ".build\$cpu" }
 # Where swift puts what it makes of a package.
 function Products([string] $folder, [string] $kind = 'Debug') { "$folder\.build\$(if ($cpu -ne 'x64') { "$cpu\" })out\Products\$kind-windows-$arch" }
