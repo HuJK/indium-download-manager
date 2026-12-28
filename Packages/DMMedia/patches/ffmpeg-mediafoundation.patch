@@ -1,0 +1,21 @@
+--- a/libavcodec/mfenc.c
++++ b/libavcodec/mfenc.c
+@@ -226,7 +226,7 @@
+ {
+     MFContext *c = avctx->priv_data;
+     HRESULT hr;
+-    IMFMediaType *type;
++    IMFMediaType *type = NULL;
+     int ret;
+ 
+     hr = IMFTransform_GetOutputCurrentType(c->mft, c->out_stream_id, &type);
+@@ -973,7 +973,8 @@
+ 
+     av_log(avctx, AV_LOG_VERBOSE, "output types:\n");
+     for (n = 0; ; n++) {
+-        IMFMediaType *type;
++        /* Intel's encoder of 2018 releases what is in here when there are no more types. */
++        IMFMediaType *type = NULL;
+         int64_t score = -1;
+ 
+         hr = IMFTransform_GetOutputAvailableType(c->mft, c->out_stream_id, n, &type);
