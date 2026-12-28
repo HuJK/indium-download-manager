@@ -2,6 +2,8 @@ import DMSockets
 import DMTestSupport
 import DMWebView2
 import Foundation
+import WinSDK
+import struct Foundation.UUID
 import XCTest
 
 /// WebView2 behind the web port.
@@ -29,5 +31,30 @@ final class WebPortTests: XCTestCase {
         await engine.removeProfile(id)
         XCTAssertEqual(try? FileManager.default.contentsOfDirectory(atPath: folder.path), [], "nothing is left of it")
         try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// What sites left goes with its plug-in, also when something holds a file of it for longer, or the app is quit before.
+    func testWhatIsHeldGoesLater() async throws {
+        let fm = FileManager.default, folder = fm.temporaryDirectory.appendingPathComponent("web-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: folder) }
+        func made(_ name: String) throws -> URL {
+            let place = folder.appendingPathComponent(name, isDirectory: true)
+            try fm.createDirectory(at: place, withIntermediateDirectories: true)
+            try Data("a cookie".utf8).write(to: place.appendingPathComponent("Cookies"))
+            return place
+        }
+        func names() -> [String] { (try? fm.contentsOfDirectory(atPath: folder.path)) ?? ["no folder"] }
+        let id = UUID(), held = try made(id.uuidString.lowercased()), left = try made(UUID().uuidString.lowercased()), stays = try made(UUID().uuidString.lowercased())
+        try Data().write(to: left.appendingPathExtension("gone"))
+        // Nobody may remove a file that is read like this.
+        let file = held.appendingPathComponent("Cookies").path.withCString(encodedAs: UTF16.self) { CreateFileW($0, GENERIC_READ, DWORD(FILE_SHARE_READ), nil, DWORD(OPEN_EXISTING), 0, nil) }
+        XCTAssertNotEqual(file, INVALID_HANDLE_VALUE)
+        let engine = Self.engine(folder)
+        async let removed: Void = engine.removeProfile(id)
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        XCTAssertEqual(names().sorted(), [held.lastPathComponent, held.lastPathComponent + ".gone", stays.lastPathComponent].sorted())
+        CloseHandle(file)
+        await removed
+        XCTAssertEqual(names(), [stays.lastPathComponent])
     }
 }
