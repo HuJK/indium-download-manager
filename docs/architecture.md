@@ -444,13 +444,17 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
   BT 是 libtorrent 自己加入的，加入後由 `TaskCoordinator.adopt` 接手（同時套用排隊）。App 回到前景、還有這類任務在下載時也會要。
   - 有許可時，App 進背景不通知 `ForegroundOnlyEngine`，引擎照常跑；系統顯示全部下載的進度（`TaskCoordinator.permitWork`，每秒更新，標題是任務名稱或任務數和已下載量），使用者可以從那裡取消。
   - 沒有任務在下載（完成、暫停或只剩做種）時，許可結束。許可結束時 App 若在背景，引擎照沒有許可時的做法停下（「已暫停・需要前景」）。
-  - 識別碼是 `<bundle id>.continued`，寫在 Info.plist 的 `BGTaskSchedulerPermittedIdentifiers`，App 啟動時註冊。
+  - 識別碼是編譯時的 `<bundle id>.continued`，寫在 Info.plist 的 `BGTaskSchedulerPermittedIdentifiers`，App 啟動時從那裡讀出來註冊。
+    不能用執行時的 bundle id 組：AltStore 重新簽名時會改 bundle id，Info.plist 的這一項不會跟著改，系統就拒絕註冊。
+    照原本的註冊得起來，但送出時不一定准：Apple 的文件要求識別碼以送出的 app 的 bundle id 開頭，還沒在真機上試過。不准的話和沒有這個 API 時一樣，進背景就暫停。
+    它不需要授權（entitlement），只有要用 GPU 的才要。
   - iOS 17、18 沒有這個 API，iOS 模擬器也不支援（送出時回「BGTaskScheduler is not available on this platform」），這時和以前一樣，進背景就暫停。
 - **即時動態**（Live Activity，`Widgets/` 的 WidgetKit extension，每個 app target 各嵌一份）：鎖定畫面和動態島顯示下載中、排隊中的任務數、
   最新的任務名稱、合計的進度和大小，以及有幾個需要 App 執行中。App 每秒從 `TaskStore` 更新；沒有任務在跑時結束，
   照這段時間跑過的任務寫「下載完成」、「下載失敗」、「需要處理」或「已暫停」。完成的 4 秒後消失；其他的在使用者離開 App 時留在鎖定畫面，回到 App 就收掉。
   有背景許可時系統顯示自己的即時動態，這個就收掉（`LiveActivityService.systemShows`），不會有兩個。
   只能在 App 在前景時開始。設定 → 顯示下載進度 → 即時動態可以關掉。App 被暫停時（只剩 URLSession 在背景下載）不會更新，下次被叫醒時才更新。
+  側載時沒有裝 extension 的話，系統照樣接受（模擬器上試過），只是沒有東西可以畫。
 
 ### 檔案清單和媒體播放器（使用者 2026-12-24 定；`App/UI/FileList.swift`、`App/iOS/PlayerScreen.swift`、`App/Mac/PlayerScreen.swift`）
 

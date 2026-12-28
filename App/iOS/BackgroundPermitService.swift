@@ -9,14 +9,15 @@ import Foundation
 /// as before.
 @MainActor
 final class BackgroundPermitService: BackgroundPermitProvider {
-    static var identifier: String { (Bundle.main.bundleIdentifier ?? "org.hujk.indium") + ".continued" }
+    /// As the app's Info.plist has it. Who signs the app again (AltStore) gives it another bundle identifier, but leaves this one.
+    static let identifier = (Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])?.first
 
     /// The system's own permit. While it is held the system shows the progress, in a Live Activity of its own.
     private(set) var isGranted = false
     /// Whether something else keeps the app running (the Picture in Picture window, the player).
     var runsAnyway: () -> Bool = { false }
     var isActive: Bool { isGranted || runsAnyway() }
-    private var submitted = false
+    private var registered = false, submitted = false
     private var task: AnyObject?
     private var timer: Timer?
     private weak var coordinator: TaskCoordinator?
@@ -27,8 +28,8 @@ final class BackgroundPermitService: BackgroundPermitProvider {
 
     /// Must run while the app is launching, before any request.
     func register() {
-        guard #available(iOS 26, *) else { return }
-        let ok = BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.identifier, using: .main) { [weak self] task in
+        guard #available(iOS 26, *), let identifier = Self.identifier else { return }
+        registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { [weak self] task in
             MainActor.assumeIsolated {
                 guard let self, let task = task as? BGContinuedProcessingTask else {
                     task.setTaskCompleted(success: false)
@@ -37,12 +38,12 @@ final class BackgroundPermitService: BackgroundPermitProvider {
                 self.began(task)
             }
         }
-        if !ok { NSLog("[permit] cannot register \(Self.identifier)") }
+        if !registered { NSLog("[permit] cannot register \(identifier)") }
     }
 
     func requestPermit() {
-        guard #available(iOS 26, *), !isGranted, !submitted else { return }
-        let request = BGContinuedProcessingTaskRequest(identifier: Self.identifier, title: L("Indium Is Downloading"),
+        guard #available(iOS 26, *), registered, let identifier = Self.identifier, !isGranted, !submitted else { return }
+        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: L("Indium Is Downloading"),
                                                        subtitle: L("Running in the background"))
         // Run now or not at all: the tasks fall back to pausing in the background.
         request.strategy = .fail
