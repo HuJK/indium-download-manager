@@ -14,6 +14,7 @@ public final class Core {
     private static native long view(byte[] page);
     private static native void viewLeft(byte[] page);
     private static native void viewCover(byte[] page, boolean whole, float[] holes);
+    private static native void viewKeys(byte[] page, boolean on);
     private static native byte[] viewStill(byte[] page);
 
     static void send(String name, String json) { receive(name.getBytes(UTF_8), json.getBytes(UTF_8)); }
