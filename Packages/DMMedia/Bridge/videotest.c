@@ -29,7 +29,7 @@ int _dowildcard = -1;
 #define COUNT 90
 
 struct stream { uint32_t coded; uint8_t *bytes; size_t size, room; size_t *ends; int count; };
-struct pictures { uint64_t *sums; int count, kept; uint8_t *first; double seconds; char by[64], begun[64]; struct picture is; };
+struct pictures { uint64_t *sums; int count, kept; uint8_t *first, *all; size_t *ends, size, room; double seconds; char by[64], begun[64]; struct picture is; };
 
 static int wrong;
 
@@ -136,6 +136,13 @@ static bool decode(const struct stream *s, bool hardware, struct pictures *out, 
             spent += av_gettime_relative() - begin;
             out->sums = realloc(out->sums, (size_t)(out->count + 1) * sizeof(uint64_t));
             out->sums[out->count] = sum(14695981039346656037u + (uint64_t)p.width * 65536 + (uint64_t)p.height, memory, luma + luma / 2);
+            if (!keep) {
+                if (out->size + luma + luma / 2 > out->room) out->all = realloc(out->all, out->room = (out->size + luma + luma / 2) * 2);
+                memcpy(out->all + out->size, memory, luma + luma / 2);
+                out->size += luma + luma / 2;
+                out->ends = realloc(out->ends, (size_t)(out->count + 1) * sizeof(size_t));
+                out->ends[out->count] = out->size;
+            }
             if (keep && size <= (size_t)WIDTH * HEIGHT * 2 && out->count < COUNT) {
                 if (!out->first) out->first = malloc((size_t)COUNT * WIDTH * HEIGHT);
                 memcpy(out->first + (size_t)out->kept++ * WIDTH * HEIGHT, memory, (size_t)WIDTH * HEIGHT);
@@ -152,6 +159,21 @@ static bool decode(const struct stream *s, bool hardware, struct pictures *out, 
     return true;
 }
 
+// How far a picture is from the same one: the largest difference, and at how many points there is one. -1: it has another size.
+static int distance(const struct pictures *a, const struct pictures *b, int k, bool deep, int *points) {
+    size_t const from = k ? a->ends[k - 1] : 0, other = k ? b->ends[k - 1] : 0, size = a->ends[k] - from;
+    if (size != b->ends[k] - other) return -1;
+    int largest = 0;
+    *points = 0;
+    for (size_t i = 0; i < size; i += deep ? 2 : 1) {
+        const uint8_t *p = a->all + from + i, *q = b->all + other + i;
+        int const d = deep ? abs((p[0] | p[1] << 8) - (q[0] | q[1] << 8)) >> 6 : abs(*p - *q);
+        if (d) ++*points;
+        if (d > largest) largest = d;
+    }
+    return largest;
+}
+
 static void compare(const struct stream *s, const char *what) {
     struct pictures with, without;
     bool const has = decode(s, true, &with, false), can = decode(s, false, &without, false);
@@ -160,18 +182,29 @@ static void compare(const struct stream *s, const char *what) {
         return;
     }
     bool const is_hardware = strcmp(with.by, without.by) != 0 || strcmp(with.begun, without.begun) != 0;
-    int others = 0;
-    for (int i = 0; i < with.count && i < without.count; i++) others += with.sums[i] != without.sums[i];
+    int others = 0, largest = 0, most = 0;
+    for (int i = 0; i < with.count && i < without.count; i++) {
+        if (with.sums[i] == without.sums[i]) continue;
+        int points = 0;
+        int const far = distance(&with, &without, i, with.is.depth > 8, &points);
+        others++;
+        largest = far < 0 || largest < 0 ? -1 : far > largest ? far : largest;
+        if (points > most) most = points;
+    }
     bool const same = with.count == without.count && !others;
-    // Only MPEG-2 leaves the last bit to the decoder.
-    if (!same && (s->coded != PIX_MPEG2 || with.count != without.count)) wrong = 1;
+    // One less or more is nothing to see: MPEG-2 leaves the last bit to the decoder, and the Raspberry Pi 4 makes everything
+    // below 16, which is black already, one less.
+    bool const near = with.count == without.count && (largest == 1 || (largest > 1 && s->coded == PIX_MPEG2));
+    if (!same && !near) wrong = 1;
     printf("%s, %dx%d, %d bits: decoded by %s, %d pictures at %.0f/s", what, with.is.width, with.is.height, with.is.depth, with.begun, with.count, with.count / with.seconds);
     if (strcmp(with.begun, with.by) != 0) printf(", taken over by %s", with.by);
     if (!is_hardware) printf(" (no hardware)\n");
     else if (same) printf(", the same as without (%.0f/s): ok\n", without.count / without.seconds);
-    else printf(", %d of %d differ from without%s\n", others + abs(with.count - without.count), without.count, s->coded == PIX_MPEG2 ? "" : ": WRONG");
-    free(with.sums);
-    free(without.sums);
+    else if (near) printf(", as without (%.0f/s) but for the last bit, in %d of %d, at %d points at most, by %d: ok\n", without.count / without.seconds, others, without.count, most, largest);
+    else if (largest < 0) printf(", %d pictures of %d, and not all of the same size: WRONG\n", with.count, without.count);
+    else printf(", %d of %d differ from without, by up to %d: WRONG\n", others + abs(with.count - without.count), without.count, largest);
+    free(with.sums), free(with.all), free(with.ends);
+    free(without.sums), free(without.all), free(without.ends);
 }
 
 static void self_test(uint32_t coded, bool decodes) {
