@@ -94,13 +94,13 @@ Linux 自己的程式碼：
 | `.flatpak` | 所有發行版（主要的） | GNOME 51 執行環境，版本由我們指定 |
 | `.deb` | Debian 13、Ubuntu 24.04 以後 | 系統套件，apt 會一起裝 |
 | `.rpm` | Fedora 43 以後、openSUSE Tumbleweed | 系統套件，dnf、zypper 會一起裝 |
-| `.AppImage` | 不想安裝的人；glibc 2.39 以後的都行 | 在檔案裡（開發機的那一版），所以有 270 MB |
+| `.AppImage` | 不想安裝的人；glibc 2.39 以後的都行 | 在檔案裡（開發機的那一版），所以有 260 MB |
 | `.tar.xz` | 其他用 glibc 2.39 以後的 | 系統套件，要自己裝；從 `bin/indium` 啟動，缺了會說 |
 
 每種都有 x64 和 arm64。
 
 - 所有安裝檔都放在 repo 的 GitHub Releases，官網只放網頁（使用者 2026-12-29 決定）。Flatpak 就是 `flatpak.sh` 做的那一個檔案：
-  沒有自己的來源，沒有簽章，不會自動更新，新版要重新下載安裝。GNOME 執行環境由 Flathub 來，安裝時會一起抓。
+  沒有自己的來源，沒有簽章，不會自動更新；直接安裝新版的檔案就會蓋過舊版。GNOME 執行環境由 Flathub 來，安裝時會一起抓。
   - `flatpak-source.sh` 會做一個簽章過、能放上網站、帶來更新的來源。試過可以用，現在沒有用到。
   - 軟體中心顯示的文字在 `Translations/Linux/metainfo.json`，`metainfo.py` 填進說明檔，`appstream.py` 放進 Flatpak。
 - 畫面的函式庫帶著所有系統的原生檔案，用的時候才解到使用者的資料夾。`natives.py` 把它們拿出來，只留這個系統和處理器的，放在 `app/native/`，直接從那裡載入。
@@ -116,7 +116,7 @@ Linux 自己的程式碼：
 - Flatpak 裡網頁的沙盒由 Flatpak 自己做（`flatpak-spawn`），不用 bubblewrap，也不用 AppArmor 設定檔。它只看得到「下載」資料夾，其他的要由使用者在系統的視窗裡選，或拖進視窗（經過檔案傳遞入口，`support.c` 的 `indium_drops_by_portal`；檔案管理員要支援，GNOME 和 KDE 的都有）。
 - GNOME 51 是最後一個有 WebKitGTK 4.1 的執行環境，支援到 2027 年 9 月。之後要有 GTK 4 的視窗（Nucleus 用的 Tao 還是 GTK 3）和 WebKitGTK 6.0。
 
-上次從乾淨的 checkout 整套做過：2026-12-29，x64 和 arm64。`test.sh` 各 756 項（各略過 22 項：14 項要網站的資料夾，4 項要連外面的網站，其他是 root 或這個系統上沒有意義的）、`web.sh` 各 19 項、`desktop.sh`、`probe.sh`、`gate.sh` 都過；每種安裝檔都裝過、開過、移除過。
+上次從乾淨的 checkout 整套做過：2026-12-29，x64 和 arm64。`test.sh` 各 757 項（各略過 22 項：14 項要網站的資料夾，4 項要連外面的網站，其他是 root 或這個系統上沒有意義的）、`web.sh` 各 19 項、`desktop.sh`、`probe.sh`、`gate.sh` 都過；每種安裝檔都裝過、開過、移除過。
 
 ## 函式庫
 
