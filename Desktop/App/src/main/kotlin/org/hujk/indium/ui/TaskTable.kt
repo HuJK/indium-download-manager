@@ -170,16 +170,18 @@ fun TaskTable(tasks: List<TaskLine>, pickedIds: List<String>) {
     }
 }
 
-/** How wide each column is. The names get what is left, and where that is not enough the others give some. */
+/** How wide each column is. The names get what is left, and where that is not enough the others give some; then the last ones are left out (0). */
 private fun fit(columns: List<Column>, wanted: Map<Column, Dp>, all: Dp): Map<Column, Dp> {
-    val others = columns.filter { it != Column.Name }.associateWith { wanted[it] ?: it.width }
+    var sum = 0.dp
+    val shown = columns.takeWhile { column -> sum += column.least; column == Column.Name || sum <= all }
+    val others = shown.filter { it != Column.Name }.associateWith { wanted[it] ?: it.width }
     val missing = Column.Name.least - (all - others.values.fold(0.dp) { sum, width -> sum + width })
     val spare = others.entries.fold(0.dp) { sum, (column, width) -> sum + (width - column.least).coerceAtLeast(0.dp) }
     val given = if (missing <= 0.dp || spare <= 0.dp) others else {
         val share = (missing / spare).coerceAtMost(1f)
         others.mapValues { (column, width) -> width - (width - column.least).coerceAtLeast(0.dp) * share }
     }
-    return given + (Column.Name to (all - given.values.fold(0.dp) { sum, width -> sum + width }))
+    return columns.associateWith { 0.dp } + given + (Column.Name to (all - given.values.fold(0.dp) { sum, width -> sum + width }))
 }
 
 /** Two clicks: the file, or what there is to know while there is none. */
@@ -221,7 +223,7 @@ private fun Cells(columns: List<Column>, wanted: Map<Column, Dp>, modifier: Modi
             val width = widths.getValue(columns[i]).roundToPx().coerceAtLeast(0)
             (cell.measure(Constraints.fixed(width, room.maxHeight)) to x).also { x += width }
         }
-        layout(room.maxWidth, room.maxHeight) { for ((cell, left) in placed) cell.place(left, 0) }
+        layout(room.maxWidth, room.maxHeight) { for ((cell, left) in placed) if (cell.width > 0) cell.place(left, 0) }
     }
 
 @Composable
