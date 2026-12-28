@@ -13,8 +13,9 @@ int main(int count, char **words) {
     gtk_window_set_decorated(GTK_WINDOW(window), FALSE);
     gtk_window_set_default_size(GTK_WINDOW(window), 60, 60);
     gtk_container_add(GTK_CONTAINER(window), box);
-    gtk_drag_source_set(box, GDK_BUTTON1_MASK, NULL, 0, GDK_ACTION_COPY);
-    gtk_drag_source_add_uri_targets(box);
+    // As GNOME's and KDE's file managers: for one in a sandbox the file goes by way of the portal.
+    GtkTargetEntry offers[] = {{"application/vnd.portal.filetransfer", 0, 0}, {"application/vnd.portal.files", 0, 0}, {"text/uri-list", 0, 0}};
+    gtk_drag_source_set(box, GDK_BUTTON1_MASK, offers, 3, GDK_ACTION_COPY);
     g_signal_connect(box, "drag-data-get", G_CALLBACK(give), g_filename_to_uri(words[1], NULL, NULL));
     g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
     gtk_window_move(GTK_WINDOW(window), 0, 0);

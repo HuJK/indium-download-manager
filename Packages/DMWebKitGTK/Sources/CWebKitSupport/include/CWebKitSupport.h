@@ -23,6 +23,8 @@ void indium_frame_cover(GtkWidget *frame, bool whole, const float *holes, int co
 void *indium_frame_still(GtkWidget *frame, size_t *size);
 /// An entry of a context menu.
 WebKitContextMenuItem *indium_menu_item(const char *title, void (*chosen)(void *), void *data, void (*dropped)(void *));
+/// Once, in a sandbox: files that are dropped on the app's windows come by way of the portal, which lets the app see them.
+void indium_drops_by_portal(void);
 
 // What GObject's macros say.
 gulong indium_connect(void *object, const char *signal, void (*handler)(void), void *data);

@@ -212,6 +212,29 @@ WebKitContextMenuItem *indium_menu_item(const char *title, void (*chosen)(void *
     return item;
 }
 
+// Just before the screens hear of something that is dragged over one of their windows, which take files by their paths alone.
+static gboolean window_dragged_over(GSignalInvocationHint *hint, guint count, const GValue *values, gpointer none) {
+    (void) hint, (void) count, (void) none;
+    GtkWidget *window = g_value_get_object(values);
+    GtkTargetList *paths = GTK_IS_WINDOW(window) ? gtk_drag_dest_get_target_list(window) : NULL;
+    GdkAtom path = gdk_atom_intern_static_string("text/uri-list"), portal = gdk_atom_intern_static_string("application/vnd.portal.filetransfer");
+    guint info;
+    if (!paths || gtk_target_list_find(paths, portal, NULL) || !gtk_target_list_find(paths, path, &info)) return TRUE;
+    GtkTargetList *all = gtk_target_list_new(NULL, 0);
+    // The first that the other side has is taken. (Older programs say it with the second name.) GTK makes paths of what comes.
+    gtk_target_list_add(all, portal, 0, info);
+    gtk_target_list_add(all, gdk_atom_intern_static_string("application/vnd.portal.files"), 0, info);
+    gtk_target_list_add(all, path, 0, info);
+    gtk_drag_dest_set_target_list(window, all);
+    gtk_target_list_unref(all);
+    return TRUE;
+}
+
+void indium_drops_by_portal(void) {
+    g_type_class_ref(GTK_TYPE_WIDGET);
+    g_signal_add_emission_hook(g_signal_lookup("drag-motion", GTK_TYPE_WIDGET), 0, window_dragged_over, NULL, NULL);
+}
+
 gulong indium_connect(void *object, const char *signal, void (*handler)(void), void *data) { return g_signal_connect(object, signal, G_CALLBACK(handler), data); }
 void indium_disconnect(void *object, void *data) { g_signal_handlers_disconnect_by_data(object, data); }
 int indium_is_navigation(void *decision) { return WEBKIT_IS_NAVIGATION_POLICY_DECISION(decision); }
