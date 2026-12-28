@@ -56,8 +56,8 @@ final class ProgramDownloads: PluginWebPageDownloads {
 
     func decide(_ navigation: WebNavigation, in page: any BrowserPage) async -> WebNavigationAnswer {
         guard let url = navigation.request.url else { return .allow }
-        if RichBrowser.peerSchemes.contains(url.scheme?.lowercased() ?? "") {
-            let link = Ed2kLink(url)?.url ?? url
+        if model?.coordinator.takesLinks(like: url) == true {
+            let link = LinkText.plain(url)
             tell(.found(kind: "download", PluginRequestRef(request: TaskRequest(url: link)), details: ["url": .string(LinkText.text(of: link)), "content": "other"]))
             return .cancel
         }

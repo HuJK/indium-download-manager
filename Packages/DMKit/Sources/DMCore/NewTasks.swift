@@ -275,6 +275,19 @@ extension TaskCoordinator {
         }
     }
 
+    /// Why nobody takes it: `engines(for:)` has nobody, or the one it is for could not start.
+    public func refusal(of request: TaskRequest, file: String? = nil, builtInOnly: Bool = false) -> Error? {
+        let best = engines(for: request, file: file, builtInOnly: builtInOnly).first
+        for engine in selector.declarations {
+            guard let why = failures[engine.ref.id], !isRegistered(engine.ref) else { continue }
+            if let file {
+                if best == nil, engine.extensions.contains((file as NSString).pathExtension.lowercased()) { return why }
+            } else if engine.match(request) > best?.match(request) ?? 0 { return why }
+        }
+        guard best == nil else { return nil }
+        return file.map(available.refusal(ofFile:)) ?? available.refusal(of: [request])
+    }
+
     /// Asks the engines in turn; the first that takes the offer has it. With one named, only that one. Takes as long as the
     /// engine needs; cancelling the calling task ends it.
     ///
@@ -292,6 +305,7 @@ extension TaskCoordinator {
             }
             candidates = [named]
         } else {
+            if let refusal = refusal(of: offer.request, file: offer.file?.name, builtInOnly: open.builtInOnly) { throw refusal }
             candidates = engines(for: offer.request, file: offer.file?.name, builtInOnly: open.builtInOnly)
         }
         var failure: (engine: EngineDeclaration, error: Error)?

@@ -68,6 +68,8 @@ public struct EngineDeclaration: Hashable, Sendable {
     public var madeByHand: Bool { forms.contains { $0.handle == nil } }
     /// Whether several addresses can be one task.
     public var takesSeveral: Bool { form(with: nil)?.takesSeveral == true }
+    /// The schemes of the addresses it is given without being named.
+    var schemes: Set<String> { accepts.reduce(into: Set(patterns.compactMap { MatchPattern($0) }.flatMap(\.schemes))) { $0.formUnion($1.schemes) } }
     /// The endings of the files it takes.
     public var extensions: [String] { form(with: .file)?.extensions ?? [] }
 
@@ -90,15 +92,17 @@ public struct EngineDeclaration: Hashable, Sendable {
         return score
     }
 
+    /// Schemes no plug-in can have: pages and the system use them.
+    private static let reserved: Set<String> = ["about", "blob", "data", "file", "indium", "javascript"]
+
     /// A plugin's engine area (plan section 5). Its `accepts` (URL patterns, schemes, extensions) are
     /// what automatic choice may give it; any http(s) or `blob:` request (plus its schemes) when named.
     public static func plugin(_ plugin: InstalledPlugin) -> EngineDeclaration? {
         guard let ref = plugin.engineRef else { return nil }
         let accepts = plugin.manifest.accepts ?? PluginAccepts(), forms = plugin.engineForms
+        let schemes = Set((accepts.schemes ?? []).map { $0.lowercased() }).subtracting(reserved)
         var rules: [EngineAcceptRule] = []
-        if let schemes = accepts.schemes, !schemes.isEmpty {
-            rules.append(EngineAcceptRule(schemes: Set(schemes)))
-        }
+        if !schemes.isEmpty { rules.append(EngineAcceptRule(schemes: schemes)) }
         if let extensions = accepts.extensions, !extensions.isEmpty {
             rules.append(EngineAcceptRule(schemes: ["http", "https"], extensions: Set(extensions)))
         }
@@ -106,7 +110,7 @@ public struct EngineDeclaration: Hashable, Sendable {
             ref: ref, accepts: rules,
             capabilities: EngineCapabilities(background: false, resume: false, requestBody: forms.contains { $0.parameters.contains(.body) }),
             forms: forms, patterns: accepts.urls ?? [],
-            namedOnly: [EngineAcceptRule(schemes: Set(["http", "https", "blob"] + (accepts.schemes ?? [])))])
+            namedOnly: [EngineAcceptRule(schemes: schemes.union(["http", "https", "blob"]))])
     }
 }
 
@@ -226,6 +230,23 @@ public struct EngineSelector: Sendable {
         }.map(\.decl)
     }
 
+    /// Whether somebody takes addresses that begin like this one.
+    public func takesAddresses(like url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return declarations.contains { $0.madeByHand && $0.schemes.contains(scheme) }
+    }
+
+    /// Why nobody takes them. The app knows links and files by what engines say they take, and by nothing else: one that is
+    /// for an engine it does not have is as unknown as any other.
+    public func refusal(of requests: [TaskRequest]) -> EngineSelectionError {
+        requests.first { !takesAddresses(like: $0.url) }.map { .unknownScheme(LinkText.beginning(of: $0.url)) } ?? .noEngine
+    }
+
+    public func refusal(ofFile name: String) -> EngineSelectionError {
+        let ending = (name as NSString).pathExtension
+        return .unknownFileType(ending.isEmpty ? name : "." + ending)
+    }
+
     /// Engines that take a file with this ending, in declaration order.
     public func candidates(forFile name: String) -> [EngineDeclaration] {
         let ending = (name as NSString).pathExtension.lowercased()
@@ -236,11 +257,11 @@ public struct EngineSelector: Sendable {
     public func select(_ choice: EngineChoice, for requests: [TaskRequest], handle: TaskHandleKind? = nil) throws -> EngineSelection {
         switch choice {
         case .auto:
-            guard let best = candidates(for: requests).first else { throw EngineSelectionError.noEngine }
+            guard let best = candidates(for: requests).first else { throw refusal(of: requests) }
             return .chosen(best.ref)
         case .ask:
             let list = candidates(for: requests)
-            guard !list.isEmpty else { throw EngineSelectionError.noEngine }
+            guard !list.isEmpty else { throw refusal(of: requests) }
             return .ask(list.map(\.ref))
         case .named(let id):
             guard let decl = declaration(for: id) else { throw EngineSelectionError.unknownEngine(id) }
@@ -261,6 +282,10 @@ public struct EngineSelector: Sendable {
 
 public enum EngineSelectionError: Error, Equatable, LocalizedError {
     case noEngine
+    /// No engine there is takes such addresses: how it begins (`ed2k://`).
+    case unknownScheme(String)
+    /// ... or such files: the ending with its dot, or the name of one that has none.
+    case unknownFileType(String)
     case unknownEngine(String)
     case engineRejects(String)
     /// It takes nothing but what a page can give (`EngineDeclaration.madeByHand`).
@@ -271,6 +296,8 @@ public enum EngineSelectionError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .noEngine: return L("No engine can download this address")
+        case .unknownScheme(let beginning): return L("Unknown URL scheme: \(beginning)")
+        case .unknownFileType(let ending): return L("Unknown file type: \(ending)")
         case .unknownEngine(let id): return L("Engine \"\(id)\" not found")
         case .engineRejects(let name): return L("\"\(name)\" can't download this request")
         case .needsHandle(let name): return L("\"\(name)\" can't be started by hand, only from a page")

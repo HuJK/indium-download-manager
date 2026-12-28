@@ -82,7 +82,10 @@ public final class Ed2kEngine: ForegroundOnlyEngine {
 
     /// A link is one file; a collection is the files in it.
     public func add(_ offer: EngineOffer) async throws -> EngineAnswer? {
-        guard let file = offer.file else { return Ed2kLink(offer.request.url) == nil ? nil : EngineAnswer() }
+        guard let file = offer.file else {
+            guard Ed2kLink(offer.request.url) != nil else { throw UserFacingError(L("Only ed2k file links can be downloaded")) }
+            return EngineAnswer()
+        }
         guard file.size <= PickedFile.largestPiece, let list = Ed2kCollection(try file.read(0, Int(file.size))) else {
             throw UserFacingError(L("There are no ed2k links in \"\(file.name)\""))
         }

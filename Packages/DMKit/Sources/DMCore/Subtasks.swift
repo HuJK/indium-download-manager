@@ -236,7 +236,7 @@ extension TaskCoordinator {
     private func subtaskEngine(_ wanted: String, for requests: [TaskRequest], handle: (any TaskHandle)?) throws -> EngineRef {
         if wanted == TaskDescriptor.auto, handle == nil {
             guard let best = selector.candidates(for: requests).first(where: { EngineRef.takesSubtasks($0.ref.id) && isRegistered($0.ref) }) else {
-                throw EngineSelectionError.noEngine
+                throw available.refusal(of: requests)
             }
             return best.ref
         }

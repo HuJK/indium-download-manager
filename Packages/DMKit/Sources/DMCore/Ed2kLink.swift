@@ -35,22 +35,44 @@ public struct Ed2kLink: Hashable, Sendable {
     public var url: URL { URL(string: "ed2k:" + (text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""))! }
 }
 
-/// Links as people write them, and as URLs: the same thing, but for ed2k's.
+/// Links as people write them, and as URLs: the same thing, but for those that are not made as URLs are. Such a link is
+/// carried whole, as the text after its scheme. What a link is good for is not known here: engines say what they take.
 public enum LinkText {
+    private static let web: Set<String> = ["http", "https"]
+
     public static func url(_ text: String, relativeTo base: URL? = nil) -> URL? {
-        if text.lowercased().hasPrefix("ed2k:") { return Ed2kLink(text)?.url }
-        return URL(string: text, relativeTo: base)?.absoluteURL
+        if let link = Ed2kLink(text) { return link.url }
+        // What stands where a host would be and is none: each system's URL makes something else of it, or nothing.
+        guard let scheme = scheme(of: text), !web.contains(scheme), let start = text.range(of: "://"),
+              text[start.upperBound...].prefix(while: { !"/?#".contains($0) }).contains(where: { " |<>\"\\^`{}".contains($0) })
+        else { return URL(string: text, relativeTo: base)?.absoluteURL }
+        return text.addingPercentEncoding(withAllowedCharacters: .alphanumerics).flatMap { URL(string: scheme + ":" + $0) }
+    }
+
+    /// Of a text that begins as an address does, with `scheme://` or `scheme:?`; in small letters.
+    public static func scheme(of text: String) -> String? {
+        text.range(of: #"^[a-z][a-z0-9+.-]*(?=://|:\?)"#, options: [.regularExpression, .caseInsensitive]).map { text[$0].lowercased() }
+    }
+
+    /// How it begins, as the user sees it: `ed2k://`, `magnet:`.
+    public static func beginning(of url: URL) -> String {
+        let scheme = url.scheme ?? ""
+        return scheme + (text(of: url).dropFirst(scheme.count).hasPrefix("://") ? "://" : ":")
     }
 
     /// The addresses in what someone pasted: one a line, and several on a line when each starts like a link.
     public static func lines(_ text: String) -> [String] {
-        text.replacingOccurrences(of: #"[ \t]+(?=(?:https?|ed2k)://|magnet:\?)"#, with: "\n", options: [.regularExpression, .caseInsensitive])
+        text.replacingOccurrences(of: #"[ \t]+(?=[a-z][a-z0-9+.-]*:(?://|\?))"#, with: "\n", options: [.regularExpression, .caseInsensitive])
             .split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
+    /// The link as the app has it, whatever a page made of it on the way.
+    public static func plain(_ url: URL) -> URL { self.url(text(of: url)) ?? url }
+
     public static func text(of url: URL) -> String {
-        let text = url.absoluteString
-        guard url.scheme?.lowercased() == Ed2kLink.scheme, !text.lowercased().hasPrefix("ed2k://") else { return text }
-        return String(text.dropFirst(5)).removingPercentEncoding ?? text
+        var text = url.absoluteString
+        if let scheme = url.scheme, !web.contains(scheme.lowercased()),
+           let whole = String(text.dropFirst(scheme.count + 1)).removingPercentEncoding, Self.scheme(of: whole) == scheme.lowercased() { text = whole }
+        return Ed2kLink(text)?.text ?? text
     }
 }

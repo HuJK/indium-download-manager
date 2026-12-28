@@ -534,8 +534,14 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
 - 帶 handle 的任務不排隊，馬上開始（`TaskCoordinator.add(_:handle:)`）。handle 跟著第一次的 `start`（`EngineStart.handle`）交給引擎，
   引擎在 `start` 回來之前要拿走；沒拿走就放掉（`discard`），視窗取消是還回去（`release`）。
 - 別的插件的引擎（使用者 2026-12-23 定可以）：介面指名插件的 id，要宣告在 `permissions.engines`，登入資料不交過去（`PluginTaskProposal.admitted`）。
-- 沒註冊的引擎（libtorrent 起不來時）不會被選到。這時磁力連結會告訴使用者 BitTorrent 引擎無法啟動。
-- 沒有引擎吃得下（例如 `ftp:`）就回「沒有引擎能下載這個網址」。以前這種網址會變成一個馬上失敗的 URLSession 任務。
+- app 不認得任何協定或檔案類型，只看現在有的引擎宣告收什麼（`TaskCoordinator.available`）。視窗、瀏覽器、從外面打開的連結和檔案都一樣。
+  - 沒有引擎收這種 scheme：「未知的 URL Scheme: ftp://」。沒有引擎收這種檔案：「未知的檔案類型 .xyz」。
+    Indium SE 少了 BitTorrent 和 ed2k 兩個插件，`magnet:`、`ed2k://`、`.torrent` 在那裡就是不認得的東西，沒有另外的說法。
+  - `https://…/x.torrent` 在沒有 BitTorrent 時是一般的檔案，照樣下載。
+  - 網頁裡的連結：有引擎收的交給新建任務視窗，其他的當成別的 app 的連結（`takesLinks`）。
+  - scheme 有引擎收，但這個網址沒有引擎要：「沒有引擎能下載這個網址」。
+- app 有、但是起不來的引擎（`register(_:failed:)`，現在只有 libtorrent）：它該收的連結和檔案回它起不來的原因，不交給別的引擎。
+- 不是合法網址的連結（`ed2k://|file|…`）整條編碼放在 scheme 後面，畫面上顯示原本的樣子（`LinkText`）。
 
 `builtin/webobj` 例外：它不能暫停、不能續傳。按暫停、下載中斷、App 重開，項目都會標成失敗，要回到網頁重新下載。
 

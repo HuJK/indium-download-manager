@@ -211,6 +211,7 @@ final class AppModel {
         } catch {
             NSLog("[torrent] cannot start libtorrent: \(error)")
             torrentEngine = nil
+            coordinator.register(.libtorrent, failed: error)
         }
         torrentEngine?.restore(without: settled.held)
         #endif
@@ -470,8 +471,8 @@ final class AppModel {
     ///                                     (only sources already added; the user taps "Install")
     /// indium://source?url=<encoded address>    a directory page's "Add Source": the Add Source window, filled
     ///                                     in (full build); the user looks and adds it
-    /// magnet:?xt=..., ed2k://|file|...        the new-task window with the link filled in
-    /// file:///.../x.torrent, x.emulecollection   a file opened with the app
+    /// file:///...                          a file opened with the app
+    /// any other (project.yml says which the app gets)   the new-task window with the link filled in
     func handleOpenURL(_ url: URL) {
         if url.scheme?.lowercased() == "indium", url.host == "install" {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -489,25 +490,13 @@ final class AppModel {
             #endif
             return
         }
-        switch url.scheme?.lowercased() {
-        case "magnet":
-            return askForLinks(url.absoluteString)
-        case Ed2kLink.scheme:
-            guard let link = Ed2kLink(url) else { return showBanner(L("Only ed2k file links can be downloaded")) }
-            return askForLinks(link.text)
-        case "file":
-            openFile(url)
-            return
-        default:
-            break
-        }
+        if url.isFileURL { return openFile(url) }
+        // Any other link the system gives the app.
+        guard url.scheme?.lowercased() == "indium" else { return askForLinks(LinkText.text(of: url)) }
         // Every `url=` item, in order (indium://add takes several: one line each).
         let targets = (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
             .filter { $0.name == "url" }.compactMap { $0.value.flatMap { LinkText.url($0) } }
-            .filter { ["http", "https", "magnet", Ed2kLink.scheme].contains($0.scheme?.lowercased() ?? "")
-                || pluginSchemes.contains($0.scheme?.lowercased() ?? "") }
-        guard url.scheme?.lowercased() == "indium", let target = targets.first
-        else { return }
+        guard let target = targets.first else { return }
         switch url.host {
         case "add":
             askForLinks(targets.map(LinkText.text(of:)).joined(separator: "\n"))

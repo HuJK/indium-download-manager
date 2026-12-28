@@ -439,10 +439,9 @@ final class RichBrowser {
             model.showBanner(L("\"\(plugin.manifest.name)\" doesn't download files from pages"), about: plugin.id)
             return
         }
-        let request: TaskRequest
-        // What a page makes of the bars in an ed2k link is undone.
-        let url = Ed2kLink(url)?.url ?? url
-        if Self.peerSchemes.contains(url.scheme?.lowercased() ?? "") {
+        let request: TaskRequest, isLink = model.coordinator.takesLinks(like: url)
+        let url = isLink ? LinkText.plain(url) : url
+        if isLink {
             request = TaskRequest(url: url)
         } else {
             let cookies = await model.cookieJar(for: plugin.id).allCookies()
@@ -454,9 +453,6 @@ final class RichBrowser {
         // The window adds it (a plugin's own downloads go to the built-in engines under "Automatic", plan section 8).
         capturedCount += await model.askNewTask(NewTaskRequest(subject: .request(line, held: nil), source: origin)).count
     }
-
-    /// Links a web view cannot open, which an engine takes.
-    nonisolated static let peerSchemes: Set<String> = ["magnet", Ed2kLink.scheme]
 
     /// What the engine asks about a response the proxy did not see (it is off, or the engine had the answer itself): the page's,
     /// or a download.
@@ -712,7 +708,7 @@ final class BrowserTab: Identifiable {
         if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
             // The background route (plan section 10, the proxy's two routes): one request, asked about at its head.
             Task { await browser.downloadInBackground(url, source: .user, from: self) }
-        } else if RichBrowser.peerSchemes.contains(url.scheme?.lowercased() ?? "") {
+        } else if browser.model?.coordinator.takesLinks(like: url) == true {
             Task { await browser.capture(url, name: nil, size: nil, source: .user, from: self) }
         } else {
             browser.model?.showBanner(L("This link can't be downloaded directly. Tap it in the page"), about: browser.plugin.id)
@@ -749,8 +745,8 @@ extension BrowserTab: BrowserPageDelegate {
             browser.open(url, activate: navigation.opensInFront, opener: self, reason: .link)
             return .cancel
         }
-        // magnet: and other links a browser can't open but an engine takes.
-        if RichBrowser.peerSchemes.contains(scheme) {
+        // Links a browser can't open but an engine takes.
+        if browser.model?.coordinator.takesLinks(like: url) == true {
             // A page that is a task's asks nobody for new ones.
             if isHandedOver { return .cancel }
             Task { await browser.capture(url, name: nil, size: nil, source: .page, from: self) }
@@ -972,7 +968,7 @@ extension BrowserTab: BrowserPageDelegate {
                 browser.open(link, activate: true, opener: self, reason: .link)
             })
         }
-        if browser.web.offersLinkDownload, scheme == "http" || scheme == "https" || RichBrowser.peerSchemes.contains(scheme) {
+        if browser.web.offersLinkDownload, scheme == "http" || scheme == "https" || browser.model?.coordinator.takesLinks(like: link) == true {
             actions.append(WebMenuItem(title: L("Download Link"), symbol: "arrow.down.circle") { [weak self] in self?.downloadLink(link) })
         }
         // The plugin's own items: a `menu` event (plan section 10, point 3).

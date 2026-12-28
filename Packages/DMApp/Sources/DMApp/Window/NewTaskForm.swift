@@ -32,6 +32,8 @@ final class NewTaskForm {
         fileprivate(set) var problem: String?
         /// It needs the user before it can say more.
         fileprivate(set) var needs: PluginNeedsUser?
+        /// Asking again may help: not where nobody was asked.
+        fileprivate(set) var mayRetry = false
         /// Asking takes long enough to say so.
         fileprivate(set) var isSlow = false
         fileprivate let question: Question?
@@ -164,7 +166,8 @@ final class NewTaskForm {
 
     /// The engines that take every line.
     var choices: [EngineRef] {
-        let all = lines.filter { $0.offer != nil }.map { $0.engines.map(\.ref) }
+        // A line nobody takes says so itself.
+        let all = lines.filter { !$0.engines.isEmpty }.map { $0.engines.map(\.ref) }
         guard var common = all.first else { return [] }
         for refs in all.dropFirst() { common.removeAll { !refs.contains($0) } }
         // One that takes it only when it is named.
@@ -221,7 +224,9 @@ final class NewTaskForm {
 
     /// What the engine can be given of a request.
     func form(_ request: TaskRequest) -> EngineForm {
-        guard request.url.scheme?.lowercased() != "magnet", let lead, let declaration = coordinator.selector.declaration(for: lead.id) else { return .link }
+        guard let lead, let declaration = coordinator.selector.declaration(for: lead.id) else { return .link }
+        // The app's own engines have a use for more than the link only where it is a web address.
+        guard Self.isWeb(request.url) || !lead.id.hasPrefix("builtin/") else { return .link }
         // The automatic choice goes by what is asked for: with a proxy it is libcurl.
         if engine == nil, lead == .http { return .connection }
         return declaration.form(with: nil) ?? .request
@@ -231,7 +236,7 @@ final class NewTaskForm {
         switch request.subject {
         case .links:
             var seen: Set<String> = []
-            return AppModel.parseLines(text, schemes: model.pluginSchemes).filter { seen.insert($0.line).inserted }.map { line, url in
+            return model.parseLines(text).filter { seen.insert($0.line).inserted }.map { line, url in
                 (line, url.map { url in
                     // Only web addresses have more to them.
                     var request = Self.isWeb(url) ? written : TaskRequest(url: url)
@@ -287,10 +292,8 @@ final class NewTaskForm {
         line.state = .asking
         running += 1
         let open = open, coordinator = coordinator, isPicked = offer.file != nil
-        let refusal = engine == nil ? model.refusal(of: offer.request, engines: coordinator.engines(for: offer.request, file: offer.file?.name, builtInOnly: builtInOnly)) : nil
         let work = Task { @MainActor [weak line] in
-            if let refusal { throw refusal }
-            return try await coordinator.workOut(offer, with: open) { line?.asked = $0 }
+            try await coordinator.workOut(offer, with: open) { line?.asked = $0 }
         }
         line.work = work
         Task { [weak line] in
@@ -328,6 +331,7 @@ final class NewTaskForm {
             line.state = .ready
         case .failure(let error):
             line.needs = error as? PluginNeedsUser
+            line.mayRetry = !(error is EngineSelectionError)
             line.state = .failed(error.localizedDescription)
         }
     }

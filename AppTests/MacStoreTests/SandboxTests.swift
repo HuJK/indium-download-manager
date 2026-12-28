@@ -24,6 +24,28 @@ final class SandboxTests: XCTestCase {
         XCTAssertTrue(FileManager.default.isWritableFile(atPath: model.layout.downloadsRoot.path), "the user's Downloads folder")
     }
 
+    /// Indium SE has two plug-ins less, and knows nothing of what they are for: it says the same as of links and files nobody
+    /// has heard of.
+    func testLinksAndFilesNobodyTakes() async throws {
+        let links = ["magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567": "magnet:", "ed2k://|file|a b.bin|1|0123456789abcdef0123456789abcdef|/": "ed2k://",
+                     "idkurlscheme://thing": "idkurlscheme://"]
+        let form = NewTaskForm(NewTaskRequest(subject: .links(links.keys.joined(separator: "\n"))), model: model)
+        form.begin()
+        try await Stage.until("the answers") { form.lines.allSatisfy(\.isFailed) }
+        XCTAssertEqual(form.badLines, [])
+        for line in form.lines {
+            XCTAssertEqual(line.state, .failed(L("Unknown URL scheme: \(links[line.id] ?? "?")")))
+            XCTAssertFalse(line.mayRetry)
+        }
+        XCTAssertFalse(form.canMake)
+        form.close()
+        let folder = FileManager.default.temporaryDirectory
+        for ending in ["torrent", "emulecollection", "idkfileext"] {
+            model.openFile(folder.appendingPathComponent("a." + ending))
+            XCTAssertEqual(Stage.shell.overlay(for: nil).banner, L("Unknown file type: \("." + ending)"))
+        }
+    }
+
     /// Saved in a folder of the test's own: the Downloads folder is the user's.
     func testDownload() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Picked \(UUID().uuidString.prefix(6))", isDirectory: true)

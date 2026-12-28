@@ -38,6 +38,8 @@ extension ForegroundOnlyEngine {
 public final class TaskCoordinator: EngineHost {
     public let store: TaskStore
     public private(set) var selector: EngineSelector
+    /// Engines that could not start, and why.
+    private(set) var failures: [String: Error] = [:]
     private var engines: [String: DownloadEngine] = [:]
     /// Engine for tasks whose engine id nobody registered (an engine that failed to start, or a
     /// task saved by a newer version). Matches the old behaviour: they went to the HTTP engine.
@@ -152,6 +154,10 @@ public final class TaskCoordinator: EngineHost {
         engine.limit(files: filesAtOnce(engine))
     }
 
+    /// The app has the engine, but it could not start. What it is for is refused with the reason, and not left to one that
+    /// knows less of it (which would save a `.torrent` file as it is).
+    public func register(_ ref: EngineRef, failed why: Error) { failures[ref.id] = why }
+
     /// The same declaration as another one made it (`EngineDeclaration.gopeed`: the extensions changed).
     public func declare(_ declaration: EngineDeclaration) {
         guard let index = selector.declarations.firstIndex(where: { $0.ref.id == declaration.ref.id }) else { return }
@@ -209,11 +215,17 @@ public final class TaskCoordinator: EngineHost {
 
     // MARK: Choosing engines
 
+    /// The engines that are there.
+    public var available: EngineSelector { EngineSelector(declarations: selector.declarations.filter { engines[$0.ref.id] != nil }) }
+
+    /// Links a browser cannot open, which some engine takes.
+    public func takesLinks(like url: URL) -> Bool {
+        !["http", "https", "about", "blob", "data", "javascript"].contains(url.scheme?.lowercased() ?? "") && available.takesAddresses(like: url)
+    }
+
     /// Picks the engine for new work. Engines that are declared but not registered (libtorrent
     /// failed to start) are not offered.
     public func select(_ choice: EngineChoice, for requests: [TaskRequest], handle: TaskHandleKind? = nil) throws -> EngineSelection {
-        var available = selector
-        available.declarations = selector.declarations.filter { engines[$0.ref.id] != nil }
         return try available.select(choice, for: requests, handle: handle)
     }
 

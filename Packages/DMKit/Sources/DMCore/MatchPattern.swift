@@ -52,6 +52,9 @@ public struct MatchPattern: Hashable, Sendable, CustomStringConvertible {
 
     public var description: String { raw }
 
+    /// The schemes it is about.
+    var schemes: Set<String> { scheme == "*" ? ["http", "https"] : [scheme] }
+
     public func matches(_ url: URL) -> Bool {
         guard let urlScheme = url.scheme?.lowercased() else { return false }
         if allURLs { return ["http", "https", "ftp", "file"].contains(urlScheme) }

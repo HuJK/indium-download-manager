@@ -55,7 +55,7 @@ final class EngineSelectorTests: XCTestCase {
 
     func testTheWebObjectEngineIsNeverChosenForTypedWork() {
         XCTAssertThrowsError(try selector.select(.auto, for: [req("data:text/plain,hi")])) {
-            XCTAssertEqual($0 as? EngineSelectionError, .noEngine)
+            XCTAssertEqual($0 as? EngineSelectionError, .unknownScheme("data:"))
         }
         XCTAssertThrowsError(try selector.select(.named(EngineRef.webObject.id), for: [req("https://a.test/")])) {
             XCTAssertEqual($0 as? EngineSelectionError, .needsHandle("Page File"))
@@ -74,9 +74,10 @@ final class EngineSelectorTests: XCTestCase {
     }
 
     func testNothingTakesUnknownSchemesOrNoRequests() {
-        XCTAssertThrowsError(try selector.select(.auto, for: [req("ftp://a.test/f")]))
-        XCTAssertThrowsError(try selector.select(.ask, for: [req("ftp://a.test/f")]))
-        XCTAssertThrowsError(try selector.select(.auto, for: []))
+        for choice in [EngineChoice.auto, .ask] {
+            XCTAssertThrowsError(try selector.select(choice, for: [req("ftp://a.test/f")])) { XCTAssertEqual($0.localizedDescription, "Unknown URL scheme: ftp://") }
+            XCTAssertThrowsError(try selector.select(choice, for: [])) { XCTAssertEqual($0 as? EngineSelectionError, .noEngine) }
+        }
         XCTAssertEqual(EngineSelectionError.noEngine.localizedDescription, "No engine can download this address")
     }
 }
@@ -186,11 +187,11 @@ final class TaskCoordinatorTests: XCTestCase {
         let coordinator = TaskCoordinator(store: store)
         coordinator.register(FakeEngine(.http))
         coordinator.register(FakeForegroundEngine(.pluginStream))
-        // libtorrent failed to start: a magnet link has no engine, a .torrent link is just a file.
-        XCTAssertThrowsError(try coordinator.select(.auto, for: [req("magnet:?xt=urn:btih:abc")]))
+        // There is no libtorrent: a magnet link is as unknown as any other, a .torrent link is just a file.
+        for (link, beginning) in [("magnet:?xt=urn:btih:abc", "magnet:"), ("idkurlscheme://thing", "idkurlscheme://")] {
+            XCTAssertThrowsError(try coordinator.select(.auto, for: [req(link)])) { XCTAssertEqual($0 as? EngineSelectionError, .unknownScheme(beginning)) }
+        }
         XCTAssertEqual(try coordinator.select(.auto, for: [req("https://a.test/x.torrent")]), .chosen(.http))
-        // The full list still knows BitTorrent is the right engine (the app uses it to explain).
-        XCTAssertEqual(coordinator.selector.candidates(for: [req("magnet:?xt=urn:btih:abc")]).first?.ref, .libtorrent)
     }
 }
 

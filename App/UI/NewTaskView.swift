@@ -170,7 +170,7 @@ struct NewTaskView: View {
                     }
                     if let need = line.needs {
                         Button(need.kind == .settings ? "Open \"\(need.pluginName)\" Settings" : "Sign In to \"\(need.pluginName)\"") { open(need) }
-                    } else if line.isFailed {
+                    } else if line.isFailed, line.mayRetry {
                         Button("Try Again") { form.retry(line) }
                     }
                 }

@@ -35,8 +35,6 @@ enum BuildFlavor: String {
         #endif
     }
 
-    static let bitTorrentUnavailable = UserFacingError(L("Indium SE doesn't support BitTorrent. Use the full edition"))
-
     /// ed2k (njMule's engine) is linked into the full build only (user decision 2026-12-23).
     static var hasEd2k: Bool {
         #if HAS_ED2K
@@ -44,13 +42,6 @@ enum BuildFlavor: String {
         #else
         return false
         #endif
-    }
-
-    static let ed2kUnavailable = UserFacingError(L("Indium SE doesn't support ed2k. Use the full edition"))
-
-    /// Why this build cannot take a link; nil: nothing speaks against it.
-    static func refusal(of url: URL) -> UserFacingError? {
-        url.scheme?.lowercased() == Ed2kLink.scheme && !hasEd2k ? ed2kUnavailable : nil
     }
 
     /// Runtime environments this build can run. The market hides plugins that need others.

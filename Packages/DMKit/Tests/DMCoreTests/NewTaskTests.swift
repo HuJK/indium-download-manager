@@ -474,6 +474,65 @@ final class NewTaskTests: XCTestCase {
                        ["https://a.test/1", "https://a.test/2", "HTTP://b.test/3", "magnet:?xt=urn:btih:ab&dn=A film", "ed2k://|file|a b.bin|1|00|/", "https://a.test/a b"])
     }
 
+    /// The app knows links and files by what the engines that are there take: BitTorrent's and ed2k's are no exception.
+    func testWhatNobodyTakesIsUnknownWhateverItIs() async throws {
+        let web = URL(string: "https://a.test/x.torrent")!
+        func why(_ link: String) async -> String? {
+            guard let url = LinkText.url(link) else { return "no address" }
+            do { _ = try await coordinator.workOut(EngineOffer(TaskRequest(url: url))); return nil } catch { return error.localizedDescription }
+        }
+        let ed2k = "ed2k://|file|a b.bin|1|0123456789abcdef0123456789abcdef|/"
+        for (link, beginning) in [("magnet:?xt=urn:btih:ab", "magnet:"), (ed2k, "ed2k://"), ("ed2k://|server|10.0.0.1|4661|/", "ed2k://"),
+                                  ("idkurlscheme://thing", "idkurlscheme://"), ("IDK://|a b|/", "idk://")] {
+            let said = await why(link)
+            XCTAssertEqual(said?.lowercased(), "unknown url scheme: " + beginning, link)
+            XCTAssertFalse(coordinator.takesLinks(like: try XCTUnwrap(LinkText.url(link))), link)
+        }
+        for name in ["a.torrent", "a.emulecollection", "a.idkfileext"] {
+            let ending = (name as NSString).pathExtension
+            XCTAssertEqual(coordinator.refusal(of: .picked(name), file: name)?.localizedDescription, "Unknown file type: .\(ending)")
+        }
+        XCTAssertEqual(coordinator.refusal(of: .picked("README"), file: "README")?.localizedDescription, "Unknown file type: README")
+        // A web address is a file like any other.
+        XCTAssertNil(coordinator.refusal(of: TaskRequest(url: web)))
+        XCTAssertFalse(coordinator.takesLinks(like: web))
+
+        // The same with somebody for them.
+        coordinator.register(Answering(.libtorrent, store) { _ in EngineAnswer() })
+        coordinator.register(Answering(.ed2k, store) { _ in EngineAnswer() })
+        for link in ["magnet:?xt=urn:btih:ab", ed2k] {
+            let said = await why(link)
+            XCTAssertNil(said)
+            XCTAssertTrue(coordinator.takesLinks(like: try XCTUnwrap(LinkText.url(link))), link)
+        }
+        XCTAssertNil(coordinator.refusal(of: .picked("a.torrent"), file: "a.torrent"))
+        XCTAssertEqual(coordinator.engines(for: TaskRequest(url: web)).first?.ref, .libtorrent)
+    }
+
+    func testAnEngineThatCouldNotStartSaysWhy() async {
+        coordinator.register(.libtorrent, failed: UserFacingError("no port"))
+        for offer in [EngineOffer(TaskRequest(url: URL(string: "magnet:?xt=urn:btih:ab")!)), EngineOffer(TaskRequest(url: URL(string: "https://a.test/x.torrent")!))] {
+            do { _ = try await coordinator.workOut(offer); XCTFail("it was taken") } catch { XCTAssertEqual(error.localizedDescription, "no port") }
+        }
+        XCTAssertEqual(coordinator.refusal(of: .picked("a.torrent"), file: "a.torrent")?.localizedDescription, "no port")
+        XCTAssertNil(coordinator.refusal(of: TaskRequest(url: URL(string: "https://a.test/x.zip")!)))
+        XCTAssertEqual(coordinator.refusal(of: .picked("a.idk"), file: "a.idk")?.localizedDescription, "Unknown file type: .idk")
+    }
+
+    func testLinksThatAreNoURLsAreCarriedWhole() throws {
+        for link in ["ed2k://|file|a b.bin|1|0123456789abcdef0123456789abcdef|/", "idk://|a b|\u{4e2d}|/", "magnet:?xt=urn:btih:ab&dn=A%20film", "https://a.test/a%20b?c=%7Cd"] {
+            let url = try XCTUnwrap(LinkText.url(link), link)
+            XCTAssertEqual(LinkText.text(of: url), link)
+            XCTAssertEqual(LinkText.plain(url), url)
+        }
+        // A page writes the bars in its own way.
+        let bars = URL(string: "ed2k://%7Cfile%7Ca.bin%7C5%7C31D6CFE0D16AE931B73C59D7E0C089C0%7C/")
+        if let bars { XCTAssertEqual(LinkText.text(of: LinkText.plain(bars)), "ed2k://|file|a.bin|5|31D6CFE0D16AE931B73C59D7E0C089C0|/") }
+        for (text, scheme) in [("HTTPS://a", "https"), ("magnet:?x", "magnet"), ("a.test:80/x", nil), ("mailto:a", nil), ("no link", nil), ("a b://c", nil)] as [(String, String?)] {
+            XCTAssertEqual(LinkText.scheme(of: text), scheme, text)
+        }
+    }
+
     func testNamesTheFolderOfSeveralAddresses() throws {
         func name(_ urls: String...) throws -> String {
             EnginePlan.folderName(of: try urls.map { try XCTUnwrap(LinkText.url($0)) }, on: Date(timeIntervalSince1970: 1_798_070_400))

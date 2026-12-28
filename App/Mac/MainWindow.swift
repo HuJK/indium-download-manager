@@ -50,7 +50,7 @@ struct MainWindow: View {
     private func paste(_ items: [NSItemProvider]) {
         for item in items where item.canLoadObject(ofClass: String.self) {
             _ = item.loadObject(ofClass: String.self) { text, _ in
-                Task { @MainActor in if let text, AppModel.parseLines(text).contains(where: { $0.url?.scheme != nil }) { ask(text) } }
+                Task { @MainActor in if let text, model.parseLines(text).contains(where: { $0.url != nil }) { ask(text) } }
             }
         }
     }

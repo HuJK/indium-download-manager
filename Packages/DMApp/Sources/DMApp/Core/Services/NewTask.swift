@@ -49,36 +49,14 @@ struct NewTaskRequest: Identifiable {
 }
 
 extension AppModel {
-    /// The lines of a text: each is one address; nil for a line that is none the app can take (http, https, magnet, ed2k,
-    /// or a scheme an enabled plug-in accepts).
-    static func parseLines(_ text: String, schemes: Set<String> = []) -> [(line: String, url: URL?)] {
-        LinkText.lines(text).map { ($0, downloadableURL($0, schemes: schemes)) }
-    }
+    /// The lines of a text: each is one address; nil for a line that is none. Whether anybody takes it is not looked at here.
+    func parseLines(_ text: String) -> [(line: String, url: URL?)] { LinkText.lines(text).map { ($0, address($0)) } }
 
-    static func downloadableURL(_ text: String, schemes: Set<String> = []) -> URL? {
+    private func address(_ text: String) -> URL? {
         guard let url = LinkText.url(text), let scheme = url.scheme?.lowercased() else { return nil }
-        if scheme == Ed2kLink.scheme { return url }
-        if scheme == "magnet" { return text.lowercased().hasPrefix("magnet:?") ? url : nil }
-        if schemes.contains(scheme) { return url }
-        guard scheme == "http" || scheme == "https", url.host != nil else { return nil }
-        return url
-    }
-
-    /// Link schemes enabled plug-ins take besides http, https, magnet and ed2k (`accepts.schemes`).
-    var pluginSchemes: Set<String> {
-        Set(plugins.enabledPlugins.flatMap { $0.manifest.accepts?.schemes ?? [] }.map { $0.lowercased() })
-            .subtracting(["http", "https", "magnet", Ed2kLink.scheme, "blob", "data", "file", "javascript", "about"])
-    }
-
-    /// Why this edition has nobody for an address, or for a file; nil: nothing speaks against it.
-    func refusal(of request: TaskRequest, engines: [EngineDeclaration]) -> UserFacingError? {
-        guard engines.first?.ref.id.hasPrefix("builtin/") != false else { return nil }
-        if let refusal = BuildFlavor.refusal(of: request.url) { return refusal }
-        let url = request.url
-        guard url.scheme?.lowercased() == "magnet" || url.pathExtension.lowercased() == "torrent" || (request.pickedFile as NSString?)?.pathExtension.lowercased() == "torrent",
-              !coordinator.isRegistered(.libtorrent) else { return nil }
-        // Not the web page's file instead, which nobody could open.
-        return BuildFlavor.hasBitTorrent ? UserFacingError(L("The BitTorrent engine couldn't start")) : BuildFlavor.bitTorrentUnavailable
+        if scheme == "http" || scheme == "https" { return url.host == nil ? nil : url }
+        // "example.com:80/a" begins like an address, too.
+        return LinkText.scheme(of: text) != nil || coordinator.takesLinks(like: url) ? url : nil
     }
 
     // MARK: Files
@@ -99,8 +77,7 @@ extension AppModel {
         let name = FileNames.sanitize(url.lastPathComponent, fallback: "file")
         let engines = coordinator.engines(for: .picked(name), file: name)
         guard let engine = engines.first else {
-            let refusal = refusal(of: .picked(name), engines: []) ?? UserFacingError(L("No plug-in takes files like \"\(name)\""))
-            return showBanner(refusal.localizedDescription)
+            return showBanner((coordinator.refusal(of: .picked(name), file: name) ?? EngineSelectionError.noEngine).localizedDescription)
         }
         Task {
             do {

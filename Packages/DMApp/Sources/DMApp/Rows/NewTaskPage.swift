@@ -114,7 +114,7 @@ final class NewTaskPage {
                 if let need = line.needs {
                     return [row, Row.button(need.kind == .settings ? L("Open \"\(need.pluginName)\" Settings") : L("Sign In to \"\(need.pluginName)\"")) { self.open(need) }.with { $0.key = "need/" + line.id }]
                 }
-                return line.isFailed ? [row, Row.button(L("Try Again")) { self.form.retry(line) }.with { $0.key = "retry/" + line.id }] : [row]
+                return line.isFailed && line.mayRetry ? [row, Row.button(L("Try Again")) { self.form.retry(line) }.with { $0.key = "retry/" + line.id }] : [row]
             }
             if isSlow {
                 Row.note(L("Getting the list of files...")).with { $0.isBusy = true }
