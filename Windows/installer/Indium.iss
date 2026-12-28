@@ -29,6 +29,8 @@ OutputBaseFilename=Indium-{#Version}-windows-{#Cpu}-setup
 SetupIconFile=..\..\Desktop\Core\Windows\Indium.ico
 UninstallDisplayIcon={app}\Indium.exe
 WizardStyle=modern dynamic
+; It takes the system's language, and asks only when it does not speak it.
+ShowLanguageDialog=auto
 Compression=lzma2/max
 SolidCompression=yes
 ; The program holds it as long as it runs (CIndiumDesktop/windows.c, indium_first).
@@ -88,6 +90,9 @@ Root: HKA; Subkey: "Software\Classes\Indium.Link\shell\open\command"; ValueType:
 Root: HKA; Subkey: "Software\Classes\Indium.File"; ValueType: string; ValueName: ""; ValueData: "Indium"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Indium.File\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\Indium.exe,0"
 Root: HKA; Subkey: "Software\Classes\Indium.File\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Indium.exe"" ""%1"""
+; Windows asks only for kinds of links it has heard of. (What another program wrote there stays as it is.)
+Root: HKA; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: createvalueifdoesntexist
+Root: HKA; Subkey: "Software\Classes\ed2k"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: createvalueifdoesntexist
 ; Its own links are nobody else's.
 Root: HKA; Subkey: "Software\Classes\indium"; ValueType: string; ValueName: ""; ValueData: "URL:Indium"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\indium"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
@@ -95,3 +100,19 @@ Root: HKA; Subkey: "Software\Classes\indium\shell\open\command"; ValueType: stri
 
 [Run]
 Filename: "{app}\Indium.exe"; Description: "{cm:LaunchProgram,Indium}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ The kinds of links go too, unless another program opens them. }
+procedure Forget(Scheme: String);
+begin
+  if not RegKeyExists(HKA, 'Software\Classes\' + Scheme + '\shell') then
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\' + Scheme);
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+begin
+  if Step = usPostUninstall then begin
+    Forget('magnet');
+    Forget('ed2k');
+  end;
+end;

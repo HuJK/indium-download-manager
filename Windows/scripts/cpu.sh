@@ -27,9 +27,10 @@ rust_tools() {
 # What Microsoft's linker reads for a DLL: list, library, DLL. (GNU's writes the paths of this computer into it.)
 import_library() { "${DLLTOOL:-$(brew --prefix llvm)/bin/llvm-dlltool}" -m "$machine" -d "$1" -l "$2" -D "$3"; }
 # Whom the tests run on, as ssh and scp are told: for x64 the machine that builds, for arm64 one of that kind (WINDOWS_ARM64=user@host and
-# WINDOWS_ARM64_PORT in the file "machines").
+# WINDOWS_ARM64_PORT in the file "machines"; WINDOWS_ARM64_WITH: more words for both).
 runner() {
     . "$shared/machines"
     runs_with=(-o BatchMode=yes) runs_on="$WINDOWS"
-    [ "$cpu" = x64 ] || { runs_on="${WINDOWS_ARM64:-nobody@WINDOWS_ARM64}"; runs_with+=(-o "Port=${WINDOWS_ARM64_PORT:-22}"); }
+    [ "$cpu" = x64 ] || { runs_on="${WINDOWS_ARM64:-nobody@WINDOWS_ARM64}"; # shellcheck disable=SC2206
+        runs_with+=(-o "Port=${WINDOWS_ARM64_PORT:-22}" ${WINDOWS_ARM64_WITH:-}); }
 }
