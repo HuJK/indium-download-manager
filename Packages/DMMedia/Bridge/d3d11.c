@@ -6,6 +6,9 @@
 
 static bool decodes(uint32_t coded) { return coded == PIX_H264 || coded == PIX_HEVC || coded == PIX_VP9 || coded == PIX_AV1 || coded == PIX_MPEG2; }
 
+// The system's choice, which is the first card. INDIUM_D3D11_ADAPTER: the one with that number (videotest.c says which there are).
+static const char *device_name(int index) { return index == 0 ? getenv("INDIUM_D3D11_ADAPTER") : NULL; }
+
 static const char *encoder(uint32_t coded) { return coded == PIX_H264 ? "h264_mf" : coded == PIX_HEVC ? "hevc_mf" : NULL; }
 
 static void prepare(AVCodecContext *av, const struct encoder_setup *setup, bool exact) {
@@ -21,5 +24,6 @@ static void prepare(AVCodecContext *av, const struct encoder_setup *setup, bool 
 }
 
 const struct video_hardware d3d11 = {
-    .name = "Direct3D 11 and Media Foundation", .decodes = decodes, .device = AV_HWDEVICE_TYPE_D3D11VA, .pictures = AV_PIX_FMT_D3D11, .encoder = encoder, .prepare = prepare,
+    .name = "Direct3D 11 and Media Foundation", .decodes = decodes, .device = AV_HWDEVICE_TYPE_D3D11VA, .device_name = device_name, .pictures = AV_PIX_FMT_D3D11,
+    .encoder = encoder, .prepare = prepare,
 };

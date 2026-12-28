@@ -1,0 +1,106 @@
+--- a/libavcodec/v4l2_context.h	2026-12-29 03:46:50
++++ b/libavcodec/v4l2_context.h	2026-12-29 03:47:06
+@@ -88,6 +88,12 @@
+     int streamon;
+ 
+     /**
++     * The driver goes on only when this queue is begun again, which is to happen as soon as
++     * what is done has been taken out of it.
++     */
++    int restart;
++
++    /**
+      *  Either no more buffers available or an unrecoverable error was notified
+      *  by the V4L2 kernel driver: once set the context has to be exited.
+      */
+--- a/libavcodec/v4l2_context.c	2026-12-29 03:46:50
++++ b/libavcodec/v4l2_context.c	2026-12-29 03:47:28
+@@ -174,6 +174,38 @@
+  * returns 1 if reinit was successful, negative if it failed
+  * returns 0 if reinit was not executed
+  */
++/* The decoder of the Raspberry Pi 4 and older says that a source has changed when it is only the
++ * colors, and does nothing at V4L2_DEC_CMD_START (raspberrypi/linux#7691). */
++#ifndef V4L2_RESTARTS
++#define V4L2_RESTARTS "bcm2835-codec"
++#endif
++static int v4l2_needs_restart(V4L2m2mContext *s)
++{
++    struct v4l2_capability cap = { 0 };
++
++    return !ioctl(s->fd, VIDIOC_QUERYCAP, &cap) && !strncmp(cap.driver, V4L2_RESTARTS, sizeof(cap.driver));
++}
++
++static void v4l2_restart(V4L2Context *ctx)
++{
++    struct pollfd pfd = { .events = POLLIN | POLLRDNORM, .fd = ctx_to_m2mctx(ctx)->fd };
++
++    if (poll(&pfd, 1, 0) > 0 && pfd.revents & (POLLIN | POLLRDNORM))
++        return;
++
++    ctx->restart = 0;
++    if (ff_v4l2_context_set_status(ctx, VIDIOC_STREAMOFF))
++        return;
++    for (int i = 0; i < ctx->num_buffers; i++) {
++        if (ctx->buffers[i].status == V4L2BUF_IN_DRIVER)
++            ctx->buffers[i].status = V4L2BUF_AVAILABLE;
++        if (ctx->buffers[i].status == V4L2BUF_AVAILABLE)
++            ff_v4l2_buffer_enqueue(&ctx->buffers[i]);
++    }
++    if (ff_v4l2_context_set_status(ctx, VIDIOC_STREAMON))
++        av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_STREAMON\n", ctx->name);
++}
++
+ static int v4l2_handle_event(V4L2Context *ctx)
+ {
+     V4L2m2mContext *s = ctx_to_m2mctx(ctx);
+@@ -207,6 +239,7 @@
+         s->capture.sample_aspect_ratio = v4l2_get_sar(&s->capture);
+     } else {
+         v4l2_start_decode(ctx);
++        s->capture.restart = v4l2_needs_restart(s);
+         return 0;
+     }
+ 
+@@ -278,6 +311,9 @@
+     };
+     int i, ret;
+ 
++    if (ctx->restart && ctx->buffers)
++        v4l2_restart(ctx);
++
+     if (!V4L2_TYPE_IS_OUTPUT(ctx->type) && ctx->buffers) {
+         for (i = 0; i < ctx->num_buffers; i++) {
+             if (ctx->buffers[i].status == V4L2BUF_IN_DRIVER)
+@@ -319,7 +355,7 @@
+         ret = poll(&pfd, 1, timeout);
+         if (ret > 0)
+             break;
+-        if (errno == EINTR)
++        if (ret < 0 && errno == EINTR)
+             continue;
+         return NULL;
+     }
+@@ -652,8 +688,9 @@
+      * blocks until:
+      *  1. encoded packet available
+      *  2. an input buffer ready to be dequeued
++     *  3. a while has passed: a driver may never give anything
+      */
+-    avbuf = v4l2_dequeue_v4l2buf(ctx, -1);
++    avbuf = v4l2_dequeue_v4l2buf(ctx, 200);
+     if (!avbuf) {
+         if (ctx->done)
+             return AVERROR_EOF;
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -172,7 +172,8 @@
+     }
+ 
+ dequeue:
+-    return ff_v4l2_context_dequeue_frame(capture, frame, -1);
++    /* not for ever: a driver may never give anything */
++    return ff_v4l2_context_dequeue_frame(capture, frame, 200);
+ fail:
+     av_packet_unref(&s->buf_pkt);
+     return ret;

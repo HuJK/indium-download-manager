@@ -6,13 +6,22 @@
 //   videotest encode          only the last of that
 //   videotest FILE...         decodes .ivf, .h264 and .hevc files (the last two with access unit delimiters) both ways
 //
-// INDIUM_VIDEO_HARDWARE=NAME  only that one of the ways there are (videohardware.c). Ends with 1 when something was wrong; that
+// It begins with the graphics cards there are. INDIUM_VIDEO_LOG=1 says why something is not used, and 2 also which card and driver
+// does it. INDIUM_VIDEO_HARDWARE=NAME  only that one of the ways there are (videohardware.c). Ends with 1 when something was wrong; that
 // there is no hardware is not wrong.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <libavutil/log.h>
 #include <libavutil/time.h>
+#ifdef _WIN32
+#define COBJMACROS
+#include <initguid.h>
+#include <dxgi.h>
+// Windows' shells leave a * to the program.
+int _dowildcard = -1;
+#endif
 #include "video.h"
 
 #define WIDTH 1280
@@ -20,7 +29,7 @@
 #define COUNT 90
 
 struct stream { uint32_t coded; uint8_t *bytes; size_t size, room; size_t *ends; int count; };
-struct pictures { uint64_t *sums; int count, kept; uint8_t *first; double seconds; char by[64], begun[64]; struct picture is; };
+struct pictures { uint64_t *sums; int count, kept; uint8_t *first, *all; size_t *ends, size, room; double seconds; char by[64], begun[64]; struct picture is; };
 
 static int wrong;
 
@@ -127,6 +136,13 @@ static bool decode(const struct stream *s, bool hardware, struct pictures *out, 
             spent += av_gettime_relative() - begin;
             out->sums = realloc(out->sums, (size_t)(out->count + 1) * sizeof(uint64_t));
             out->sums[out->count] = sum(14695981039346656037u + (uint64_t)p.width * 65536 + (uint64_t)p.height, memory, luma + luma / 2);
+            if (!keep) {
+                if (out->size + luma + luma / 2 > out->room) out->all = realloc(out->all, out->room = (out->size + luma + luma / 2) * 2);
+                memcpy(out->all + out->size, memory, luma + luma / 2);
+                out->size += luma + luma / 2;
+                out->ends = realloc(out->ends, (size_t)(out->count + 1) * sizeof(size_t));
+                out->ends[out->count] = out->size;
+            }
             if (keep && size <= (size_t)WIDTH * HEIGHT * 2 && out->count < COUNT) {
                 if (!out->first) out->first = malloc((size_t)COUNT * WIDTH * HEIGHT);
                 memcpy(out->first + (size_t)out->kept++ * WIDTH * HEIGHT, memory, (size_t)WIDTH * HEIGHT);
@@ -143,6 +159,21 @@ static bool decode(const struct stream *s, bool hardware, struct pictures *out, 
     return true;
 }
 
+// How far a picture is from the same one: the largest difference, and at how many points there is one. -1: it has another size.
+static int distance(const struct pictures *a, const struct pictures *b, int k, bool deep, int *points) {
+    size_t const from = k ? a->ends[k - 1] : 0, other = k ? b->ends[k - 1] : 0, size = a->ends[k] - from;
+    if (size != b->ends[k] - other) return -1;
+    int largest = 0;
+    *points = 0;
+    for (size_t i = 0; i < size; i += deep ? 2 : 1) {
+        const uint8_t *p = a->all + from + i, *q = b->all + other + i;
+        int const d = deep ? abs((p[0] | p[1] << 8) - (q[0] | q[1] << 8)) >> 6 : abs(*p - *q);
+        if (d) ++*points;
+        if (d > largest) largest = d;
+    }
+    return largest;
+}
+
 static void compare(const struct stream *s, const char *what) {
     struct pictures with, without;
     bool const has = decode(s, true, &with, false), can = decode(s, false, &without, false);
@@ -151,18 +182,29 @@ static void compare(const struct stream *s, const char *what) {
         return;
     }
     bool const is_hardware = strcmp(with.by, without.by) != 0 || strcmp(with.begun, without.begun) != 0;
-    int others = 0;
-    for (int i = 0; i < with.count && i < without.count; i++) others += with.sums[i] != without.sums[i];
+    int others = 0, largest = 0, most = 0;
+    for (int i = 0; i < with.count && i < without.count; i++) {
+        if (with.sums[i] == without.sums[i]) continue;
+        int points = 0;
+        int const far = distance(&with, &without, i, with.is.depth > 8, &points);
+        others++;
+        largest = far < 0 || largest < 0 ? -1 : far > largest ? far : largest;
+        if (points > most) most = points;
+    }
     bool const same = with.count == without.count && !others;
-    // Only MPEG-2 leaves the last bit to the decoder.
-    if (!same && (s->coded != PIX_MPEG2 || with.count != without.count)) wrong = 1;
+    // One less or more is nothing to see: MPEG-2 leaves the last bit to the decoder, and the Raspberry Pi 4 makes everything
+    // below 16, which is black already, one less.
+    bool const near = with.count == without.count && (largest == 1 || (largest > 1 && s->coded == PIX_MPEG2));
+    if (!same && !near) wrong = 1;
     printf("%s, %dx%d, %d bits: decoded by %s, %d pictures at %.0f/s", what, with.is.width, with.is.height, with.is.depth, with.begun, with.count, with.count / with.seconds);
     if (strcmp(with.begun, with.by) != 0) printf(", taken over by %s", with.by);
     if (!is_hardware) printf(" (no hardware)\n");
     else if (same) printf(", the same as without (%.0f/s): ok\n", without.count / without.seconds);
-    else printf(", %d of %d differ from without%s\n", others + abs(with.count - without.count), without.count, s->coded == PIX_MPEG2 ? "" : ": WRONG");
-    free(with.sums);
-    free(without.sums);
+    else if (near) printf(", as without (%.0f/s) but for the last bit, in %d of %d, at %d points at most, by %d: ok\n", without.count / without.seconds, others, without.count, most, largest);
+    else if (largest < 0) printf(", %d pictures of %d, and not all of the same size: WRONG\n", with.count, without.count);
+    else printf(", %d of %d differ from without, by up to %d: WRONG\n", others + abs(with.count - without.count), without.count, largest);
+    free(with.sums), free(with.all), free(with.ends);
+    free(without.sums), free(without.all), free(without.ends);
 }
 
 static void self_test(uint32_t coded, bool decodes) {
@@ -237,8 +279,63 @@ static struct stream *load(const char *path) {
     return s;
 }
 
+// What there is, for whoever reads the rest.
+static void say_cards(void) {
+#if defined(_WIN32)
+    HMODULE const library = LoadLibraryA("dxgi.dll");
+    HRESULT (WINAPI *create)(REFIID, void **) = library ? (HRESULT (WINAPI *)(REFIID, void **))(void (*)(void))GetProcAddress(library, "CreateDXGIFactory1") : NULL;
+    IDXGIFactory1 *factory;
+    if (!create || FAILED(create(&IID_IDXGIFactory1, (void **)&factory))) return;
+    IDXGIAdapter1 *card;
+    for (UINT i = 0; IDXGIFactory1_EnumAdapters1(factory, i, &card) == S_OK; i++) {
+        DXGI_ADAPTER_DESC1 is;
+        LARGE_INTEGER driver = {0};
+        if (SUCCEEDED(IDXGIAdapter1_GetDesc1(card, &is))) {
+            IDXGIAdapter1_CheckInterfaceSupport(card, &IID_IDXGIDevice, &driver);
+            printf("card %u: %ls (%04x:%04x), driver %u.%u.%u.%u%s\n", i, is.Description, is.VendorId, is.DeviceId, HIWORD(driver.HighPart), LOWORD(driver.HighPart), HIWORD(driver.LowPart),
+                   LOWORD(driver.LowPart), is.Flags & DXGI_ADAPTER_FLAG_SOFTWARE ? ", software" : "");
+        }
+        IDXGIAdapter1_Release(card);
+    }
+    IDXGIFactory1_Release(factory);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    for (int i = 128; i < 136; i++) {
+        char path[64], line[128], driver[64] = "?", id[64] = "?";
+        snprintf(path, sizeof(path), "/sys/class/drm/renderD%d/device/uevent", i);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        while (fgets(line, sizeof(line), f)) sscanf(line, "DRIVER=%63s", driver), sscanf(line, "PCI_ID=%63s", id);
+        fclose(f);
+        snprintf(path, sizeof(path), "/dev/dri/renderD%d", i);
+        f = fopen(path, "r+");
+        printf("card %s: %s, driver %s%s\n", path, id, driver, f ? "" : ", which this user may not open");
+        if (f) fclose(f);
+    }
+    char line[256];
+    FILE *f = fopen("/proc/driver/nvidia/version", "r");
+    if (f && fgets(line, sizeof(line), f)) printf("%s", line);
+    if (f) fclose(f);
+    // Cameras are among them, too.
+    for (int i = 0; i < 64; i++) {
+        char path[64];
+        snprintf(path, sizeof(path), "/sys/class/video4linux/video%d/name", i);
+        if (!(f = fopen(path, "r"))) continue;
+        bool const has = fgets(line, sizeof(line), f) != NULL;
+        fclose(f);
+        line[strcspn(line, "\n")] = 0;
+        snprintf(path, sizeof(path), "/dev/video%d", i);
+        f = fopen(path, "r+");
+        printf("card %s: %s%s\n", path, has ? line : "?", f ? "" : ", which this user may not open");
+        if (f) fclose(f);
+    }
+#endif
+}
+
 int main(int count, char **names) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    const char *log = getenv("INDIUM_VIDEO_LOG");
+    if (log && atoi(log) > 1) av_log_set_level(AV_LOG_VERBOSE);
+    say_cards();
     bool const only_encodes = count == 2 && strcmp(names[1], "encode") == 0;
     for (int i = 1; i < count && !only_encodes; i++) {
         struct stream *s = load(names[i]);
