@@ -6,13 +6,22 @@
 //   videotest encode          only the last of that
 //   videotest FILE...         decodes .ivf, .h264 and .hevc files (the last two with access unit delimiters) both ways
 //
-// INDIUM_VIDEO_HARDWARE=NAME  only that one of the ways there are (videohardware.c). Ends with 1 when something was wrong; that
+// It begins with the graphics cards there are. INDIUM_VIDEO_LOG=1 says why something is not used, and 2 also which card and driver
+// does it. INDIUM_VIDEO_HARDWARE=NAME  only that one of the ways there are (videohardware.c). Ends with 1 when something was wrong; that
 // there is no hardware is not wrong.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <libavutil/log.h>
 #include <libavutil/time.h>
+#ifdef _WIN32
+#define COBJMACROS
+#include <initguid.h>
+#include <dxgi.h>
+// Windows' shells leave a * to the program.
+int _dowildcard = -1;
+#endif
 #include "video.h"
 
 #define WIDTH 1280
@@ -237,8 +246,50 @@ static struct stream *load(const char *path) {
     return s;
 }
 
+// What there is, for whoever reads the rest.
+static void say_cards(void) {
+#if defined(_WIN32)
+    HMODULE const library = LoadLibraryA("dxgi.dll");
+    HRESULT (WINAPI *create)(REFIID, void **) = library ? (HRESULT (WINAPI *)(REFIID, void **))(void (*)(void))GetProcAddress(library, "CreateDXGIFactory1") : NULL;
+    IDXGIFactory1 *factory;
+    if (!create || FAILED(create(&IID_IDXGIFactory1, (void **)&factory))) return;
+    IDXGIAdapter1 *card;
+    for (UINT i = 0; IDXGIFactory1_EnumAdapters1(factory, i, &card) == S_OK; i++) {
+        DXGI_ADAPTER_DESC1 is;
+        LARGE_INTEGER driver = {0};
+        if (SUCCEEDED(IDXGIAdapter1_GetDesc1(card, &is))) {
+            IDXGIAdapter1_CheckInterfaceSupport(card, &IID_IDXGIDevice, &driver);
+            printf("card %u: %ls (%04x:%04x), driver %u.%u.%u.%u%s\n", i, is.Description, is.VendorId, is.DeviceId, HIWORD(driver.HighPart), LOWORD(driver.HighPart), HIWORD(driver.LowPart),
+                   LOWORD(driver.LowPart), is.Flags & DXGI_ADAPTER_FLAG_SOFTWARE ? ", software" : "");
+        }
+        IDXGIAdapter1_Release(card);
+    }
+    IDXGIFactory1_Release(factory);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    for (int i = 128; i < 136; i++) {
+        char path[64], line[128], driver[64] = "?", id[64] = "?";
+        snprintf(path, sizeof(path), "/sys/class/drm/renderD%d/device/uevent", i);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        while (fgets(line, sizeof(line), f)) sscanf(line, "DRIVER=%63s", driver), sscanf(line, "PCI_ID=%63s", id);
+        fclose(f);
+        snprintf(path, sizeof(path), "/dev/dri/renderD%d", i);
+        f = fopen(path, "r+");
+        printf("card %s: %s, driver %s%s\n", path, id, driver, f ? "" : ", which this user may not open");
+        if (f) fclose(f);
+    }
+    char line[256];
+    FILE *f = fopen("/proc/driver/nvidia/version", "r");
+    if (f && fgets(line, sizeof(line), f)) printf("%s", line);
+    if (f) fclose(f);
+#endif
+}
+
 int main(int count, char **names) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    const char *log = getenv("INDIUM_VIDEO_LOG");
+    if (log && atoi(log) > 1) av_log_set_level(AV_LOG_VERBOSE);
+    say_cards();
     bool const only_encodes = count == 2 && strcmp(names[1], "encode") == 0;
     for (int i = 1; i < count && !only_encodes; i++) {
         struct stream *s = load(names[i]);
