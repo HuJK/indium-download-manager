@@ -41,6 +41,24 @@ final class PreinstalledPluginsTests: XCTestCase {
         XCTAssertFalse(start().isEnabled("official/web"), "off stays off")
     }
 
+    /// The app's files are root's where it is installed for everybody, and who uses it is not root.
+    func testSomebodyElsesFolders() throws {
+        #if os(Linux)
+        let folder = bundled.appendingPathComponent("web/pages/more", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("a page".utf8).write(to: folder.appendingPathComponent("one.html"))
+        try XCTSkipUnless(geteuid() == 0, "only root can give a folder to somebody else")
+        for path in ["pages", "pages/more"] { XCTAssertEqual(chown(bundled.appendingPathComponent("web/\(path)").path, 12345, 12345), 0) }
+        let there = try XCTUnwrap(start().plugin("official/web")).directory
+        XCTAssertEqual(try String(contentsOf: there.appendingPathComponent("pages/more/one.html"), encoding: .utf8), "a page")
+        for path in ["pages", "pages/more"] {
+            XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: there.appendingPathComponent(path).path)[.ownerAccountID] as? Int, 0, "as root, Foundation would have given it away; as anybody else, failed")
+        }
+        #else
+        throw XCTSkip("of Linux")
+        #endif
+    }
+
     func testOneTheUserRemovedStaysAway() throws {
         try start().uninstall("official/web")
         XCTAssertEqual(versions(start()), ["official/media": "0.3.0"])
