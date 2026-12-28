@@ -311,7 +311,8 @@ public final class WebPortCases {
     }
 
     private func wait(_ what: String, _ done: @MainActor () -> Bool) async throws {
-        for _ in 0..<500 {
+        // (A browser that starts writes hundreds of files, which takes half a minute while the computer builds something.)
+        for _ in 0..<3000 {
             if done() { return }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }

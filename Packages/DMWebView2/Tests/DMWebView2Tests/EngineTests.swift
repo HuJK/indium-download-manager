@@ -64,7 +64,8 @@ final class EngineTests: XCTestCase {
 
     override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
 
-    private func wait(_ what: String, seconds: Double = 8, _ done: @MainActor () -> Bool) async throws {
+    /// (A browser that starts writes hundreds of files, which takes half a minute while the computer builds something.)
+    private func wait(_ what: String, seconds: Double = 60, _ done: @MainActor () -> Bool) async throws {
         for _ in 0..<Int(seconds * 50) {
             if done() { return }
             try await Task.sleep(nanoseconds: 20_000_000)
@@ -87,7 +88,7 @@ final class EngineTests: XCTestCase {
         func goes(_ script: String, _ wanted: String, line: UInt = #line) async throws {
             ear.asked = []
             page.run(script, in: .page, frame: nil)
-            do { try await wait(wanted, seconds: 3) { !self.ear.asked.isEmpty } } catch { XCTFail("\(error)", line: line) }
+            do { try await wait(wanted, seconds: 15) { !self.ear.asked.isEmpty } } catch { XCTFail("\(error)", line: line) }
             XCTAssertEqual(ear.asked.first, wanted, line: line)
             try await Task.sleep(nanoseconds: 150_000_000)
         }
@@ -100,7 +101,8 @@ final class EngineTests: XCTestCase {
         try await goes("near.contentDocument.getElementById('in').click()", "/in-near frame")
         try await goes("near.contentWindow.location = '/set-near'", "/set-near frame")
         try await goes("far.contentWindow.location = '/set-far'", "/set-far frame")
-        try await goes("far.src = 'http://localhost:' + location.port + '/far'", "/far frame")
+        try await goes("far.onload = () => { document.title = 'far is there' }; far.src = 'http://localhost:' + location.port + '/far'", "/far frame")
+        try await wait("what listens in it") { page.title == "far is there" }
         try await goes("far.contentWindow.postMessage('', '*')", "/far-self frame")
         try await goes("const f = document.createElement('iframe'); f.src = '/new'; document.body.append(f)", "/new frame")
         try await goes("const box = document.createElement('div'); document.body.append(box); const g = document.createElement('iframe'); g.src = '/new'; box.attachShadow({ mode: 'closed' }).append(g)", "/new frame")
