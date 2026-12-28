@@ -101,7 +101,7 @@ Linux 自己的程式碼：
 
 - Flatpak 的來源：
   - `flatpak-source.sh 資料夾 網址 金鑰 檔案…` 產生 `repo/`、`indium.flatpakrepo`（來源）、`indium.flatpakref`（按一下就安裝），資料夾整個放上網站就行。再跑一次會加上新版本，保留最近三版；更新只抓不同的部分。
-  - 一種處理器一個版本約 155 MB。發佈用的 `.flatpak` 在 `資料夾-files/`，帶著來源的網址和公鑰，直接裝這個檔案的人也收得到更新。
+  - 兩種處理器一個版本共約 265 MB；保留幾版由 `KEEP` 決定，GitHub Pages 的上限是 1 GB。發佈用的 `.flatpak` 在 `資料夾-files/`，帶著來源的網址和公鑰，直接裝這個檔案的人也收得到更新。
   - 簽章是 GPG。金鑰換掉的話，加過來源的人就收不到更新，要重新加，所以一把用到底；金鑰不進 repo。
   - 軟體中心顯示的文字在 `Translations/Linux/metainfo.json`，`metainfo.py` 填進說明檔，`appstream.py` 放進來源。
 - `.rpm` 用函式庫的名稱說它要什麼，不寫套件名稱，所以同一個檔案兩邊都能裝。H.264 的解碼器只是建議安裝：使用者不要建議套件的話，影片只有聲音。
@@ -115,6 +115,8 @@ Linux 自己的程式碼：
 - 不能依賴各發行版名稱不同的函式庫：`libxml2.so.2` 在新系統改名成 `.so.16`，`libjpeg` 有 `.so.8` 和 `.so.62` 兩種。前者自己編，後者只有 Java 的 JPEG 用到，拿掉。加了新的依賴之後要跑 `installs.sh`。
 - Flatpak 裡網頁的沙盒由 Flatpak 自己做（`flatpak-spawn`），不用 bubblewrap，也不用 AppArmor 設定檔。它只看得到「下載」資料夾，其他的要由使用者在系統的視窗裡選。
 - GNOME 51 是最後一個有 WebKitGTK 4.1 的執行環境，支援到 2027 年 9 月。之後要有 GTK 4 的視窗（Nucleus 用的 Tao 還是 GTK 3）和 WebKitGTK 6.0。
+
+上次從乾淨的 checkout 整套做過：2026-12-29，x64 和 arm64。`test.sh` 各 756 項（各略過 22 項：14 項要網站的資料夾，4 項要連外面的網站，其他是 root 或這個系統上沒有意義的）、`web.sh` 各 19 項、`desktop.sh`、`probe.sh`、`gate.sh` 都過；每種安裝檔都裝過、開過、移除過。
 
 ## 函式庫
 
