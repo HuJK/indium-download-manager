@@ -9,6 +9,8 @@
 # DROP=FILE: it can be dragged from the upper left corner: "mousemove 20 20 mousedown 1", "mousemove 500 400", "mouseup 1".
 # INPUT=fcitx5|ibus: with that input method, set to Chewing: "type su3cl3" and "key Return" write two characters. Over GTK's module; on Wayland
 #   fcitx5 is reached by the window protocol.
+# VIDEO=1: with PLUGINS, the Linux environment's plug-in also encodes and decodes with /dev/video1 and /dev/video0 as it starts, and says in the
+#   app's log how many pictures. INDIUM_VAAPI_DEVICE=/dev/null pretends a graphics card, INDIUM_VIDEO_FAULT its bad driver.
 # SEED=NAME: a film of films.sh is on BitTorrent; "type MAGNET" writes its link, "again:TORRENT" opens its file.
 # APP_HOME keeps the app's data between runs; else it begins empty.
 set -euo pipefail
@@ -77,6 +79,7 @@ if [[ -n "${PLUGINS:-}" ]]; then
     if [[ -f "$INDIUM_HOME/guests/linux-fetch.zip" ]]; then
         cp -r "$INDIUM_ROOT/Samples/indium-plugin-linux-fetch" "$INDIUM_OWN/Support/Plugins/local/linux-fetch"
         cp "$INDIUM_HOME/guests/linux-fetch.zip" "$INDIUM_OWN/Support/Plugins/local/linux-fetch/overlay.zip"
+        [[ -z "${VIDEO:-}" ]] || python3 -I "$INDIUM_ROOT/LinuxApp/test/video.py" "$INDIUM_OWN/Support/Plugins/local/linux-fetch" "$INDIUM_HOME/guests/video"
     fi
 fi
 if [[ -n "${ED2K:-}" ]]; then

@@ -8,6 +8,9 @@ right() { [[ $bad != 0 ]] || echo "ok      $system: $*"; }
 useradd -m somebody; chmod 755 /root; theirs=/home/somebody/indium; mkdir -p "$theirs"/{logs,shots}
 ln -s "$INDIUM_HOME"/{src,films,media,runtime,build,guests} "$theirs/"; chown -R somebody "$theirs"
 
+# It begins itself once more, for this alone, before a graphics card does something for the first time (DMMedia's videoguard.c).
+tries() { [[ "$("$2" --try-video "d 30385056 VA-API" 2>&1)" == *"indium:done "* ]] || wrong "$1: it does not try the video hardware"; }
+
 look() { # which package, its program: a web page on Wayland, as root, whom the machine under the container lets confine it; a film on X11, as somebody
     PACKAGED="$2" WAYLAND=1 APP_LOG="$system-$1-page" timeout 90 bash "$INDIUM_HOME/src/LinuxApp/scripts/app.sh" 10 "mousemove 170 293 click 1" 1.2 "mousemove 1148 262 click 1" 12 "shot:$system-$1-page" &
     runuser -u somebody -- env "INDIUM_HOME=$theirs" "PACKAGED=$2" ED2K=tracks.mkv "APP_LOG=$system-$1-film" timeout 90 bash "$theirs/src/LinuxApp/scripts/app.sh" 10 "mousemove 1004 86 click 1" 1.5 "type ED2KLINK" 3 "mousemove 846 672 click 1" \
@@ -23,6 +26,7 @@ look() { # which package, its program: a web page on Wayland, as root, whom the 
 
 if [[ -f "$appimage" ]]; then
     ! ldconfig -p | grep libwebkit2gtk-4.1 > /dev/null || wrong "WebKitGTK is there already: that is no trial of the AppImage"
+    tries appimage "$appimage"
     look appimage "$appimage"
     right "the AppImage was started"
 fi
@@ -31,6 +35,7 @@ $get "$rpm" > /tmp/said 2>&1 || { tail -20 /tmp/said; wrong "the .rpm is not ins
 ! ldd /usr/lib/indium/Indium | grep 'not found' || wrong "libraries"
 desktop-file-validate /usr/share/applications/org.hujk.indium.desktop || wrong "its desktop file"
 for type in x-scheme-handler/{indium,magnet,ed2k} application/x-bittorrent; do XDG_DATA_DIRS=/usr/share gio mime "$type" | grep org.hujk.indium.desktop > /dev/null || wrong "not opened with it: $type"; done
+tries rpm /usr/bin/indium
 look rpm /usr/bin/indium
 with="$(rpm -qa --qf '%{NAME} %{VERSION}\n' | grep -E '^(webkit2gtk4.1|libwebkit2gtk-4_1-0) ')"
 $lose indium > /tmp/said 2>&1 || { tail -20 /tmp/said; wrong "it is not removed"; }
