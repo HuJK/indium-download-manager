@@ -43,6 +43,9 @@ strip --strip-unneeded "$to/Indium" "$to"/lib/*.so "$to"/app/native/*.so
 
 "$java/bin/jlink" --add-modules java.base,java.desktop,java.logging,java.management,java.prefs,jdk.unsupported --strip-debug --no-header-files --no-man-pages --compress zip-6 --output "$to/runtime"
 cp -L "$to/runtime/legal/java.base/LICENSE" "$to/app/files/Licenses/openjdk.txt" 2> /dev/null || cp -L /usr/share/doc/openjdk-*-jre-headless/copyright "$to/app/files/Licenses/openjdk.txt"
+# (Ubuntu built it.)
+said="$(dpkg-query -W -f '${source:Package} ${source:Version}' "$(dpkg-query -S "$java/jmods/java.base.jmod" | cut -d: -f1)")"; read -r source of <<< "$said"
+{ echo "OpenJDK, built by Ubuntu of the source package $source, version $of:"; echo "https://launchpad.net/ubuntu/+source/$source/$of"; echo; cat "$to/app/files/Licenses/openjdk.txt"; } > "$TMPDIR/openjdk.txt"; mv "$TMPDIR/openjdk.txt" "$to/app/files/Licenses/openjdk.txt"
 # Its own programs are not needed, nor its windows, sound and JPEG (which wants a libjpeg that not every system has).
 rm -rf "$to/runtime/bin" "$to"/runtime/lib/{libsplashscreen,libawt_xawt,libjawt,libjsound,libjavajpeg}.so
 

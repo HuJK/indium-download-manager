@@ -79,6 +79,10 @@ extension Bridge {
         if BuildFlavor.current.supportedEnvs.contains("linux") { items.append((L("iSH (ish-arm64 fork)"), L("Emulator and system call layer of the Linux runtime - GNU GPL version 3 + LICENSE.IOS"), "ish")) }
         items += [("Lucide", "ISC License", "lucide"), ("Inter", "SIL Open Font License 1.1", "inter"),
                   ("Swift, Kotlin, Compose Multiplatform", "Apache License 2.0", "apache"), ("ICU, libxml2", "Unicode License, MIT", "foundation"), ("compose-macos-26-ui, Nucleus", "MIT License", "mit"), ("OpenJDK", "GNU GPL version 2, with the Classpath Exception", "openjdk")]
+        #if os(Linux)
+        // An AppImage has them in it (LinuxApp/scripts/licenses.py).
+        if Bundle.app.url(forResource: "system", withExtension: "txt", subdirectory: "Licenses") != nil { items.append(("WebKitGTK, GStreamer, GTK", "GNU LGPL, GNU GPL, BSD, MIT", "system")) }
+        #endif
         return items
     }
 }

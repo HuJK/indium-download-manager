@@ -8,7 +8,7 @@
 #
 #     AppRun      starts it                    lib/       libraries of the system that is built on
 #     indium/     the program (package.sh)     webkit/    WebKitGTK's helpers       gst/, gio/, gtk/, schemas/   what is loaded by name
-#     bin/        bubblewrap, xdg-dbus-proxy
+#     bin/        bubblewrap, xdg-dbus-proxy   usr/share/doc/   the licences of what is the system's (licenses.py), which the app shows, too
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 out="$INDIUM_HOME/package"; deb="$(ls "$out"/Indium-*.deb)"; file="${deb%.deb}.AppImage"
@@ -17,23 +17,25 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 app="$work/app" system="/usr/lib/$(gcc -print-multiarch)"
 mkdir -p "$app"/{lib,bin,gst,gio,gtk,schemas}
 dpkg-deb -x "$deb" "$work/deb"; cp -r "$work/deb/usr/lib/indium" "$app/indium"
-cp -r "$system/webkit2gtk-4.1" "$app/webkit"; rm -f "$app/webkit/MiniBrowser"
+# What is the system's is written down: each has a licence.
+take() { local to="$1" one; shift; mkdir -p "$app/$to"; for one in "$@"; do cp -L "$one" "$app/$to/"; printf '%s\t%s\n' "$to/$(basename "$one")" "$(readlink -f "$one")" >> "$work/taken"; done; }
+printf 'indium/runtime\t%s\n' "$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")/jmods/java.base.jmod" > "$work/taken" # (package.sh)
+take webkit "$system"/webkit2gtk-4.1/WebKit*Process; take webkit/injected-bundle "$system"/webkit2gtk-4.1/injected-bundle/*.so
 # What WebKit plays pages' films and sound with.
 for one in app audioconvert audiofx audioparsers audiorate audioresample autodetect coreelements flac gio icydemux id3demux interleave isomp4 libav matroska mpg123 \
-    ogg opus opusparse playback pulseaudio subparse typefindfunctions videoconvertscale videofilter videoparsersbad videorate volume vorbis vpx wavparse; do cp "$system/gstreamer-1.0/libgst$one.so" "$app/gst/"; done
-cp "$(find "$system" /usr/libexec -name gst-plugin-scanner | head -1)" "$app/gst/"
-cp /usr/bin/bwrap /usr/bin/xdg-dbus-proxy "$app/bin/"
-cp "$system"/gio/modules/lib{giognutls,giolibproxy,giognomeproxy,dconfsettings}.so "$app/gio/"
-cp "$system"/gtk-3.0/3.0.0/immodules/im-{wayland,xim,ibus,fcitx5}.so "$app/gtk/" 2> /dev/null || true
-[[ -f "$app/gtk/im-ibus.so" && -f "$app/gtk/im-fcitx5.so" ]] || echo "(without ibus-gtk3 and fcitx5-frontend-gtk3 here, it takes input methods only by the system's window protocol)"
+    ogg opus opusparse playback pulseaudio subparse typefindfunctions videoconvertscale videofilter videoparsersbad videorate volume vorbis vpx wavparse; do take gst "$system/gstreamer-1.0/libgst$one.so"; done
+take gst "$(find "$system" /usr/libexec -name gst-plugin-scanner | head -1)"
+take bin /usr/bin/bwrap /usr/bin/xdg-dbus-proxy
+take gio "$system"/gio/modules/lib{giognutls,giolibproxy,giognomeproxy,dconfsettings}.so
+take gtk "$system"/gtk-3.0/3.0.0/immodules/im-{wayland,xim,ibus,fcitx5}.so
 # (Where a system has no such settings, the first who asks for them would end the program.)
-cp /usr/share/glib-2.0/schemas/org.{gtk.Settings,gnome.desktop,gnome.system}.*.xml "$app/schemas/"; glib-compile-schemas "$app/schemas"
+take schemas /usr/share/glib-2.0/schemas/org.{gtk.Settings,gnome.desktop,gnome.system}.*.xml; glib-compile-schemas "$app/schemas"
 
 # The libraries, but those that every desktop has and that have to fit its drivers: https://github.com/AppImageCommunity/pkg2appimage/blob/master/excludelist
 stays='^(ld-linux.*|libc|libm|libdl|libpthread|librt|libresolv|libutil|libmvec|libanl|libnss_.*|libstdc\+\+|libgcc_s|libGL|libEGL|libGLX|libGLdispatch|libOpenGL|libGLESv2|libdrm|libgbm|libglapi|libX11|libX11-xcb|libxcb|libwayland-client|libasound|libfontconfig|libfreetype|libharfbuzz|libfribidi|libexpat|libz|libgpg-error|libcom_err|libuuid|libp11-kit|libICE|libSM)\.so'
 LD_LIBRARY_PATH="$app/indium/lib:$app/indium/runtime/lib:$app/indium/runtime/lib/server" ldd "$app"/indium/{Indium,lib/*.so,app/web-process/*.so,app/native/*.so} "$app"/webkit/WebKit* "$app"/webkit/injected-bundle/*.so "$app"/bin/* \
     "$app"/{gst,gio,gtk}/* 2> /dev/null | awk '/=> \// {print $3}' | grep "^/\(usr/\)\?lib/" | sort -u > "$work/all"
-while read -r one; do grep -qE "$stays" <<< "$(basename "$one")" || cp -Lu "$one" "$app/lib/"; done < "$work/all"
+while read -r one; do grep -qE "$stays" <<< "$(basename "$one")" || take lib "$one"; done < "$work/all"
 # Each finds the others by itself, so that no variable has to say it, which other programs would get, too.
 way() { local to="$1"; shift; patchelf --force-rpath --set-rpath "$to" "$@"; }
 chmod -R u+w "$app"
@@ -47,6 +49,7 @@ gcc -std=gnu17 -Wall -Wextra -O2 -fPIC -shared -s "-DWEBKIT_PLACE=\"$system/webk
 "$system/libgtk-3-0t64/gtk-query-immodules-3.0" "$app"/gtk/*.so 2> /dev/null | sed "s#$app#@HERE@#" > "$app/gtk/immodules"
 install -m 755 "$INDIUM_ROOT/LinuxApp/desktop/AppRun" "$app/AppRun"
 cp "$work/deb/usr/share/applications/org.hujk.indium.desktop" "$app/"; cp "$work/deb/usr/share/icons/hicolor/256x256/apps/org.hujk.indium.png" "$app/"; ln -s org.hujk.indium.png "$app/.DirIcon"
+python3 -I "$INDIUM_ROOT/LinuxApp/scripts/licenses.py" "$app" "$work/taken" "$INDIUM_ROOT/LinuxApp/licenses/appimage-runtime.txt"
 mkdir -p "$app/usr/share/metainfo"; cp "$work/deb/usr/share/metainfo/org.hujk.indium.metainfo.xml" "$app/usr/share/metainfo/"
 
 mksquashfs "$app" "$work/image" -root-owned -noappend -no-progress -comp zstd -Xcompression-level 19 -b 1M > "$work/log" 2>&1 || { tail -5 "$work/log"; exit 1; }

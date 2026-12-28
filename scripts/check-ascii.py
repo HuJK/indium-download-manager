@@ -16,7 +16,7 @@ Left out:
 import os, re, subprocess, sys
 
 ROOT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LEFT_OUT = re.compile(r"(^|/)(Translations|locales)/|\.md$|^docs/|^site/content/|^App/Licenses/|^(Desktop/App|Android/app)/licenses/|/CQuickJS/")
+LEFT_OUT = re.compile(r"(^|/)(Translations|locales)/|\.md$|^docs/|^site/content/|^App/Licenses/|^(Desktop/App|Android/app|LinuxApp)/licenses/|/CQuickJS/")
 BAD = re.compile(rb"[^\t\n\r\x20-\x7e]")
 
 

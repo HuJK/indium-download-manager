@@ -66,6 +66,7 @@ else miss "Swift in $SWIFT_HOME (SWIFT_HOME)"; fi
 # On Debian and Ubuntu.
 packages=(build-essential cmake ninja-build meson pkg-config patch python3 rsync zip unzip curl xz-utils openjdk-21-jdk-headless
     libgtk-3-dev libsecret-1-dev libwebkit2gtk-4.1-dev libssl-dev libsqlite3-dev zlib1g-dev libxext-dev
+    gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav ibus-gtk3 fcitx5-frontend-gtk3
     fakeroot dpkg-dev rpm patchelf squashfs-tools imagemagick desktop-file-utils flatpak appstream gnupg
     xvfb xdotool sway grim dbus-daemon gnome-keyring libwayland-dev libxkbcommon-dev)
 if command -v dpkg-query > /dev/null; then

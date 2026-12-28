@@ -111,6 +111,8 @@ Linux 自己的程式碼：
   - Ubuntu 只准有名字的程式關住網頁，所以在 Ubuntu 上，AppImage 和 `.tar.xz` 一樣沒有沙盒。
   - 要有 FUSE 才能直接開；沒有的話加 `--appimage-extract-and-run`。
   - 裡面的 WebKitGTK 不會跟著系統更新，它有安全更新時要重做一份。
+  - 裡面有兩百多個 Ubuntu 套件的檔案。`licenses.py` 把每個套件的授權聲明和原始碼網址收進去（`usr/share/doc`，app 的「開放原始碼授權」也看得到）；有檔案找不到聲明就不做。
+    AppImage 開頭那段程式的授權在 `LinuxApp/licenses/appimage-runtime.txt`，換版本時要一起看。
 - 安裝檔要用一般使用者開來試，不能只用 root：裝好的檔案是 root 的，有些錯只有別人會遇到。
 - 不能依賴各發行版名稱不同的函式庫：`libxml2.so.2` 在新系統改名成 `.so.16`，`libjpeg` 有 `.so.8` 和 `.so.62` 兩種。前者自己編，後者只有 Java 的 JPEG 用到，拿掉。加了新的依賴之後要跑 `installs.sh`。
 - Flatpak 裡網頁的沙盒由 Flatpak 自己做（`flatpak-spawn`），不用 bubblewrap，也不用 AppArmor 設定檔。它只看得到「下載」資料夾，其他的要由使用者在系統的視窗裡選，或拖進視窗（經過檔案傳遞入口，`support.c` 的 `indium_drops_by_portal`；檔案管理員要支援，GNOME 和 KDE 的都有）。
