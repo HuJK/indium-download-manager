@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -37,8 +36,7 @@ import org.hujk.indium.t
 /** The settings: what can be set on the left, with every plug-in that has settings; the page of it on the right. */
 @Composable
 fun SettingsWindow(settings: SettingsScreen) = Box(Modifier.fillMaxSize()) {
-    val isFront = inFront
-    LaunchedEffect(isFront) { Core.send("front", "window" to "settings", "on" to isFront) }
+    SaysWhenInFront("settings")
     val pages = Core.places?.settings.orEmpty()
     val form = Core.pages[pages.lastOrNull()]
     Scaffold(sidebarWidth = ColumnWidth.Fixed(200.dp), sidebar = {
