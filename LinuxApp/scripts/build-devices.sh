@@ -5,8 +5,7 @@
 # The archives (its SOURCES and LINUX_SOURCES) have to be in $INDIUM_HOME/downloads; nothing is fetched.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-MEDIA="$INDIUM_ROOT/Packages/DMMedia" work="$INDIUM_HOME/build/devices" platform=linux-x64
-[[ "$(uname -m)" == x86_64 ]] || platform=linux-arm64
+MEDIA="$INDIUM_ROOT/Packages/DMMedia" work="$INDIUM_HOME/build/devices" platform="linux-$INDIUM_CPU"
 export CACHE="$INDIUM_HOME/downloads" WORK="$work" CC=gcc CXX=g++
 for archive in $(sed -n '/^[A-Z_]*SOURCES=(/,/^)/p; /^NASM_SOURCE=/p' "$MEDIA/build-platform.sh" | awk '/https:/ {print $2}'); do
     [[ -f "$CACHE/$archive" ]] || { echo "$archive is not in $CACHE"; exit 1; }

@@ -56,7 +56,7 @@ if [[ "${PACKAGED:-}" == flatpak ]]; then
 elif [[ -n "${PACKAGED:-}" ]]; then
     # What the user gets: it finds its parts itself.
     program="$work/deb/usr/bin/indium"
-    dpkg-deb -x "$INDIUM_HOME"/package/indium_*.deb "$work/deb"
+    dpkg-deb -x "$INDIUM_HOME"/package/Indium-*.deb "$work/deb"
     unset INDIUM_WEB_PROCESS INDIUM_JAVA INDIUM_SCREENS INDIUM_FILES
 fi
 # "URL" in a step is an address of this server's; it also has the films that films.sh makes.

@@ -57,8 +57,9 @@ Linux 自己的程式碼：
 | `build-wasm.sh`、`build-ed2k.sh` | 編 `libindium_wasm.so`、`libindiumed2k.so`：Rust 在 Mac 上交叉編譯，開發機連結 |
 | `build-environment.sh` | 編插件的 Linux 環境 `libindium_linux.so`（`Linux/` 加上 iSH 的分支） |
 | `build-devices.sh` | 編 Linux 環境裡 `/dev/video*` 後面的 `libindium_media.so`（`Packages/DMMedia/build-platform.sh`） |
-| `package.sh` | 做 `.deb` 和 `.tar.xz`（`$INDIUM_HOME/package`） |
-| `flatpak.sh` | 用 `.deb` 的內容做 `.flatpak`，並裝進 `$INDIUM_HOME/flatpak`；壓縮要兩分鐘左右 |
+| `package.sh` | 做 `.deb` 和 `.tar.xz`（`$INDIUM_HOME/package`）；檔名都是 `Indium-版本-linux-x64` 或 `-arm64` |
+| `flatpak.sh` | 用 `.deb` 的內容做試用的 `.flatpak`（沒有簽章，不會更新），並裝進 `$INDIUM_HOME/flatpak`；壓縮要兩分鐘左右 |
+| `flatpak-source.sh` | 把兩種處理器的 `.flatpak` 放進一個簽章過的來源（一個能放上網站的資料夾），並輸出發佈用的 `.flatpak` |
 | `installs.sh` | `.deb` 裝不裝得起來：在丟得掉的檢視裡真的裝一次；Debian、Ubuntu 的其他版本拿它們的套件清單問 apt |
 | `sanitize.sh 套件` | 執行緒檢查器，跑 8 輪 |
 | `guests.sh` | 交叉編譯測試要在容器裡跑的 Go 程式 |
@@ -89,6 +90,11 @@ Linux 自己的程式碼：
 | `.deb` | Debian 13、Ubuntu 24.04 以後 | 系統套件，apt 會一起裝 |
 | `.tar.xz` | 其他用 glibc 2.39 以後的 | 系統套件，要自己裝；從 `bin/indium` 啟動，缺了會說 |
 
+- Flatpak 的來源：
+  - `flatpak-source.sh 資料夾 網址 金鑰 檔案…` 產生 `repo/`、`indium.flatpakrepo`（來源）、`indium.flatpakref`（按一下就安裝），資料夾整個放上網站就行。再跑一次會加上新版本，保留最近三版；更新只抓不同的部分。
+  - 一種處理器一個版本約 155 MB。發佈用的 `.flatpak` 在 `資料夾-files/`，帶著來源的網址和公鑰，直接裝這個檔案的人也收得到更新。
+  - 簽章是 GPG。金鑰換掉的話，加過來源的人就收不到更新，要重新加，所以一把用到底；金鑰不進 repo。
+  - 軟體中心顯示的文字在 `Translations/Linux/metainfo.json`，`metainfo.py` 填進說明檔，`appstream.py` 放進來源。
 - 不能依賴各發行版名稱不同的函式庫：`libxml2.so.2` 在新系統改名成 `.so.16`，`libjpeg` 有 `.so.8` 和 `.so.62` 兩種。前者自己編，後者只有 Java 的 JPEG 用到，拿掉。加了新的依賴之後要跑 `installs.sh`。
 - Flatpak 裡網頁的沙盒由 Flatpak 自己做（`flatpak-spawn`），不用 bubblewrap，也不用 AppArmor 設定檔。它只看得到「下載」資料夾，其他的要由使用者在系統的視窗裡選。
 - GNOME 51 是最後一個有 WebKitGTK 4.1 的執行環境，支援到 2027 年 9 月。之後要有 GTK 4 的視窗（Nucleus 用的 Tao 還是 GTK 3）和 WebKitGTK 6.0。

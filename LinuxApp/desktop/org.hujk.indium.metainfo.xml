@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What software centers show. metainfo.py adds the texts (Translations/Linux/metainfo.json), the version and its day. -->
+<component type="desktop-application">
+  <id>org.hujk.indium</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Indium</name>
+  <launchable type="desktop-id">org.hujk.indium.desktop</launchable>
+  <url type="homepage">https://indium-app.github.io/</url>
+  <url type="bugtracker">https://github.com/HuJK/indium-download-manager/issues</url>
+  <url type="vcs-browser">https://github.com/HuJK/indium-download-manager</url>
+  <developer id="org.hujk"><name>HuJK</name></developer>
+  <content_rating type="oars-1.1"/>
+  <requires><display_length compare="ge">768</display_length></requires>
+  <supports><control>pointing</control><control>keyboard</control></supports>
+  <releases><release version="VERSION" date="DATE"/></releases>
+</component>

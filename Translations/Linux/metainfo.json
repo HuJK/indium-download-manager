@@ -1,0 +1,28 @@
+{
+  "description": {
+    "de": "Indium ist ein Downloadmanager mit Browser und Plug-ins. Filme lassen sich schon während des Ladens ansehen.",
+    "en": "Indium is a download manager with a browser and plug-ins. Films can be watched while they are being downloaded.",
+    "es": "Indium es un gestor de descargas con navegador y complementos. Las películas se pueden ver mientras se descargan.",
+    "fr": "Indium est un gestionnaire de téléchargements avec un navigateur et des modules. Les films peuvent être regardés pendant leur téléchargement.",
+    "it": "Indium è un gestore di download con browser e plug-in. I film si possono guardare mentre vengono scaricati.",
+    "ja": "Indium は、ブラウザとプラグインを備えたダウンロードマネージャーです。動画はダウンロード中でも再生できます。",
+    "ko": "Indium은 브라우저와 플러그인을 갖춘 다운로드 관리자입니다. 다운로드 중에도 동영상을 볼 수 있습니다.",
+    "pt_BR": "O Indium é um gerenciador de downloads com navegador e plug-ins. Os filmes podem ser vistos enquanto são baixados.",
+    "ru": "Indium — менеджер загрузок с браузером и плагинами. Фильмы можно смотреть во время загрузки.",
+    "zh_CN": "Indium 是带浏览器和插件的下载管理器。影片可以边下载边看。",
+    "zh_TW": "Indium 是有瀏覽器和插件的下載管理器。影片可以邊下載邊看。"
+  },
+  "summary": {
+    "de": "Dateien, Streams und Inhalte von Webseiten laden",
+    "en": "Download files, streams and what is on web pages",
+    "es": "Descarga archivos, transmisiones y lo que hay en las páginas web",
+    "fr": "Télécharger des fichiers, des flux et le contenu des pages web",
+    "it": "Scarica file, streaming e contenuti delle pagine web",
+    "ja": "ファイル、ストリーム、Web ページの内容をダウンロード",
+    "ko": "파일, 스트림, 웹 페이지의 콘텐츠 다운로드",
+    "pt_BR": "Baixe arquivos, transmissões e o que há nas páginas da web",
+    "ru": "Загрузка файлов, потоков и содержимого веб-страниц",
+    "zh_CN": "下载文件、流媒体和网页里的内容",
+    "zh_TW": "下載檔案、串流和網頁裡的內容"
+  }
+}

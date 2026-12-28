@@ -11,6 +11,7 @@ set -euo pipefail
 out="$INDIUM_HOME/package" to="$INDIUM_HOME/package/indium" log="$INDIUM_HOME/logs/package.txt" screens="$INDIUM_HOME/build/screens"
 java="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 version="$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"$/\1/p' "$INDIUM_ROOT/project.yml" | head -1)" arch="$(dpkg --print-architecture)"
+file_name="Indium-$version-linux-$INDIUM_CPU"
 [[ -d "$screens/lib" ]] || { echo "the screens are not built (screens.sh)"; exit 1; }
 rm -rf "$out"; mkdir -p "$to/lib" "$to/app"
 
@@ -51,6 +52,7 @@ mkdir -p "$root/usr/lib" "$root/usr/bin" "$share/applications" "$root/DEBIAN"
 cp -r "$to" "$root/usr/lib/indium"
 ln -s ../lib/indium/Indium "$root/usr/bin/indium"
 cp "$INDIUM_ROOT/LinuxApp/desktop/org.hujk.indium.desktop" "$share/applications/"
+mkdir -p "$share/metainfo"; python3 -I "$INDIUM_ROOT/LinuxApp/scripts/metainfo.py" "$INDIUM_ROOT" "$version" "$(date -u +%F)" "$share/metainfo/org.hujk.indium.metainfo.xml"
 mkdir -p "$share/mime/packages"; cp "$INDIUM_ROOT/LinuxApp/desktop/mime.xml" "$share/mime/packages/org.hujk.indium.xml"
 mkdir -p "$root/etc/apparmor.d"; cp "$INDIUM_ROOT/LinuxApp/desktop/apparmor" "$root/etc/apparmor.d/org.hujk.indium"
 echo /etc/apparmor.d/org.hujk.indium > "$root/DEBIAN/conffiles"
@@ -67,9 +69,10 @@ for size in 48 64 128 256 512; do
 done
 # Which of the system's packages have what is linked, and those nothing is linked with: the decoders of films.
 # (Some of the screens' are in their archives.)
+natives='(x64|x86[-_]64|amd64)'; [[ $INDIUM_CPU == x64 ]] || natives='(arm64|aarch64)'
 mkdir -p "$out/debian/screens"; printf 'Source: indium\n\nPackage: indium\nArchitecture: any\n' > "$out/debian/control"
 for archive in "$to"/app/lib/*.jar; do
-    unzip -Z1 "$archive" | { grep -iE '(x64|x86[-_]64|amd64).*\.so$' || true; } | while read -r one; do unzip -qojd "$out/debian/screens" "$archive" "$one"; done
+    unzip -Z1 "$archive" | { grep -iE "$natives.*\.so\$" || true; } | while read -r one; do unzip -qojd "$out/debian/screens" "$archive" "$one"; done
 done
 depends="$(cd "$out" && dpkg-shlibdeps -O --ignore-missing-info -l"$to/lib" -l"$to/runtime/lib" -l"$to/runtime/lib/server" "$to/Indium" "$to"/lib/*.so "$to"/app/web-process/*.so "$to"/runtime/lib/*.so debian/screens/*.so 2>> "$log" | sed -n 's/^shlibs:Depends=//p')"
 rm -rf "$out/debian"
@@ -86,11 +89,11 @@ Recommends: gnome-keyring | kwalletmanager | keepassxc
 Description: Download manager
  Downloads files, streams, torrents and what is on web pages, with plug-ins.
 CONTROL
-fakeroot dpkg-deb -Zxz --build "$root" "$out/indium_${version}_$arch.deb" > /dev/null
+fakeroot dpkg-deb -Zxz --build "$root" "$out/$file_name.deb" > /dev/null
 rm -rf "$root"
 # For the others: the same folder, with what the desktop needs beside it.
 mkdir "$to/bin"; cp "$INDIUM_ROOT/LinuxApp/desktop/start" "$to/bin/indium"
 cp "$INDIUM_ROOT/LinuxApp/desktop/org.hujk.indium.desktop" "$to/"
 convert "$INDIUM_ROOT/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png" -resize 256x256 "$to/org.hujk.indium.png"
-tar -C "$out" -I 'xz -T0' -cf "$out/indium-$version-linux-$(uname -m).tar.xz" indium
+tar -C "$out" -I 'xz -T0' -cf "$out/$file_name.tar.xz" indium
 du -sh "$to" "$to"/* | sort -h | tail -8; ls -la "$out" | awk 'NR > 3 {print $5, $9}'; echo "needs: $depends"

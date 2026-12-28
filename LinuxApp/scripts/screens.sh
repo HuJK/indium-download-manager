@@ -9,7 +9,7 @@ export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
 app="$INDIUM_ROOT/Desktop/App" libraries="$INDIUM_HOME/screens/lib" kotlin="$INDIUM_HOME/kotlin" out="$INDIUM_HOME/build/screens" log="$INDIUM_HOME/logs/screens.txt"
 if [[ "${1:-}" == libraries ]]; then
     cd "$INDIUM_ROOT/LinuxApp/screens"
-    "${GRADLE:-/root/indium/gradle/bin/gradle}" --no-daemon --console=plain --project-cache-dir "$INDIUM_HOME/build/screens-gradle" names libraries "-Pout=$libraries" > "$log" 2>&1 || { tail -20 "$log"; exit 1; }
+    "${GRADLE:-/root/indium/gradle/bin/gradle}" --no-daemon --console=plain --project-cache-dir "$INDIUM_HOME/build/screens-gradle" names libraries "-Pcpu=$INDIUM_CPU" "-Pout=$libraries" > "$log" 2>&1 || { tail -20 "$log"; exit 1; }
     ! grep MISSING "$log"; ls "$libraries" | wc -l; exit
 fi
 mkdir -p "$out"
