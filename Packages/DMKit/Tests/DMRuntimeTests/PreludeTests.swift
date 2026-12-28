@@ -168,7 +168,8 @@ final class PreludeTests: XCTestCase {
     func testSubtleIsAsElsewhere() async throws {
         let folder = sourceFile(#filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/crypto")
         let expected = try JSONDecoder().decode([String].self, from: Data(contentsOf: folder.appendingPathComponent("expected.json")))
-        let value = try await host.evaluate(try String(contentsOf: folder.appendingPathComponent("subtle.js"), encoding: .utf8))
+        // (Keys of every kind, in a program that is not optimized: seconds here, and many more on a busy computer.)
+        let value = try await host.evaluate(try String(contentsOf: folder.appendingPathComponent("subtle.js"), encoding: .utf8), timeout: 180)
         let said = (value.arrayValue ?? []).map { $0.stringValue ?? "" }
         XCTAssertEqual(said.count, expected.count)
         for (said, expected) in zip(said, expected) { XCTAssertEqual(said, expected) }
