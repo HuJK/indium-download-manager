@@ -216,6 +216,9 @@ xcodebuild -project Indium.xcodeproj -scheme Indium-Full -destination 'generic/p
 
 Mac 版要用自己的開發者憑證簽名（Xcode 的 Signing 選自己的 Team），不要用「Sign to Run Locally」：那樣每次編譯都算另一個 App，macOS 會每次重問權限。
 
+Mac 完整版的 DMG：`scripts/build-dmg.sh [輸出資料夾]`。給別人用要鑰匙圈裡有「Developer ID Application」憑證，並用 `NOTARY=設定檔名稱` 送公證；
+只在自己的 Mac 上試就加 `TEST=1`，用開發憑證簽，檔名會多一個 `-test`。
+
 ## 測試
 
 `DMKit` 是跨平台的 core，在 Mac 或 Linux 上都能測試：
