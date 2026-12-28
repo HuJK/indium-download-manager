@@ -39,6 +39,7 @@ final class Bridge {
         platform = DesktopPlatform(places)
         settings = SavedSettings(platform.layout.supportRoot.appendingPathComponent("settings.plist"))
         model = AppModel(platform)
+        platform.guardVideo(after: model.lastRun.crash)
         shell = DesktopShell(model, windows)
         surroundings = Surroundings(model, shell)
         model.shell = shell

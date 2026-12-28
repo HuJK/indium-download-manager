@@ -38,6 +38,13 @@ struct video_hardware {
     // Its encoder for that passes over being asked for one: only its first picture needs no other. NULL: none does.
     bool (*only_begins)(uint32_t coded);
 
+    // Its driver works inside of this process, and can end it or never come back: another process tries it first (videoguard.h).
+    // Which one it is, and of which version; it is asked for that when it has worked. NULL: it is the kernel's, or a process of the
+    // system's.
+    const char *(*driver)(void);
+    // With `driver`: whether there may be a card for it, found out without the driver. NULL: always.
+    bool (*is_there)(void);
+
     // It works while nobody waits for it, and does not say when something is done: it has to be asked again.
     bool later;
 };

@@ -6,6 +6,11 @@
 //   videotest encode          only the last of that
 //   videotest FILE...         decodes .ivf, .h264 and .hevc files (the last two with access unit delimiters) both ways
 //
+// On Windows and Linux the hardware is tried in another process first, as in the app (videoguard.h); that is this program again.
+//   INDIUM_VIDEO_UNTRIED=1   not so
+//   INDIUM_VIDEO_KEEP=FILE   remembers there what ended this program; INDIUM_VIDEO_CRASHED=1 says that it was ended the last time
+//   INDIUM_VIDEO_FAULT=...   trial-crash, trial-abort, trial-hang: that happens there; a number: at that picture a driver ends this one
+//
 // It begins with the graphics cards there are. INDIUM_VIDEO_LOG=1 says why something is not used, and 2 also which card and driver
 // does it. INDIUM_VIDEO_HARDWARE=NAME  only that one of the ways there are (videohardware.c). Ends with 1 when something was wrong; that
 // there is no hardware is not wrong.
@@ -23,6 +28,7 @@
 // Windows' shells leave a * to the program.
 int _dowildcard = -1;
 #endif
+#include "indiummedia.h"
 #include "video.h"
 
 #define WIDTH 1280
@@ -339,6 +345,10 @@ int main(int count, char **names) {
 #endif
     const char *log = getenv("INDIUM_VIDEO_LOG");
     if (log && atoi(log) > 1) av_log_set_level(AV_LOG_VERBOSE);
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    if (count == 3 && strcmp(names[1], "--try-video") == 0) indium_media_video_trial(names[2]);
+    indium_media_video_guard(getenv("INDIUM_VIDEO_KEEP"), "videotest", getenv("INDIUM_VIDEO_UNTRIED") ? NULL : "--try-video", getenv("INDIUM_VIDEO_CRASHED") != NULL);
+#endif
     say_cards();
     bool const only_encodes = count == 2 && strcmp(names[1], "encode") == 0;
     for (int i = 1; i < count && !only_encodes; i++) {

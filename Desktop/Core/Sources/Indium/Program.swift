@@ -1,6 +1,9 @@
 import CIndiumDesktop
 import DMCore
 import DMLinux
+#if canImport(DMMedia)
+import DMMedia
+#endif
 #if canImport(DMWasm)
 import DMWasm
 #endif
@@ -17,6 +20,10 @@ import Foundation
 @main
 enum Program {
     static func main() {
+        #if canImport(DMMedia)
+        // Not the app, but a trial of the video hardware for it (`FFmpeg.guardVideo`).
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == FFmpeg.trial { FFmpeg.tryVideo(CommandLine.arguments[2]) }
+        #endif
         let program = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         // As it is called may be a name in the path.
         let folder = (Bundle.main.executableURL ?? program).deletingLastPathComponent()

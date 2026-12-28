@@ -55,6 +55,8 @@ void codec_close(struct codec *codec);
 const char *codec_by(struct codec *codec);
 // For tests (videotest.c): whether those opened from now on may use hardware.
 void codec_use_hardware(bool may);
+// Of all ways there are only the one with this name, and what that does not do is not done without it; before any codec.
+void codec_use_only(const char *name);
 // Forgets all it was given: the stream goes on somewhere else.
 void codec_flush(struct codec *codec);
 

@@ -79,7 +79,7 @@ linux-*)
     hardware=(--enable-vaapi --enable-ffnvcodec --enable-cuda --enable-nvdec --enable-nvenc --enable-v4l2-m2m
         --enable-hwaccel="$(each _vaapi h264 hevc vp8 vp9 av1 mpeg2),$(each _nvdec h264 hevc vp8 vp9 av1 mpeg2)" --enable-decoder="av1,$(each _v4l2m2m h264 hevc vp8 vp9)"
         --enable-encoder="$(each _vaapi h264 hevc vp8 vp9),h264_nvenc,hevc_nvenc,$(each _v4l2m2m h264 hevc vp8)" "${readers[@]}")
-    sources=(vaapi nvidia v4l2host videoheaders)
+    sources=(vaapi nvidia v4l2host videoheaders videoguard)
     [ -n "${NO_HARDWARE:-}${CODECS_ONLY:-}" ] || SOURCES+=("${LINUX_SOURCES[@]}") ;;
 android-arm64)
     bin="$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin | head -1)"
@@ -98,7 +98,7 @@ windows-*)
     [ $cpu != x86_64 ] || avx=-Wa,-muse-unaligned-vector-move
     configure=(--target-os=mingw32 --enable-cross-compile)
     hardware=(--enable-d3d11va --enable-mediafoundation --enable-decoder=av1 --enable-hwaccel="$(each _d3d11va h264 hevc vp9 av1 mpeg2),$(each _d3d11va2 h264 hevc vp9 av1 mpeg2)" --enable-encoder=h264_mf,hevc_mf)
-    sources=(d3d11)
+    sources=(d3d11 videoguard)
     link=(-lmfuuid -lstrmiids -luuid -luser32) ;;
 macos-arm64)
     CC="${CC:-clang}" CXX="${CXX:-clang++}" AR=ar NM=nm RANLIB=ranlib
@@ -110,7 +110,10 @@ macos-arm64)
 *) echo "unknown platform $platform" >&2; exit 2 ;;
 esac
 
-[ -z "${NO_HARDWARE:-}" ] || hardware=() sources=() link=()
+if [ -n "${NO_HARDWARE:-}" ]; then
+    hardware=() sources=() link=()
+    case "$platform" in linux-*|windows-*) sources=(videoguard) ;; esac
+fi
 
 # --- sources ---
 digest() { python3 -I -c 'import hashlib, sys; print(hashlib.sha256(b"".join(open(name, "rb").read() for name in sys.argv[1:])).hexdigest())' "$@"; }
@@ -271,7 +274,7 @@ make -C "$WORK/ffmpeg" -j"$jobs" > "$WORK/ffmpeg.log" 2>&1 || { grep -E '\berror
 # --- the library ---
 objects=()
 for source in videodevice videocodec videohardware videoonly ${sources[@]+"${sources[@]}"}; do
-    "$CC" -std=gnu17 -O2 -fPIC -fvisibility=hidden -Wall -Wextra ${NO_HARDWARE:+-DINDIUM_NO_HARDWARE} -DINDIUM_MEDIA_BUILD -I"$linux_include" -I"$SRC/ffmpeg" -I"$WORK/ffmpeg" -c "$bridge/$source.c" -o "$WORK/$source.o"
+    "$CC" -std=gnu17 -O2 -fPIC -fvisibility=hidden -Wall -Wextra ${NO_HARDWARE:+-DINDIUM_NO_HARDWARE} -DINDIUM_MEDIA_BUILD -I"$linux_include" -I"$SRC/ffmpeg" -I"$WORK/ffmpeg" -I"$prefix/include" -c "$bridge/$source.c" -o "$WORK/$source.o"
     objects+=("$WORK/$source.o")
 done
 inputs=("${objects[@]}" "$WORK"/ffmpeg/libswscale/libswscale.a "$WORK"/ffmpeg/libavcodec/libavcodec.a "$WORK"/ffmpeg/libavutil/libavutil.a "$prefix"/lib/libdav1d.a "$prefix"/lib/libvpx.a "$prefix"/lib/libopenh264.a "$prefix"/lib/libkvazaar.a)
