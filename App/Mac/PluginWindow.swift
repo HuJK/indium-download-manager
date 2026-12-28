@@ -53,7 +53,6 @@ struct BrowserPane: View {
     let browser: RichBrowser
     @State private var address = ""
     @State private var editing = false
-    @FocusState private var addressFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -159,16 +158,10 @@ struct BrowserPane: View {
     private var addressField: some View {
         HStack(spacing: 6) {
             if editing {
-                TextField("Search or enter address", text: $address)
-                    .textFieldStyle(.plain)
-                    .focused($addressFocused)
-                    .onAppear { addressFocused = true }
-                    .onChange(of: addressFocused) { if !addressFocused { editing = false } }
-                    .onSubmit {
-                        browser.go(address)
-                        editing = false
-                    }
-                    .onExitCommand { editing = false }
+                AddressField(text: $address, submit: {
+                    browser.go(address)
+                    editing = false
+                }, end: { editing = false })
             } else {
                 security
                 Spacer(minLength: 0)

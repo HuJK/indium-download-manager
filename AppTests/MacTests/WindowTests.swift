@@ -171,4 +171,61 @@ final class WindowTests: XCTestCase {
         try await Stage.until("the plug-in ends") { !self.shell.isShowing(plugin.id) }
         XCTAssertEqual(model.store.tasks.count, 2, "its tasks stay")
     }
+
+    /// What is written in the address is not the page's business, and what is written in the page not the address's.
+    func testKeysAreForTheAddressOrThePage() async throws {
+        let plugin = try XCTUnwrap(model.plugins.plugins.first { $0.id.hasSuffix("/webdownload") })
+        model.run(plugin)
+        try await Stage.until("the plug-in's window") { self.shell.isShowing(plugin.id) && Stage.windows.contains { $0.title == plugin.manifest.name } }
+        let window = try XCTUnwrap(Stage.windows.first { $0.title == plugin.manifest.name }), browser = model.browser(for: plugin)
+        browser.open(try site("/"))
+        let tab = try XCTUnwrap(browser.active)
+        try await Stage.until("the page") { tab.title == "Indium test page" && !tab.isLoading }
+        // Neither the page nor the address takes a press while another program is in front.
+        try await Stage.toFront(window)
+        // One field all over the page.
+        tab.page?.run("""
+            window.heard = ''; document.body.innerHTML = '<textarea style="position:fixed;inset:0;width:100%;height:100%;font-size:40px"></textarea>';
+            addEventListener('keydown', e => { window.heard += e.key }, true);
+            """, in: .page, frame: nil)
+        func heard() async throws -> String {
+            guard case .string(let keys)? = try await tab.page?.evaluate("return window.heard + '|' + document.querySelector('textarea').value", arg: .null, in: .page) else { return "nothing" }
+            return keys
+        }
+        func write(_ key: String, _ code: UInt16) async throws { Stage.key(key, code: code, in: window); try await Stage.rest() }
+        func pressPage() async throws {
+            Stage.click(CGPoint(x: window.frame.width / 2, y: window.frame.height / 3), in: window)
+            try await Stage.until("the page has the keys") { !(window.firstResponder is NSText) && window.firstResponder !== window }
+            try await Stage.rest()
+        }
+        try await Stage.rest()
+
+        try await pressPage()
+        try await write("p", 35)
+        var keys = try await heard()
+        XCTAssertEqual(keys, "p|p", "written in the page")
+
+        try await Stage.click(try site("/").host()!, in: window)
+        try await Stage.until("the address has the keys") { window.firstResponder is NSText }
+        try await Stage.shoot(window, "browser-address")
+        try await write("z", 6)
+        keys = try await heard()
+        XCTAssertEqual(keys, "p|p", "the page hears nothing of the address")
+        XCTAssertEqual((window.firstResponder as? NSText)?.string.contains("z"), true, "written in the address")
+
+        try await write("\u{1b}", 53)
+        XCTAssertFalse(window.firstResponder is NSText, "Escape gives up")
+        try await pressPage()
+        try await write("q", 12)
+        keys = try await heard()
+        XCTAssertEqual(keys, "pq|pq", "written in the page again")
+
+        try await Stage.click(try site("/").host()!, in: window)
+        try await Stage.until("the address has the keys again") { window.firstResponder is NSText }
+        (window.firstResponder as? NSTextView)?.insertText(try site("/second.html").absoluteString, replacementRange: NSRange(location: 0, length: (window.firstResponder as! NSText).string.utf16.count))
+        try await write("\r", 36)
+        try await Stage.until("the page that was written") { tab.title == "Second page" }
+        window.close()
+        try await Stage.until("the plug-in ends") { !self.shell.isShowing(plugin.id) }
+    }
 }

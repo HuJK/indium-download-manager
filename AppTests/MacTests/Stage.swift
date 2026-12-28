@@ -47,6 +47,18 @@ enum Stage {
         try data?.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
     }
 
+    /// The app comes to the front, as when the user opens it again: it may not take that place by itself.
+    static func toFront(_ window: NSWindow, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
+        for _ in 0..<50 where !(NSApp.isActive && window.isKeyWindow) {
+            window.makeKeyAndOrderFront(nil)
+            try await rest(0.1)
+        }
+        try XCTSkipUnless(NSApp.isActive && window.isKeyWindow, "another program stays in front", file: file, line: line)
+    }
+
     // MARK: What a user does
 
     /// What can be read in a window, and where (in the window's own coordinates).
