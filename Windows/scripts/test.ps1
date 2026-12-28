@@ -4,8 +4,7 @@
 param([Parameter(Mandatory)] [string] $Package, [Parameter(ValueFromRemainingArguments)] [string[]] $Tests)
 . "$PSScriptRoot\env.ps1"
 $products = Products "$root\src\Packages\$Package"
-$library = Get-ChildItem "$platform\Windows.platform\Developer\Library" | ForEach-Object { Get-ChildItem "$($_.FullName)\usr" -Directory -Filter 'bin64' } | ForEach-Object FullName
-$env:Path = "$products;$($ours -join ';');$($library -join ';');$env:Path"
+$env:Path = "$products;$($ours -join ';');$($testing -join ';');$env:Path"
 $env:INDIUM_GUESTS = "$root\guests"
 if (Test-Path "$root\guests\host\peer.exe") { $env:INDIUM_NJMULE = "$root\guests\host\peer.exe" }
 $logs = "$root\logs"

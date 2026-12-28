@@ -31,5 +31,5 @@ import_library() { "${DLLTOOL:-$(brew --prefix llvm)/bin/llvm-dlltool}" -m "$mac
 runner() {
     . "$shared/machines"
     runs_with=(-o BatchMode=yes) runs_on="$WINDOWS"
-    [ "$cpu" = x64 ] || { runs_on="${WINDOWS_ARM64:?in $shared/machines}"; runs_with+=(-o "Port=${WINDOWS_ARM64_PORT:-22}"); }
+    [ "$cpu" = x64 ] || { runs_on="${WINDOWS_ARM64:-nobody@WINDOWS_ARM64}"; runs_with+=(-o "Port=${WINDOWS_ARM64_PORT:-22}"); }
 }

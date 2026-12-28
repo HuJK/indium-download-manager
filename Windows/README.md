@@ -6,6 +6,9 @@
 
 使用者 2026-12-26 同意下載的還有：WebView2 SDK 1.0.4402.50（nuget.org，9.8 MB，放在 Mac 的 scratch）、ed2k 要的 Rust 套件（crates.io，15 個，13.8 MB）。
 
+使用者 2026-12-28 同意下載和安裝的（arm64 和安裝檔）：Mac 上的 llvm-mingw（125 MB）和 Rust 的 Windows arm64 目標；開發機上 Visual Studio 的 ARM64 工具（403 MB）和 Inno Setup（14 MB）；
+arm64 版要用的 Swift、JDK 25（216 MB）和 Compose 函式庫。
+
 使用者 2026-12-26 同意裝在 Windows 開發機（x64）上的：Swift 6.4.4、Visual Studio 2022 Build Tools（只有 C++ x64 工具和 Windows 11 SDK 26100）、
 MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compose 等函式庫（從 Maven 抓）、CMake、Ninja、NASM。別的還沒問過。
 
@@ -25,21 +28,24 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 | `build-linux.sh` | Mac | 編 Linux 環境（`Linux/build.sh`，連同 dynarmic）：`indium_linux.dll`，6.9 MB。要先跑過 `build-curl.sh` 和 `build-torrent.sh` |
 | `build-devices.sh` | Mac | 編容器裡的 `/dev/video*`（`Packages/DMMedia/build-platform.sh`）：`indium_media.dll`，15 MB，和檢查顯示卡的 `videotest.exe`。要在 `build-ffmpeg.sh` 之前跑 |
 | `get-webview2.sh` | Mac | 從 WebView2 的 SDK 取出標頭檔和 `WebView2Loader.dll`（195 KB）；引擎本身是 Windows 內建的 |
+| `cpu.sh` | Mac | 上面那些都先讀它：`INDIUM_CPU` 是 `x64`（預設）或 `arm64`，工具、資料夾和名稱都由它推出來 |
 | `licenses.py` | Mac | 只有 Windows 版才有的 Rust 套件的授權聲明 |
 | `test-mac.sh` | Mac | DMKit 的 macOS 測試，四組同時跑 |
-| `guests.sh` | Mac | 編容器裡的測試程式（要 Go），帶到開發機 |
-| `sync.sh`、`on-windows.sh` | Mac | 傳原始碼；在開發機上跑一個 `.ps1` |
-| `package.ps1` | 開發機 | 做出可以直接執行的 `C:\indium\app` 和 `Indium.zip` |
+| `guests.sh` | Mac | 編容器裡的測試程式（要 Go），帶到跑測試的機器 |
+| `to-arm64.sh [套件…]` | Mac | 把開發機編好的 arm64 成品和原始碼帶到 arm64 機器，那台除了 SSH 什麼都不用裝 |
+| `sync.sh`、`on-windows.sh` | Mac | 傳原始碼；在開發機上跑一個 `.ps1`（`INDIUM_CPU` 會一起帶過去） |
+| `package.ps1` | 開發機 | 做出可以直接執行的 `C:\indium\app`，再做成安裝程式和可攜版，放在 `C:\indium\packages` |
 | `run.ps1` | 開發機 | 開真的視窗並截圖。要有人登入才有桌面，SSH 裡開不了 |
-| `setup.ps1` | 開發機 | 裝工具，每個下載都先核對雜湊或簽章 |
+| `setup.ps1 [-Arm64]` | 開發機 | 裝工具，每個下載都先核對雜湊或簽章。`-Arm64` 才裝編 arm64 要的 |
 | 其他 `.ps1` | 開發機 | 上面那些用到的 |
 
 ## 從頭編一次
 
-編好的 DLL 在 `Packages/*/Binaries/windows-x64`，不進 git（`.gitignore`）。新的 checkout 照這個順序：
+編好的 DLL 在 `Packages/*/Binaries/windows-<cpu>`，不進 git（`.gitignore`）。新的 checkout 照這個順序：
 
 1. 開發機上跑一次 `setup.ps1`（裝工具），把位址寫進 `machines`（見下面）。
 2. Mac 上要有：mingw-w64、CMake、Ninja、pkgconf、LLVM（都在 Homebrew）、Meson、Python 3，和 rustup 的 Rust 加上目標 `x86_64-pc-windows-gnu`。
+   arm64 另外要：llvm-mingw（解在 scratch 的 `tools/`，或用 `LLVM_MINGW` 指定）和 Rust 目標 `aarch64-pc-windows-gnullvm`。
 3. 原始碼封存檔放在 `Vendor/.cache`。`build-curl.sh`、`build-devices.sh`、`build-ed2k.sh`、`get-webview2.sh` 缺的會自己下載，
    libtorrent、Boost、OpenSSL、FFmpeg、libvpx、Opus、LAME 要先放好（Mac 的 `scripts/build-libtorrent.sh`、`scripts/build-ffmpeg.sh` 會抓）。
    ed2k 和 WASM 的 Rust 套件由 cargo 自己下載。
@@ -51,6 +57,34 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 換了原始碼但檔案的時間比較舊時（例如複製來的 dynarmic），ninja 會以為沒有變，編出來還是舊的。先把 scratch 裡那個函式庫的資料夾移走。
 
 開發機上的東西都在 `C:\indium`。位址放在 `/Volumes/DATA/scratch/indium-windows/machines`（`WINDOWS=使用者@位址`），不進 git。
+
+## arm64
+
+全部在 x64 開發機和 Mac 上交叉編譯。每個腳本前面加 `INDIUM_CPU=arm64`，其他用法一樣；做出來的東西名稱帶 `-arm64`。
+
+1. 開發機：`on-windows.sh setup.ps1 -Arm64 -AcceptVisualStudioLicense`。Swift 的 arm64 函式庫是 x64 安裝檔附的，由 `unmerge.ps1` 取出。
+2. `machines` 多寫兩行：`WINDOWS_ARM64=使用者@位址`、`WINDOWS_ARM64_PORT=連接埠`。那台只負責跑，不用裝工具。
+3. `build-libraries.sh`、`check.sh 套件`、`screens.sh`、`on-windows.sh package.ps1`。
+4. 要跑測試：`guests.sh`、`to-arm64.sh 套件`，再來是 `test.sh 套件`、`stage.sh`。
+
+和 x64 不同的地方：
+
+- 用 llvm-mingw 編（Homebrew 的 mingw-w64 只有 x64）。它的 `objcopy` 不能改節區的名字，連結器也不能把目的檔合成一個，所以 FFmpeg 那三份工具是逐個目的檔處理（`coffdata.py`）；
+  Rust 的函式庫夾著精簡的匯入檔，改名之前要先拿掉（`splitlib.py`）。
+- OpenSSL 沒有 MinGW arm64 的目標，自己補一個（`openssl-mingw-arm64.conf`），組語照樣用。Opus 不能在執行時問處理器，直接當作有 NEON（Windows arm64 都有）。
+- Linux 環境用它自己的 JIT，不需要 dynarmic。x18 是 Windows 的，JIT 本來就不碰。
+- Java 用 Microsoft 的 JDK，和 x64 的 Temurin 是同一個版本（25.0.5.1+2）：由 x64 的 `jlink` 拿它的模組來組。
+
+## 安裝檔
+
+使用者定的（2026-12-28）：x64 和 arm64，各有安裝程式和可攜版。以下是這份文件補的，還沒確認：
+
+- **安裝程式**（`installer/Indium.iss`，Inno Setup 7.1.1）裝在使用者自己的資料夾，不用管理員。只登記「Indium 可以開 `magnet:`、`ed2k:`、`.torrent`、`.emulecollection`」，
+  要不要當預設由 Windows 問使用者；`indium:` 是自己的，直接登記。移除時全部拿掉，app 的資料（`%LOCALAPPDATA%\Indium`）和下載的檔案留著。
+- **可攜版**就是程式加上一個空檔案 `app\portable`：看到它，所有東西（設定、插件、登入、下載）都放在程式旁邊的 `Data`，什麼都不登記。放在不能寫的地方會說明並結束。
+- 登入資料用 Windows 的帳號加密（DPAPI）。可攜版換電腦後解不開，等於沒有登入過，要重新登入。
+- 畫面的函式庫（skiko、Nucleus）自帶的 DLL 放在 `app\native`。原本它們會各自解壓到使用者的資料夾（`.skiko`、`nucleus`）。
+- 設定自己存成 `settings.plist`（`SavedSettings`）：Foundation 要人叫才存，而且用「帳號名稱」拼資料夾路徑，帳號名稱和資料夾名稱不同時就寫錯地方。
 
 ## 進度（2026-12-27）
 

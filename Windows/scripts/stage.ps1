@@ -8,9 +8,9 @@ param([switch] $Fresh, [switch] $Plugins, [switch] $Share, [switch] $Packaged)
 . "$PSScriptRoot\env.ps1"
 $products = Products "$root\src\Desktop\Core"
 $app = "$root\src\Desktop\App\build"
-$env:INDIUM_JAVA = "$root\jdk"; $env:INDIUM_SCREENS = "$app\stage$mark"; $env:INDIUM_NATIVE = "$app\app$mark\native"; $env:INDIUM_FILES = "$app\app$mark\files"; $env:INDIUM_HOME = "$root\try"
+$env:INDIUM_JAVA = "$root\jdk$mark"; $env:INDIUM_SCREENS = "$app\stage$mark"; $env:INDIUM_NATIVE = "$app\app$mark\native"; $env:INDIUM_FILES = "$app\app$mark\files"; $env:INDIUM_HOME = "$root\try"
 $env:INDIUM_MAIN = 'org/hujk/indium/StageKt'; $env:INDIUM_SHOTS = "$root\shots"; $env:INDIUM_SCRIPT = "$root\stage.txt"
-$java = "$root\jdk\bin\java.exe"
+$java = "$root\jdk$mark\bin\java.exe"
 $env:INDIUM_FILM = "$root\guests\film.mp4"
 if ($Packaged) {
     $products = "$root\app$mark"
@@ -32,7 +32,7 @@ if ($Share) {
     New-Item -ItemType Directory -Force "$shared\two" | Out-Null
     foreach ($file in "$shared\one.bin", "$shared\two\three.bin") { if (-not (Test-Path $file)) { $bytes = New-Object byte[] (12MB); (New-Object Random 7).NextBytes($bytes); [IO.File]::WriteAllBytes($file, $bytes) } }
     if (Test-Path $env:INDIUM_FILM) { foreach ($name in 'film 1.mp4', 'film 2.mp4') { Copy-Item $env:INDIUM_FILM "$shared\$name" } }
-    $path = $env:Path; $env:Path = "$($ours -join ';');$runtime\usr\bin;$path"
+    $path = $env:Path; $env:Path = "$($ours -join ';');$runtimes;$path"
     $seeder = Start-Process "$(Products "$root\src\Packages\TorrentKit")\bt-seed.exe" -ArgumentList "`"$shared`"", '--port', '6899', '--upload-limit', '0' -PassThru -NoNewWindow -RedirectStandardOutput "$root\logs\seed.txt" -RedirectStandardError "$root\logs\seed.err.txt"
     $env:Path = $path
     $magnet = $null
