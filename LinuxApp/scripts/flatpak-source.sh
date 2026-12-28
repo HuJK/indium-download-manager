@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# On a Linux machine: a source of Flatpaks, which is a folder that lies on a website and brings updates.
+# On a Linux machine: a source of Flatpaks, which is a folder that lies on a website and brings updates. (Not in use: the .flatpak itself is given out.)
 #   flatpak-source.sh FOLDER ADDRESS KEY FLATPAK...
 # FOLDER   the source. One that is there gets the new version beside those it has (KEEP of them, default 3)
 # ADDRESS  where it is going to be: https://indium-app.github.io/flatpak

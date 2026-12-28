@@ -52,15 +52,15 @@ act() {
     done
 }
 program="$INDIUM_HOME/build/Desktop/program/Indium"
-export INDIUM_WEB_PROCESS="$INDIUM_HOME/build/Desktop/web-process" INDIUM_JAVA="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")" INDIUM_SCREENS="$INDIUM_HOME/build/screens/lib" INDIUM_FILES="$INDIUM_HOME/build/screens/files" INDIUM_OWN="${APP_HOME:-$work/own}"
+export INDIUM_WEB_PROCESS="$INDIUM_HOME/build/Desktop/web-process" INDIUM_JAVA="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")" INDIUM_SCREENS="$INDIUM_HOME/build/screens/lib" INDIUM_NATIVE="$INDIUM_HOME/build/screens/native" INDIUM_FILES="$INDIUM_HOME/build/screens/files" INDIUM_OWN="${APP_HOME:-$work/own}"
 if [[ "${PACKAGED:-}" == flatpak ]]; then
     export FLATPAK_USER_DIR="${FLATPAK_USER_DIR:-$INDIUM_HOME/flatpak}"
-    unset INDIUM_WEB_PROCESS INDIUM_JAVA INDIUM_SCREENS INDIUM_FILES
+    unset INDIUM_WEB_PROCESS INDIUM_JAVA INDIUM_SCREENS INDIUM_NATIVE INDIUM_FILES
 elif [[ -n "${PACKAGED:-}" ]]; then
     # What the user gets: it finds its parts itself.
     program="$PACKAGED"
     [[ "$PACKAGED" == /* ]] || { program="$work/deb/usr/bin/indium"; dpkg-deb -x "$INDIUM_HOME"/package/Indium-*.deb "$work/deb"; }
-    unset INDIUM_WEB_PROCESS INDIUM_JAVA INDIUM_SCREENS INDIUM_FILES
+    unset INDIUM_WEB_PROCESS INDIUM_JAVA INDIUM_SCREENS INDIUM_NATIVE INDIUM_FILES
 fi
 # "URL" in a step is an address of this server's, "HOST" what follows its "http://"; it also has the films that films.sh makes.
 python3 -I "$INDIUM_ROOT/LinuxApp/test/serve.py" 60000000 "$INDIUM_HOME/films" > "$work/served.txt" &

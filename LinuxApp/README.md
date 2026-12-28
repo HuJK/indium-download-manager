@@ -60,10 +60,10 @@ Linux 自己的程式碼：
 | `build-environment.sh` | 編插件的 Linux 環境 `libindium_linux.so`（`Linux/` 加上 iSH 的分支） |
 | `build-devices.sh` | 編 Linux 環境裡 `/dev/video*` 後面的 `libindium_media.so`（`Packages/DMMedia/build-platform.sh`） |
 | `package.sh` | 做 `.deb` 和 `.tar.xz`（`$INDIUM_HOME/package`）；檔名都是 `Indium-版本-linux-x64` 或 `-arm64` |
-| `flatpak.sh` | 用 `.deb` 的內容做試用的 `.flatpak`（沒有簽章，不會更新），並裝進 `$INDIUM_HOME/flatpak`；壓縮要兩分鐘左右 |
+| `flatpak.sh` | 用 `.deb` 的內容做 `.flatpak`，並裝進 `$INDIUM_HOME/flatpak`；壓縮要兩分鐘左右 |
 | `rpm.sh` | 用 `.deb` 的內容做 `.rpm` |
 | `appimage.sh` | 用 `.deb` 的內容做 `.AppImage`，把 WebKitGTK、GStreamer 和它們要的函式庫一起放進去 |
-| `flatpak-source.sh` | 把兩種處理器的 `.flatpak` 放進一個簽章過的來源（一個能放上網站的資料夾），並輸出發佈用的 `.flatpak` |
+| `flatpak-source.sh` | 現在沒有用到：把兩種處理器的 `.flatpak` 放進一個簽章過的來源（一個能放上網站的資料夾） |
 | `installs.sh` | `.deb` 裝不裝得起來：在丟得掉的檢視裡真的裝一次；Debian、Ubuntu 的其他版本拿它們的套件清單問 apt |
 | `elsewhere.sh [fedora] [opensuse]` | 在容器（podman）裡用別的系統試：先開 AppImage，再裝 `.rpm`、開、移除；網頁和影片各拍一張 |
 | `sanitize.sh 套件` | 執行緒檢查器，跑 8 輪 |
@@ -99,11 +99,11 @@ Linux 自己的程式碼：
 
 每種都有 x64 和 arm64。
 
-- Flatpak 的來源：
-  - `flatpak-source.sh 資料夾 網址 金鑰 檔案…` 產生 `repo/`、`indium.flatpakrepo`（來源）、`indium.flatpakref`（按一下就安裝），資料夾整個放上網站就行。再跑一次會加上新版本，保留最近三版；更新只抓不同的部分。
-  - 兩種處理器一個版本共約 265 MB；保留幾版由 `KEEP` 決定，GitHub Pages 的上限是 1 GB。發佈用的 `.flatpak` 在 `資料夾-files/`，帶著來源的網址和公鑰，直接裝這個檔案的人也收得到更新。
-  - 簽章是 GPG。金鑰換掉的話，加過來源的人就收不到更新，要重新加，所以一把用到底；金鑰不進 repo。
-  - 軟體中心顯示的文字在 `Translations/Linux/metainfo.json`，`metainfo.py` 填進說明檔，`appstream.py` 放進來源。
+- 所有安裝檔都放在 repo 的 GitHub Releases，官網只放網頁（使用者 2026-12-29 決定）。Flatpak 就是 `flatpak.sh` 做的那一個檔案：
+  沒有自己的來源，沒有簽章，不會自動更新，新版要重新下載安裝。GNOME 執行環境由 Flathub 來，安裝時會一起抓。
+  - `flatpak-source.sh` 會做一個簽章過、能放上網站、帶來更新的來源。試過可以用，現在沒有用到。
+  - 軟體中心顯示的文字在 `Translations/Linux/metainfo.json`，`metainfo.py` 填進說明檔，`appstream.py` 放進 Flatpak。
+- 畫面的函式庫帶著所有系統的原生檔案，用的時候才解到使用者的資料夾。`natives.py` 把它們拿出來，只留這個系統和處理器的，放在 `app/native/`，直接從那裡載入。
 - `.rpm` 用函式庫的名稱說它要什麼，不寫套件名稱，所以同一個檔案兩邊都能裝。H.264 的解碼器只是建議安裝：使用者不要建議套件的話，影片只有聲音。
 - AppImage：
   - WebKitGTK 把輔助程式的路徑寫死在函式庫裡。`native/places.c` 站在它呼叫的幾個函式前面，把路徑換成 AppImage 裡的；函式庫之間靠 `RPATH` 互找，不設 `LD_LIBRARY_PATH`，免得傳給別的程式。

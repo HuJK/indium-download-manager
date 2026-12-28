@@ -13,12 +13,7 @@ mkdir "$work/files"; cp -r "$work/root/usr" "$work/files/"
 # systems do not say. Only of the C library, whose version says whether it runs at all.
 app="$work/files/usr/lib/indium"
 find "$app" -name '*.so*' -type f -printf '%f\n' | sort -u > "$work/own"
-natives='(x64|x86[-_]64|amd64)'; [[ $INDIUM_CPU == x64 ]] || natives='(arm64|aarch64)'
-mkdir "$work/screens"
-for archive in "$app"/app/lib/*.jar; do
-    unzip -Z1 "$archive" | { grep -iE "$natives.*\.so\$" || true; } | while read -r one; do unzip -qojd "$work/screens" "$archive" "$one"; done
-done
-objects=("$app/Indium" "$app"/lib/*.so "$app"/app/web-process/*.so "$app"/runtime/lib/*.so "$app"/runtime/lib/server/*.so "$work"/screens/*.so)
+objects=("$app/Indium" "$app"/lib/*.so "$app"/app/web-process/*.so "$app"/runtime/lib/*.so "$app"/runtime/lib/server/*.so "$app"/app/native/*.so)
 needs="$(objdump -p "${objects[@]}" | awk '/NEEDED/ {print $2}' | sort -u | grep -vxFf "$work/own" | grep -v '^ld-linux' | sed 's/.*/Requires: &()(64bit)/')"
 glibc="$(objdump -T "${objects[@]}" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)"
 cat > "$work/indium.spec" <<SPEC

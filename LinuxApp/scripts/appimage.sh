@@ -30,13 +30,8 @@ cp "$system"/gtk-3.0/3.0.0/immodules/im-{wayland,xim,ibus,fcitx5}.so "$app/gtk/"
 cp /usr/share/glib-2.0/schemas/org.{gtk.Settings,gnome.desktop,gnome.system}.*.xml "$app/schemas/"; glib-compile-schemas "$app/schemas"
 
 # The libraries, but those that every desktop has and that have to fit its drivers: https://github.com/AppImageCommunity/pkg2appimage/blob/master/excludelist
-natives='(x64|x86[-_]64|amd64)'; [[ $INDIUM_CPU == x64 ]] || natives='(arm64|aarch64)'
-mkdir "$work/screens"
-for archive in "$app"/indium/app/lib/*.jar; do
-    unzip -Z1 "$archive" | { grep -iE "$natives.*\.so\$" || true; } | while read -r one; do unzip -qojd "$work/screens" "$archive" "$one"; done
-done
 stays='^(ld-linux.*|libc|libm|libdl|libpthread|librt|libresolv|libutil|libmvec|libanl|libnss_.*|libstdc\+\+|libgcc_s|libGL|libEGL|libGLX|libGLdispatch|libOpenGL|libGLESv2|libdrm|libgbm|libglapi|libX11|libX11-xcb|libxcb|libwayland-client|libasound|libfontconfig|libfreetype|libharfbuzz|libfribidi|libexpat|libz|libgpg-error|libcom_err|libuuid|libp11-kit|libICE|libSM)\.so'
-LD_LIBRARY_PATH="$app/indium/lib:$app/indium/runtime/lib:$app/indium/runtime/lib/server" ldd "$app"/indium/{Indium,lib/*.so,app/web-process/*.so} "$work"/screens/*.so "$app"/webkit/WebKit* "$app"/webkit/injected-bundle/*.so "$app"/bin/* \
+LD_LIBRARY_PATH="$app/indium/lib:$app/indium/runtime/lib:$app/indium/runtime/lib/server" ldd "$app"/indium/{Indium,lib/*.so,app/web-process/*.so,app/native/*.so} "$app"/webkit/WebKit* "$app"/webkit/injected-bundle/*.so "$app"/bin/* \
     "$app"/{gst,gio,gtk}/* 2> /dev/null | awk '/=> \// {print $3}' | grep "^/\(usr/\)\?lib/" | sort -u > "$work/all"
 while read -r one; do grep -qE "$stays" <<< "$(basename "$one")" || cp -Lu "$one" "$app/lib/"; done < "$work/all"
 # Each finds the others by itself, so that no variable has to say it, which other programs would get, too.
@@ -47,7 +42,7 @@ way '$ORIGIN/../lib' "$app"/webkit/WebKit* "$app"/{bin,gst,gio,gtk}/*
 way '$ORIGIN/../../lib' "$app"/webkit/injected-bundle/*.so
 way '$ORIGIN/lib:$ORIGIN/../lib' "$app/indium/Indium"
 way '$ORIGIN:$ORIGIN/../../lib' "$app"/indium/lib/*.so
-way '$ORIGIN/../../../lib' "$app"/indium/app/web-process/*.so
+way '$ORIGIN/../../../lib' "$app"/indium/app/{web-process,native}/*.so
 gcc -std=gnu17 -Wall -Wextra -O2 -fPIC -shared -s "-DWEBKIT_PLACE=\"$system/webkit2gtk-4.1\"" -o "$app/libIndiumPlaces.so" "$INDIUM_ROOT/LinuxApp/native/places.c" $(pkg-config --cflags --libs gio-2.0 gio-unix-2.0)
 "$system/libgtk-3-0t64/gtk-query-immodules-3.0" "$app"/gtk/*.so 2> /dev/null | sed "s#$app#@HERE@#" > "$app/gtk/immodules"
 install -m 755 "$INDIUM_ROOT/LinuxApp/desktop/AppRun" "$app/AppRun"

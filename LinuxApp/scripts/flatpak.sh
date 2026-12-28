@@ -3,7 +3,7 @@
 # in $FLATPAK_USER_DIR (default: $INDIUM_HOME/flatpak), where GNOME's runtime has to be:
 #     flatpak --user install flathub org.gnome.Platform//51
 # 51 is the last with WebKitGTK 4.1, and is looked after until September 2027.
-# This one is for trying: it is not signed and gets no updates. flatpak-source.sh makes of it, and of the other processor's, what is given out.
+# This one file is what is given out. It is not signed, and gets no updates (flatpak-source.sh would make a source that brings them).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 export FLATPAK_USER_DIR="${FLATPAK_USER_DIR:-$INDIUM_HOME/flatpak}"
