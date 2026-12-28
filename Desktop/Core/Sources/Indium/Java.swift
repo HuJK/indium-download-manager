@@ -18,6 +18,17 @@ struct Java: Sendable {
         #endif
     }
 
+    /// What it writes when native code ends the program on one of its own threads: into the app's folder, not to wherever the program was started
+    /// from. On Windows it ends all then, unless it is told to leave that to the system: only so the app's own record is written, too.
+    private func reports(_ folder: URL) -> [String] {
+        let file = "-XX:ErrorFile=" + folder.appendingPathComponent("java-%p.txt").nativePath
+        #if os(Windows)
+        return [file, "-XX:+UseOSErrorReporting"]
+        #else
+        return [file]
+        #endif
+    }
+
     private var options: [String] {
         #if os(Windows)
         let separator = ";"
@@ -42,13 +53,15 @@ struct Java: Sendable {
         #endif
     }
 
-    /// - Parameter ended: on the main queue: what went wrong, if anything did.
-    func start(_ ended: @escaping @Sendable (String?) -> Void) {
+    /// - Parameters:
+    ///   - log: the app's folder for what it writes down.
+    ///   - ended: on the main queue: what went wrong, if anything did.
+    func start(log: URL, _ ended: @escaping @Sendable (String?) -> Void) {
         let thread = Thread {
             #if os(Windows)
             indium_keys_one_by_one()
             #endif
-            let words = options.map { strdup($0) }
+            let words = (options + reports(log)).map { strdup($0) }
             let failure = words.map { UnsafePointer($0) }.withUnsafeBufferPointer {
                 indium_java_run(library.nativePath, $0.baseAddress, Int32(words.count), mainClass)
             }.map { text in
