@@ -50,6 +50,10 @@ void indium_notify(const char *title, const char *text, const char *id);
 void indium_progress(int percent, bool waits);
 /// The app's window with this title comes to the front.
 void indium_front(const char *title);
+#ifdef _WIN32
+/// On the thread of the windows, before there are any: a key is done before the window hears that the focus went elsewhere.
+void indium_keys_one_by_one(void);
+#endif
 #endif
 
 #endif

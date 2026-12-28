@@ -36,6 +36,9 @@ struct Java: Sendable {
     /// - Parameter ended: on the main queue: what went wrong, if anything did.
     func start(_ ended: @escaping @Sendable (String?) -> Void) {
         let thread = Thread {
+            #if os(Windows)
+            indium_keys_one_by_one()
+            #endif
             let words = options.map { strdup($0) }
             let failure = words.map { UnsafePointer($0) }.withUnsafeBufferPointer {
                 indium_java_run(library.nativePath, $0.baseAddress, Int32(words.count), mainClass)

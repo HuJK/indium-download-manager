@@ -346,6 +346,58 @@ static HWND window_named(const wchar_t *title) {
     return search.found;
 }
 
+// The window library (Nucleus' tao) holds a lock while it deals with a key, and asks the system for further keys meanwhile. The system
+// then also delivers that the focus went elsewhere, which wants the same lock on the same thread: the window hung for good, with Alt+Tab
+// or the Windows key. So whoever comes in between has to wait until the key is done. In the order they came: else a window that has the
+// focus would believe it had not.
+
+static const wchar_t before_key[] = L"Indium.before", waiting_key[] = L"Indium.waiting"; // on each window: what it was before, how many wait
+static UINT waited; // the message that brings one that had to wait
+static int in_key; // only the screens' thread
+
+static LRESULT CALLBACK one_by_one(HWND window, UINT message, WPARAM w, LPARAM l) {
+    WNDPROC before = (WNDPROC) GetPropW(window, before_key);
+    if (before == NULL)
+        return DefWindowProcW(window, message, w, l);
+    INT_PTR waiting = (INT_PTR) GetPropW(window, waiting_key);
+    if ((message == WM_SETFOCUS || message == WM_KILLFOCUS) && (in_key > 0 || waiting > 0) && PostMessageW(window, waited, message, (LPARAM) w)) {
+        SetPropW(window, waiting_key, (HANDLE) (waiting + 1));
+        return 0;
+    }
+    if (message == waited) {
+        SetPropW(window, waiting_key, (HANDLE) (waiting - 1));
+        return CallWindowProcW(before, window, (UINT) w, (WPARAM) l, 0);
+    }
+    if (message == WM_NCDESTROY) {
+        RemovePropW(window, before_key);
+        RemovePropW(window, waiting_key);
+        SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR) before);
+    }
+    bool is_key = message >= WM_KEYFIRST && message <= WM_KEYLAST;
+    in_key += is_key;
+    LRESULT result = CallWindowProcW(before, window, message, w, l);
+    in_key -= is_key;
+    return result;
+}
+
+/// Before a window gets its first key: by then the library has done all it does to a window.
+static LRESULT CALLBACK before_first_key(int code, WPARAM w, LPARAM l) {
+    const MSG *message = (const MSG *) l;
+    if (code == HC_ACTION && message->message >= WM_KEYFIRST && message->message <= WM_KEYLAST && message->hwnd != NULL
+        && GetAncestor(message->hwnd, GA_ROOT) == message->hwnd && GetPropW(message->hwnd, before_key) == NULL) {
+        LONG_PTR before = GetWindowLongPtrW(message->hwnd, GWLP_WNDPROC);
+        if (before != 0 && SetPropW(message->hwnd, before_key, (HANDLE) before))
+            SetWindowLongPtrW(message->hwnd, GWLP_WNDPROC, (LONG_PTR) one_by_one);
+    }
+    return CallNextHookEx(NULL, code, w, l);
+}
+
+void indium_keys_one_by_one(void) {
+    waited = RegisterWindowMessageW(L"Indium.waited");
+    if (waited != 0)
+        SetWindowsHookExW(WH_GETMESSAGE, before_first_key, NULL, GetCurrentThreadId());
+}
+
 void indium_front(const char *title) {
     wchar_t *name = wide(title);
     HWND window = name != NULL ? window_named(name) : NULL;

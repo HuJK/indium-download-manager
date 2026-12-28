@@ -38,6 +38,7 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 | Esc 不會關選單和對話框 | Nucleus（視窗庫，2.5.2 和 3.0 都是） | 在我們的視窗裡接上（`ui/Keys.kt`），不用 fork |
 | 選單的文字不用視窗的字型 | compose-macos-26-ui | 我們放進去的文字自己指定（`ui/Kit.kt`） |
 | 側欄的項目沒有數字、表格是卡片的樣子 | 沒有這個功能 | 自己畫（`MainWindow.kt`、`TaskTable.kt`） |
+| 按鍵時焦點剛好切走（Alt+Tab、Win 鍵），視窗就永遠卡死 | Nucleus 裡的 tao（只有 Windows） | 焦點訊息等按鍵處理完再送（`CIndiumDesktop/windows.c`，`indium_keys_one_by_one`），不用 fork |
 | 視窗庫結束時直接結束整個行程 | Nucleus | 不用它的結束，由 Swift 存好再結束 |
 
 ## 測試
