@@ -158,6 +158,14 @@ final class CrashTests: XCTestCase {
         XCTAssertEqual(try report("frame 0x20 - IndiumMedia", ffmpeg, "running ffmpeg\tmarket/b\t").cause, .unknown)
         XCTAssertEqual(try report("frame 0x20 - Indium", ffmpeg).cause, .unknown)
         XCTAssertEqual(try report("label builtin/swarm\t\t").cause, .engine("builtin/swarm", task: nil))
+        XCTAssertEqual(try report("frame 0x20 - libindium_media.so", "running linux.video\tmarket/a\t").cause, .plugin("market/a"))
+        // A graphics card's driver: called by the video devices, on a thread of its own, or gone astray.
+        for driver in [["frame 0x10 - mfx_mft_h264ve_64.dll", "frame 0x20 - indium_media.dll"], ["frame 0x10 - igd11dxva64.dll", "frame 0x20 - KERNEL32.DLL"], ["frame 0x10 - iHD_drv_video.so"], []] {
+            XCTAssertTrue(try report(driver.joined(separator: "\n")).mayBeDriver, "\(driver)")
+        }
+        for other in ["frame 0x10 - ntdll.dll\nframe 0x20 - Indium.exe", "frame 0x10 - jvm.dll", "frame 0x10 - indiumffmpeg.dll", "frame 0x10 - indiumcurl.dll", "label linux.video\tmarket/a\t"] {
+            XCTAssertFalse(try report(other).mayBeDriver, other)
+        }
         XCTAssertNil(CrashReport(""))
         XCTAssertNil(CrashReport("about Indium 1\n"))
     }

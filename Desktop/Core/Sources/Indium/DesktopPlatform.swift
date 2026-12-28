@@ -235,8 +235,13 @@ final class DesktopPlatform: Platform {
     #endif
     #if canImport(DMMedia)
     func prepareLinux() { LinuxBackend.shared.setVideo(FFmpeg.videoDevices) }
+    /// Before any plug-in runs. `crash`: how the app ended the last time.
+    func guardVideo(after crash: CrashReport?) {
+        FFmpeg.guardVideo(file: layout.supportRoot.appendingPathComponent("Log/video.txt"), about: "Indium \(BuildFlavor.versionText)", crashed: crash?.mayBeDriver == true)
+    }
     #else
     func prepareLinux() {}
+    func guardVideo(after crash: CrashReport?) {}
     #endif
     func socketsMayBeTakenBack() { CurlTransport.forgetConnections() }
 }
