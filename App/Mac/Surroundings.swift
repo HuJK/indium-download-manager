@@ -73,9 +73,12 @@ final class Surroundings {
         say(task.title, L("Done"), task.id)
     }
 
+    /// The user has the app in front, and a window of it. (With all of them put away in the Dock, it stays in front.)
+    static var isLookedAt: Bool { NSApp.isActive && NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.styleMask.contains(.titled) } }
+
     /// Only when the user looks at something else.
     private func say(_ title: String, _ text: String, _ task: UUID) {
-        guard !NSApp.isActive else { return }
+        guard !Self.isLookedAt else { return }
         let content = UNMutableNotificationContent()
         (content.title, content.body) = (title, text)
         content.userInfo = ["task": task.uuidString]

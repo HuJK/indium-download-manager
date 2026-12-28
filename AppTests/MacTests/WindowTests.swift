@@ -172,6 +172,19 @@ final class WindowTests: XCTestCase {
         XCTAssertEqual(model.store.tasks.count, 2, "its tasks stay")
     }
 
+    /// A download that ends is said when no window is to be seen, also with the app still in front.
+    func testLookedAt() async throws {
+        let window = try XCTUnwrap(Stage.main)
+        try await Stage.toFront(window)
+        XCTAssertTrue(Surroundings.isLookedAt)
+        let open = Stage.windows
+        open.forEach { $0.miniaturize(nil) }
+        try await Stage.until("they are in the Dock") { open.allSatisfy(\.isMiniaturized) }
+        XCTAssertFalse(Surroundings.isLookedAt)
+        open.forEach { $0.deminiaturize(nil) }
+        try await Stage.until("they are back") { Surroundings.isLookedAt }
+    }
+
     /// What is written in the address is not the page's business, and what is written in the page not the address's.
     func testKeysAreForTheAddressOrThePage() async throws {
         let plugin = try XCTUnwrap(model.plugins.plugins.first { $0.id.hasSuffix("/webdownload") })

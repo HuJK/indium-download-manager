@@ -68,6 +68,14 @@ extension PromptPresenter: UNUserNotificationCenterDelegate {
             done()
         }
     }
+
+    #if os(macOS)
+    /// The app is in front without a window: the system leaves it to the app then, which has asked for nothing it does not want said.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner, .list])
+    }
+    #endif
 }
 
 /// One question. The app draws the frame: which plugin asks, for which task, and the way out.
