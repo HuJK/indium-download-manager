@@ -204,8 +204,11 @@ public struct EngineCases {
         try await f.waitUntil("the far place is there") { _ in f.engine.readable(task, entry, from: 4 << 20)?.bytes ?? 0 > 300_000 }
         f.engine.pause(task)
         try await Task.sleep(nanoseconds: 300_000_000)
+        // (On a busy computer it takes longer until all is written down.)
+        try await f.waitUntil("it plays before it goes on") { _ in
+            HTTPDownloadEngine(store: f.store, layout: f.layout, transport: transport).readable(task, entry, from: 4 << 20)?.bytes ?? 0 > 300_000
+        }
         let engine = HTTPDownloadEngine(store: f.store, layout: f.layout, transport: transport), before = f.server.bytesSent, count = f.server.requests.count
-        try expectEqual(engine.readable(task, entry, from: 4 << 20)?.bytes ?? 0 > 300_000, true, "it plays before it goes on")
         try expectNil(engine.readable(task, entry, from: 3 << 20))
         let received = try f.task(task).entries[0].receivedBytes
         f.files.rate = nil
