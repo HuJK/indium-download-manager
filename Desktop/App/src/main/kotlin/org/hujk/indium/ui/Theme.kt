@@ -23,6 +23,13 @@ import dev.nucleusframework.macoscompose.theme.LocalTextStyle
 import dev.nucleusframework.macoscompose.theme.LocalTypography
 import dev.nucleusframework.macoscompose.theme.LocalWindowActive
 import dev.nucleusframework.macoscompose.theme.MacosTheme
+import dev.nucleusframework.window.DecoratedWindowScope
+import dev.nucleusframework.window.tao.TaoDecoratedWindowScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.hujk.indium.Core
 
 /** Inter is the free font closest to the Mac's own, which may only be used there. What it lacks (Chinese) the system's fonts have. */
@@ -97,10 +104,30 @@ fun IndiumTheme(keys: Keys, dark: Boolean = isSystemInDarkTheme(), content: @Com
 /** The user works in this window. (The kit's `LocalWindowActive` says so of every window, always: IndiumTheme.) */
 val inFront @Composable get() = LocalWindowInfo.current.isWindowFocused
 
-/** Tells the core whether the user works in this window. Not with what is drawn: a window that is put away is not drawn any more, and the core would
- *  believe that the user still looks at it, and not say that a download is done. */
+/** Tells the core whether the user works in this window. Not with what is drawn, nor where its effects run: a window that is put away is not drawn any
+ *  more, they wait for that, and the core would believe that the user still looks at it, and not say that a download is done. */
 @Composable
 fun SaysWhenInFront(window: String) {
     val here = LocalWindowInfo.current
-    LaunchedEffect(window, here) { snapshotFlow { here.isWindowFocused }.collect { Core.send("front", "window" to window, "on" to it) } }
+    LaunchedEffect(window, here) { withContext(Dispatchers.Main) { snapshotFlow { here.isWindowFocused }.collect { Core.send("front", "window" to window, "on" to it) } } }
+}
+
+private val isWayland = System.getProperty("os.name") == "Linux" && !System.getenv("WAYLAND_DISPLAY").isNullOrEmpty()
+
+/** Some Wayland desktops (sway) put no window away, and do not say so: the window library believes that it is, and would not draw it any more. */
+@Composable
+fun DecoratedWindowScope.StaysDrawn() {
+    val window = (this as? TaoDecoratedWindowScope)?.window?.takeIf { isWayland } ?: return
+    val here = LocalWindowInfo.current
+    LaunchedEffect(window, here) {
+        withContext(Dispatchers.Main) {
+            window.onMinimizedChanged { isAway ->
+                if (isAway) launch {
+                    delay(500)
+                    if (window.isMinimized && here.isWindowFocused) window.setMinimized(false)
+                }
+            }
+            awaitCancellation()
+        }
+    }
 }

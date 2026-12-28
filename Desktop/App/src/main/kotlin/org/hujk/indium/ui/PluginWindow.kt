@@ -67,6 +67,7 @@ fun NucleusApplicationScope.PluginWindow(window: PluginWindowScreen) {
     val keys = remember { Keys() }
     MacosDecoratedWindow({ Core.send("closePlugin", "window" to window.id) }, rememberKept("plugin", DpSize(1100.dp, 760.dp)), title = window.title, icon = icon,
         minimumSize = DpSize(560.dp, 400.dp), onKeyEvent = { pluginKey(it, keys, window) }) {
+        StaysDrawn()
         IndiumTheme(keys) { PluginScreen(window) }
     }
 }
