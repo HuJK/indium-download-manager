@@ -406,10 +406,11 @@ void indium_front(const char *title) {
         return;
     if (IsIconic(window))
         ShowWindow(window, SW_RESTORE);
-    // Only the program that had the last input may do this, and the click on a notification went to the system. So: input that is none.
-    INPUT none = {.type = INPUT_MOUSE};
-    SendInput(1, &none, sizeof none);
-    SetForegroundWindow(window);
+    if (SetForegroundWindow(window))
+        return;
+    // The click on a notification went to the system, which gives nobody the keyboard for it. The window is seen at least.
+    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 static NOTIFYICONDATAW icon(void) {
