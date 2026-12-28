@@ -11,7 +11,7 @@ import Foundation
 ///     Indium.exe               the program
 ///     app/files/               texts, scripts, plug-ins, licences (`Bundle.app`)
 ///     app/lib/*.jar            the screens
-///     app/native/              what is not Java's in them (Windows)
+///     app/native/              what is not Java's in them
 ///     app/portable             this copy keeps all that is its own beside itself, in Data/ (Windows/scripts/package.ps1)
 ///     runtime/                 Java
 @main

@@ -23,7 +23,10 @@ public final class WebKitGTKEngine: WebEngine {
     /// The app's own certificates, by host.
     private var own: [String: Data] = [:]
 
-    public init(_ places: Places) { self.places = places }
+    public init(_ places: Places) {
+        self.places = places
+        if ProfileCore.isFlatpak { Gtk.run { indium_drops_by_portal() } }
+    }
 
     public func profile(_ id: UUID) -> any WebProfile {
         if let known = profiles[id] { return known }
@@ -103,7 +106,7 @@ final class ProfileCore: @unchecked Sendable {
         ["/usr/bin/", ProcessInfo.processInfo.environment["APPDIR"].map { "\($0)/bin/" }].compactMap { $0.map { $0 + name } }.first(where: FileManager.default.isExecutableFile(atPath:))
     }
 
-    private static let isFlatpak = FileManager.default.fileExists(atPath: "/.flatpak-info")
+    static let isFlatpak = FileManager.default.fileExists(atPath: "/.flatpak-info")
 
     private func begin() {
         try? FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)

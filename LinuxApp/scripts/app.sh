@@ -6,6 +6,7 @@
 # ED2K=NAME: another ed2k user has that film; "type ED2KLINK" writes its link.
 # PLUGINS=1: with the plug-ins that the tests of Desktop/App and of this folder have, and the sample that runs in the Linux environment (of
 #   guests.sh; its image is fetched): "type mfetch://HOST/any.bin".
+# DROP=FILE: it can be dragged from the upper left corner: "mousemove 20 20 mousedown 1", "mousemove 500 400", "mouseup 1".
 # SEED=NAME: a film of films.sh is on BitTorrent; "type MAGNET" writes its link, "again:TORRENT" opens its file.
 # APP_HOME keeps the app's data between runs; else it begins empty.
 set -euo pipefail
@@ -22,7 +23,7 @@ export LANG="${APP_LANG:-en_US.UTF-8}" LANGUAGE="${APP_LANGUAGE:-}"
 size="${SCREEN:-1280x800}"
 if [[ -n "${WAYLAND:-}" ]]; then
     cc -O1 -o "$work/hands" "$INDIUM_ROOT/LinuxApp/test/hands.c" $(pkg-config --cflags --libs wayland-client xkbcommon)
-    printf 'output * mode %s\noutput * bg #5b7a99 solid_color\ndefault_border none\ndefault_floating_border none\nfor_window [app_id=".*"] floating enable\nxwayland disable\n' "$size" > "$work/sway"
+    printf 'output * mode %s\noutput * bg #5b7a99 solid_color\ndefault_border none\ndefault_floating_border none\nfor_window [app_id=".*"] floating enable\nfor_window [title="^drag$"] move absolute position 0 0\nxwayland disable\n' "$size" > "$work/sway"
     unset DISPLAY
     WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman SWAYSOCK="$XDG_RUNTIME_DIR/sway" sway -c "$work/sway" > "$INDIUM_HOME/logs/sway.txt" 2>&1 &
     export SWAYSOCK="$XDG_RUNTIME_DIR/sway" WAYLAND_DISPLAY=wayland-1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
@@ -42,6 +43,8 @@ act() {
         case "$1" in
             mousemove) echo "move $2 $3" >&4; sleep 0.05; shift 3 ;;
             click) case "$2" in 4) echo "scroll -1" >&4 ;; 5) echo "scroll 1" >&4 ;; *) echo "down $2" >&4; sleep 0.03; echo "up $2" >&4 ;; esac; sleep 0.05; shift 2 ;;
+            mousedown) echo "down $2" >&4; sleep 0.05; shift 2 ;;
+            mouseup) echo "up $2" >&4; sleep 0.05; shift 2 ;;
             key) echo "key $2" >&4; sleep 0.05; shift 2 ;;
             type) shift; echo "type $*" >&4; sleep "$(awk "BEGIN { print length(\"$*\") * 0.012 }")"; return ;;
             *) echo "no such step: $1"; return 1 ;;
@@ -49,15 +52,15 @@ act() {
     done
 }
 program="$INDIUM_HOME/build/Desktop/program/Indium"
-export INDIUM_WEB_PROCESS="$INDIUM_HOME/build/Desktop/web-process" INDIUM_JAVA="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")" INDIUM_SCREENS="$INDIUM_HOME/build/screens/lib" INDIUM_FILES="$INDIUM_HOME/build/screens/files" INDIUM_OWN="${APP_HOME:-$work/own}"
+export INDIUM_WEB_PROCESS="$INDIUM_HOME/build/Desktop/web-process" INDIUM_JAVA="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")" INDIUM_SCREENS="$INDIUM_HOME/build/screens/lib" INDIUM_NATIVE="$INDIUM_HOME/build/screens/native" INDIUM_FILES="$INDIUM_HOME/build/screens/files" INDIUM_OWN="${APP_HOME:-$work/own}"
 if [[ "${PACKAGED:-}" == flatpak ]]; then
     export FLATPAK_USER_DIR="${FLATPAK_USER_DIR:-$INDIUM_HOME/flatpak}"
-    unset INDIUM_WEB_PROCESS INDIUM_JAVA INDIUM_SCREENS INDIUM_FILES
+    unset INDIUM_WEB_PROCESS INDIUM_JAVA INDIUM_SCREENS INDIUM_NATIVE INDIUM_FILES
 elif [[ -n "${PACKAGED:-}" ]]; then
     # What the user gets: it finds its parts itself.
     program="$PACKAGED"
     [[ "$PACKAGED" == /* ]] || { program="$work/deb/usr/bin/indium"; dpkg-deb -x "$INDIUM_HOME"/package/Indium-*.deb "$work/deb"; }
-    unset INDIUM_WEB_PROCESS INDIUM_JAVA INDIUM_SCREENS INDIUM_FILES
+    unset INDIUM_WEB_PROCESS INDIUM_JAVA INDIUM_SCREENS INDIUM_NATIVE INDIUM_FILES
 fi
 # "URL" in a step is an address of this server's, "HOST" what follows its "http://"; it also has the films that films.sh makes.
 python3 -I "$INDIUM_ROOT/LinuxApp/test/serve.py" 60000000 "$INDIUM_HOME/films" > "$work/served.txt" &
@@ -95,6 +98,7 @@ start() {
     if [[ "${PACKAGED:-}" == flatpak ]]; then flatpak run --user --filesystem="$INDIUM_OWN" --env=INDIUM_HOME="$INDIUM_OWN" --file-forwarding org.hujk.indium @@u "$@" @@; return; fi
     env -u INDIUM_LIBRARIES INDIUM_HOME="$INDIUM_OWN" LD_LIBRARY_PATH="$([[ -n "${PACKAGED:-}" ]] || echo "$INDIUM_LIBRARIES")" "$program" "$@"
 }
+if [[ -n "${DROP:-}" ]]; then cc -o "$work/drag" "$INDIUM_ROOT/LinuxApp/test/drag.c" $(pkg-config --cflags --libs gtk+-3.0); "$work/drag" "$DROP" 2> /dev/null & fi
 start ${APP_OPENS:-} > "$INDIUM_HOME/logs/${APP_LOG:-app}.txt" 2>&1 & app=$!
 for step in "$@"; do
     kill -0 "$app" 2>/dev/null || { echo "the app has ended"; break; }

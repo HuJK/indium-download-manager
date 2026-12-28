@@ -51,7 +51,7 @@ Linux 自己的程式碼：
 | `core.sh` | 編 `Desktop/Core`（程式本身）和放進網頁程序的函式庫 |
 | `screens.sh [libraries、pictures]` | 編 `Desktop/App`（畫面） |
 | `probe.sh` | 不開視窗跑整個程式：下載到一半結束，重開接著抓，比對檔案 |
-| `app.sh [步驟…]` | 在虛擬螢幕上開真的程式，照步驟點擊、打字、拍照。`WAYLAND=1`：Wayland（sway），否則 X11；`PACKAGED=1`：跑打包好的，`PACKAGED=flatpak`：跑 Flatpak，`PACKAGED=/路徑`：跑那個程式；`SEED=影片`、`ED2K=影片`：本機有 BT 種子、ed2k 使用者端可以抓；`PLUGINS=1`：裝上測試插件和 Linux 環境的範例插件 |
+| `app.sh [步驟…]` | 在虛擬螢幕上開真的程式，照步驟點擊、打字、拍照。`WAYLAND=1`：Wayland（sway），否則 X11；`PACKAGED=1`：跑打包好的，`PACKAGED=flatpak`：跑 Flatpak，`PACKAGED=/路徑`：跑那個程式；`SEED=影片`、`ED2K=影片`：本機有 BT 種子、ed2k 使用者端可以抓；`PLUGINS=1`：裝上測試插件和 Linux 環境的範例插件；`DROP=檔案`：左上角有個小視窗，可以從那裡把檔案拖進來 |
 | `films.sh` | 做測試用的影片 |
 | `gate.sh` | 函式庫的檔案和連線要經過 app：Linux 專有的那幾個系統呼叫的測試 |
 | `build-curl.sh`、`build-ffmpeg.sh`、`build-libtorrent.sh` | 編 `libindiumcurl.so`（瀏覽器指紋）、`libindiumffmpeg.so`、`libindiumtorrent.so`；原始碼、版本、修改都讀 `scripts/` 裡 Apple 版的 |
@@ -60,10 +60,10 @@ Linux 自己的程式碼：
 | `build-environment.sh` | 編插件的 Linux 環境 `libindium_linux.so`（`Linux/` 加上 iSH 的分支） |
 | `build-devices.sh` | 編 Linux 環境裡 `/dev/video*` 後面的 `libindium_media.so`（`Packages/DMMedia/build-platform.sh`） |
 | `package.sh` | 做 `.deb` 和 `.tar.xz`（`$INDIUM_HOME/package`）；檔名都是 `Indium-版本-linux-x64` 或 `-arm64` |
-| `flatpak.sh` | 用 `.deb` 的內容做試用的 `.flatpak`（沒有簽章，不會更新），並裝進 `$INDIUM_HOME/flatpak`；壓縮要兩分鐘左右 |
+| `flatpak.sh` | 用 `.deb` 的內容做 `.flatpak`，並裝進 `$INDIUM_HOME/flatpak`；壓縮要兩分鐘左右 |
 | `rpm.sh` | 用 `.deb` 的內容做 `.rpm` |
 | `appimage.sh` | 用 `.deb` 的內容做 `.AppImage`，把 WebKitGTK、GStreamer 和它們要的函式庫一起放進去 |
-| `flatpak-source.sh` | 把兩種處理器的 `.flatpak` 放進一個簽章過的來源（一個能放上網站的資料夾），並輸出發佈用的 `.flatpak` |
+| `flatpak-source.sh` | 現在沒有用到：把兩種處理器的 `.flatpak` 放進一個簽章過的來源（一個能放上網站的資料夾） |
 | `installs.sh` | `.deb` 裝不裝得起來：在丟得掉的檢視裡真的裝一次；Debian、Ubuntu 的其他版本拿它們的套件清單問 apt |
 | `elsewhere.sh [fedora] [opensuse]` | 在容器（podman）裡用別的系統試：先開 AppImage，再裝 `.rpm`、開、移除；網頁和影片各拍一張 |
 | `sanitize.sh 套件` | 執行緒檢查器，跑 8 輪 |
@@ -94,16 +94,16 @@ Linux 自己的程式碼：
 | `.flatpak` | 所有發行版（主要的） | GNOME 51 執行環境，版本由我們指定 |
 | `.deb` | Debian 13、Ubuntu 24.04 以後 | 系統套件，apt 會一起裝 |
 | `.rpm` | Fedora 43 以後、openSUSE Tumbleweed | 系統套件，dnf、zypper 會一起裝 |
-| `.AppImage` | 不想安裝的人；glibc 2.39 以後的都行 | 在檔案裡（開發機的那一版），所以有 270 MB |
+| `.AppImage` | 不想安裝的人；glibc 2.39 以後的都行 | 在檔案裡（開發機的那一版），所以有 260 MB |
 | `.tar.xz` | 其他用 glibc 2.39 以後的 | 系統套件，要自己裝；從 `bin/indium` 啟動，缺了會說 |
 
 每種都有 x64 和 arm64。
 
-- Flatpak 的來源：
-  - `flatpak-source.sh 資料夾 網址 金鑰 檔案…` 產生 `repo/`、`indium.flatpakrepo`（來源）、`indium.flatpakref`（按一下就安裝），資料夾整個放上網站就行。再跑一次會加上新版本，保留最近三版；更新只抓不同的部分。
-  - 兩種處理器一個版本共約 265 MB；保留幾版由 `KEEP` 決定，GitHub Pages 的上限是 1 GB。發佈用的 `.flatpak` 在 `資料夾-files/`，帶著來源的網址和公鑰，直接裝這個檔案的人也收得到更新。
-  - 簽章是 GPG。金鑰換掉的話，加過來源的人就收不到更新，要重新加，所以一把用到底；金鑰不進 repo。
-  - 軟體中心顯示的文字在 `Translations/Linux/metainfo.json`，`metainfo.py` 填進說明檔，`appstream.py` 放進來源。
+- 所有安裝檔都放在 repo 的 GitHub Releases，官網只放網頁（使用者 2026-12-29 決定）。Flatpak 就是 `flatpak.sh` 做的那一個檔案：
+  沒有自己的來源，沒有簽章，不會自動更新；直接安裝新版的檔案就會蓋過舊版。GNOME 執行環境由 Flathub 來，安裝時會一起抓。
+  - `flatpak-source.sh` 會做一個簽章過、能放上網站、帶來更新的來源。試過可以用，現在沒有用到。
+  - 軟體中心顯示的文字在 `Translations/Linux/metainfo.json`，`metainfo.py` 填進說明檔，`appstream.py` 放進 Flatpak。
+- 畫面的函式庫帶著所有系統的原生檔案，用的時候才解到使用者的資料夾。`natives.py` 把它們拿出來，只留這個系統和處理器的，放在 `app/native/`，直接從那裡載入。
 - `.rpm` 用函式庫的名稱說它要什麼，不寫套件名稱，所以同一個檔案兩邊都能裝。H.264 的解碼器只是建議安裝：使用者不要建議套件的話，影片只有聲音。
 - AppImage：
   - WebKitGTK 把輔助程式的路徑寫死在函式庫裡。`native/places.c` 站在它呼叫的幾個函式前面，把路徑換成 AppImage 裡的；函式庫之間靠 `RPATH` 互找，不設 `LD_LIBRARY_PATH`，免得傳給別的程式。
@@ -113,10 +113,10 @@ Linux 自己的程式碼：
   - 裡面的 WebKitGTK 不會跟著系統更新，它有安全更新時要重做一份。
 - 安裝檔要用一般使用者開來試，不能只用 root：裝好的檔案是 root 的，有些錯只有別人會遇到。
 - 不能依賴各發行版名稱不同的函式庫：`libxml2.so.2` 在新系統改名成 `.so.16`，`libjpeg` 有 `.so.8` 和 `.so.62` 兩種。前者自己編，後者只有 Java 的 JPEG 用到，拿掉。加了新的依賴之後要跑 `installs.sh`。
-- Flatpak 裡網頁的沙盒由 Flatpak 自己做（`flatpak-spawn`），不用 bubblewrap，也不用 AppArmor 設定檔。它只看得到「下載」資料夾，其他的要由使用者在系統的視窗裡選。
+- Flatpak 裡網頁的沙盒由 Flatpak 自己做（`flatpak-spawn`），不用 bubblewrap，也不用 AppArmor 設定檔。它只看得到「下載」資料夾，其他的要由使用者在系統的視窗裡選，或拖進視窗（經過檔案傳遞入口，`support.c` 的 `indium_drops_by_portal`；檔案管理員要支援，GNOME 和 KDE 的都有）。
 - GNOME 51 是最後一個有 WebKitGTK 4.1 的執行環境，支援到 2027 年 9 月。之後要有 GTK 4 的視窗（Nucleus 用的 Tao 還是 GTK 3）和 WebKitGTK 6.0。
 
-上次從乾淨的 checkout 整套做過：2026-12-29，x64 和 arm64。`test.sh` 各 756 項（各略過 22 項：14 項要網站的資料夾，4 項要連外面的網站，其他是 root 或這個系統上沒有意義的）、`web.sh` 各 19 項、`desktop.sh`、`probe.sh`、`gate.sh` 都過；每種安裝檔都裝過、開過、移除過。
+上次從乾淨的 checkout 整套做過：2026-12-29，x64 和 arm64。`test.sh` 各 757 項（各略過 22 項：14 項要網站的資料夾，4 項要連外面的網站，其他是 root 或這個系統上沒有意義的）、`web.sh` 各 19 項、`desktop.sh`、`probe.sh`、`gate.sh` 都過；每種安裝檔都裝過、開過、移除過。
 
 ## 函式庫
 

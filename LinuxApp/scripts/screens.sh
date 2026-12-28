@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # On the Linux build machine: builds the screens (Desktop/App) without its Gradle file, which would fetch another Kotlin.
 #   screens.sh libraries   fetches their libraries (LinuxApp/screens): once
-#   screens.sh             compiles them and gathers the app's files, into $INDIUM_HOME/build/screens/{lib,files}
+#   screens.sh             compiles them and gathers the app's files, into $INDIUM_HOME/build/screens/{lib,native,files}
 #   screens.sh pictures    pictures of them all, in build/screens/pictures
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
@@ -22,12 +22,12 @@ compile() { # OUT CLASSPATH SOURCES...
 all="$(echo "$libraries"/*.jar | tr ' ' ':')"
 if [[ "${1:-}" == pictures ]]; then
     compile "$out/pictures.jar" "$all:$out/lib/indium-screens.jar" "$app/src/test/kotlin"
-    java -Djava.awt.headless=true -cp "$out/pictures.jar:$out/lib/*" org.hujk.indium.PicturesKt "$out/pictures" ${2:+"$2"} 2>&1 | tail -30; ls "$out/pictures"; exit
+    java -Djava.awt.headless=true "-Djava.library.path=$out/native" "-Dskiko.library.path=$out/native" -cp "$out/pictures.jar:$out/lib/*" org.hujk.indium.PicturesKt "$out/pictures" ${2:+"$2"} 2>&1 | tail -30; ls "$out/pictures"; exit
 fi
-rm -rf "$out/lib" "$out/classes"; mkdir -p "$out/lib"
+rm -rf "$out/lib" "$out/native" "$out/classes"; mkdir -p "$out/lib"
 compile "$out/classes" "$all" "$app/src/main/kotlin"
 [[ ! -d "$app/src/main/resources" ]] || cp -r "$app/src/main/resources/." "$out/classes/"
 "$JAVA_HOME/bin/jar" cf "$out/lib/indium-screens.jar" -C "$out/classes" .
-ln "$libraries"/*.jar "$out/lib/" 2>/dev/null || cp "$libraries"/*.jar "$out/lib/"
+python3 -I "$INDIUM_ROOT/LinuxApp/scripts/natives.py" "$libraries" "$out" "$INDIUM_CPU"
 python3 -I "$INDIUM_ROOT/LinuxApp/scripts/files.py" "$INDIUM_ROOT" "$out/files"
 echo "built the screens: $(ls "$out/lib" | wc -l) libraries, $(ls "$out/files/Languages" | wc -l) languages"

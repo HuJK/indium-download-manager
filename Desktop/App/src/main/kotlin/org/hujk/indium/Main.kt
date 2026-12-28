@@ -32,6 +32,7 @@ import dev.nucleusframework.macoscompose.components.AlertDialog
 import dev.nucleusframework.macoscompose.components.AlertType
 import dev.nucleusframework.macoscompose.window.MacosDecoratedWindow
 import dev.nucleusframework.window.tao.TaoScreenGeometry
+import java.awt.GraphicsEnvironment
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -45,7 +46,24 @@ import org.hujk.indium.ui.SettingsWindow
 
 /** Swift starts this, on a thread of its own (../Core/Sources/Indium/Java.swift), and ends it: the library's own way out would not let
  *  Swift write down where the downloads are. */
-fun main() = nucleusApplication(enableSingleInstance = false) {
+fun main() {
+    expectDrops()
+    screens()
+}
+
+/** What is dropped on a window comes in an event of AWT's, in a place that AWT makes only where it has a screen. On Linux it is told that there is
+ *  none (Java.swift); it hears otherwise while that one place is made. */
+private fun expectDrops() {
+    if (!GraphicsEnvironment.isHeadless()) return
+    runCatching {
+        Class.forName("java.awt.Component")
+        val headless = GraphicsEnvironment::class.java.getDeclaredField("headless").apply { isAccessible = true }
+        headless.set(null, false)
+        try { Class.forName("dev.nucleusframework.window.tao.dnd.TaoSyntheticDropContext") } finally { headless.set(null, true) }
+    }.onFailure { System.err.println("files cannot be dropped: $it") }
+}
+
+private fun screens() = nucleusApplication(enableSingleInstance = false) {
     val screens = rememberCoroutineScope()
     LaunchedEffect(Unit) { Core.begin { act -> screens.launch { act() } } }
     val home = Core.home ?: return@nucleusApplication

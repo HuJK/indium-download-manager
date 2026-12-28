@@ -3,7 +3,7 @@
 # Ubuntu and an archive for the others (flatpak.sh makes the Flatpak). The screens (screens.sh) and the libraries (build-curl.sh, build-ffmpeg.sh, build-libtorrent.sh,
 # build-xml.sh, build-wasm.sh, build-ed2k.sh) are built before.
 #
-#     indium/Indium            the program            app/files/, app/lib/   its texts and plug-ins, its screens
+#     indium/Indium            the program            app/files/, app/lib/, app/native/   its texts and plug-ins, its screens
 #     indium/lib/              Swift's libraries and ours      app/web-process/       what WebKit loads
 #     indium/*.bundle          files of the Swift packages     runtime/               as much of Java as the screens use
 set -euo pipefail
@@ -23,7 +23,7 @@ fi
 products="$(swift build $place --show-bin-path)"
 cp "$products/Indium" "$to/"
 cp -r "$products"/*.bundle "$to/"
-cp -r "$screens/lib" "$screens/files" "$to/app/"
+cp -r "$screens/lib" "$screens/native" "$screens/files" "$to/app/"
 mkdir "$to/app/web-process"
 cc -std=gnu17 -O2 -fPIC -shared -s -o "$to/app/web-process/libIndiumWebProcess.so" "$INDIUM_ROOT/Packages/DMWebKitGTK/Sources/IndiumWebProcess/process.c" $(pkg-config --cflags --libs webkit2gtk-web-extension-4.1)
 
@@ -37,7 +37,7 @@ while [[ ${#todo[@]} -gt 0 ]]; do
         for from in "${places[@]}"; do [[ -f "$from/$name" ]] && { cp -L "$from/$name" "$to/lib/"; todo+=("$to/lib/$name"); break; }; done
     done < <(objdump -p "$file" | awk '/NEEDED/ {print $2}')
 done
-strip --strip-unneeded "$to/Indium" "$to"/lib/*.so
+strip --strip-unneeded "$to/Indium" "$to"/lib/*.so "$to"/app/native/*.so
 # Nobody's folders of this machine.
 ! strings -a "$to/Indium" "$to"/lib/libindium*.so | grep -F "$INDIUM_HOME" | sort -u | head -3 | grep . || echo "  (paths of this machine are in it)"
 
@@ -68,13 +68,8 @@ for size in 48 64 128 256 512; do
     convert "$INDIUM_ROOT/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png" -resize "${size}x$size" "$share/icons/hicolor/${size}x$size/apps/org.hujk.indium.png"
 done
 # Which of the system's packages have what is linked, and those nothing is linked with: the decoders of films.
-# (Some of the screens' are in their archives.)
-natives='(x64|x86[-_]64|amd64)'; [[ $INDIUM_CPU == x64 ]] || natives='(arm64|aarch64)'
-mkdir -p "$out/debian/screens"; printf 'Source: indium\n\nPackage: indium\nArchitecture: any\n' > "$out/debian/control"
-for archive in "$to"/app/lib/*.jar; do
-    unzip -Z1 "$archive" | { grep -iE "$natives.*\.so\$" || true; } | while read -r one; do unzip -qojd "$out/debian/screens" "$archive" "$one"; done
-done
-depends="$(cd "$out" && dpkg-shlibdeps -O --ignore-missing-info -l"$to/lib" -l"$to/runtime/lib" -l"$to/runtime/lib/server" "$to/Indium" "$to"/lib/*.so "$to"/app/web-process/*.so "$to"/runtime/lib/*.so debian/screens/*.so 2>> "$log" | sed -n 's/^shlibs:Depends=//p')"
+mkdir -p "$out/debian"; printf 'Source: indium\n\nPackage: indium\nArchitecture: any\n' > "$out/debian/control"
+depends="$(cd "$out" && dpkg-shlibdeps -O --ignore-missing-info -l"$to/lib" -l"$to/runtime/lib" -l"$to/runtime/lib/server" "$to/Indium" "$to"/lib/*.so "$to"/app/web-process/*.so "$to"/runtime/lib/*.so "$to"/app/native/*.so 2>> "$log" | sed -n 's/^shlibs:Depends=//p')"
 rm -rf "$out/debian"
 cat > "$root/DEBIAN/control" <<CONTROL
 Package: indium
