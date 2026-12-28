@@ -186,21 +186,21 @@ static void compare(const struct stream *s, const char *what) {
     for (int i = 0; i < with.count && i < without.count; i++) {
         if (with.sums[i] == without.sums[i]) continue;
         int points = 0;
-        int const far = distance(&with, &without, i, with.is.depth > 8, &points);
+        int const off = distance(&with, &without, i, with.is.depth > 8, &points);
         others++;
-        largest = far < 0 || largest < 0 ? -1 : far > largest ? far : largest;
+        largest = off < 0 || largest < 0 ? -1 : off > largest ? off : largest;
         if (points > most) most = points;
     }
     bool const same = with.count == without.count && !others;
     // One less or more is nothing to see: MPEG-2 leaves the last bit to the decoder, and the Raspberry Pi 4 makes everything
     // below 16, which is black already, one less.
-    bool const near = with.count == without.count && (largest == 1 || (largest > 1 && s->coded == PIX_MPEG2));
-    if (!same && !near) wrong = 1;
+    bool const alike = with.count == without.count && (largest == 1 || (largest > 1 && s->coded == PIX_MPEG2));
+    if (!same && !alike) wrong = 1;
     printf("%s, %dx%d, %d bits: decoded by %s, %d pictures at %.0f/s", what, with.is.width, with.is.height, with.is.depth, with.begun, with.count, with.count / with.seconds);
     if (strcmp(with.begun, with.by) != 0) printf(", taken over by %s", with.by);
     if (!is_hardware) printf(" (no hardware)\n");
     else if (same) printf(", the same as without (%.0f/s): ok\n", without.count / without.seconds);
-    else if (near) printf(", as without (%.0f/s) but for the last bit, in %d of %d, at %d points at most, by %d: ok\n", without.count / without.seconds, others, without.count, most, largest);
+    else if (alike) printf(", as without (%.0f/s) but for the last bit, in %d of %d, at %d points at most, by %d: ok\n", without.count / without.seconds, others, without.count, most, largest);
     else if (largest < 0) printf(", %d pictures of %d, and not all of the same size: WRONG\n", with.count, without.count);
     else printf(", %d of %d differ from without, by up to %d: WRONG\n", others + abs(with.count - without.count), without.count, largest);
     free(with.sums), free(with.all), free(with.ends);
