@@ -43,6 +43,13 @@ fc5a19df78be445d84e8352e0d01098a6a8181324aa50c6f7bf850338e81e1b4 org/jetbrains/k
 d1d75aa01dffbb4d1c520e67e4c4e7f5f6174718e7cb4632412503f2f0e604fa org/jetbrains/kotlinx kotlinx-coroutines-core-jvm 1.11.0
 JARS
 
+# What an AppImage begins with (appimage.sh).
+case "$INDIUM_CPU" in
+    x64) runtime=x86_64 sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+    arm64) runtime=aarch64 sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+esac
+file "$INDIUM_HOME/downloads/runtime-$runtime" $sha "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$runtime"
+
 # The screens' libraries: Gradle gets them (GRADLE: which).
 [[ -n "$(ls "$INDIUM_HOME"/screens/lib/*.jar 2> /dev/null)" ]] || { [[ "$fetch" == fetch ]] && bash "$INDIUM_ROOT/LinuxApp/scripts/screens.sh" libraries > /dev/null; } || miss "the screens' libraries (screens.sh libraries)"
 
@@ -57,9 +64,9 @@ else miss "Swift in $SWIFT_HOME (SWIFT_HOME)"; fi
 [[ -f "$INDIUM_HOME/build/ish/deps/dynarmic/CMakeLists.txt" || "$(uname -m)" != x86_64 && -d "$INDIUM_HOME/build/ish/deps" ]] || miss "the fork of iSH in $INDIUM_HOME/build/ish (build-environment.sh says how it gets there)"
 
 # On Debian and Ubuntu.
-packages=(build-essential cmake ninja-build meson pkg-config patch python3 rsync unzip curl xz-utils openjdk-21-jdk-headless
+packages=(build-essential cmake ninja-build meson pkg-config patch python3 rsync zip unzip curl xz-utils openjdk-21-jdk-headless
     libgtk-3-dev libsecret-1-dev libwebkit2gtk-4.1-dev libssl-dev libsqlite3-dev zlib1g-dev libxext-dev
-    fakeroot dpkg-dev imagemagick desktop-file-utils flatpak
+    fakeroot dpkg-dev rpm patchelf squashfs-tools imagemagick desktop-file-utils flatpak appstream gnupg
     xvfb xdotool sway grim dbus-daemon gnome-keyring libwayland-dev libxkbcommon-dev)
 if command -v dpkg-query > /dev/null; then
     none=(); for package in "${packages[@]}"; do dpkg-query -W -f '${Status}' "$package" 2> /dev/null | grep -q 'ok installed' || none+=("$package"); done

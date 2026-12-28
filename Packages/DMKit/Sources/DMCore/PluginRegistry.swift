@@ -333,7 +333,7 @@ public final class PluginRegistry {
         // Copied first: with no room left for the new version, the old one stays.
         let copy = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: copy) }
-        try fm.copyItem(at: source, to: copy)
+        try fm.copy(ours: source, to: copy)
         if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
         try setReviewed("\(namespace)/\(manifest.id)", reviewed)
         try fm.moveItem(at: copy, to: target)

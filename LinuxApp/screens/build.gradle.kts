@@ -1,4 +1,4 @@
-// The libraries the screens (Desktop/App) are made of, for Linux x64: gradle libraries -Pout=FOLDER. They are compiled by
+// The libraries the screens (Desktop/App) are made of, for Linux: gradle libraries -Pcpu=x64|arm64 -Pout=FOLDER. They are compiled by
 // ../scripts/screens.sh, with a Kotlin that is there already.
 plugins { `jvm-ecosystem` }
 
@@ -19,7 +19,7 @@ val screens = configurations.create("screens") {
 
 dependencies {
     screens("dev.nucleusframework:compose-macos-ui:1.1.0")
-    screens("org.jetbrains.compose.desktop:desktop-jvm-linux-x64:1.12.0")
+    screens("org.jetbrains.compose.desktop:desktop-jvm-linux-${providers.gradleProperty("cpu").get()}:1.12.0")
     screens("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 }
 

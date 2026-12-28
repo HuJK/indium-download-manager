@@ -59,6 +59,22 @@ public extension Data {
     #endif
 }
 
+public extension FileManager {
+    /// `copyItem`, and the copy is ours, whoever has the first one. Foundation on Linux and Android would give the copy of a folder to the
+    /// first one's owner, which only root may: and what an installed app brings with it is root's.
+    func copy(ours source: URL, to target: URL) throws {
+        #if os(Linux) || os(Android)
+        guard try attributesOfItem(atPath: source.path)[.type] as? FileAttributeType == .typeDirectory else { return try copyItem(at: source, to: target) }
+        try createDirectory(at: target, withIntermediateDirectories: false)
+        for name in try contentsOfDirectory(atPath: source.path) {
+            try copy(ours: source.appendingPathComponent(name), to: target.appendingPathComponent(name))
+        }
+        #else
+        try copyItem(at: source, to: target)
+        #endif
+    }
+}
+
 #if os(Linux) || os(Android)
 /// Files that were written, on their way to the disk: only the newest of each.
 private final class Settling: @unchecked Sendable {

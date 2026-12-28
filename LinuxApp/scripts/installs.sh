@@ -4,7 +4,7 @@
 #                        as apt can tell from their lists of packages (which it fetches, once, to $INDIUM_HOME/build/installs)
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-export deb="$(ls "$INDIUM_HOME"/package/indium_*.deb)" work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+export deb="$(ls "$INDIUM_HOME"/package/Indium-*.deb)" work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 
 for_real() {
     mount -t tmpfs none "$work" && mkdir "$work"/{up,work,all} && mount -t overlay overlay -o "lowerdir=/,upperdir=$work/up,workdir=$work/work" "$work/all" || exit 1
@@ -20,7 +20,7 @@ for_real() {
     inside apt-get purge -y indium > "$work/said" 2>&1 || { tail -20 "$work/said"; exit 1; }
     ! ls -d "$work"/all/{usr/lib/indium,usr/bin/indium,etc/apparmor.d/org.hujk.indium} 2> /dev/null || { echo "left behind"; exit 1; }
     # The archive says what is missing, where WebKitGTK is.
-    tar -xf "$INDIUM_HOME"/package/indium-*.tar.xz -C "$work/all/tmp" && rm "$work"/all/usr/lib/*/libwebkit2gtk-4.1.so.0 || exit 1
+    tar -xf "$INDIUM_HOME"/package/Indium-*.tar.xz -C "$work/all/tmp" && rm "$work"/all/usr/lib/*/libwebkit2gtk-4.1.so.0 || exit 1
     said="$(inside /tmp/indium/bin/indium 2>&1)" && exit 1
     [[ "$said" == *"sudo apt install libwebkit2gtk-4.1-0 "* ]] || { echo "without WebKitGTK it says: $said"; exit 1; }
 }
@@ -29,14 +29,15 @@ export -f for_real
 lists() { # NAME, SUITE, WHERE FROM, PARTS, ITS NEWER PACKAGES
     local place="$INDIUM_HOME/build/installs/$2" code=0
     mkdir -p "$place"/{state/lists/partial,cache/archives/partial,etc/apt.conf.d,etc/preferences.d}; : > "$place/status"
-    printf 'deb [trusted=yes arch=amd64] %s\n' "$3 $2 $4" ${5:+"$5 $4"} > "$place/sources"
+    printf "deb [trusted=yes arch=$arch] %s\n" "$3 $2 $4" ${5:+"$5 $4"} > "$place/sources"
     local apt=(apt-get -o "Dir::State=$place/state" -o "Dir::State::status=$place/status" -o "Dir::Cache=$place/cache" -o "Dir::Etc=$place/etc" -o "Dir::Etc::sourcelist=$place/sources" -o Dir::Etc::sourceparts=/dev/null
-        -o APT::Architecture=amd64 -o APT::Architectures=amd64 -o Acquire::Languages=none -o APT::Sandbox::User=root)
+        -o "APT::Architecture=$arch" -o "APT::Architectures=$arch" -o Acquire::Languages=none -o APT::Sandbox::User=root)
     [[ -n "$(find "$place/state/lists" -name '*Packages*')" ]] || "${apt[@]}" update > "$place/said" 2>&1
     "${apt[@]}" -s install "$deb" > "$place/said" 2>&1 || code=$?
     if [[ $code == 0 ]]; then echo "ok      $1, with WebKitGTK $(sed -nE 's/^Inst libwebkit2gtk-4.1-0 \(([^ ]*).*/\1/p' "$place/said")"; else echo "FAILED  $1"; grep -E 'Depends|^E:' "$place/said"; fi
 }
-debian=http://deb.debian.org/debian ubuntu=http://archive.ubuntu.com/ubuntu
+debian=http://deb.debian.org/debian ubuntu=http://archive.ubuntu.com/ubuntu arch="$(dpkg --print-architecture)"
+[[ $arch == amd64 ]] || ubuntu=http://ports.ubuntu.com/ubuntu-ports
 {
     { unshare -m bash -c for_real && echo "ok      here, for real"; } || echo "FAILED  here, for real" &
     lists "Debian 13" trixie $debian main "http://security.debian.org/debian-security trixie-security" &

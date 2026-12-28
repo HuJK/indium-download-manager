@@ -1,0 +1,28 @@
+#!/bin/sh
+# Starts Indium in its AppImage. Its libraries find each other; these are for what is loaded by name. Programs that Indium opens files with
+# get them as they were before (LinuxApp/native/places.c).
+here="$(dirname "$(readlink -f "$0")")"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/indium-appimage"; mkdir -p "$cache"
+sed "s#@HERE@#$here#" "$here/gtk/immodules" > "$cache/immodules"
+
+before=
+give() {
+    before="$before$(if printenv "$1" > /dev/null; then echo "$1=$(printenv "$1")"; else echo "$1"; fi)
+"
+    export "$1=$2"
+}
+give GST_PLUGIN_SYSTEM_PATH_1_0 "$here/gst"
+give GST_PLUGIN_SCANNER_1_0 "$here/gst/gst-plugin-scanner"
+give GST_REGISTRY_1_0 "$cache/gstreamer"
+give GIO_MODULE_DIR "$here/gio"
+give GSETTINGS_SCHEMA_DIR "$here/schemas"
+give GTK_IM_MODULE_FILE "$cache/immodules"
+export APPDIR="$here" INDIUM_WEBKIT="$here/webkit" INDIUM_BEFORE="$before"
+
+if missing="$(LC_ALL=C ldd "$here/indium/Indium" 2>&1 | sed -n "s/.*version .\(GLIBC_[0-9.]*\). not found.*/\1/p" | head -1)" && [ -n "$missing" ]; then
+    say="This system is too old for Indium. The Flatpak of Indium runs on it."
+    echo "$say" >&2
+    if command -v zenity > /dev/null; then zenity --error --title=Indium --text="$say"; elif command -v kdialog > /dev/null; then kdialog --title Indium --error "$say"; fi 2> /dev/null
+    exit 1
+fi
+LD_PRELOAD="$here/libIndiumPlaces.so${LD_PRELOAD:+:$LD_PRELOAD}" exec "$here/indium/Indium" "$@"
