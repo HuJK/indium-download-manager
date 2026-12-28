@@ -107,7 +107,7 @@ Linux 自己的程式碼：
 - `.rpm` 用函式庫的名稱說它要什麼，不寫套件名稱，所以同一個檔案兩邊都能裝。H.264 的解碼器只是建議安裝：使用者不要建議套件的話，影片只有聲音。
 - AppImage：
   - WebKitGTK 把輔助程式的路徑寫死在函式庫裡。`native/places.c` 站在它呼叫的幾個函式前面，把路徑換成 AppImage 裡的；函式庫之間靠 `RPATH` 互找，不設 `LD_LIBRARY_PATH`，免得傳給別的程式。
-  - 輸入法的模組（ibus、fcitx5）也在裡面。系統有 bubblewrap 就用系統的，沒有才用自己帶的。
+  - 輸入法的模組（ibus、fcitx5）也在裡面，兩個都在 X11 或 Wayland 打過中文。系統有 bubblewrap 就用系統的，沒有才用自己帶的。
   - Ubuntu 只准有名字的程式關住網頁，所以在 Ubuntu 上，AppImage 和 `.tar.xz` 一樣沒有沙盒。
   - 要有 FUSE 才能直接開；沒有的話加 `--appimage-extract-and-run`。
   - 裡面的 WebKitGTK 不會跟著系統更新，它有安全更新時要重做一份。
