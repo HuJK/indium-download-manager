@@ -14,8 +14,8 @@ extension RowsProgram {
                 Group {
                     all.map { license in
                         Row.link(license.name, detail: license.summary) {
-                            let path = Bundle.app.url(forResource: license.file, withExtension: "txt", subdirectory: "Licenses")?.nativePath
-                            self.places.push(FormPage { Form(license.name).with { $0.file = path ?? "" } }, over: page.id)
+                            let file = self.licenseText(license.file)
+                            self.places.push(FormPage { Form(license.name).with { $0.file = file?.nativePath ?? "" } }, over: page.id)
                         }
                     }
                 }
@@ -23,4 +23,7 @@ extension RowsProgram {
         }
         return page
     }
+
+    /// (Not of `Bundle.app`: on the desktop that is one language's texts.)
+    func licenseText(_ name: String) -> URL? { model.platform.resources?.appendingPathComponent("Licenses/\(name).txt") }
 }
