@@ -16,13 +16,14 @@ Linux 自己的程式碼：
 
 ## 從頭建一次
 
-要一台 Mac（Rust 的部分在上面交叉編譯）和一台 x64 的 Linux 開發機（Ubuntu 24.04）。開發機上的建置腳本都不連網，要用的東西先準備好：
+要一台 Mac（Rust 的部分在上面交叉編譯）和一台 Linux 開發機（Ubuntu 24.04）。x64 和 arm64 各要一台，做法一樣；arm64 的可以是 Mac 上的虛擬機
+（6 個處理器、8 GB 記憶體加 8 GB 交換空間，全部測試一起跑也夠）。開發機上的建置腳本都不連網，要用的東西先準備好：
 
-1. Mac 上：`$INDIUM_LINUX_SCRATCH/machines` 寫一行 `LINUX=使用者@主機`。開發機上的資料夾是 `INDIUM_LINUX_HOME`（到了開發機叫 `INDIUM_HOME`，預設 `/root/indium/linux`），可以是空的。
+1. Mac 上：`$INDIUM_LINUX_SCRATCH/machines` 寫一行 `LINUX=使用者@主機`（兩台開發機就用兩個資料夾）。開發機上的資料夾是 `INDIUM_LINUX_HOME`（到了開發機叫 `INDIUM_HOME`，預設 `/root/indium/linux`），可以是空的。
 2. 開發機上：Swift 6.4.4 的工具鏈放在 `INDIUM_HOME` 旁邊的 `swift/`，或用 `SWIFT_HOME` 指定。
 3. iSH 的分支（連同 `deps/dynarmic`）傳到 `$INDIUM_HOME/build/ish`，指令在 `build-environment.sh` 開頭。
-4. Mac 上的兩支 Rust 腳本第一次會自己抓套件和 njMule 的原始碼；抓過之後加 `CARGO_ARGS=--offline` 就不連網。
-5. `on-linux.sh sources.sh` 列出還缺什麼：壓縮檔、Kotlin 編譯器、Swift 套件、畫面的函式庫（用 Gradle，路徑是 `GRADLE`）、系統套件。`on-linux.sh sources.sh fetch` 下載前四樣。
+4. Mac 上的兩支 Rust 腳本第一次會自己抓套件和 njMule 的原始碼；抓過之後加 `CARGO_ARGS=--offline` 就不連網。arm64 在後面加 `aarch64`。
+5. `on-linux.sh sources.sh` 列出還缺什麼：壓縮檔、Kotlin 編譯器、AppImage 的開頭、Swift 套件、畫面的函式庫（用 Gradle，路徑是 `GRADLE`）、系統套件。`on-linux.sh sources.sh fetch` 下載前五樣。
 
 然後照這個順序。同一行的可以同時跑，但先用 `on-linux.sh` 傳一次原始碼，再直接在開發機上開，不然會同時傳好幾次：
 
@@ -32,7 +33,8 @@ Linux 自己的程式碼：
 | 2 | `build-curl.sh`、`build-ffmpeg.sh`、`build-libtorrent.sh`、`build-devices.sh`、`build-environment.sh` | 開發機 |
 | 2 | `build-wasm.sh`、`build-ed2k.sh`（一支跑完再跑另一支；要的 Rust 見「函式庫」） | Mac |
 | 3 | `screens.sh`；`core.sh`（只為了測試，打包會自己編一份最佳化的） | 開發機 |
-| 4 | `package.sh`，再來 `flatpak.sh`（GNOME 執行環境要先裝，指令在腳本開頭） | 開發機 |
+| 4 | `package.sh` | 開發機 |
+| 5 | `rpm.sh`、`appimage.sh`、`flatpak.sh`（GNOME 執行環境要先裝，指令在腳本開頭） | 開發機 |
 
 少了哪個函式庫還是編得過，只是沒有那個功能，所以第 3 步之前要確定第 2 步全部做完。
 
@@ -49,7 +51,7 @@ Linux 自己的程式碼：
 | `core.sh` | 編 `Desktop/Core`（程式本身）和放進網頁程序的函式庫 |
 | `screens.sh [libraries、pictures]` | 編 `Desktop/App`（畫面） |
 | `probe.sh` | 不開視窗跑整個程式：下載到一半結束，重開接著抓，比對檔案 |
-| `app.sh [步驟…]` | 在虛擬螢幕上開真的程式，照步驟點擊、打字、拍照。`WAYLAND=1`：Wayland（sway），否則 X11；`PACKAGED=1`：跑打包好的，`PACKAGED=flatpak`：跑 Flatpak；`SEED=影片`、`ED2K=影片`：本機有 BT 種子、ed2k 使用者端可以抓；`PLUGINS=1`：裝上測試插件 |
+| `app.sh [步驟…]` | 在虛擬螢幕上開真的程式，照步驟點擊、打字、拍照。`WAYLAND=1`：Wayland（sway），否則 X11；`PACKAGED=1`：跑打包好的，`PACKAGED=flatpak`：跑 Flatpak，`PACKAGED=/路徑`：跑那個程式；`SEED=影片`、`ED2K=影片`：本機有 BT 種子、ed2k 使用者端可以抓；`PLUGINS=1`：裝上測試插件和 Linux 環境的範例插件 |
 | `films.sh` | 做測試用的影片 |
 | `gate.sh` | 函式庫的檔案和連線要經過 app：Linux 專有的那幾個系統呼叫的測試 |
 | `build-curl.sh`、`build-ffmpeg.sh`、`build-libtorrent.sh` | 編 `libindiumcurl.so`（瀏覽器指紋）、`libindiumffmpeg.so`、`libindiumtorrent.so`；原始碼、版本、修改都讀 `scripts/` 裡 Apple 版的 |
@@ -59,8 +61,11 @@ Linux 自己的程式碼：
 | `build-devices.sh` | 編 Linux 環境裡 `/dev/video*` 後面的 `libindium_media.so`（`Packages/DMMedia/build-platform.sh`） |
 | `package.sh` | 做 `.deb` 和 `.tar.xz`（`$INDIUM_HOME/package`）；檔名都是 `Indium-版本-linux-x64` 或 `-arm64` |
 | `flatpak.sh` | 用 `.deb` 的內容做試用的 `.flatpak`（沒有簽章，不會更新），並裝進 `$INDIUM_HOME/flatpak`；壓縮要兩分鐘左右 |
+| `rpm.sh` | 用 `.deb` 的內容做 `.rpm` |
+| `appimage.sh` | 用 `.deb` 的內容做 `.AppImage`，把 WebKitGTK、GStreamer 和它們要的函式庫一起放進去 |
 | `flatpak-source.sh` | 把兩種處理器的 `.flatpak` 放進一個簽章過的來源（一個能放上網站的資料夾），並輸出發佈用的 `.flatpak` |
 | `installs.sh` | `.deb` 裝不裝得起來：在丟得掉的檢視裡真的裝一次；Debian、Ubuntu 的其他版本拿它們的套件清單問 apt |
+| `elsewhere.sh [fedora] [opensuse]` | 在容器（podman）裡用別的系統試：先開 AppImage，再裝 `.rpm`、開、移除；網頁和影片各拍一張 |
 | `sanitize.sh 套件` | 執行緒檢查器，跑 8 輪 |
 | `guests.sh` | 交叉編譯測試要在容器裡跑的 Go 程式 |
 | `test-mac.sh` | 改了共用核心之後，macOS 的測試 |
@@ -88,13 +93,25 @@ Linux 自己的程式碼：
 |---|---|---|
 | `.flatpak` | 所有發行版（主要的） | GNOME 51 執行環境，版本由我們指定 |
 | `.deb` | Debian 13、Ubuntu 24.04 以後 | 系統套件，apt 會一起裝 |
+| `.rpm` | Fedora 43 以後、openSUSE Tumbleweed | 系統套件，dnf、zypper 會一起裝 |
+| `.AppImage` | 不想安裝的人；glibc 2.39 以後的都行 | 在檔案裡（開發機的那一版），所以有 270 MB |
 | `.tar.xz` | 其他用 glibc 2.39 以後的 | 系統套件，要自己裝；從 `bin/indium` 啟動，缺了會說 |
+
+每種都有 x64 和 arm64。
 
 - Flatpak 的來源：
   - `flatpak-source.sh 資料夾 網址 金鑰 檔案…` 產生 `repo/`、`indium.flatpakrepo`（來源）、`indium.flatpakref`（按一下就安裝），資料夾整個放上網站就行。再跑一次會加上新版本，保留最近三版；更新只抓不同的部分。
   - 一種處理器一個版本約 155 MB。發佈用的 `.flatpak` 在 `資料夾-files/`，帶著來源的網址和公鑰，直接裝這個檔案的人也收得到更新。
   - 簽章是 GPG。金鑰換掉的話，加過來源的人就收不到更新，要重新加，所以一把用到底；金鑰不進 repo。
   - 軟體中心顯示的文字在 `Translations/Linux/metainfo.json`，`metainfo.py` 填進說明檔，`appstream.py` 放進來源。
+- `.rpm` 用函式庫的名稱說它要什麼，不寫套件名稱，所以同一個檔案兩邊都能裝。H.264 的解碼器只是建議安裝：使用者不要建議套件的話，影片只有聲音。
+- AppImage：
+  - WebKitGTK 把輔助程式的路徑寫死在函式庫裡。`native/places.c` 站在它呼叫的幾個函式前面，把路徑換成 AppImage 裡的；函式庫之間靠 `RPATH` 互找，不設 `LD_LIBRARY_PATH`，免得傳給別的程式。
+  - 輸入法的模組（ibus、fcitx5）也在裡面。系統有 bubblewrap 就用系統的，沒有才用自己帶的。
+  - Ubuntu 只准有名字的程式關住網頁，所以在 Ubuntu 上，AppImage 和 `.tar.xz` 一樣沒有沙盒。
+  - 要有 FUSE 才能直接開；沒有的話加 `--appimage-extract-and-run`。
+  - 裡面的 WebKitGTK 不會跟著系統更新，它有安全更新時要重做一份。
+- 安裝檔要用一般使用者開來試，不能只用 root：裝好的檔案是 root 的，有些錯只有別人會遇到。
 - 不能依賴各發行版名稱不同的函式庫：`libxml2.so.2` 在新系統改名成 `.so.16`，`libjpeg` 有 `.so.8` 和 `.so.62` 兩種。前者自己編，後者只有 Java 的 JPEG 用到，拿掉。加了新的依賴之後要跑 `installs.sh`。
 - Flatpak 裡網頁的沙盒由 Flatpak 自己做（`flatpak-spawn`），不用 bubblewrap，也不用 AppArmor 設定檔。它只看得到「下載」資料夾，其他的要由使用者在系統的視窗裡選。
 - GNOME 51 是最後一個有 WebKitGTK 4.1 的執行環境，支援到 2027 年 9 月。之後要有 GTK 4 的視窗（Nucleus 用的 Tao 還是 GTK 3）和 WebKitGTK 6.0。
@@ -115,8 +132,6 @@ Linux 自己的程式碼：
 
 ## 還沒做
 
-- arm64：沒有編過。寫死 x64 的有兩處：`screens/build.gradle.kts` 的 Compose 函式庫、`scripts/package.sh` 找函式庫的樣式。
 - 影片的硬體解碼。網頁裡的 `alert` 分不出是哪個框架。
 - 播放器沒有自動測試，用 `app.sh` 看過；桌面環境只在 sway 和沒有視窗管理員的 X11 試過，GNOME、KDE 沒試。
-- Debian、較新的 Ubuntu 只問過 apt 裝不裝得起來，沒有真的在上面跑；Fedora、Arch 的 `.tar.xz` 沒試過（GNOME 51 執行環境裡的函式庫版本和它們差不多新）。
-- 上架 Flathub 要另外寫 AppStream 說明檔，還沒寫。
+- Debian、較新的 Ubuntu 只問過 apt 裝不裝得起來，沒有真的在上面跑；Arch 沒試過。Fedora、openSUSE 只在容器裡試過，沒有真的桌面和顯示卡。

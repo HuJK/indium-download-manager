@@ -2,9 +2,10 @@
 # On the Linux build machine: runs the app on a screen of its own (Xvfb; WAYLAND=1: sway without a monitor), does the steps, and leaves pictures in $INDIUM_HOME/shots.
 #   app.sh [STEP...]    STEP: a number (seconds to wait), shot:NAME, tree (the X windows), again:WORDS (the program is started once more, with
 #                       these words), or words for xdotool ("mousemove 200 300 click 1", "type hello")
-# PACKAGED=1: the program of package.sh. PACKAGED=flatpak: that of flatpak.sh, in its sandbox.
+# PACKAGED=1: the program of package.sh. PACKAGED=flatpak: that of flatpak.sh, in its sandbox. PACKAGED=/a/program: this one.
 # ED2K=NAME: another ed2k user has that film; "type ED2KLINK" writes its link.
-# PLUGINS=1: with the plug-ins that the tests of Desktop/App and of this folder have.
+# PLUGINS=1: with the plug-ins that the tests of Desktop/App and of this folder have, and the sample that runs in the Linux environment (of
+#   guests.sh; its image is fetched): "type mfetch://HOST/any.bin".
 # SEED=NAME: a film of films.sh is on BitTorrent; "type MAGNET" writes its link, "again:TORRENT" opens its file.
 # APP_HOME keeps the app's data between runs; else it begins empty.
 set -euo pipefail
@@ -13,7 +14,6 @@ if [[ "${PACKAGED:-}" == flatpak && -z "${RUN_OF_ITS_OWN:-}" ]]; then
     exec env RUN_OF_ITS_OWN=1 unshare -m bash -c 'mount -t tmpfs none /run/user && exec "$@"' "$0" "$0" "$@"
 fi
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 work="$(mktemp -d)"; trap '[[ "${PACKAGED:-}" != flatpak ]] || flatpak kill org.hujk.indium 2>/dev/null || true; kill $(jobs -p) 2>/dev/null; wait 2>/dev/null; rm -rf "$work"' EXIT
 export HOME="$work/home" XDG_RUNTIME_DIR="${RUN_OF_ITS_OWN:+/run/user/$(id -u)}"; : "${XDG_RUNTIME_DIR:=$work/run}"
 export GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1
@@ -21,7 +21,7 @@ mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$INDIUM_HOME/shots"; chmod 700 "$XDG_RUNTIM
 export LANG="${APP_LANG:-en_US.UTF-8}" LANGUAGE="${APP_LANGUAGE:-}"
 size="${SCREEN:-1280x800}"
 if [[ -n "${WAYLAND:-}" ]]; then
-    cc -O1 -o "$work/hands" "$INDIUM_ROOT/LinuxApp/test/hands.c" -lwayland-client -lxkbcommon
+    cc -O1 -o "$work/hands" "$INDIUM_ROOT/LinuxApp/test/hands.c" $(pkg-config --cflags --libs wayland-client xkbcommon)
     printf 'output * mode %s\noutput * bg #5b7a99 solid_color\ndefault_border none\ndefault_floating_border none\nfor_window [app_id=".*"] floating enable\nxwayland disable\n' "$size" > "$work/sway"
     unset DISPLAY
     WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman SWAYSOCK="$XDG_RUNTIME_DIR/sway" sway -c "$work/sway" > "$INDIUM_HOME/logs/sway.txt" 2>&1 &
@@ -49,17 +49,17 @@ act() {
     done
 }
 program="$INDIUM_HOME/build/Desktop/program/Indium"
-export INDIUM_WEB_PROCESS="$INDIUM_HOME/build/Desktop/web-process" INDIUM_JAVA="$JAVA_HOME" INDIUM_SCREENS="$INDIUM_HOME/build/screens/lib" INDIUM_FILES="$INDIUM_HOME/build/screens/files" INDIUM_OWN="${APP_HOME:-$work/own}"
+export INDIUM_WEB_PROCESS="$INDIUM_HOME/build/Desktop/web-process" INDIUM_JAVA="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")" INDIUM_SCREENS="$INDIUM_HOME/build/screens/lib" INDIUM_FILES="$INDIUM_HOME/build/screens/files" INDIUM_OWN="${APP_HOME:-$work/own}"
 if [[ "${PACKAGED:-}" == flatpak ]]; then
     export FLATPAK_USER_DIR="${FLATPAK_USER_DIR:-$INDIUM_HOME/flatpak}"
     unset INDIUM_WEB_PROCESS INDIUM_JAVA INDIUM_SCREENS INDIUM_FILES
 elif [[ -n "${PACKAGED:-}" ]]; then
     # What the user gets: it finds its parts itself.
-    program="$work/deb/usr/bin/indium"
-    dpkg-deb -x "$INDIUM_HOME"/package/Indium-*.deb "$work/deb"
+    program="$PACKAGED"
+    [[ "$PACKAGED" == /* ]] || { program="$work/deb/usr/bin/indium"; dpkg-deb -x "$INDIUM_HOME"/package/Indium-*.deb "$work/deb"; }
     unset INDIUM_WEB_PROCESS INDIUM_JAVA INDIUM_SCREENS INDIUM_FILES
 fi
-# "URL" in a step is an address of this server's; it also has the films that films.sh makes.
+# "URL" in a step is an address of this server's, "HOST" what follows its "http://"; it also has the films that films.sh makes.
 python3 -I "$INDIUM_ROOT/LinuxApp/test/serve.py" 60000000 "$INDIUM_HOME/films" > "$work/served.txt" &
 until grep -q port "$work/served.txt" 2>/dev/null; do sleep 0.1; done
 url="http://127.0.0.1:$(awk '/^port/ {print $2}' "$work/served.txt")"
@@ -67,6 +67,10 @@ if [[ -n "${PLUGINS:-}" ]]; then
     mkdir -p "$INDIUM_OWN/Support/Plugins/local"
     cp -r "$INDIUM_ROOT"/Desktop/App/src/test/plugins/* "$INDIUM_ROOT"/LinuxApp/test/plugins/* "$INDIUM_OWN/Support/Plugins/local/"
     sed -i "s/PORT/${url##*:}/" "$INDIUM_OWN"/Support/Plugins/local/visitor/*.{js,json}
+    if [[ -f "$INDIUM_HOME/guests/linux-fetch.zip" ]]; then
+        cp -r "$INDIUM_ROOT/Samples/indium-plugin-linux-fetch" "$INDIUM_OWN/Support/Plugins/local/linux-fetch"
+        cp "$INDIUM_HOME/guests/linux-fetch.zip" "$INDIUM_OWN/Support/Plugins/local/linux-fetch/overlay.zip"
+    fi
 fi
 if [[ -n "${ED2K:-}" ]]; then
     port=$((20000 + RANDOM % 9000)); mkdir -p "$work/peer/config" "$work/shared"; cp "$INDIUM_HOME/films/$ED2K" "$work/shared/"
@@ -75,7 +79,7 @@ if [[ -n "${ED2K:-}" ]]; then
     # MD4 of the MD4s of each 9.28 MB; that of the only part is itself.
     md4() { openssl dgst -provider legacy -provider default -md4 -r "$@" | cut -d' ' -f1; }
     split -b 9728000 "$work/shared/$ED2K" "$work/part-"; hash="$(for part in "$work"/part-*; do md4 "$part"; done)"
-    [[ "$(wc -l <<< "$hash")" == 1 ]] || hash="$(tr -d '\n' <<< "$hash" | xxd -r -p | md4)"
+    [[ "$(wc -l <<< "$hash")" == 1 ]] || hash="$(tr -d '\n' <<< "$hash" | python3 -Ic 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read()))' | md4)"
     ed2klink="ed2k://|file|$ED2K|$(stat -c %s "$work/shared/$ED2K")|${hash^^}|/|sources,127.0.0.1:$port|/"
 fi
 if [[ -n "${SEED:-}" ]]; then
@@ -101,7 +105,7 @@ for step in "$@"; do
         again:*) word="${step#again:}"; word="${word//TORRENT/$work/${SEED:-}.torrent}"; start ${word//URL/$url} && echo "started again: code $?" ;;
         *ED2KLINK*) act type "$ed2klink" ;;
         *MAGNET*) act type "$magnet" ;;
-        *) act ${step//URL/$url} ;;
+        *) step="${step//HOST/${url#http://}}"; act ${step//URL/$url} ;;
     esac
 done
 grep -avE 'dconf|dbind|ALSA|pw.conf|ALSOFT|libEGL|MESA|WebKit wasn|^$' "$INDIUM_HOME/logs/${APP_LOG:-app}.txt" | cut -c1-240 | head -40

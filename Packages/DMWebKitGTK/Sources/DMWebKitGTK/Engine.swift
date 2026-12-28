@@ -89,13 +89,19 @@ final class ProfileCore: @unchecked Sendable {
     /// where it cannot, no page would come up at all.
     private static let canConfine: Bool = {
         let attempt = Process()
-        attempt.executableURL = URL(fileURLWithPath: "/usr/bin/bwrap")
+        guard let bubblewrap = tool("bwrap"), tool("xdg-dbus-proxy") != nil else { return false }
+        attempt.executableURL = URL(fileURLWithPath: bubblewrap)
         attempt.arguments = ["--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "/usr/bin/true"]
         attempt.standardError = FileHandle.nullDevice
-        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/xdg-dbus-proxy"), (try? attempt.run()) != nil else { return false }
+        guard (try? attempt.run()) != nil else { return false }
         attempt.waitUntilExit()
         return attempt.terminationStatus == 0
     }()
+
+    /// One of the two programs that WebKit confines them with. An AppImage has them for systems that do not (LinuxApp/native/places.c).
+    private static func tool(_ name: String) -> String? {
+        ["/usr/bin/", ProcessInfo.processInfo.environment["APPDIR"].map { "\($0)/bin/" }].compactMap { $0.map { $0 + name } }.first(where: FileManager.default.isExecutableFile(atPath:))
+    }
 
     private static let isFlatpak = FileManager.default.fileExists(atPath: "/.flatpak-info")
 
