@@ -31,13 +31,16 @@ mkdir -p "$SRC" "$OUT"
 for source in "${SOURCES[@]}"; do
     read -r name archive sha _ <<< "$source"
     [[ -f "$CACHE/$archive" ]] || die "$archive is not in $CACHE"
-    [[ "$(cat "$SRC/$name/.done" 2> /dev/null)" == "$sha" ]] && continue
+    # What is changed in it belongs to it.
+    mark="$sha"
+    [[ "$name" != ffmpeg ]] || mark="$sha $(sha256sum < "$BRIDGE/change.py" | cut -c1-16)"
+    [[ "$(cat "$SRC/$name/.done" 2> /dev/null)" == "$mark" ]] && continue
     echo "$sha  $CACHE/$archive" | sha256sum -c --quiet - || die "$archive is not the file it should be"
     rm -rf "${SRC:?}/$name"
     mkdir -p "$SRC/$name"
     tar -xf "$CACHE/$archive" -C "$SRC/$name" --strip-components 1
-    [[ "$name" != ffmpeg ]] || python3 -I "$BRIDGE/change.py" "$SRC/ffmpeg"
-    echo "$sha" > "$SRC/$name/.done"
+    [[ "$name" != ffmpeg ]] || { python3 -I "$BRIDGE/change.py" "$SRC/ffmpeg"; rm -rf "$WORK/arm64-v8a/ffmpeg" "$WORK/arm64-v8a/configure.done"; }
+    echo "$mark" > "$SRC/$name/.done"
 done
 fresh() { cmp -s "$1" "$2" || cp "$1" "$2"; }
 fresh "$BRIDGE/http.c" "$SRC/ffmpeg/libavformat/http.c"

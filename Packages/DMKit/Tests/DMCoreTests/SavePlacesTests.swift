@@ -118,6 +118,30 @@ final class SavePlacesTests: XCTestCase {
         XCTAssertNil(store.task(film.id)?.waitsForDisk)
     }
 
+    /// The app was ended while the disk was away, and is launched before it is back.
+    func testAnUnpluggedDiskIsWaitedForAfterALaunch() async throws {
+        stalls = true
+        let film = task()
+        coordinator.add(film)
+        try await wait("the first part") { store.task(film.id)?.receivedBytes ?? 0 >= 200_000 }
+        layout.places.unplugged = [place.id]
+        try await wait("it waits") { store.task(film.id)?.waitsForDisk == true }
+        store.saveNow()
+        stalls = false
+        asked = []
+
+        store = TaskStore(fileURL: layout.tasksFile)
+        coordinator = TaskCoordinator(store: store, layout: layout)
+        coordinator.appWillEnterForeground()
+        layout.places.unplugged = []
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(store.task(film.id)?.waitsForDisk, true, "its engine is not there yet")
+        coordinator.register(HTTPDownloadEngine(store: store, layout: layout, transport: URLSessionTransport.shared, ref: .libcurl, timeout: 10))
+        try await wait("done") { store.task(film.id)?.state == .completed }
+        XCTAssertEqual(asked, ["bytes=200000-"], "it goes on where it was")
+        XCTAssertEqual(try Data(contentsOf: disk.appendingPathComponent("film.bin")), Self.film)
+    }
+
     #if os(macOS)
     /// A disk that really goes, and comes back. TEST_IMAGE: a disk image to do it with, not attached.
     func testADiskIsPulledOut() async throws {
@@ -185,6 +209,69 @@ final class SavePlacesTests: XCTestCase {
         XCTAssertTrue(store.task(film.id)?.trouble?.hasPrefix(most == nil ? "Not enough space: " : "\"film.bin\" is too large") == true, store.task(film.id)?.trouble ?? "")
         XCTAssertEqual(asked, [])
         if let most { XCTAssertEqual(layout.obstacle(task(size: most + 1)), .tooLarge("film.bin", most)) }
+    }
+
+    func testItGoesOnWhenThereIsRoomAgain() async throws {
+        let film = task(size: FolderAbilities(of: disk).maxFile ?? 1 << 60)
+        coordinator.add(film)
+        XCTAssertEqual(store.task(film.id)?.state, .needsUser)
+        XCTAssertEqual(asked, [])
+        store.update(film.id) { $0.entries[0].expectedBytes = Int64(Self.film.count) }
+        try await wait("done") { store.task(film.id)?.state == .completed }
+        XCTAssertNil(store.task(film.id)?.waitsForDisk)
+    }
+
+    /// A loose plug: the engine fails, and the disk is back before anybody looks.
+    func testADiskThatIsGoneForAMoment() async throws {
+        TaskCoordinator.diskInterval = 1.5
+        stalls = true
+        let film = task()
+        coordinator.add(film)
+        try await wait("the first part") { store.task(film.id)?.receivedBytes ?? 0 >= 200_000 }
+        coordinator.pause(film.id)
+        stalls = false
+        layout.places.unplugged = [place.id]
+        store.update(film.id) { ($0.entries[0].state, $0.entries[0].error) = (.failed, "input/output error") }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        layout.places.unplugged = []
+        try await wait("done") { store.task(film.id)?.state == .completed }
+        XCTAssertEqual(try Data(contentsOf: disk.appendingPathComponent("film.bin")), Self.film)
+    }
+
+    /// What the disk did not take after all comes again, also when the app was ended in between.
+    func testWhatTheDiskRefusedIsNotHere() throws {
+        let file = disk.appendingPathComponent("a.part"), record = disk.appendingPathComponent("a.json")
+        func made(_ parts: FileParts) { parts.keep(.init(url: URL(string: "http://a.test/a")!, method: "GET", validator: "x")) }
+        // In its order.
+        try Data(count: 100).write(to: file)
+        var parts = FileParts(file, record: record)
+        made(parts)
+        parts.know(size: 1000, gives: true)
+        parts.grew(to: 100)
+        try Data(count: 300).write(to: file)
+        parts.wrote(200)
+        XCTAssertEqual([parts.received, parts.unsettled], [300, 200])
+        parts.lostSome()
+        XCTAssertEqual([parts.received, parts.unsettled, parts.position], [100, 0, 100])
+        parts.save()
+        XCTAssertEqual(FileParts(file, record: record).received, 100)
+        parts.wrote(50)
+        parts.settled()
+        parts.lostSome()
+        XCTAssertEqual(parts.received, 150)
+
+        // With something left out.
+        try Data(count: 1000).write(to: file)
+        try Data(#"{ "url": "http://a.test/a", "method": "GET", "validator": "x", "size": 1000, "parts": [[0, 100], [500, 600]] }"#.utf8).write(to: record)
+        parts = FileParts(file, record: record)
+        parts.begins(HTTPBody(BodyBuffer(left: {})) {}, at: 600)
+        parts.wrote(100)
+        XCTAssertEqual(parts.received, 300)
+        parts.lostSome()
+        parts.save()
+        XCTAssertEqual(parts.received, 200)
+        XCTAssertEqual(FileParts(file, record: record).received, 200)
+        XCTAssertNoThrow(try FileHandle(forWritingTo: file).settle())
     }
 
     func testFoldersOfTwoDisksAreNotOne() async throws {
