@@ -48,7 +48,7 @@ HIDDEN int open(char const *path, int flags, ...) {
         va_end(list);
     }
     // What every program reads: random numbers, the null device.
-    if (!std::strncmp(path, "/dev/", 5) && !(flags & O_CREAT)) return SYS(open)(path, flags);
+    if (!std::strncmp(path, "/dev/", 5) && !(flags & O_CREAT)) return SYS(open)(path, flags | O_CLOEXEC);
     return indium_open(path, flags, mode);
 }
 HIDDEN FILE *fopen(char const *path, char const *mode) { return indium_fopen(path, mode); }

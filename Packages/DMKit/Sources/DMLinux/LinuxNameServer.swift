@@ -83,6 +83,7 @@ final class LinuxNameServer: @unchecked Sendable {
         let fd = socket(family, type, 0)
         guard fd >= 0 else { return nil }
         _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         var result: Int32
         if family == AF_INET {
             var address = sockaddr_in()
@@ -162,6 +163,7 @@ final class LinuxNameServer: @unchecked Sendable {
                 return
             }
             _ = fcntl(fd, F_SETFL, 0)
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
             #if canImport(Darwin)
             var one: Int32 = 1
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
