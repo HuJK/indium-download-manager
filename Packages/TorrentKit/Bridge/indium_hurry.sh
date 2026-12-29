@@ -46,3 +46,7 @@ replace "${LT_AT}include/libtorrent/torrent_peer.hpp" 1 'tcp_instead' \
 replace "${LT_AT}src/torrent_peer.cpp" 1 'tcp_instead' 's/(\t\t, confirmed_supports_utp\(false\)\n)/$1\t\t, tcp_instead(false)\n/'
 replace "${LT_AT}src/peer_connection.cpp" 1 'has the number for UDP' \
     's/(\t\tif \(m_disconnecting\) return;\n)(\n\t\tset_close_reason\(m_socket, error_to_close_reason\(ec\)\);\n)/$1\n\t\t\/\/ Perhaps somebody else has the number for UDP.\n\t\tif (m_outgoing && m_peer_info && !m_fast_reconnect && in_handshake())\n\t\t{\n\t\t\tif (is_utp(m_socket)) { m_peer_info->tcp_instead = m_peer_info->confirmed_supports_utp; m_peer_info->confirmed_supports_utp = false; }\n\t\t\telse if (m_peer_info->tcp_instead) { m_peer_info->tcp_instead = false; m_peer_info->confirmed_supports_utp = true; }\n\t\t}\n$2/'
+# A port that another program has for itself alone, or that the system keeps (Windows, for its virtual machines), is not "in use" but "denied": libtorrent
+# did not try another one then, and nobody could reach it.
+replace "${LT_AT}src/session_impl.cpp" 4 'error_code(error::access_denied)' \
+    's/ec == error_code\(error::address_in_use\)/(ec == error_code(error::address_in_use) || ec == error_code(error::access_denied))/g'

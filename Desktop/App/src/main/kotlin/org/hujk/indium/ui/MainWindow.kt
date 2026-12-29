@@ -41,7 +41,6 @@ import dev.nucleusframework.macoscompose.components.ColumnVisibility
 import dev.nucleusframework.macoscompose.components.ColumnWidth
 import dev.nucleusframework.macoscompose.components.LocalWindowDragAreaModifier
 import dev.nucleusframework.macoscompose.components.Scaffold
-import dev.nucleusframework.macoscompose.components.TitleBar
 import dev.nucleusframework.macoscompose.components.TitleBarButtonGroup
 import dev.nucleusframework.macoscompose.components.TitleBarGroupButton
 import dev.nucleusframework.macoscompose.theme.GlassMaterialSize
@@ -70,12 +69,12 @@ fun MainWindow(home: HomeScreen) = Box(Modifier.fillMaxSize().opensDropped()) {
         // Only beside a picked task: there is nothing to say of none, or of many.
         inspector = { Core.details?.let { Details(it) } }, inspectorVisible = home.tasks != null && Core.details != null, inspectorWidth = ColumnWidth.Flexible(280.dp, 330.dp, 480.dp),
         titleBar = {
-            TitleBar(showBottomBorder = true, navigationActions = {
+            WindowBar({
                 if (home.tasks == null) FormTitle(plugins) else Column(Modifier.padding(start = 6.dp)) {
                     Text(title, style = Fonts.title, lines = 1)
                     home.rate?.let { Caption(it, lines = 1) }
                 }
-            }, actions = { if (home.tasks != null) Tools(home) else if (form != null) FormTools(plugins.last(), form) })
+            }) { if (home.tasks != null) Tools(home) else if (form != null) FormTools(plugins.last(), form) }
         },
     ) { edges ->
         Box(Modifier.padding(edges)) { if (home.tasks != null) TaskTable(home.tasks, home.picked) else if (form != null) FormContent(plugins.last(), form) }

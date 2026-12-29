@@ -24,7 +24,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import dev.nucleusframework.macoscompose.components.LocalWindowDragAreaModifier
 import dev.nucleusframework.macoscompose.components.Scaffold
-import dev.nucleusframework.macoscompose.components.TitleBar
 import dev.nucleusframework.macoscompose.components.VerticalScrollbar
 import dev.nucleusframework.macoscompose.components.ColumnWidth
 import dev.nucleusframework.macoscompose.components.rememberScrollbarState
@@ -54,7 +53,7 @@ fun SettingsWindow(settings: SettingsScreen) = Box(Modifier.fillMaxSize()) {
             }
         }
     }, titleBar = {
-        TitleBar(showBottomBorder = true, navigationActions = { FormTitle(pages) }, actions = { if (form != null) FormTools(pages.last(), form) })
+        WindowBar({ FormTitle(pages) }) { if (form != null) FormTools(pages.last(), form) }
     }) { edges -> Box(Modifier.padding(edges).fillMaxSize()) { if (form != null) FormContent(pages.last(), form) } }
     FormSheets("settings")
 }

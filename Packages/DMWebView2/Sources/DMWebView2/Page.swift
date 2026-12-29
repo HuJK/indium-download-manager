@@ -235,7 +235,8 @@ public final class WebView2Page: BrowserPage {
         let made = try await ask("Page.createIsolatedWorld", ["frameId": .string(frame.id), "worldName": .string(world.name ?? "indium")], in: frame.session)
         guard let context = made["executionContextId"]?.intValue else { throw Web.gone }
         if world.name != nil { return context }
-        let group = JSHostValue.string("indium")
+        // (Its own: the frames of a page do this at the same time, and the first one that is done lets go of all in its group.)
+        let group = JSHostValue.string(UUID().uuidString)
         let there = try await ask("Runtime.evaluate", ["expression": "document", "contextId": .number(Double(context)), "objectGroup": group], in: frame.session)
         let node = try await ask("DOM.describeNode", ["objectId": there["result"]?["objectId"] ?? .null], in: frame.session)
         let here = try await ask("DOM.resolveNode", ["backendNodeId": node["node"]?["backendNodeId"] ?? .null, "objectGroup": group], in: frame.session)
