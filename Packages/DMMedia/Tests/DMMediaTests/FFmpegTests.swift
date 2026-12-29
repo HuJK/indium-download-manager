@@ -152,8 +152,9 @@ final class FFmpegTests: XCTestCase {
 
     func testStopping() async throws {
         let core = core, root = root!
-        let work = Task { try await core.run(MediaJob(["-f", "lavfi", "-i", "testsrc=size=1920x1080:rate=60:duration=6000", "-c:v", "libvpx-vp9", "long.webm"], in: root)) }
-        try await Task.sleep(nanoseconds: 700_000_000)
+        // The encoder keeps 25 pictures back, and as large as these they take it longer than what is allowed below.
+        let work = Task { try await core.run(MediaJob(["-f", "lavfi", "-i", "testsrc2=size=2560x1440:rate=60:duration=6000", "-c:v", "libvpx-vp9", "long.webm"], in: root)) }
+        try await Task.sleep(nanoseconds: 1_500_000_000)
         let start = Date()
         work.cancel()
         do { try await work.value; XCTFail("went on") } catch is CancellationError {}
