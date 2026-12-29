@@ -66,7 +66,7 @@ public final class AdoptedTransfer: @unchecked Sendable {
             let isOpen = handle != nil
             try? handle?.close()
             try? FileManager.default.removeItem(at: new)
-            try FileManager.default.moveItem(at: place, to: new)
+            try place.move(to: new)
             place = new
             guard isOpen else { return }
             handle = try FileHandle(forWritingTo: new)
@@ -76,6 +76,7 @@ public final class AdoptedTransfer: @unchecked Sendable {
 
     public func finish(_ error: (any Error)?) {
         let (total, failure) = lock.withLock {
+            if failure == nil { do { try handle?.settle() } catch { failure = error } }
             try? handle?.close()
             handle = nil
             return (count, failure)

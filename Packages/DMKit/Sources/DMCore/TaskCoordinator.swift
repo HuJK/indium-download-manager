@@ -931,7 +931,7 @@ extension TaskCoordinator {
         guard let task = store.task(taskID), task.chosenName == nil, task.worksApart, task.entries.allSatisfy({ $0.savedPath == nil }) else { return nil }
         let name = FileNames.sanitize(fileName, fallback: "")
         guard !name.isEmpty else { return nil }
-        if task.kind == .folder { return giveFolder(taskID, name: name) }
+        if task.kind == .folder { return try? giveFolder(taskID, name: name) }
         store.update(taskID) { task in
             task.engineName = name
             if !task.hasOwnTitle { task.title = name }
@@ -940,20 +940,18 @@ extension TaskCoordinator {
     }
 
     /// A folder task that had no name gets its folder under the downloads root, with what its engine
-    /// made so far. Returns the folder.
-    private func giveFolder(_ taskID: UUID, name: String) -> URL? {
+    /// made so far. Returns the folder. When it throws, all stays where it is, and it is asked again at the end.
+    private func giveFolder(_ taskID: UUID, name: String) throws -> URL? {
         guard layout != nil, let task = store.task(taskID), task.kind == .folder, task.folderName == nil else { return nil }
         let working = folder(for: task), folder = freeFolderName(name, in: task.directory, of: task.outside)
         var named = task
         named.folderName = folder
         if !named.hasOwnTitle { named.title = folder }
         let place = self.folder(for: named), fm = FileManager.default
-        do {
-            try fm.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: working.path) { try working.move(to: place) } else {
-                try fm.createDirectory(at: place, withIntermediateDirectories: true)
-            }
-        } catch { return nil } // stays where it is; asked again at the end
+        try fm.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: working.path) { try working.move(to: place) } else {
+            try fm.createDirectory(at: place, withIntermediateDirectories: true)
+        }
         store.update(taskID) { $0.folderName = named.folderName; $0.title = named.title }
         return place
     }
@@ -1056,14 +1054,14 @@ extension TaskCoordinator {
             setEntries(taskID, where: { $0 != .completed }) { $0.state = .failed; $0.error = message }
             pauseSubtasks(of: taskID)
         case .completed:
-            placeWorkingFiles(of: task)
+            let left = placeWorkingFiles(of: task)
             // Files added while it ran that the engine never reported: not done, the task starts again for them.
             let reported = Set(task.entries.filter { $0.receivedBytes > 0 || $0.savedPath != nil }.map(\.id))
             let late = (addedWhileRunning.removeValue(forKey: taskID) ?? []).subtracting(reported)
             store.update(taskID) { task in
                 (task.stageProgress, task.goesOnElsewhere, task.filesAgain) = (nil, nil, nil)
-                for i in task.entries.indices where !late.contains(task.entries[i].id) {
-                    task.entries[i].state = .completed
+                for i in task.entries.indices where !late.contains(task.entries[i].id) && !left.contains(task.entries[i].id) {
+                    (task.entries[i].state, task.entries[i].error) = (.completed, nil)
                     if let size = task.entries[i].expectedBytes { task.entries[i].receivedBytes = size }
                 }
             }
@@ -1165,15 +1163,21 @@ extension TaskCoordinator {
     /// built-in engines do with `placeFinishedFile`.
     ///
     /// Only what the engine reported counts, and only if it is there: the rest was its own.
-    private func placeWorkingFiles(of task: DownloadTask) {
+    /// - Returns: what could not get there. It has failed, and says why.
+    private func placeWorkingFiles(of task: DownloadTask) -> Set<UUID> {
         guard task.worksApart, let layout else {
             notePlaces(task.id)
             // What it gave to others from there (`placeSeeded`).
-            return (try? FileManager.default.removeItem(at: workingFolder(task.id, task))) ?? ()
+            try? FileManager.default.removeItem(at: workingFolder(task.id, task))
+            return []
         }
         if task.kind == .folder {
-            _ = giveFolder(task.id, name: FileNames.sanitize(task.title, fallback: "download"))
-            return notePlaces(task.id)
+            do { _ = try giveFolder(task.id, name: FileNames.sanitize(task.title, fallback: "download")) } catch {
+                setEntries(task.id, where: { _ in true }) { ($0.state, $0.error) = (.failed, error.told) }
+                return Set(task.entries.map(\.id))
+            }
+            notePlaces(task.id)
+            return []
         }
         let working = folder(for: task)
         var made: [(id: UUID, file: URL)] = []
@@ -1185,6 +1189,8 @@ extension TaskCoordinator {
         decideKind(task.id, made: Set(made.map(\.id)))
         store.placeFinishedFiles(taskID: task.id, Dictionary(uniqueKeysWithValues: made.map { ($0.id, $0.file) }), layout: layout)
         try? FileManager.default.removeItem(at: working)
+        let tried = Set(made.map(\.id))
+        return Set(store.task(task.id)?.entries.filter { tried.contains($0.id) && $0.savedPath == nil }.map(\.id) ?? [])
     }
 }
 

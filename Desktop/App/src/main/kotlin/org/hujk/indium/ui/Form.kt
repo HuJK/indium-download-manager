@@ -176,7 +176,7 @@ fun FormContent(id: String, form: FormScreen, isSheet: Boolean = false) {
 
 @Composable
 fun FormGroups(groups: List<FormGroup>, deeds: Deeds, focus: Pair<String?, FocusRequester>? = null) = groups.forEach { group ->
-    Group(group.title, group.note?.ifEmpty { null }, if (group.bad) Colors.red else Colors.second, group.symbol, group.rows.mapIndexed { i, row -> {
+    Group(group.title, group.note?.ifEmpty { null }, if (group.bad) Colors.red else Colors.second, group.symbol?.takeIf(::isDrawn), group.rows.mapIndexed { i, row -> {
         key(row.key) { FormLineRow(row, deeds, mover(group, i, deeds), focus?.second?.takeIf { row.key == focus.first }) }
     } })
 }
@@ -197,16 +197,17 @@ private fun mover(group: FormGroup, index: Int, deeds: Deeds): ((Int) -> Unit)? 
 @Composable
 private fun FormLineRow(row: FormLine, deeds: Deeds, move: ((Int) -> Unit)?, focus: FocusRequester?, edge: androidx.compose.ui.unit.Dp = 10.dp) {
     val enabled = !row.disabled
+    val symbol = row.symbol?.takeIf(::isDrawn)
     when (row.kind) {
         "fact" -> FormRow(row.title) { SelectionContainer { Text(row.value.orEmpty(), style = if (row.code) Fonts.mono else Fonts.body, color = if (row.color == null) Colors.second else tint(row.color), align = TextAlign.End) } }
         "note" -> Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = edge, vertical = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             if (row.busy) Spinner(size = 14.dp)
-            row.symbol?.let { Symbol(it, tint = tint(row.color)) }
+            symbol?.let { Symbol(it, tint = tint(row.color)) }
             SelectionContainer { Text(row.title, style = if (row.code) Fonts.mono else Fonts.body, color = if (row.color == null) Colors.second else tint(row.color)) }
         }
         "link" -> Row(Modifier.fillMaxWidth().clickable(remember { MutableInteractionSource() }, null, enabled) { deeds.act(row.act) }.heightIn(min = 38.dp).padding(horizontal = edge, vertical = 7.dp),
             Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            row.symbol?.let { Symbol(it, tint = Colors.accent) }
+            symbol?.let { Symbol(it, tint = Colors.accent) }
             Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
                 Text(row.title, color = if (enabled) Colors.text else Colors.third)
                 row.detail?.let { Caption(it) }
@@ -215,21 +216,21 @@ private fun FormLineRow(row: FormLine, deeds: Deeds, move: ((Int) -> Unit)?, foc
             Symbol("chevron.forward", size = 12.dp, tint = Colors.third)
         }
         "toggle" -> Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = edge, vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            row.symbol?.let { Symbol(it, tint = Colors.accent) }
+            symbol?.let { Symbol(it, tint = Colors.accent) }
             Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
                 Text(row.title)
                 row.detail?.let { Caption(it) }
             }
             SmallSwitch(row.on, enabled) { deeds.act(row.act, it) }
         }
-        "pick" -> FormRow(row.title, row.symbol) {
+        "pick" -> FormRow(row.title, symbol) {
             val shown = row.choices.firstOrNull { it.id == row.value }?.title.orEmpty()
             if (enabled) Chooser(shown) { row.choices.map { MenuEntry(it.title, isOn = it.id == row.value) { deeds.act(row.act, it.id) } } } else Text(shown, color = Colors.second)
         }
         "menu" -> FormRow(row.title) { Chooser(row.value.orEmpty(), isPlace = true) { deeds.entries(row.menu) } }
         "button" -> Row(Modifier.padding(horizontal = edge, vertical = 7.dp)) {
             val action = FormAction(row.title, confirm = row.confirm, act = row.act)
-            PushButton(row.title, enabled = enabled, isBad = row.dangerous) { deeds.press(action) }
+            PushButton(row.title, enabled = enabled, isBad = row.dangerous, symbol = symbol) { deeds.press(action) }
         }
         "action" -> Row(Modifier.padding(horizontal = edge, vertical = 7.dp)) { row.buttons.firstOrNull()?.let { action -> PushButton(action.title, enabled = !action.disabled, isBad = action.dangerous) { deeds.press(action) } } }
         "field" -> FieldRow(row, deeds, focus)

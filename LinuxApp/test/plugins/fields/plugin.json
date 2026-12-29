@@ -1,0 +1,17 @@
+{ "id": "fields", "name": "Fields", "version": "1", "author": "Test", "summary": "Has every kind of field with its tasks, and says what it hears", "type": "task",
+  "engine": { "env": "js", "entry": "engine.js", "accepts": { "schemes": ["fields"] }, "handles": ["again", "leaveOut", "rename"], "permissions": { "network": ["127.0.0.1"] } },
+  "taskOptions": [
+    { "name": "turbo", "title": "Turbo", "type": "boolean", "value": false, "icon": "bolt.fill", "description": "Changes the others." },
+    { "name": "mode", "title": "Mode", "type": "select", "value": "calm", "icon": "slider.horizontal.3", "options": [{ "label": "Calm", "value": "calm" }, { "label": "Wild", "value": "wild" }] },
+    { "name": "limit", "title": "Limit", "type": "number", "value": 5, "min": 1, "max": 9, "step": 1 },
+    { "name": "note", "title": "Note", "type": "string", "value": "" },
+    { "name": "finish", "title": "Finish Now", "type": "action", "icon": "checkmark.circle" },
+    { "name": "hello", "title": "Say Hello", "type": "action", "icon": "paperplane", "always": true },
+    { "name": "deep", "title": "Deep", "type": "boolean", "value": false, "advanced": true }
+  ],
+  "taskInfo": [
+    { "name": "heard", "title": "Heard", "type": "string", "always": true },
+    { "name": "size", "title": "Elsewhere", "type": "number", "format": "bytes" },
+    { "name": "ratio", "title": "Ratio", "type": "number", "format": "ratio" },
+    { "name": "site", "title": "Its Page", "type": "link", "always": true }
+  ] }

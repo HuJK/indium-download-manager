@@ -672,7 +672,7 @@ struct Job: Sendable {
         case is CancellationError: .cancelled
         case let error as HTTPTransportError: .failed(Self.message(for: error))
         case let error as Incomplete: .failed(L("Incomplete download: \(error.received) bytes received, \(error.expected) expected"))
-        default: .failed(error.localizedDescription)
+        default: .failed(error.told)
         }
     }
 

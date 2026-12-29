@@ -245,7 +245,7 @@ public final class HTTPTransferService: TransferService {
                 try? FileManager.default.removeItem(at: resume)
                 onEvent?(job.taskID, .finished(id: job.id, file: job.file))
             } catch {
-                fail(job, error.localizedDescription)
+                fail(job, error.told)
             }
         case .failed(let message):
             fail(job, message)

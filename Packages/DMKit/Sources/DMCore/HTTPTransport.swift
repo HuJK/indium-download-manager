@@ -212,6 +212,7 @@ public struct HTTPBody: AsyncSequence, Sendable {
                 progress?(written)
             }
             try Task.checkCancellation()
+            try handle.settle()
         } catch {
             cancel()
             throw error

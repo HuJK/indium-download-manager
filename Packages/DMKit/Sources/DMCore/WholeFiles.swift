@@ -48,7 +48,9 @@ public extension Data {
                     done += count
                 }
             }
-            guard rename(made, file.path) == 0 else { throw failure() }
+            // (Some disks say only now that there was no room: `FileHandle.settle`.)
+            let second = dup(handle)
+            guard second < 0 || close(second) == 0, rename(made, file.path) == 0 else { throw failure() }
         } catch {
             close(handle)
             unlink(made)
@@ -73,6 +75,66 @@ public extension FileManager {
         try copyItem(at: source, to: target)
         #endif
     }
+
+    /// `moveItem`, and what is moved to another disk leaves this one only when that one has taken all of it. Foundation on Linux and Android
+    /// does not look whether the copy could be closed (`FileHandle.settle`): on a full disk the end of it would be lost.
+    func move(whole source: URL, to target: URL) throws {
+        #if os(Linux) || os(Android)
+        var there = stat()
+        let isFree = lstat(target.path, &there) != 0
+        if isFree, rename(source.path, target.path) == 0 { return }
+        // Foundation says what is wrong.
+        guard isFree, errno == EXDEV else { return try moveItem(at: source, to: target) }
+        try copy(whole: source, to: target)
+        try removeItem(at: source)
+        #else
+        try moveItem(at: source, to: target)
+        #endif
+    }
+
+    /// `copyItem`, and either all of it is there or nothing.
+    func copy(whole source: URL, to target: URL) throws {
+        #if os(Linux) || os(Android)
+        let old = try attributesOfItem(atPath: source.path)
+        switch old[.type] as? FileAttributeType {
+        case .typeRegular?: try copy(file: source, to: target)
+        case .typeDirectory?:
+            try createDirectory(at: target, withIntermediateDirectories: false)
+            do {
+                for name in try contentsOfDirectory(atPath: source.path) { try copy(whole: source.appendingPathComponent(name), to: target.appendingPathComponent(name)) }
+            } catch {
+                try? removeItem(at: target)
+                throw error
+            }
+        default: return try copyItem(at: source, to: target)
+        }
+        // Not every disk keeps these.
+        for key in [FileAttributeKey.posixPermissions, .modificationDate] {
+            if let value = old[key] { try? setAttributes([key: value], ofItemAtPath: target.path) }
+        }
+        #else
+        try copyItem(at: source, to: target)
+        #endif
+    }
+
+    #if os(Linux) || os(Android)
+    private func copy(file source: URL, to target: URL) throws {
+        let from = try FileHandle(forReadingFrom: source)
+        defer { try? from.close() }
+        let descriptor = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO, userInfo: [NSFilePathErrorKey: target.path]) }
+        let to = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            while let part = try from.read(upToCount: 1 << 20), !part.isEmpty { try to.write(contentsOf: part) }
+            try to.settle()
+            try to.close()
+        } catch {
+            try? to.close()
+            unlink(target.path)
+            throw error
+        }
+    }
+    #endif
 }
 
 #if !os(Windows)
