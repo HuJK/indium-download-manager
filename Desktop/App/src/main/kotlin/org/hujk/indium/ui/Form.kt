@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -388,6 +389,14 @@ fun FormTools(id: String, form: FormScreen) = Row(horizontalArrangement = Arrang
     for (action in form.bar) ActionButton(action, deeds)
 }
 
+/** A window's bar. The title gets what the buttons leave: the library does it the other way round, and a long title cut the buttons' words off. */
+@Composable
+fun WindowBar(title: @Composable () -> Unit, tools: @Composable () -> Unit) = TitleBar(showBottomBorder = true, navigationActions = {
+    Box(Modifier.weight(1f)) { title() }
+    // (Over the gap that the library leaves for what is beside it.)
+    Box(Modifier.padding(start = 8.dp).offset(x = 8.dp)) { tools() }
+})
+
 /** Its title, and the way back to the page before. */
 @Composable
 fun FormTitle(pages: List<String>) = Row(Modifier.padding(start = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
@@ -440,7 +449,7 @@ fun NucleusApplicationScope.FormWindow(sheet: PlacesScreen.Sheet) {
 
 @Composable
 fun FormWindowContent(sheet: PlacesScreen.Sheet, id: String, form: FormScreen) = CompositionLocalProvider(LocalCovers provides remember { Covers() }) {
-    Scaffold(titleBar = { TitleBar(showBottomBorder = true, navigationActions = { FormTitle(sheet.pages) }, actions = { FormTools(id, form) }) }) { edges ->
+    Scaffold(titleBar = { WindowBar({ FormTitle(sheet.pages) }) { FormTools(id, form) } }) { edges ->
         Box(Modifier.padding(edges).fillMaxSize()) { FormContent(id, form, isSheet = true) }
     }
 }
