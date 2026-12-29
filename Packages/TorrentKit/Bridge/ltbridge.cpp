@@ -152,6 +152,7 @@ void fill_status(ltb_status *out, lt::torrent_status const &st, ltb_torrent_id i
     out->need_save_resume = st.need_save_resume;
     out->moving_storage = st.moving_storage;
     out->has_error = bool(st.errc);
+    out->stopped_writing = bool(st.flags & lt::torrent_flags::upload_mode);
     out->progress = st.progress;
     out->total_wanted = st.total_wanted;
     out->total_wanted_done = st.total_wanted_done;
@@ -607,6 +608,8 @@ ltb_torrent_id ltb_add_torrent(ltb_session *s, const ltb_add_params *p, ltb_torr
             atp.flags &= ~lt::torrent_flags::paused;
             atp.flags |= lt::torrent_flags::auto_managed;
         }
+        // (Kept in the resume data of one whose disk was full.)
+        atp.flags &= ~lt::torrent_flags::upload_mode;
         if (p->seed_mode) atp.flags |= lt::torrent_flags::seed_mode;
         atp.flags &= ~lt::torrent_flags::duplicate_is_error;
         for (int i = 0; i < p->num_renames; ++i) {
@@ -709,8 +712,18 @@ void ltb_torrent_resume(ltb_session *s, ltb_torrent_id t) {
     if (!find(s, t, h)) return;
     try {
         h.clear_error();
+        h.unset_flags(lt::torrent_flags::upload_mode);
         h.set_flags(lt::torrent_flags::auto_managed);
         h.resume();
+    } catch (...) {
+    }
+}
+
+void ltb_torrent_write_again(ltb_session *s, ltb_torrent_id t) {
+    lt::torrent_handle h;
+    if (!find(s, t, h)) return;
+    try {
+        h.unset_flags(lt::torrent_flags::upload_mode);
     } catch (...) {
     }
 }
@@ -739,6 +752,19 @@ bool ltb_torrent_connect_peer(ltb_session *s, ltb_torrent_id t, const char *ip, 
         return true;
     } catch (...) {
         return false;
+    }
+}
+
+void ltb_torrent_try_peers_again(ltb_session *s, ltb_torrent_id t) {
+    lt::torrent_handle h;
+    if (!find(s, t, h)) return;
+    try {
+        boost::asio::post(s->ses->get_context(), [torrent = h.native_handle()] {
+            try {
+                torrent->indium_try_peers_again();
+            } catch (...) {}
+        });
+    } catch (...) {
     }
 }
 

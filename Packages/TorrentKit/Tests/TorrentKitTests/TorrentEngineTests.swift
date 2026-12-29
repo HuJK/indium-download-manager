@@ -533,6 +533,59 @@ final class TorrentEngineTests: XCTestCase {
                             copy: client.layout.downloadsRoot.appendingPathComponent("Slow", isDirectory: true))
     }
 
+    /// The only one who has it does not answer for longer than libtorrent asks, and is there again later.
+    func testAPeerThatComesBackIsAskedAgain() async throws {
+        let content = try makeContent(name: "Away", files: ["film.bin": 300_000])
+        let before = try await startSeeder(content: content)
+        before.session.shutdown()
+        let client = try makeClient(), taskID = try await client.add(torrent: before.torrentData)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: before.port)
+        func left() -> Int { client.engine.torrentStatus(for: taskID).map { $0.connectCandidates + $0.peers } ?? 0 }
+        try await waitUntil("it is asked") { left() > 0 }
+        // (Between two of the three times nobody is left, either, for some seconds.)
+        var gone = Date()
+        try await waitUntil("it is given up") {
+            if left() > 0 { gone = Date() }
+            return Date().timeIntervalSince(gone) > 8
+        }
+        let after = try await startSeeder(content: content, port: before.port)
+        XCTAssertEqual(after.port, before.port)
+        try await waitUntil("it is asked again") { client.store.task(taskID)?.state == .seeding }
+    }
+
+    /// A write that fails stops nothing for good: for a moment nobody hears of it, later the task says so, and the user can go on.
+    func testAWriteThatFails() async throws {
+        #if os(Windows)
+        throw XCTSkip("the file stays open")
+        #else
+        try XCTSkipIf(getuid() == 0, "root writes everywhere")
+        let content = try makeContent(name: "Held", files: ["film.bin": 6 << 20])
+        let seeder = try await startSeeder(content: content, uploadLimit: 1 << 20)
+        let client = try makeClient(), file = client.layout.downloadsRoot.appendingPathComponent("Held/film.bin")
+        let taskID = try await client.add(torrent: seeder.torrentData)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        func received() -> Int64 { client.store.task(taskID)?.receivedBytes ?? 0 }
+        func allow(_ writes: Bool) throws { try FileManager.default.setAttributes([.posixPermissions: writes ? 0o644 : 0o444], ofItemAtPath: file.path) }
+        func hasStopped() -> Bool { client.engine.torrentStatus(for: taskID)?.hasStoppedWriting == true }
+
+        try await waitUntil("some progress") { received() > 500_000 }
+        try allow(false)
+        try await waitUntil("a write failed") { hasStopped() }
+        XCTAssertEqual(client.store.task(taskID)?.state, .downloading)
+        try allow(true)
+        let before = received()
+        try await waitUntil("it goes on by itself", timeout: 20) { received() > before + 500_000 }
+
+        try allow(false)
+        try await waitUntil("the task has failed", timeout: 40) { client.store.task(taskID)?.state == .failed }
+        XCTAssertNotNil(client.store.task(taskID)?.entries.first?.error)
+        try allow(true)
+        client.engine.start(taskID)
+        try await waitUntil("it is complete") { client.store.task(taskID)?.state == .seeding }
+        XCTAssertTrue(try Data(contentsOf: file) == Data(contentsOf: content.appendingPathComponent("film.bin")))
+        #endif
+    }
+
     func testCancelWithDeleteFiles() async throws {
         let files = ["one.bin": 1_048_576, "two/three.bin": 400_000]
         let content = try makeContent(name: "Doomed", files: files)
@@ -972,9 +1025,9 @@ final class TorrentEngineTests: XCTestCase {
         return root
     }
 
-    private func startSeeder(content: URL, uploadLimit: Int = 0) async throws -> Seeder {
+    private func startSeeder(content: URL, uploadLimit: Int = 0, port: Int = 0) async throws -> Seeder {
         let data = try TorrentSession.createTorrent(at: content)
-        let session = try TorrentSession(settings: .localOnly())
+        let session = try TorrentSession(settings: .localOnly(port: port))
         seeders.append(session)
         let torrent = try session.add(TorrentAddParams(torrentData: data,
                                                        savePath: content.deletingLastPathComponent().path,

@@ -148,6 +148,8 @@ public struct TorrentStatus: Sendable, Equatable {
     public var needSaveResume: Bool
     public var isMovingStorage: Bool
     public var error: String?
+    /// A write failed: nothing more is asked for, and `error` says nothing of it (`writeAgain`).
+    public var hasStoppedWriting: Bool
     public var progress: Double
     public var totalWanted: Int64
     public var totalWantedDone: Int64
@@ -158,6 +160,8 @@ public struct TorrentStatus: Sendable, Equatable {
     public var uploadRate: Int
     public var peers: Int
     public var seeds: Int
+    /// Peers that may still be asked to connect. Those that did not answer three times are not among them (`tryPeersAgain`).
+    public var connectCandidates: Int
 
     public var isChecking: Bool { state == .checkingFiles || state == .checkingResumeData }
 }
@@ -482,6 +486,8 @@ public final class TorrentSession: @unchecked Sendable {
 
     public func pause(_ torrent: TorrentID) { withSession(()) { ltb_torrent_pause($0, torrent) } }
     public func resume(_ torrent: TorrentID) { withSession(()) { ltb_torrent_resume($0, torrent) } }
+    /// After `hasStoppedWriting`: goes on as if the write had not failed.
+    public func writeAgain(_ torrent: TorrentID) { withSession(()) { ltb_torrent_write_again($0, torrent) } }
     public func forceRecheck(_ torrent: TorrentID) { withSession(()) { ltb_torrent_force_recheck($0, torrent) } }
 
     /// Answered by a `.resumeData` or `.resumeDataFailed` alert. False if the torrent is unknown.
@@ -494,6 +500,9 @@ public final class TorrentSession: @unchecked Sendable {
     public func connectPeer(_ torrent: TorrentID, host: String, port: Int) -> Bool {
         withSession(false) { s in host.withCString { ltb_torrent_connect_peer(s, torrent, $0, Int32(port)) } }
     }
+
+    /// Those that did not answer three times are asked once more.
+    public func tryPeersAgain(_ torrent: TorrentID) { withSession(()) { ltb_torrent_try_peers_again($0, torrent) } }
 
     public func setLimits(_ torrent: TorrentID, download: Int, upload: Int) {
         withSession(()) { ltb_torrent_set_limits($0, torrent, Int32(clamping: download), Int32(clamping: upload)) }
@@ -776,6 +785,7 @@ extension TorrentStatus {
         isMovingStorage = s.moving_storage
         let message = string(fromTuple: s.error)
         error = s.has_error ? (message.isEmpty ? "error" : message) : nil
+        hasStoppedWriting = s.stopped_writing
         progress = Double(s.progress)
         totalWanted = s.total_wanted
         totalWantedDone = s.total_wanted_done
@@ -785,5 +795,6 @@ extension TorrentStatus {
         uploadRate = Int(s.upload_rate)
         peers = Int(s.num_peers)
         seeds = Int(s.num_seeds)
+        connectCandidates = Int(s.connect_candidates)
     }
 }

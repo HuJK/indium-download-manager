@@ -115,6 +115,13 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         var forceSeed = false
         /// Trackers from the task options already handed to libtorrent.
         var addedTrackers: Set<String> = []
+        /// Why a write failed, how often it was tried again since something came, and when last.
+        var writeError: String?
+        var writeTries = 0
+        var triedToWrite = Date.distantPast
+        /// Since when there is nobody to ask, and how long that is left so.
+        var aloneSince: Date?
+        var patience = 15.0
 
         init(taskID: UUID, torrent: TorrentID, userPaused: Bool, finishHandled: Bool) {
             self.taskID = taskID
@@ -487,6 +494,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     private func start(_ taskID: UUID, _ file: PickedFile?) {
         if let r = running[taskID] {
             r.userPaused = false
+            r.writeTries = 0
             session.resume(r.torrent)
             refresh(r)
             return
@@ -883,8 +891,16 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         var progress: [Int64]?
         if st.hasMetadata, !st.isChecking, st.totalWantedDone != r.lastDone || r.lastDone < 0 {
             progress = session.fileProgress(r.torrent, expectedCount: max(r.fileCount, 1))
-            if let progress { r.lastDone = st.totalWantedDone; r.fileCount = progress.count }
+            if let progress {
+                if st.totalWantedDone > r.lastDone {
+                    if !st.hasStoppedWriting { r.writeTries = 0 }
+                    r.patience = 15
+                }
+                r.lastDone = st.totalWantedDone; r.fileCount = progress.count
+            }
         }
+        let error = st.error ?? writeFailure(r, st)
+        if error == nil { askAgain(r, st) }
         // With mapped files (Windows) the last blocks may still wait to be written when all is known to be right; the next tick looks again.
         let isLate = options.session.diskIO == .mmap
         func isWritten(_ e: TaskEntry) -> Bool {
@@ -902,14 +918,14 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             if complete, e.savedPath == nil {
                 e.savedPath = Self.join(FileNames.sanitizePath(task.directory ?? ""), relativePath(of: e, in: task))
             }
-            if st.isChecking && !isInBackground && !r.userPaused && st.error == nil {
+            if st.isChecking && !isInBackground && !r.userPaused && error == nil {
                 // Keep what the entry showed before (e.g. seeding) while libtorrent re-checks.
             } else {
-                e.state = state(complete: complete, finished: finished, status: st, r)
+                e.state = state(complete: complete, finished: finished, status: st, error: error, r)
                 // A subtask's files are taken away once it is done: not before libtorrent has let go of them.
                 if task.subtask != nil, [.completed, .seeding].contains(e.state) { e.state = .downloading }
             }
-            e.error = e.state == .failed ? st.error ?? e.error : nil
+            e.error = e.state == .failed ? error ?? e.error : nil
             entries[i] = e
         }
         if entries != task.entries { store.update(task.id) { $0.entries = entries } }
@@ -934,9 +950,38 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         }
     }
 
-    private func state(complete: Bool, finished: Bool, status st: TorrentStatus, _ r: Running) -> TaskState {
+    /// Who does not answer three times is never asked again by libtorrent, and that may be everybody: when the network was gone for a minute, or
+    /// the only one who has it was busy. All are asked once more then, and later and later if nothing comes of it.
+    private func askAgain(_ r: Running, _ st: TorrentStatus) {
+        guard st.peers == 0, st.connectCandidates == 0, !st.isFinished, !st.isPaused, !st.isChecking, !r.userPaused, !isInBackground else {
+            r.aloneSince = nil
+            return
+        }
+        let since = r.aloneSince ?? Date()
+        r.aloneSince = since
+        guard Date().timeIntervalSince(since) >= r.patience else { return }
+        r.aloneSince = nil
+        r.patience = min(r.patience * 2, 300)
+        session.tryPeersAgain(r.torrent)
+    }
+
+    /// When a block cannot be written libtorrent stops asking for more and does not call that an error. It may be for a moment only (on Windows
+    /// whoever has the file open can be in the way): it is tried again a few times, and then the task has failed. libtorrent itself tries
+    /// once more every ten minutes.
+    private func writeFailure(_ r: Running, _ st: TorrentStatus) -> String? {
+        guard st.hasStoppedWriting, !st.isFinished, !r.userPaused, !isInBackground else { return nil }
+        if r.writeTries >= 5 { return r.writeError ?? "error" }
+        if Date().timeIntervalSince(r.triedToWrite) >= 2 {
+            r.triedToWrite = Date()
+            r.writeTries += 1
+            session.writeAgain(r.torrent)
+        }
+        return nil
+    }
+
+    private func state(complete: Bool, finished: Bool, status st: TorrentStatus, error: String?, _ r: Running) -> TaskState {
         if r.userPaused { return finished || !complete ? .paused : .completed }
-        if st.error != nil { return complete && !finished ? .completed : .failed }
+        if error != nil { return complete && !finished ? .completed : .failed }
         if isInBackground { return complete && !finished ? .completed : .needsForeground }
         if finished { return seeds(r) ? .seeding : .completed }
         if complete { return .completed }
@@ -1006,8 +1051,13 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             if removeAfterResumeData.remove(alert.torrent) != nil { session.remove(alert.torrent) }
         case .filesPrioritized:
             if let r, wanted[r.taskID] != nil { hurry(r) }
-        case .finished, .fileCompleted, .checked, .stateChanged, .paused, .resumed, .torrentError, .fileError:
+        case .finished, .fileCompleted, .checked, .stateChanged, .paused, .resumed, .torrentError:
             if let r { refresh(r) }
+        case .fileError:
+            if let r {
+                r.writeError = alert.error
+                refresh(r)
+            }
         case .removed:
             lookups[alert.torrent] = nil
             if !removeAfterResumeData.contains(alert.torrent) { awaitingResumeData[alert.torrent] = nil }

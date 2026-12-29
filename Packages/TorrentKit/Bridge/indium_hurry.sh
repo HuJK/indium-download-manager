@@ -2,6 +2,9 @@
 # is asked for at once and in its order (indium_hurry.hpp).
 replace "${LT_AT}include/libtorrent/torrent.hpp" 1 'indium_hurried()' \
     's/(\t\tint num_time_critical_pieces\(\) const\n)/\t\tstd::vector<time_critical_piece> const& indium_hurried() const { return m_time_critical_pieces; }\n$1/'
+# Who did not answer three times is not asked again, until this is called (ltb_torrent_try_peers_again).
+replace "${LT_AT}include/libtorrent/torrent.hpp" 1 'indium_try_peers_again()' \
+    's/(\t\tvoid clear_failcount\(torrent_peer\* p\);\n)/$1\t\tvoid indium_try_peers_again() { if (m_peer_list) for (auto p : *m_peer_list) clear_failcount(p); }\n/'
 replace "${LT_AT}src/request_blocks.cpp" 3 'indium_' 's/(#include "libtorrent\/request_blocks.hpp"\n)/$1#include "indium_hurry.hpp"\n/;
     s/(\t\t\t- int\(c\.request_queue\(\)\.size\(\)\));\n/$1 + indium_taken_back(c);\n/;
     s/(\t\tpiece_picker& p = t\.picker\(\);\n)/$1\t\tif (time_critical_mode && !c.has_peer_choked()\n\t\t\t&& (num_requests -= indium_request_hurried(t, c, num_requests)) <= 0)\n\t\t{\n\t\t\tc.set_endgame(false);\n\t\t\treturn true;\n\t\t}\n/'

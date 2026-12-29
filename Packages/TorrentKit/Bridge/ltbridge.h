@@ -215,10 +215,14 @@ LTB_API bool ltb_torrent_remove(ltb_session *s, ltb_torrent_id t, bool delete_fi
 LTB_API void ltb_torrent_pause(ltb_session *s, ltb_torrent_id t);
 /// Clears any error, puts the torrent back in the auto-managed queue and resumes it.
 LTB_API void ltb_torrent_resume(ltb_session *s, ltb_torrent_id t);
+/// After `stopped_writing`: goes on as if the write had not failed.
+LTB_API void ltb_torrent_write_again(ltb_session *s, ltb_torrent_id t);
 /// Asks for resume data (always including the info dict); answered by a RESUME_DATA or
 /// RESUME_DATA_FAILED alert. Returns false if the torrent is unknown.
 LTB_API bool ltb_torrent_save_resume_data(ltb_session *s, ltb_torrent_id t, bool only_if_modified);
 LTB_API bool ltb_torrent_connect_peer(ltb_session *s, ltb_torrent_id t, const char *ip, int port);
+/// Peers that did not answer three times are given up for good (`connect_candidates` leaves them out): they are tried again.
+LTB_API void ltb_torrent_try_peers_again(ltb_session *s, ltb_torrent_id t);
 LTB_API void ltb_torrent_set_limits(ltb_session *s, ltb_torrent_id t, int download_limit, int upload_limit);
 /// Downloads pieces in order (for playing while downloading) instead of rarest first.
 LTB_API void ltb_torrent_set_sequential(ltb_session *s, ltb_torrent_id t, bool sequential);
@@ -274,6 +278,7 @@ typedef struct {
     bool need_save_resume;
     bool moving_storage;
     bool has_error;
+    bool stopped_writing; // a write failed: libtorrent asks for nothing more, and does not call it an error (upload mode)
     float progress;       // 0...1
     int64_t total_wanted;
     int64_t total_wanted_done;
