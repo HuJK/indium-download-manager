@@ -41,7 +41,7 @@ final class URLSessionEngineTests: XCTestCase {
         engine.start(task.id)
 
         for _ in 0..<100 {
-            if let t = store.task(task.id), !t.entries.contains(where: { $0.state == .downloading }) { break }
+            if let t = store.task(task.id), !t.entries.contains(where: { [.queued, .downloading].contains($0.state) }) { break }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         let done = try XCTUnwrap(store.task(task.id))
@@ -154,6 +154,10 @@ final class URLSessionEngineTests: XCTestCase {
             [TaskState.downloading, .paused, .failed, .needsUser, .completed].forEach { make($0) }
             make(.queued, waits: true)
             let engine = URLSessionEngine(store: store, layout: layout, identifier: "test-launch", background: false) { _ in }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertEqual(server.requests.count, 0, "nothing by itself")
+            let coordinator = TaskCoordinator(store: store, layout: layout, maxConcurrent: 1)
+            coordinator.register(engine)
             try await until("the one") { !server.requests.isEmpty }
             try await Task.sleep(nanoseconds: 500_000_000)
             XCTAssertEqual(server.requests.map(\.path), ["/downloading"])
@@ -162,11 +166,41 @@ final class URLSessionEngineTests: XCTestCase {
         }
     }
 
+    /// The system went on with downloads while there was no app. The one that is started again is the same one; the others stop, and go on from
+    /// there when it is their turn.
+    @MainActor
+    func testWhatTheSystemWentOnWithWaitsItsTurn() async throws {
+        try await slowly { server, store, layout, task in
+            let engine = URLSessionEngine(store: store, layout: layout, identifier: "test-join", background: false) { _ in }
+            var tasks = [task, DownloadTask.made(of: [ResolvedFile(name: "b.bin", request: TaskRequest(url: URL(string: "\(server.baseURL)/b.bin")!))], named: "b.bin")]
+            for i in tasks.indices {
+                tasks[i].entries[0].state = .downloading
+                store.add(tasks[i])
+                let download = engine.session.downloadTask(with: tasks[i].entries[0].request.url)
+                download.taskDescription = "\(tasks[i].id.uuidString)|\(tasks[i].entries[0].id.uuidString)"
+                download.resume()
+            }
+            try await until("both are under way") { tasks.allSatisfy { store.task($0.id)!.receivedBytes > 100_000 } }
+            // As after a launch, when they are there before the engine is.
+            engine.join()
+            try await Task.sleep(nanoseconds: 100_000_000)
+            let coordinator = TaskCoordinator(store: store, layout: layout, maxConcurrent: 1)
+            coordinator.register(engine)
+            coordinator.pumpQueue()
+            engine.join()
+            try await until("one waits") { store.tasks.filter { $0.isWaitingInQueue }.count == 1 }
+            try await until("both are here", 20) { store.tasks.allSatisfy { $0.state == .completed } }
+            XCTAssertEqual(server.requests.count, 3, "the second was asked for once more, for the rest: \(server.requests.map { "\($0.path) \($0.headers["range"] ?? "-")" })")
+            for one in store.tasks { XCTAssertEqual(try Data(contentsOf: layout.downloadsRoot.appendingPathComponent(one.entries[0].savedPath!)), Self.body) }
+        }
+    }
+
     /// The user closed the app from the switcher: the system ends its downloads, and says so after the next launch.
     @MainActor
     func testWhatWentWithTheAppTriesAgain() async throws {
         try await slowly { server, store, layout, task in
             let engine = URLSessionEngine(store: store, layout: layout, identifier: "test-quit", background: false) { _ in }
+            try await Task.sleep(nanoseconds: 100_000_000)
             var tasks = [task, DownloadTask.made(of: [ResolvedFile(name: "b.bin", request: TaskRequest(url: URL(string: "\(server.baseURL)/b.bin")!))], named: "b.bin")]
             (tasks[0].entries[0].state, tasks[1].entries[0].state) = (.downloading, .paused)
             tasks.forEach { store.add($0) }

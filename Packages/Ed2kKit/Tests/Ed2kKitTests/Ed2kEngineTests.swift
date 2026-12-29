@@ -110,6 +110,8 @@ final class Ed2kEngineTests: XCTestCase {
         let ended = await Ed2kSession.shared.status()
         XCTAssertNil(ended)
         engine.enterForeground()
+        XCTAssertEqual(store.task(task)?.state, .needsForeground, "it waits to be started")
+        engine.start(task)
         try await wait("back") { await downloads().map(\.status) == ["downloading"] }
         engine.cancel(task, deleteFiles: true)
         XCTAssertNil(store.task(task))
@@ -133,6 +135,7 @@ final class Ed2kEngineTests: XCTestCase {
         await Ed2kSession.shared.finished()
         let ended = await Ed2kSession.shared.status()
         XCTAssertNil(ended)
+        store.update(task) { $0.goOn() }
         engine.start(task)
         try await wait("going on") { await downloads().map(\.status) == ["downloading"] }
         XCTAssertEqual(store.task(task)?.state, .downloading)
@@ -213,6 +216,7 @@ final class Ed2kEngineTests: XCTestCase {
         XCTAssertEqual(states(), [.needsForeground, .needsForeground, .needsForeground])
         await Ed2kSession.shared.finished()
         engine.enterForeground()
+        engine.start(id)
         XCTAssertEqual(states(), [.downloading, .downloading, .queued])
         coordinator.delete(id, deleteFiles: true)
         try await wait("gone") { await downloads().isEmpty }
@@ -249,6 +253,7 @@ final class Ed2kEngineTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("config"), withDestinationURL: outside)
         let before = try FileManager.default.subpathsOfDirectory(atPath: outside.path).sorted()
         engine.enterForeground()
+        engine.start(try XCTUnwrap(store.tasks.first?.id))
         try await wait("it does not start") { store.tasks.first?.state == .failed }
         XCTAssertTrue(store.tasks.first?.entries.first?.error?.contains("The ed2k engine couldn't start") == true, store.tasks.first?.entries.first?.error ?? "")
         XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: outside.path).sorted(), before)

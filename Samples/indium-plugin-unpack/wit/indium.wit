@@ -73,11 +73,12 @@ interface types {
     needs-login: bool,
   }
 
-  /// A web page nobody sees. `given`: a tab the plug-in's interface handed over; `moved`: a subtask has it.
-  record page { kind: string, id: string, url: option<string>, title: string, loading: bool, given: bool, moved: bool }
+  /// A web page nobody sees. `given`: a tab the plug-in's interface handed over; `moved`: a subtask has it. `gone`: why a given one is no
+  /// more (the app was closed meanwhile); what is asked of it fails with that.
+  record page { kind: string, id: string, url: option<string>, title: string, loading: bool, given: bool, moved: bool, gone: option<string> }
 
   /// A file the user picked; the app's own copy. `kind` is "file".
-  record picked-file { kind: string, id: string, name: string, size: u64, %type: option<string> }
+  record picked-file { kind: string, id: string, name: string, size: u64, %type: option<string>, gone: option<string> }
 
   /// A folder the user picked, wherever it is: itself, not a copy. `kind` is "folder".
   record picked-folder { kind: string, id: string, name: string, writable: bool }

@@ -390,6 +390,8 @@ extension TaskCoordinator {
             // That changes it again.
             return deliver(child, to: parent)
         }
+        // It has not started since the app began (the system went on with the subtask): it hears of all with its `start`.
+        guard !parent.isWaitingInQueue else { return }
         let status = SubtaskStatus(child), before = subtaskReports.states[id]
         let kind: SubtaskEvent.Kind
         if status.state == before || (before == nil || before == .queued) && status.state == .downloading {
@@ -446,7 +448,7 @@ extension TaskCoordinator {
         var given = entryHandles.removeValue(forKey: id) ?? [:]
         // In place, those that ended while nobody looked.
         _ = statuses(of: task)
-        for entry in task.entries where entry.state != .completed {
+        for entry in task.entries where entry.state.isToDo {
             if let child = store.subtasks(of: id).first(where: { $0.subtask?.entry == entry.id }) {
                 switch child.state {
                 case .completed: heard(child, of: task)
@@ -465,6 +467,7 @@ extension TaskCoordinator {
             }
         }
         given.values.forEach { $0.discard() }
+        pumpSubtasks(of: id)
         finishBySubtasks(id)
     }
 

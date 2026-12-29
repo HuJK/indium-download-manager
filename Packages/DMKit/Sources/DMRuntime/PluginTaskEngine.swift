@@ -189,13 +189,7 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
         }
     }
 
-    public func enterForeground() {
-        isForeground = true
-        for task in store.tasks where task.engine.id == ref.id && task.runsOnEngine && runs[task.id] == nil
-            && task.entries.contains(where: { $0.state == .needsForeground }) {
-            start(task.id)
-        }
-    }
+    public func enterForeground() { isForeground = true }
 
     public func needsForeground(_ taskID: UUID) -> Bool { runs[taskID] != nil }
 

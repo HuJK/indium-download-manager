@@ -169,6 +169,46 @@ final class ProgramDeskTests: XCTestCase {
         await wait("and so is the page") { given.isEnded }
     }
 
+    /// A task that waits keeps the page where it is. When it is gone by the time the task starts, or after the app was ended, the program gets
+    /// one that says why, in every run.
+    func testAPageThatIsGoneSaysWhy() async throws {
+        let (plugin, engine) = try engine("""
+        indium.engine.onStart(async (start) => {
+          const [page] = start.pages;
+          indium.progress({ phase: [start.pages.length, page.kind, page.url, page.given, page.gone].join() });
+          if (start.saved) await page.evaluate('1');
+          indium.save(1);
+        });
+        """, parameters: #", "parameters": ["webview"]"#)
+        coordinator.maxConcurrent = 1
+        let first = task(plugin), second = task(plugin)
+        coordinator.add(first, handle: FakePageHandle(FakePage(given: true), plugin.engineRef!))
+        let handle = FakePageHandle(nil, plugin.engineRef!)
+        coordinator.add(second, handle: handle)
+        XCTAssertTrue(store.task(second.id)!.isWaitingInQueue, "a page can wait")
+        XCTAssertFalse(handle.isTaken)
+        await wait("the first runs") { self.phase(first)?.hasPrefix("1,page") == true }
+        coordinator.pause(first.id)
+        await wait("the page was closed meanwhile") { self.phase(second) == "1,page,https://a.test/page,true,The page was closed" }
+        coordinator.pause(second.id)
+        store.setLiveProgress(second.id, nil)
+        coordinator.resume(second.id)
+        await wait("the next run hears of it, too, and what it asks of the page fails") { self.store.task(second.id)?.state == .failed }
+        XCTAssertTrue(store.task(second.id)?.entries[0].error?.contains("The page was closed") == true, store.task(second.id)?.entries[0].error ?? "")
+
+        // The app ended while the first was at work.
+        coordinator.resume(first.id)
+        XCTAssertEqual(store.task(first.id)?.given?.kind, "webview")
+        store.saveNow()
+        let again = TaskStore(fileURL: layout.tasksFile), launched = TaskCoordinator(store: again, layout: layout), desk = ProgramDesk(coordinator: launched)
+        let other = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: again) { self.context(plugin) }
+        (other.coordinator, other.desk) = (launched, desk)
+        launched.register(other, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+        await wait("it hears why") { again.task(first.id)?.state == .failed }
+        XCTAssertTrue(again.task(first.id)?.entries[0].error?.contains("The app was closed meanwhile") == true, again.task(first.id)?.entries[0].error ?? "")
+        withExtendedLifetime((engine, desk)) {}
+    }
+
     func testWhatAPageFindsGoesToASubtask() async throws {
         StubTransport.stub("https://a.test/file.bin", .init(body: Data("hello".utf8)))
         let recorder = Recorder()
@@ -273,17 +313,17 @@ final class ProgramDeskTests: XCTestCase {
 
     /// "a program ended halfway can go on".
     func testAnAnswerAfterTheProgramEnded() async throws {
-        let (plugin, engine) = try engine(ask)
+        let (plugin, _) = try engine(ask)
         let task = task(plugin)
         coordinator.add(task)
         await wait("asked") { self.user.shown.count == 1 }
         // The user looks the password up in another app.
-        engine.enterBackground()
+        coordinator.appDidEnterBackground()
         XCTAssertEqual(store.task(task.id)?.state, .needsUser)
         XCTAssertEqual(user.hidden, 0, "still on screen")
         user.shown[0].answer(.object(["password": .string("late")]))
         XCTAssertNil(store.task(task.id)?.prompts)
-        engine.enterForeground()
+        coordinator.appWillEnterForeground()
         await wait("it starts again and finds the answer \(store.task(task.id)!.state) \(user.shown.count)") { self.phase(task) == #"{"password":"late"}"# }
         XCTAssertEqual(user.shown.count, 1)
         // The next run asks the same: the answer is still known. Twice in one run: it was no good.
@@ -559,18 +599,19 @@ class FakeHandle: TaskHandle {
     func stringify() -> String { "a thing" }
     var request: TaskRequest { TaskRequest(url: URL(string: "https://a.test/page")!) }
     var gone: String? { nil }
+    var canWait: Bool { kind == .webview }
     func release() { if !isTaken { isReleased = true } }
 }
 
 @MainActor
 final class FakePageHandle: FakeHandle, WebPageHandle {
     private var page: FakePage?
-    init(_ page: FakePage, _ engine: EngineRef) {
+    init(_ page: FakePage?, _ engine: EngineRef) {
         self.page = page
         super.init(kind: .webview, engine: engine)
     }
     func take(_ rules: [FirewallRules]) -> (any ProgramPage)? {
-        isTaken = true
+        isTaken = page != nil
         return page
     }
 }

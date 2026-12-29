@@ -208,6 +208,8 @@ Task 可以建立子任務，呼叫約定和 UI 邏輯「創建任務」相同�
   交的是那一個進行中的下載，背景 session 本身全 app 共用，一直是 HTTP 引擎的。
 - Gopeed 的 `onResolve` 產生的 `blob:gopeed/<代號>` 也是 handle：背後是還活著的 JS 函式。見「Gopeed 擴充的轉換」。
 - 視窗開著時網頁換頁、重新載入或關掉，handle 就失效（`TaskHandle.gone`），按「下載」會說明；排隊中的視窗自動撤掉（`AppModel.withdrawGone`）。
+- **恢復不了的 handle**（使用者 2026-12-30 定）：任務記下它是哪一種、網址和標題（`DownloadTask.given`）。App 重開後，或排隊時網頁關掉了，
+  引擎拿到同類型的 `LostHandle`，`gone` 是原因。插件的網頁是 `start.pages` 裡帶 `gone` 的那一個（`LostPage`），之後每次開始都還在；操作它丟出帶同樣原因的 `InvalidStateError`。
 - 嗅探到的請求不是 handle：它可以序列化、可以重新發出，代號能用很多次。
 
 ## 任務
@@ -291,24 +293,27 @@ libtorrent、ed2k、libcurl 和插件的引擎在 App 進背景時會停下來�
 - 內建引擎在 App 啟動時註冊，插件的引擎隨插件安裝、啟用註冊（`register(_:declaration:)`），移除、停用時拿掉（`unregister`）。
   任務記的內建引擎沒人註冊時（例如更新的版本存的任務），交給 `builtin/http`；插件的引擎沒有替代，任務停在「需要處理」。
   刪除沒有引擎的任務就只刪紀錄。
-- App 進背景、回前景時，通知每個 `ForegroundOnlyEngine`。每次都通知，包括啟動後的第一次「回前景」：
-  libtorrent 靠它接著做重開前中斷的項目；插件的引擎則在註冊時由 `restartRunning` 接回。
+- App 進背景、回前景時，通知每個 `ForegroundOnlyEngine`。引擎只知道自己回來了；停下的任務由協調器重新發 `start`（`startWhatStopped`）。
 - 進度由內建引擎直接寫進 `TaskStore`，或由引擎經過契約回報（下面），`TaskStore` 就是列表讀的進度快取。
 - **排隊**：同時下載的任務數有上限（設定 → 下載 → 同時下載數，預設 5，可以選「不限」；Indium SE 還要看解鎖到哪裡，見「兩種版本」）。超過的任務記下排隊的時間
   （`DownloadTask.queuedAt`），顯示「排隊中」，不交給引擎。前面的任務完成、暫停、失敗、變成做種中或被移除時，
   照排隊的先後開始下一個。佔名額的是已經開始、還在「排隊中」或「下載中」的任務；做種中、需要處理的不算，需要前景的在 App 離開時不算，回來時算。
   - 上限只有協調器知道（使用者 2026-12-29 定）：滿了就不再開始新的任務，引擎收不到 `start`，也不知道有這個上限。引擎自己預設不限制同時下載幾個；
     `builtin/libtorrent` 的「同時下載的種子數」是引擎自己的，0（預設）是不限。
-  - 所以引擎不能自己開始或恢復下載：失敗的任務不佔名額，要等 `start`，重開 app 後也一樣。
-  - App 結束又重開，任務停在原本的狀態（使用者 2026-12-30 定）：暫停的還是暫停，沒開始的還在排隊；只有結束時正在下載的會再試
-    （`DownloadTask.goesOnAfterLaunch`，所有引擎都看這一個）。iOS 上從 App 切換器滑掉的也一樣。
-    系統自己在下載、但 App 裡已經暫停、排隊或刪除的，重開後叫系統停下來（`URLSessionEngine.reconcile`）。
-  - 帶著 handle 開始的任務（從網頁接手）不排隊，可以超過上限（使用者 2026-12-30 定）：接手時已經下載到一半，也不一定能暫停。它照樣佔名額，後面的任務要等。
+  - **任務一律由協調器發 `start` 才開始**（使用者 2026-12-30 定）：新任務、重開後的、回前景的、換了引擎的都一樣，到上限就不發。
+    引擎不能自己開始或恢復下載。做種不算下載，由引擎自己接著做。
+  - 失敗的任務不佔名額，要等使用者按繼續。任務裡失敗或需要處理的檔案也是：App 自己接著做時不重試它們（`TaskState.isToDo`），使用者按繼續才會（`DownloadTask.goOn`）。
+  - App 結束又重開，任務停在原本的狀態（使用者 2026-12-30 定）：暫停的還是暫停，沒開始的還在排隊；只有結束時正在下載的會再試，
+    它們先變成「排隊中」，排在最前面（`queueWhatWasAtWork`）。iOS 上從 App 切換器滑掉的也一樣。
+    App 關閉時系統接著下載的（`URLSessionEngine.join`、`BackgroundTransferService.join`）：協調器發了 `start` 的就接手，其他的停下來，已經下載的留著。
+  - 子任務和代傳（`TransferService`）跟著任務：任務開始了，它們才接著做。
+  - 帶著不能等的 handle（`TaskHandle.canWait` 是 `false`）的任務不排隊，可以超過上限（使用者 2026-12-30 定）：收到一半的回應、網頁正在交出的檔案、
+    網頁正等著播放的影片。能等的照樣排隊：插件交來的網頁、插件程式做的檔案、使用者選的檔案。它照樣佔名額，後面的任務要等。
     App 也不會為了別的任務停掉它（`canGiveSlotUp`）；使用者自己暫停再繼續，就和一般任務一樣排隊。
   - 暫停排隊中的任務不用經過引擎：直接變成「已暫停」。繼續一個任務也要排隊。
   - App 在背景時，只能前景執行的引擎（libtorrent、插件的引擎）的任務繼續排隊，回前景才開始；有背景許可或子母畫面開著時照常開始。
   - 排隊的狀態存在任務檔裡，App 重開後照樣排隊。
-  - 回前景時，只能前景執行的引擎接回被中斷的任務，有名額才接（`keepToTheLimit`）：它們停著的時候，名額可能給了別的任務。沒有名額的排在最前面。
+  - 回前景時，被中斷的任務有名額才接著做：它們停著的時候，名額可能給了別的任務。沒有名額的排在最前面。
 
 ### 描述檔（`TaskDescriptor`，DMCore）
 
@@ -393,8 +398,8 @@ Task 請內建引擎替它抓東西（第 0 節的「子任務」）。
 | `ProgramPage` | 一個網頁。`ProgramWebPage`（DMApple）是程式自己開的，`TabPage`（App）是從插件瀏覽器移進來的分頁 |
 | `ProgramPrompter` | 畫面。App 的 `PromptPresenter`：表單、網站、插件自己的頁面 |
 
-- **接手分頁**：`{ webview: tab }` 變成 `ref` `tab:<id>`，由 `WebViewHandle` 在建立任務的那一刻移走。引擎要在 `parameters` 寫 `webview`，而且只收自己插件的。
-- **壽命**：自己開的網頁和 `ProgramSeat` 同進退。移進來的活到任務結束；app 重開後就沒有了。
+- **接手分頁**：`{ webview: tab }` 變成 `ref` `tab:<id>`，由 `WebViewHandle` 在任務開始的那一刻移走，排隊時還在瀏覽器裡。引擎要在 `parameters` 寫 `webview`，而且只收自己插件的。
+- **壽命**：自己開的網頁和 `ProgramSeat` 同進退。移進來的活到任務結束；app 重開後就沒有了，程式拿到帶 `gone` 的。
 - **導覽**：整頁導覽要過 `web.navigate`、使用者替插件設的規則、任務的規則。頁面裡的圖片和腳本只過插件的規則。
 - **下載**：`ProgramDownloads` 不問使用者，送 `download` 事件給程式。能重新請求的交出網址；`blob:`、`data:`、表單的回應是 `builtin/webobj` 的 handle，子任務接手才讓 WebKit 存檔。
 - **`ref`**：一個只能用一次，事件處理完就失效（不回答的 Linux 程式是 10 秒）。
@@ -609,7 +614,7 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
 - 全部填法都要 handle 的引擎不能手動創建（見「插件的四區」）：`auto`、`ask` 不選它，指名時沒帶那種 handle 就回「不能手動新建，只能從網頁開始」。
   `builtin/webmse` 要 `mediaSource`；`builtin/webobj` 要 `pageDownload`（只有網頁做得出來的檔案）。
   `builtin/http` 有 `response`（收到一半的回應）就接著收，沒有就自己請求。
-- 帶 handle 的任務不排隊，馬上開始（`TaskCoordinator.add(_:handle:)`）。handle 跟著第一次的 `start`（`EngineStart.handle`）交給引擎，
+- 帶著不能等的 handle 的任務不排隊，馬上開始（見「任務協調器」的排隊）。handle 跟著第一次的 `start`（`EngineStart.handle`）交給引擎，
   引擎在 `start` 回來之前要拿走；沒拿走就放掉（`discard`），視窗取消是還回去（`release`）。
 - 別的插件的引擎（使用者 2026-12-23 定可以）：介面指名插件的 id，要宣告在 `permissions.engines`，登入資料不交過去（`PluginTaskProposal.admitted`）。
 - app 不認得任何協定或檔案類型，只看現在有的引擎宣告收什麼（`TaskCoordinator.available`）。視窗、瀏覽器、從外面打開的連結和檔案都一樣。
@@ -634,8 +639,8 @@ URLSession 引擎的細節：
 - 每個 entry 對應一個 `URLSessionDownloadTask`。用 `taskDescription` 記錄它屬於哪個任務、哪個 entry。
   以 entry 為準：更新前開始的下載記的可能是轉換前的任務 id，回報時改找現在擁有這個 entry 的任務（`TaskStore.taskID(holding:hint:)`），暫停和取消也照 entry 比對。
 - 暫停時把 resume data 寫到 `ResumeData/`。
-- App 重新啟動時，只會接回啟動當下標記為「下載中」、但 URLSession 已經沒在跑的 entry。這樣不會跟使用者剛按下的新下載搶著執行。
-- 使用者從 App 切換器把 App 滑掉時，系統會交回 resume data，這時把任務改成「已暫停」。
+- App 重新啟動時先問系統還在下載哪些（`join`），問到之前收到的 `start` 先等著：系統已經在做的就接手，不重新請求。
+- 使用者從 App 切換器把 App 滑掉時，系統會停掉下載並交回 resume data；重開後正在下載的從那裡接著試。
   其他錯誤若帶有 resume data 也會存下來，但項目記為失敗。
 - 伺服器回 HTTP 4xx/5xx 時記為失敗，不會把錯誤頁面當成檔案存下來。
 
@@ -864,7 +869,7 @@ URLSession 引擎的細節：
 ### 插件的引擎（`GopeedEngine`、`PluginTaskEngine`、`PluginDaemonEngine`，DMRuntime）
 
 有引擎區的任務插件和守護進程型插件，每個啟用的插件註冊一個引擎，id 就是插件 id（`PluginService.syncEngines`）。安裝、移除、
-啟用、停用插件時重新同步；新註冊的引擎接回上次還在下載的任務（`TaskCoordinator.restartRunning`）。
+啟用、停用插件時重新同步；換了引擎的任務排在最前面，重新開始（`TaskCoordinator.restartRunning`）。
 
 - **Gopeed 轉換的擴充**沒有自己的引擎，共用一個 `builtin/gopeed`（`GopeedEngine`）。`onResolve` 的結果是一個任務，裡面每個檔案各自跑：
 

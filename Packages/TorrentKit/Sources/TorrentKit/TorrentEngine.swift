@@ -504,22 +504,18 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         if task.state != .paused { markFailed(task.id, layout.obstacle(task)?.message ?? "") }
     }
 
-    /// Re-adds the libtorrent tasks that go on after a launch, those that seed, and the paused ones, which stay so. All others wait to be
-    /// started. Call once after launch.
+    /// Re-adds the libtorrent tasks that seed, and the paused ones, which stay so. All others wait to be started. Call once after launch.
     /// - Parameter held: tasks that stay out of the session until the user resumes them: one of them may have ended the app.
     public func restore(without held: Set<UUID> = []) {
         guard !isShutDown else { return }
         let ours = store.allTasks.filter { $0.engine.id == ref.id }
         for task in ours where !held.contains(task.id) && running[task.id] == nil && task.runsOnEngine
-            && (task.goesOnAfterLaunch || !task.isWaitingInQueue && [.seeding, .paused].contains(task.state)) {
+            && !task.isWaitingInQueue && [.seeding, .paused].contains(task.state) {
             guard hasDisk(task) else {
                 endWithoutDisk(task)
                 continue
             }
-            guard hasTorrent(task) else {
-                if task.goesOnAfterLaunch { start(task.id) }
-                continue
-            }
+            guard hasTorrent(task) else { continue }
             do {
                 try attach(task, paused: task.state == .paused)
             } catch {
@@ -549,7 +545,12 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             refresh(r)
             return
         }
-        guard listing[taskID] == nil, let task = store.task(taskID), task.engine.id == ref.id, task.state != .completed, let request = task.entries.first?.request else { return }
+        if listing[taskID] != nil {
+            return store.update(taskID) { task in
+                for i in task.entries.indices where task.entries[i].state == .queued { task.entries[i].state = isInBackground ? .needsForeground : .downloading }
+            }
+        }
+        guard let task = store.task(taskID), task.engine.id == ref.id, task.state != .completed, let request = task.entries.first?.request else { return }
         if leaving[taskID] != nil {
             startWhenGone.insert(taskID)
             return
@@ -702,6 +703,17 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     public func enterForeground() {
         guard isInBackground, !isShutDown else { return }
         isInBackground = false
+        // Those that wait for a slot now (`TaskCoordinator`) go on when they are started.
+        func waits(_ id: UUID) -> Bool { store.task(id)?.isWaitingInQueue == true }
+        for r in running.values where !r.userPaused && waits(r.taskID) {
+            r.userPaused = true
+            session.pause(r.torrent)
+        }
+        // What is being looked up goes on where it was if its task is started right away, as it mostly is.
+        Task { @MainActor [weak self] in
+            guard let self, !self.isInBackground else { return }
+            Array(self.listing.keys).filter { self.store.task($0)?.isWaitingInQueue == true }.forEach(self.stopListing)
+        }
         session.resume()
         pumpAlerts()
         refreshAll()

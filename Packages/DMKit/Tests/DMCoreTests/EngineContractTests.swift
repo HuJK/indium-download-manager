@@ -478,11 +478,13 @@ private final class ComingAndGoingEngine: DownloadEngine, ForegroundOnlyEngine {
         running.forEach { set($0, .needsForeground) }
         running = []
     }
-    func enterForeground() { for task in store.tasks where task.engine.id == ref.id && task.state == .needsForeground { start(task.id) } }
+    func enterForeground() {}
 }
 
 private final class PageHandle: TaskHandle {
-    let kind = TaskHandleKind.response, engine = EngineRef.http, gone: String? = nil
+    let kind = TaskHandleKind.response, engine = EngineRef.http, canWait: Bool
+    var gone: String?
+    init(canWait: Bool = false) { self.canWait = canWait }
     let request = TaskRequest(url: URL(string: "https://a.test/begun")!)
     func stringify() -> String { "a page's download" }
     func release() {}
@@ -591,8 +593,6 @@ final class TaskQueueTests: XCTestCase {
         let again = TaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
         let launched = TaskCoordinator(store: again, maxConcurrent: 3), engine2 = ContractEngine(.http, store: again)
         launched.register(engine2)
-        launched.restartRunning(engine: EngineRef.http.id)
-        launched.pumpQueue()
         await settle()
         XCTAssertEqual(Set(engine2.starts.map(\.taskID)), Set(made.prefix(3).map(\.id)))
         XCTAssertEqual(made.dropFirst(3).map { again.task($0.id)?.state }, states.dropFirst(3).map { $0 })
@@ -636,8 +636,6 @@ final class TaskQueueTests: XCTestCase {
         let launched = TaskCoordinator(store: again, maxConcurrent: 2), swarm = ComingAndGoingEngine(.swarm, again)
         launched.register(ContractEngine(.http, store: again))
         launched.register(swarm)
-        for engine in [EngineRef.http, .swarm] { launched.restartRunning(engine: engine.id) }
-        launched.pumpQueue()
         await settle()
         launched.appWillEnterForeground()
         await settle()
@@ -680,7 +678,132 @@ final class TaskQueueTests: XCTestCase {
         let engine2 = ContractEngine(.http, store: again)
         coordinator2.register(engine2)
         coordinator2.pumpQueue()
-        XCTAssertEqual(engine2.starts.map(\.taskID), [tasks[2].id])
+        XCTAssertEqual(engine2.starts.map(\.taskID), tasks.map(\.id), "what was at work is before it")
+    }
+
+    /// The user wanted fewer at once while these were at work, which let them go on. After a launch the limit is the limit.
+    func testALaunchKeepsToALimitThatWasLowered() async {
+        for i in 0..<5 {
+            var one = task("t\(i)")
+            one.entries[0].state = .downloading
+            store.add(one)
+        }
+        store.saveNow()
+        let again = TaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
+        let launched = TaskCoordinator(store: again, maxConcurrent: 2), engine2 = ContractEngine(.http, store: again)
+        XCTAssertEqual(Set(again.tasks.map(\.state)), [.queued], "nothing is at work yet")
+        launched.register(engine2)
+        await settle()
+        XCTAssertEqual(engine2.starts.count, 2)
+        XCTAssertEqual(launched.runningCount, 2)
+        XCTAssertEqual(again.tasks.filter(\.isWaitingInQueue).count, 3)
+    }
+
+    /// What can wait does, with the thing it is made with; and that is not there any more after a launch.
+    func testAHandleThatCanWaitWaits() async throws {
+        let a = task("a"), b = task("b"), made = task("made")
+        for one in [a, b] { coordinator.add(one) }
+        let handle = PageHandle(canWait: true)
+        coordinator.add(made, handle: handle)
+        XCTAssertTrue(store.task(made.id)!.isWaitingInQueue)
+        store.saveNow()
+        coordinator.engine(a.id, state: .completed)
+        await settle()
+        let start = try XCTUnwrap(engine.starts.last)
+        XCTAssertEqual(start.taskID, made.id)
+        XCTAssertTrue(start.handle === handle)
+
+        let again = TaskStore(fileURL: dir.appendingPathComponent("tasks.json")), launched = TaskCoordinator(store: again), engine2 = ContractEngine(.http, store: again)
+        launched.register(engine2)
+        await settle()
+        let lost = try XCTUnwrap(engine2.starts.first { $0.taskID == made.id }?.handle)
+        XCTAssertEqual(lost.kind, handle.kind, "the same kind of thing")
+        XCTAssertEqual(lost.request.url, handle.request.url)
+        XCTAssertNotNil(lost.gone)
+        launched.pause(made.id)
+        launched.resume(made.id)
+        XCTAssertNil(engine2.starts.last?.handle, "it has heard of it")
+        XCTAssertNil(engine2.starts.first { $0.taskID == b.id }?.handle)
+    }
+
+    /// A file that has failed is tried again when the user says so, not because the app went away and came back, or was ended.
+    func testWhatHasFailedStaysSoUntilTheUserGoesOn() async throws {
+        let server = try TestHTTPServer { $0.path == "/gone" ? .init(status: 404) : .init(body: Data("0123456789".utf8), stallAfter: 1, stallSeconds: 20) }
+        defer { server.stop() }
+        let layout = StorageLayout(downloadsRoot: dir.appendingPathComponent("d"), supportRoot: dir.appendingPathComponent("s")), store = TaskStore(fileURL: layout.tasksFile)
+        let coordinator = TaskCoordinator(store: store, layout: layout), engine = ForegroundHTTPEngine(store: store, layout: layout, transport: URLSessionTransport.shared, ref: .http)
+        coordinator.register(engine)
+        let both = DownloadTask.made(of: ["gone", "slow"].map { ResolvedFile(name: $0, request: TaskRequest(url: URL(string: "\(server.baseURL)/\($0)")!)) }, named: "Pack")
+        coordinator.add(both)
+        func states() -> [TaskState]? { store.task(both.id)?.entries.map(\.state) }
+        func asked(_ path: String) -> Int { server.requests.filter { $0.path == path }.count }
+        for _ in 0..<300 where states() != [.failed, .downloading] || asked("/slow") < 1 { try await Task.sleep(nanoseconds: 10_000_000) }
+        coordinator.appDidEnterBackground()
+        XCTAssertEqual(states(), [.failed, .needsForeground])
+        coordinator.appWillEnterForeground()
+        for _ in 0..<300 where asked("/slow") < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(states(), [.failed, .downloading])
+        XCTAssertEqual(asked("/gone"), 1)
+        coordinator.pause(both.id)
+        coordinator.resume(both.id)
+        for _ in 0..<300 where asked("/gone") < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(asked("/gone"), 2)
+        coordinator.delete(both.id, deleteFiles: true)
+    }
+
+    /// The transfers of a task are part of it: they go on when it starts, and not before.
+    func testTransfersWaitForTheirTask() async throws {
+        let server = try TestHTTPServer { .init(body: Data($0.path.utf8)) }
+        defer { server.stop() }
+        let file = dir.appendingPathComponent("transfers.json"), ledger = TransferLedger(fileURL: file)
+        var tasks: [DownloadTask] = []
+        for i in 0..<2 {
+            var one = task("t\(i)")
+            one.entries[0].state = .downloading
+            store.add(one)
+            tasks.append(one)
+            ledger.add(TransferJob(taskID: one.id, request: TaskRequest(url: URL(string: "\(server.baseURL)/\(i)")!), file: "part", destination: dir.appendingPathComponent("out/\(i)")))
+        }
+        store.saveNow()
+        let again = TaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
+        let launched = TaskCoordinator(store: again, maxConcurrent: 1), engine2 = ContractEngine(.http, store: again)
+        launched.transfers = HTTPTransferService(ledger: ledger, transport: URLSessionTransport.shared, stagingDir: dir.appendingPathComponent("staging"))
+        launched.transfers?.resolveDestination = nil
+        launched.register(engine2)
+        for _ in 0..<200 where server.requests.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(server.requests.map(\.path), ["/0"])
+        launched.engine(tasks[0].id, state: .completed)
+        for _ in 0..<200 where server.requests.count < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(server.requests.map(\.path), ["/0", "/1"])
+    }
+
+    /// Subtasks go on with the task they work for, which has to wait like any other.
+    func testSubtasksWaitForTheirTask() async throws {
+        let plugin = EngineRef(id: "m/p", displayName: "P", backgroundCapable: false)
+        for name in ["one", "two"] {
+            var parent = task(name, engine: plugin)
+            parent.entries[0].state = .downloading
+            store.add(parent)
+            var child = task(name + "-child")
+            child.entries[0].state = .downloading
+            child.subtask = Subtask(parent: parent.id)
+            store.add(child)
+        }
+        store.saveNow()
+        let again = TaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
+        let launched = TaskCoordinator(store: again, maxConcurrent: 1), http = ContractEngine(.http, store: again), program = ContractEngine(plugin, store: again)
+        func names(_ engine: ContractEngine) -> [String?] { engine.starts.map { again.task($0.taskID)?.title } }
+        launched.register(http)
+        launched.register(program)
+        await settle()
+        XCTAssertEqual(names(program), ["one"])
+        XCTAssertEqual(names(http), ["one-child"])
+        launched.engine(try XCTUnwrap(program.starts.first).taskID, state: .failed("why"))
+        await settle()
+        await settle()
+        XCTAssertEqual(names(program), ["one", "two"])
+        XCTAssertEqual(names(http), ["one-child", "two-child"])
     }
 }
 

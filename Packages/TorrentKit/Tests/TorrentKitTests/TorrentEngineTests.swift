@@ -486,7 +486,6 @@ final class TorrentEngineTests: XCTestCase {
             asked = files.map(\.name)
             return files.indices.filter { files[$0].name == "one.bin" }
         }
-        client.coordinator.restartRunning(engine: EngineRef.libtorrent.id)
         for _ in 0..<60 where asked.isEmpty {
             client.engine.connectLookups(host: "127.0.0.1", port: seeder.port)
             try await sleep(0.5)
@@ -904,6 +903,28 @@ final class TorrentEngineTests: XCTestCase {
                             copy: client.layout.downloadsRoot.appendingPathComponent("Trip", isDirectory: true))
     }
 
+    /// Back in the foreground, torrents go on as far as there is room; the others wait, and hold no connection meanwhile.
+    func testComingBackKeepsToTheLimit() async throws {
+        let client = try makeClient(), coordinator = client.coordinator
+        var ids: [UUID] = []
+        for i in 0..<3 {
+            let seeder = try await startSeeder(content: try makeContent(name: "Pack \(i)", files: ["film.bin": 400_000 + i]), uploadLimit: 20_000)
+            ids.append(try await client.add(torrent: seeder.torrentData))
+            client.engine.connectPeer(ids[i], host: "127.0.0.1", port: seeder.port)
+        }
+        try await waitUntil("all go") { ids.allSatisfy { client.store.task($0)?.state == .downloading } }
+        coordinator.appDidEnterBackground()
+        XCTAssertEqual(Set(ids.map { client.store.task($0)?.state }), [.needsForeground])
+        coordinator.maxConcurrent = 1
+        coordinator.appWillEnterForeground()
+        try await sleep(1)
+        XCTAssertEqual(coordinator.runningCount, 1)
+        XCTAssertEqual(ids.filter { client.store.task($0)?.isWaitingInQueue == true }.count, 2)
+        XCTAssertEqual(ids.filter { client.engine.torrentStatus(for: $0)?.isPaused == false }.count, 1)
+        coordinator.maxConcurrent = 0
+        try await waitUntil("and then all") { ids.allSatisfy { client.store.task($0)?.state == .downloading && client.engine.torrentStatus(for: $0)?.isPaused == false } }
+    }
+
     // Only iOS takes sockets back.
     #if canImport(Darwin)
     /// iOS takes sockets back while the app is suspended (TN2277). Here the test does it to the seeder's listener: the
@@ -1076,7 +1097,7 @@ final class TorrentEngineTests: XCTestCase {
         client = try makeClient(layout: client.layout)
         client.engine.restore()
         XCTAssertFalse(client.engine.isInSession(taskID))
-        XCTAssertEqual(client.store.task(taskID)?.state, .downloading)
+        try await waitUntil("it is started") { client.store.task(taskID)?.state == .downloading }
         for _ in 0..<60 where !client.engine.isInSession(taskID) {
             client.engine.connectLookups(host: "127.0.0.1", port: seeder.port)
             try await sleep(0.5)

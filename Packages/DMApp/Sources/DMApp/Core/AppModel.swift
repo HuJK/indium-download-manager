@@ -237,13 +237,9 @@ final class AppModel {
         #if HAS_ED2K
         ed2kEngine.onBroken = { [plugins] why in plugins.log(EngineRef.ed2k.id, LogLine(by: .app, level: .error, why)) }
         coordinator.register(ed2kEngine)
-        ed2kEngine.restore()
-        coordinator.restartRunning(engine: EngineRef.ed2k.id, ownOnly: true)
         #endif
         coordinator.register(recordings)
         recordings.show = { [weak self] page in self?.showEnginePage(page) }
-        // Streams that were downloading: their segments may have gone on while the app was away.
-        coordinator.restartRunning(engine: EngineRef.hls.id)
         webProxy.model = self
         // Pages a plugin opens itself use its browser's data store, so the same proxy.
         webPages.prepare = { [weak self] profile, store in
@@ -262,8 +258,6 @@ final class AppModel {
         #if HAS_BITTORRENT
         if let torrentEngine {
             coordinator.register(torrentEngine)
-            // `restore` did the others.
-            coordinator.restartRunning(engine: EngineRef.libtorrent.id, ownOnly: true)
         }
         #endif
         programPages.model = self
@@ -322,11 +316,9 @@ final class AppModel {
             self?.coordinator.pluginRulesChanged()
             self?.webProxy.rulesChanged()
         }
-        coordinator.restartRunning(engine: EngineRef.gopeed.id)
-        // Task plugins' engines; their tasks that were running pick up again.
         pluginService.syncEngines()
         try? FileManager.default.createDirectory(at: layout.downloadsRoot, withIntermediateDirectories: true)
-        // Tasks that were waiting for a slot when the app last ended.
+        // Every engine is there: what was at work when the app ended starts, then what waited, as far as there is room.
         coordinator.pumpQueue()
         Records.shared.onTrouble = { [weak self] why in Task { @MainActor in self?.notice = AppNotice(what: .unsaved(why)) } }
         player = platform.makePlayer(self)

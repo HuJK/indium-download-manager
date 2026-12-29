@@ -18,7 +18,8 @@ public protocol BackgroundPermitProvider: AnyObject {
 public protocol ForegroundOnlyEngine: DownloadEngine {
     /// Stops running work; its entries become `.needsForeground`.
     func enterBackground()
-    /// Restarts the entries that were stopped by `enterBackground()`.
+    /// It may work again. What `enterBackground()` stopped gets another `start` from the coordinator, as far as there is room; what only
+    /// seeds goes on by itself.
     func enterForeground()
     /// Whether this task's current work stops with the app (what a background permit is for). A
     /// plugin engine waiting for a delegated transfer needs no app.
@@ -83,6 +84,8 @@ public final class TaskCoordinator: EngineHost {
     /// Tasks that began with something a page had begun (`TaskHandle`), and have not stopped since. They can't always stop and
     /// go on, so the app never takes their slot away.
     private var begunByHandle: Set<UUID> = []
+    /// Tasks whose engine has got what they were made with (`DownloadTask.given`), or heard that it is gone, since the app began.
+    private var handedOver: Set<UUID> = []
     /// Called after a task changed or was removed.
     public var onTaskChange: ((UUID) -> Void)?
     /// A task that waits for an answer goes on with that, not by starting again; true: the user is being asked.
@@ -126,8 +129,7 @@ public final class TaskCoordinator: EngineHost {
         declarations.compactMap(\.links).forEach(LinkText.learn)
         self.fallbackID = fallback.id
         self.maxConcurrent = maxConcurrent
-        // The app may have ended while it was away, when others had the slots of those that stopped.
-        keepToTheLimit()
+        queueWhatWasAtWork()
         store.onTaskChange = { [weak self] id in
             self?.forgetHandle(id)
             self?.scheduleQueuePump()
@@ -167,6 +169,7 @@ public final class TaskCoordinator: EngineHost {
         engines[engine.ref.id] = engine
         engine.limit(files: filesAtOnce(engine))
         if isAway { (engine as? ForegroundOnlyEngine)?.enterBackground() }
+        scheduleQueuePump()
     }
 
     /// The app has the engine, but it could not start. What it is for is refused with the reason, and not left to one that
@@ -195,17 +198,10 @@ public final class TaskCoordinator: EngineHost {
         declaration.links.map(LinkText.learn)
     }
 
-    /// Sends `start` again for an engine's tasks that were running when the app last ended: a plugin
-    /// engine registered at launch picks up where it was (its saved state and its transfers say how far).
-    /// - Parameter ownOnly: the engine goes on with its tasks by itself; only those the app runs for it (nobody knows their
-    ///   files yet, or it gets them with subtasks).
-    public func restartRunning(engine id: String, ownOnly: Bool = false) {
-        guard let engine = engines[id] else { return }
-        for task in store.allTasks where task.engine.id == id && task.goesOnAfterLaunch {
-            if let obstacle = obstacle(task) { stop(task.id, for: obstacle) } else if task.openOffer != nil || task.bySubtasks == true {
-                send(start: task.id)
-            } else if !ownOnly { engine.start(startMessage(for: task)) }
-        }
+    /// Another engine has taken the place of the one that worked on these (its plug-in was updated): they are next in the queue.
+    public func restartRunning(engine id: String) {
+        for (place, task) in store.tasks.reversed().filter({ $0.engine.id == id && $0.isAtWork }).enumerated() { queueFirst(task.id, place) }
+        scheduleQueuePump()
     }
 
     /// Removes a plugin's engine (uninstalled or turned off). Its tasks wait until it is back.
@@ -275,8 +271,8 @@ public final class TaskCoordinator: EngineHost {
         // A folder task gets a folder of its own (the same link twice, two subscriptions of one name): deleting one
         // with its files never touches another's.
         if task.kind == .folder, let name = task.folderName { task.folderName = freeFolderName(name, in: task.directory, of: task.outside) }
+        if let handle { keep(handle, for: &task) }
         store.add(task)
-        handles[task.id] = handle
         startOrQueue(task.id)
     }
 
@@ -284,6 +280,13 @@ public final class TaskCoordinator: EngineHost {
     /// to where the file goes.
     public func engine(_ ref: EngineRef, outside place: UUID?) -> EngineRef {
         place != nil && ref == .http && isRegistered(.libcurl) ? .libcurl : ref
+    }
+
+    /// Its engine gets it with the first `start`.
+    private func keep(_ handle: any TaskHandle, for task: inout DownloadTask) {
+        handles[task.id] = handle
+        task.given = GivenHandle(handle)
+        handedOver.insert(task.id)
     }
 
     /// Adds what a new-task window made.
@@ -521,23 +524,43 @@ public final class TaskCoordinator: EngineHost {
         }.count
     }
 
-    /// The app is back, or was started again: what stopped as it went away goes on as far as there is room, since others have
-    /// begun meanwhile. The rest is next in the queue.
-    private func keepToTheLimit() {
-        guard maxConcurrent > 0 else { return }
-        let stopped = store.tasks.filter { !$0.isWaitingInQueue && $0.state == .needsForeground && !begunByHandle.contains($0.id) }
-        guard !stopped.isEmpty else { return }
-        let others = store.tasks.filter { !$0.isWaitingInQueue && [.queued, .downloading].contains($0.state) || begunByHandle.contains($0.id) }.count
-        for (place, task) in stopped.dropFirst(max(0, maxConcurrent - others)).enumerated() { giveSlotUp(task.id, place: place) }
+    /// After a launch nothing is at work, whatever a task says. What was when the app ended is next in the queue: first what went on while the
+    /// app was away, then what had stopped. Subtasks wait for the task they work for.
+    private func queueWhatWasAtWork() {
+        for child in store.subtasks where child.isAtWork { queue(child.id, at: Date()) }
+        let tasks = store.tasks.reversed().filter(\.isAtWork)
+        for (place, task) in (tasks.filter { $0.state != .needsForeground } + tasks.filter { $0.state == .needsForeground }).enumerated() { queueFirst(task.id, place) }
+    }
+
+    /// The app is back. What stopped with it is next in the queue; what others hold a slot for, or a page has begun, goes on at once.
+    private func startWhatStopped(_ come: () -> Void) {
+        for child in store.subtasks where child.isAtWork && child.entries.contains(where: { $0.state == .needsForeground }) { queue(child.id, at: Date()) }
+        let stopped = store.tasks.reversed().filter { task in !task.isWaitingInQueue && task.entries.contains { $0.state == .needsForeground } }
+        let goOn = stopped.filter { $0.state != .needsForeground || begunByHandle.contains($0.id) }.map(\.id)
+        for (place, task) in stopped.filter({ !goOn.contains($0.id) }).enumerated() { queueFirst(task.id, place) }
+        come()
+        // (The engine may have seen to it: a page that goes on being recorded was never stopped.)
+        for id in goOn where store.task(id)?.entries.contains(where: { $0.state == .needsForeground }) == true { send(start: id) }
+        pumpQueue()
+        for parent in Set(store.subtasks.filter(\.isWaitingInQueue).compactMap(\.parent)) { pumpSubtasks(of: parent) }
+    }
+
+    /// Before all that wait.
+    private func queueFirst(_ id: UUID, _ place: Int) { queue(id, at: Date(timeIntervalSince1970: TimeInterval(place))) }
+
+    private func queue(_ id: UUID, at date: Date) {
+        store.update(id) { task in
+            task.queuedAt = date
+            for i in task.entries.indices where [.paused, .downloading, .needsForeground].contains(task.entries[i].state) {
+                (task.entries[i].state, task.entries[i].error) = (.queued, nil)
+            }
+        }
     }
 
     /// Stops a task and puts it before all that wait.
-    func giveSlotUp(_ id: UUID, place: Int = 0) {
+    func giveSlotUp(_ id: UUID) {
         pause(id)
-        store.update(id) { task in
-            task.queuedAt = Date(timeIntervalSince1970: TimeInterval(place))
-            for i in task.entries.indices where [.paused, .downloading, .needsForeground].contains(task.entries[i].state) { task.entries[i].state = .queued }
-        }
+        queueFirst(id, 0)
     }
 
     /// Whether the app may stop it for another one.
@@ -553,22 +576,15 @@ public final class TaskCoordinator: EngineHost {
     private func hasFreeSlot(for id: UUID?) -> Bool { maxConcurrent <= 0 || running(except: id) < maxConcurrent }
 
     func startOrQueue(_ id: UUID) {
-        // What a page has begun is half here already and can't wait: it goes on, though there may be one more than the limit then
-        // (user decision 2026-12-30).
-        let isBegun = handles[id] != nil || entryHandles[id] != nil
-        if isBegun || hasFreeSlot(for: id) {
-            if isBegun { begunByHandle.insert(id) }
-            store.update(id) { $0.queuedAt = nil }
-            send(start: id)
-        } else {
-            store.update(id) { task in
-                task.queuedAt = task.queuedAt ?? Date()
-                for i in task.entries.indices where [.paused, .failed, .needsForeground, .needsUser].contains(task.entries[i].state) {
-                    task.entries[i].state = .queued
-                    task.entries[i].error = nil
-                }
-            }
+        // What can't wait goes on, though there may be one more than the limit then (user decision 2026-12-30).
+        let isBegun = handles[id].map { !$0.canWait } ?? false || entryHandles[id]?.values.contains { !$0.canWait } ?? false
+        let begins = isBegun || hasFreeSlot(for: id)
+        store.update(id) { task in
+            task.queuedAt = begins ? nil : task.queuedAt ?? Date()
+            task.goOn()
         }
+        if isBegun { begunByHandle.insert(id) }
+        if begins { send(start: id) }
     }
 
     private func scheduleQueuePump() {
@@ -584,6 +600,8 @@ public final class TaskCoordinator: EngineHost {
     /// background, tasks whose engine only runs in the foreground keep waiting, unless a permit keeps the app running.
     public func pumpQueue() {
         func place(_ task: DownloadTask) -> (Int, Date) { (wanted[task.id]?.map(\.rank).min() ?? .max, task.queuedAt ?? .distantPast) }
+        // (An engine, or the system, may have seen to it meanwhile: it is done, or has failed.)
+        for task in store.tasks where task.isWaitingInQueue && task.state != .queued { store.update(task.id) { $0.queuedAt = nil } }
         let waiting = store.tasks.filter(\.isWaitingInQueue).sorted { place($0) < place($1) }
         for task in waiting {
             guard hasFreeSlot(for: task.id) else { return }
@@ -597,7 +615,7 @@ public final class TaskCoordinator: EngineHost {
 
     /// A subtask: it has no slot of its own to wait for, but room among the files of the task it works for.
     func begin(_ id: UUID, with handle: (any TaskHandle)? = nil) {
-        if let handle { handles[id] = handle }
+        if let handle { store.update(id) { keep(handle, for: &$0) } }
         store.update(id) { task in
             task.queuedAt = task.queuedAt ?? Date()
             for i in task.entries.indices where ![.completed, .downloading].contains(task.entries[i].state) {
@@ -610,7 +628,7 @@ public final class TaskCoordinator: EngineHost {
 
     /// Starts subtasks that wait, those whose files somebody plays first, then in the order they were made.
     func pumpSubtasks(of parentID: UUID) {
-        guard let parent = store.task(parentID) else { return }
+        guard let parent = store.task(parentID), !parent.isWaitingInQueue else { return }
         let children = store.subtasks(of: parentID)
         let files = wantedFiles(of: parent)
         func rank(_ child: DownloadTask) -> Int { files.filter { Self.fetched($0.entry, of: parent, by: child) != nil }.map(\.rank).min() ?? .max }
@@ -632,14 +650,17 @@ public final class TaskCoordinator: EngineHost {
 
     private func send(start id: UUID) {
         guard let task = store.task(id) else { return }
-        if let open = task.openOffer { return list(id, open) }
-        let handle = handles.removeValue(forKey: id)
+        if let open = task.openOffer { return engine(for: task.engine) == nil ? waitForEngine(id) : list(id, open) }
+        let handle = handles.removeValue(forKey: id) ?? lostHandle(task)
         // Nothing, once the engine took it.
         defer { handle?.discard() }
         if task.bySubtasks == true { return fetchBySubtasks(id) }
         let entryHandles = entryHandles.removeValue(forKey: id) ?? [:]
         defer { entryHandles.values.forEach { $0.discard() } }
-        defer { resumeSubtasks(of: id) }
+        defer {
+            resumeSubtasks(of: id)
+            pumpSubtasks(of: id)
+        }
         addedWhileRunning[id] = nil
         if let obstacle = obstacle(task) { return stop(id, for: obstacle) }
         if let layout, task.entries.contains(where: { $0.keptName != nil }) {
@@ -657,27 +678,20 @@ public final class TaskCoordinator: EngineHost {
             // The same of a subtask, whose files could not get to the task it works for (`deliver`).
             return setEntries(id, where: { _ in true }) { ($0.state, $0.error) = (.completed, nil) }
         }
-        guard let engine = engine(for: task.engine) else {
-            // A plugin's engine that is gone or turned off: the task waits for it, and says why.
-            store.update(id) { task in
-                for i in task.entries.indices where task.entries[i].state != .completed {
-                    task.entries[i].state = .needsUser
-                    task.entries[i].error = L("\"\(task.engine.displayName)\" has been removed or disabled")
-                }
-            }
-            return
-        }
+        guard let engine = engine(for: task.engine) else { return waitForEngine(id) }
+        transfers?.resume(taskID: id)
         // Starting work that stops with the app: ask for a permit to keep it going (plan section 12).
         if engine is ForegroundOnlyEngine, isInForeground { backgroundPermits?.requestPermit() }
-        if handle != nil || !entryHandles.isEmpty {
+        func message(_ task: DownloadTask) -> EngineStart {
             var message = startMessage(for: task)
             (message.handle, message.handles) = (handle, entryHandles)
-            return engine.start(message)
+            return message
         }
+        // (With one that is lost it asks the site again, as without.)
+        if handle != nil && !(handle is LostHandle) || !entryHandles.isEmpty { return engine.start(message(task)) }
         let jarEntries = task.entries.filter { $0.request.usesCookieJar && $0.state != .completed }
         guard !jarEntries.isEmpty, let pluginID = task.loginPlugin, let jar = cookieJar?(pluginID) else {
-            engine.start(startMessage(for: task))
-            return
+            return engine.start(message(task))
         }
         // The login cookies are read now, each time the task starts (plan section 9).
         Task { @MainActor [weak self] in
@@ -688,10 +702,26 @@ public final class TaskCoordinator: EngineHost {
             guard let self, let current = self.store.task(id), current.engine == task.engine,
                   current.entries.contains(where: { [.queued, .downloading, .paused, .failed, .needsForeground, .needsUser].contains($0.state) })
             else { return }
-            var message = self.startMessage(for: current)
+            var message = message(current)
             message.cookieHeaders = headers
             engine.start(message)
         }
+    }
+
+    /// A plugin's engine that is gone or turned off: the task waits for it, and says why.
+    private func waitForEngine(_ id: UUID) {
+        store.update(id) { task in
+            for i in task.entries.indices where task.entries[i].state != .completed {
+                task.entries[i].state = .needsUser
+                task.entries[i].error = L("\"\(task.engine.displayName)\" has been removed or disabled")
+            }
+        }
+    }
+
+    /// The task was made with something that ended with the app, and its engine has not heard of that yet.
+    private func lostHandle(_ task: DownloadTask) -> (any TaskHandle)? {
+        guard let given = task.given, handedOver.insert(task.id).inserted else { return nil }
+        return LostHandle(given, task.engine)
     }
 
     /// Tasks whose engine only runs in the foreground and that are still downloading: what a background
@@ -854,8 +884,7 @@ public final class TaskCoordinator: EngineHost {
 
     // MARK: Foreground and background
 
-    /// Every call is passed on, even a repeated one: engines ignore what does not apply to them,
-    /// and the first "foreground" after launch is what restarts entries a relaunch interrupted.
+    /// Every call is passed on, even a repeated one: engines ignore what does not apply to them.
     public func appDidEnterBackground() {
         isInForeground = false
         // With a background permit the engines keep running; they stop when it ends.
@@ -879,9 +908,10 @@ public final class TaskCoordinator: EngineHost {
     private func comeBack() {
         isAway = false
         limitFiles()
-        keepToTheLimit()
-        transfers?.enterForeground()
-        for engine in foregroundOnlyEngines { engine.enterForeground() }
+        startWhatStopped {
+            transfers?.enterForeground()
+            for engine in foregroundOnlyEngines { engine.enterForeground() }
+        }
     }
 
     /// The permit ended (its work is done, the system took it back, or the user cancelled it from the
@@ -906,10 +936,6 @@ public final class TaskCoordinator: EngineHost {
         isInForeground = true
         layout?.places.all.forEach { tidy($0.id) }
         comeBack()
-        // Lists that were being made when the app ended.
-        for task in store.tasks where task.openOffer != nil && !task.isWaitingInQueue && [.queued, .downloading].contains(task.state) && isRegistered(task.engine) {
-            send(start: task.id)
-        }
         // Some have waited for their disk since before the app was launched.
         if store.tasks.contains(where: { $0.waitsForDisk == true }) { watchDisks() }
         scheduleQueuePump()

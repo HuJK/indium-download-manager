@@ -124,11 +124,13 @@
 //       needsLogin: the site refused the login: the user is asked to sign in, and it goes on by itself then.
 //       Pausing or removing this task does the same to its children; when it is done they are taken away.
 //     Web pages (permissions.web.navigate): await indium.web.open({ url?, until?, timeout?, userAgent?, record?: "mse" }) -> page,
-//              nobody sees it; await indium.web.pages(). A page: { id, url, title, loading, given, moved,
+//              nobody sees it; await indium.web.pages(). A page: { id, url, title, loading, given, moved, gone,
 //              navigate(url, { until, timeout }), back(), forward(), reload(), stop(), state(), evaluate(fn | body, arg),
 //              addScript(fn | source, { runAt }), record("mse", on), close() }. One the program opened closes when the
 //              program ends (paused, in the background); a given one (a tab, in start.pages) when the task does.
-//     A file the user picked: { name, size, type, read(offset, length) -> Uint8Array (at most 16 MB), save(path) }; save
+//              gone: null, or why a given one is no more (the app was closed meanwhile); all it does rejects with that then.
+//              Its url is there still: indium.web.open(page.url) is another one.
+//     A file the user picked: { name, size, type, gone, read(offset, length) -> Uint8Array (at most 16 MB), save(path) }; save
 //              copies it to the task's folder. start.file is there in every start until the task is done.
 //     Questions: await indium.prompt.form({ title, message?, fields }) -> their values,
 //              indium.prompt.files([{ name, path?, size? }]) -> those of them the user ticked (at once when there is only one,
@@ -338,7 +340,7 @@
     // A File as the web has it, and a handle: the bytes stay with the app until they are read.
     const id = String(info.id);
     const file = host.fileOf(info, (offset, length) => direct('file.read', { id, offset, length }));
-    const own = { kind: 'file', id, name: info.name, size: info.size, type: info.type };
+    const own = { kind: 'file', id, name: info.name, size: info.size, type: info.type, gone: info.gone || null };
     for (const key of Object.keys(own)) Object.defineProperty(file, key, { value: own[key], enumerable: true });
     return Object.freeze(Object.defineProperties(file, {
       read: { value: (offset, length) => bytesFrom('file.read', { id, offset: Number(offset), length: Number(length) }) },

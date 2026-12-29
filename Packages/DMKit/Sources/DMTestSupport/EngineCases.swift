@@ -106,11 +106,13 @@ public struct EngineCases {
         defer { f.close() }
         f.files.stallFirst = true
         let task = try await f.startStalled()
-        let engine = f.engine as? ForegroundHTTPEngine
-        engine?.enterBackground()
+        let coordinator = TaskCoordinator(store: f.store, layout: f.layout)
+        f.store.update(task.id) { $0.queuedAt = nil }
+        coordinator.register(f.engine)
+        coordinator.appDidEnterBackground()
         try expectEqual(try f.task(task.id).entries[0].state, .needsForeground)
         try await f.waitUntil("the stopped download closes its file") { _ in f.partialSize(task.entries[0].id) == Int64(Self.stallAfter) }
-        engine?.enterForeground()
+        coordinator.appWillEnterForeground()
         try await f.waitUntil("the entry ends") { $0.task(task.id)?.state != .downloading }
         try expectEqual(try f.task(task.id).state, .completed)
         try expectEqual(f.server.requests.last?.headers["range"], "bytes=\(Self.stallAfter)-")
@@ -359,7 +361,12 @@ public struct EngineCases {
         let record: [String: String] = ["url": entry.request.url.absoluteString, "method": "GET", "validator": "\"v1\""]
         try JSONSerialization.data(withJSONObject: record).write(to: f.layout.resumeDataFile(for: entry.id))
 
+        // The engine does nothing by itself.
         _ = f.engine
+        try await Task.sleep(nanoseconds: 200_000_000)
+        try expectEqual(f.server.requests.count, 0)
+        let coordinator = TaskCoordinator(store: f.store, layout: f.layout)
+        coordinator.register(f.engine)
         try await f.waitUntil("the entry ends") { $0.task(task.id)?.state == .completed || $0.task(task.id)?.state == .failed }
         try expectEqual(try f.task(task.id).state, .completed, try f.task(task.id).entries[0].error ?? "")
         try expectEqual(f.server.requests.map { $0.headers["range"] ?? "-" }, ["bytes=150000-"])
@@ -459,6 +466,7 @@ public struct EngineCases {
         // new cookies (here written into the request).
         f.store.update(task.id) { $0.needsLogin = nil }
         f.store.updateEntry(task: task.id, entry: task.entries[0].id) { $0.request.headers["Cookie"] = "sid=ok" }
+        f.store.update(task.id) { $0.goOn() }
         f.engine.start(task.id)
         try await f.waitUntil("the member entry ends") { $0.task(task.id)?.entries[0].state != .downloading && $0.task(task.id)?.entries[0].state != .needsUser }
         done = try f.task(task.id)

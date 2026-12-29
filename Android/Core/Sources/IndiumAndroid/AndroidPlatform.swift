@@ -111,9 +111,7 @@ final class AndroidPlatform: Platform {
     func files(_ store: TaskStore, _ layout: StorageLayout) -> any WebFileEngine { HTTPDownloadEngine(store: store, layout: layout, transport: curl) }
 
     func transfers(_ ledger: TransferLedger, _ layout: StorageLayout) -> any TransferService {
-        let service = HTTPTransferService(ledger: ledger, transport: curl, stagingDir: layout.stagingDir)
-        Task { service.resumeUnfinished() }
-        return service
+        return HTTPTransferService(ledger: ledger, transport: curl, stagingDir: layout.stagingDir)
     }
 
     func makePlayer(_ model: AppModel) -> any FilePlaying { FilePlayer(model, on: FilmWindow()) }
