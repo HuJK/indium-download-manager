@@ -638,6 +638,9 @@ URLSession 引擎的細節：
 - **做種**：下載完自動做種（任務狀態「做種中」），可以「停止做種」或之後「繼續做種」。
 - **前景限定**：進背景時存好 resume data、暫停整個 session；回前景時繼續，並馬上重新向 tracker、DHT、LSD 要 peer。
   - libtorrent 預設斷線的 peer 要 60 秒後才重試，這裡改成 3 秒，因為 iOS 每次進背景都會斷線。
+- **沒有人可以問時**：libtorrent 對連不上的 peer 只試三次，之後不再試。引擎發現一個 peer 都不剩（沒有連線，也沒有可以再試的）時，15 秒後全部重試一次（`ltb_torrent_try_peers_again`），
+  還是沒有就等 30、60 秒……最多 5 分鐘；有資料進來就從 15 秒重新算起。
+- **寫不進檔案時**：libtorrent 只會停止要資料（upload mode），不算錯誤。引擎每 2 秒重試一次，連續 5 次都不行，任務就變成「失敗」並顯示系統給的原因；使用者按繼續會重來。
 - **加密**：OpenSSL 3.5 一起編進去，libtorrent 自己開 socket、自己做 TLS，所以支援 HTTPS tracker 和 HTTPS web seed。
   - 憑證鏈和主機名稱都會檢查。信任的 CA 是內附的 Mozilla 根憑證清單（iOS 沒有給 OpenSSL 用的系統憑證檔），透過 `SSL_CERT_FILE` 交給 OpenSSL。
   - 協定加密（MSE/PE）用 libtorrent 內建的實作。
