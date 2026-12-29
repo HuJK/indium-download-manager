@@ -73,6 +73,11 @@ replace "$lt/src/torrent.cpp" 1 'is_piece_flushed(i)) st->pieces' 's/(if \(m_pic
 replace "$lt/src/torrent.cpp" 1 'is_seeding() && m_picker->get_download_queue_size() == 0' \
     's/(void torrent::maybe_done_flushing\(\)\n\t\{\n\t\tif \(!has_picker\(\)\) return;\n\n\t\tif \(m_picker->is_seeding\(\))\)/$1 && m_picker->get_download_queue_size() == 0)/'
 
+# Windows gives a UDP socket room for 64 KB, some 44 packets of uTP. When the computer was busy for a moment, those after them were lost, and what was
+# sent again, too: libtorrent ends the connection after the third time. (Not for TCP, whose room Windows sees to itself as long as nobody sets it.)
+replace "$lt/src/session_impl.cpp" 1 'udp::socket::receive_buffer_size(1 << 20)' \
+    's/(\t\tset_socket_buffer_size\(ret->udp_sock->sock, m_settings, err\);\n)/$1\t\terror_code indium_room;\n\t\tret->udp_sock->sock.set_option(udp::socket::receive_buffer_size(1 << 20), indium_room);\n/'
+
 # OpenSSL: the options of the Mac's.
 if [ ! -f "$work/openssl/openssl/lib/libssl.a" ]; then
     echo 'OpenSSL'

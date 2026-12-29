@@ -164,6 +164,8 @@ Windows 是合併之後，從乾淨的 clone 編出來跑的；另外兩欄是�
   換了之後 24 MB 不到兩秒。
   mmap 是先核對、後寫檔，核對過的塊在檔案裡可能還是零，所以 libtorrent 改了兩處（`build-torrent.sh`）：只回報寫好的塊，全部寫好才丟掉清單；
   `TorrentEngine` 也等整個檔案寫好才算完成。每塊故意晚 40 毫秒寫時，改之前 3 次都讀到零，改之後 9 次都對。
+  Windows 給 UDP 的接收緩衝區只有 64 KB（約 44 個 uTP 封包），電腦忙一下就掉封包，同一個掉三次連線就斷；改成 1 MB（`build-torrent.sh`，只有 UDP）。
+  arm64 虛擬機上，逾時重送的次數從 10 支影片 69 次變成 16 支 3 次。
 - **ed2k**：在 Windows 上兩個 ed2k 程式互傳檔案測過（只在同一台電腦內，沒有連上公開的網路）。它的檔案和連線也都過 app 的門。
 - **本機代理**（`Packages/DMSockets`，Linux 線寫的）搬過來了。憑證可不可信是問 Windows 的，實際問過公開網站：
   可信、過期、名稱不符、自簽都答對（`INDIUM_NETWORK_TESTS=1` 才跑）。
