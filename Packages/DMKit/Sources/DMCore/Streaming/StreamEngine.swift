@@ -390,7 +390,7 @@ public final class StreamEngine: DownloadEngine {
             let id = try host?.engine(taskID, transfer: TransferOrder(request: .request(request), file: file, isUrgent: isUrgent))
             if let id { job.inFlight[id] = file }
         } catch {
-            fail(taskID, error.localizedDescription)
+            fail(taskID, error.told)
         }
     }
 
@@ -461,7 +461,7 @@ public final class StreamEngine: DownloadEngine {
                 }
             }
         } catch {
-            fail(taskID, error.localizedDescription)
+            fail(taskID, error.told)
             return false
         }
         return begin(taskID, job)
@@ -496,7 +496,7 @@ public final class StreamEngine: DownloadEngine {
             let map = "\(Self.work)/\(role)/init"
             track.needs[map] = manifest.request
             try? FileManager.default.createDirectory(at: job.url(map).deletingLastPathComponent(), withIntermediateDirectories: true)
-            if (try? FileManager.default.moveItem(at: url, to: job.url(map))) != nil { job.plan.finished.insert(map) }
+            if (try? url.move(to: job.url(map))) != nil { job.plan.finished.insert(map) }
             for (i, piece) in index.pieces.enumerated() {
                 var request = whole
                 request.headers["Range"] = "bytes=\(piece.bytes.lowerBound)-\(piece.bytes.upperBound)"
@@ -598,7 +598,7 @@ public final class StreamEngine: DownloadEngine {
             for (buffer, role) in roles.enumerated() { film.open(buffer: buffer, type: "video/mp4", takes: role == "media" ? nil : role == "video") }
             do { try await film.goOn() } catch {
                 guard jobs[taskID] === job, !job.stopped else { return }
-                return fail(taskID, L("Couldn't join: \(error.localizedDescription)"))
+                return fail(taskID, L("Couldn't join: \(error.told)"))
             }
             guard jobs[taskID] === job, !job.stopped else { return }
             show(taskID, job)
@@ -620,12 +620,12 @@ public final class StreamEngine: DownloadEngine {
         guard jobs[taskID] === job, !job.stopped else { return }
         // These are nothing a second try could change; nor is a full disk.
         let isFinal = error is StreamError || error is RecordedFile.Failure || (error as NSError).domain == NSCocoaErrorDomain || (error as NSError).domain == NSPOSIXErrorDomain
-        guard !isFinal, !(error is CancellationError) else { return fail(taskID, L("Couldn't join: \(error.localizedDescription)")) }
+        guard !isFinal, !(error is CancellationError) else { return fail(taskID, L("Couldn't join: \(error.told)")) }
         try? FileManager.default.removeItem(at: job.url(file))
         job.plan.finished.remove(file)
         job.plan.sizes[file] = nil
         if !again(file, job) {
-            guard !job.plan.written.isEmpty else { return fail(taskID, L("Couldn't join: \(error.localizedDescription)")) }
+            guard !job.plan.written.isEmpty else { return fail(taskID, L("Couldn't join: \(error.told)")) }
             job.plan.lost.insert(file)
             show(taskID, job)
         }
@@ -729,7 +729,7 @@ public final class StreamEngine: DownloadEngine {
             host?.engine(taskID, save: .null)
             host?.engine(taskID, state: .completed)
         case .failure(let error):
-            fail(taskID, L("Couldn't join: \(error.localizedDescription)"))
+            fail(taskID, L("Couldn't join: \(error.told)"))
         }
     }
 

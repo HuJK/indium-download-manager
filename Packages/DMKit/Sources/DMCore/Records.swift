@@ -57,7 +57,7 @@ public final class Records: @unchecked Sendable {
         }
         guard let trouble else { return }
         NSLog("[records] \(file.lastPathComponent) cannot be written: \(trouble)")
-        tell?(Self.isFull(trouble) ? L("Not enough space") : trouble.localizedDescription)
+        tell?(trouble.told)
     }
 
     /// What was kept last, also while it is not in the file.
@@ -105,4 +105,9 @@ public final class Records: @unchecked Sendable {
         if error.domain == NSPOSIXErrorDomain, full.contains(Int32(error.code)) { return true }
         return (error.userInfo[NSUnderlyingErrorKey] as? NSError).map(isFull) ?? false
     }
+}
+
+extension Error {
+    /// What the user reads of it. The systems have many names for a full disk.
+    var told: String { Records.isFull(self) ? L("Not enough space") : localizedDescription }
 }

@@ -110,7 +110,7 @@ package final class HandleFiles: @unchecked Sendable {
             try Self.telling {
                 try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
                 // As `rename` does it: a file takes the place of a file.
-                if Self.isFile(from), Self.isFile(to), from.path != to.path { try from.takePlace(of: to) } else { try fm.moveItem(at: from, to: to) }
+                if Self.isFile(from), Self.isFile(to), from.path != to.path { try from.takePlace(of: to) } else { try from.move(to: to) }
             }
         case "remove":
             let url = try inside(folder, path)

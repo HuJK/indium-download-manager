@@ -190,7 +190,7 @@ extension TaskStore {
                 try? fm.removeItem(at: staged)
                 changes[entry.id] = {
                     $0.state = .failed
-                    $0.error = error.localizedDescription
+                    $0.error = error.told
                 }
                 continue
             }

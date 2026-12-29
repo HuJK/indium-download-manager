@@ -156,7 +156,7 @@ public final class GopeedBlobRegistry: @unchecked Sendable {
         var ext = FileNames.ending(for: entry.contentType) ?? file.pathExtension
         if !ext.isEmpty { ext = "." + ext }
         let out = directory.appendingPathComponent("opened-\(UUID().uuidString)\(ext)")
-        try FileManager.default.moveItem(at: file, to: out)
+        try file.move(to: out)
         return Opened(file: out, contentType: entry.contentType)
     }
 

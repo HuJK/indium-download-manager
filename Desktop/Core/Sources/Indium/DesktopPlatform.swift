@@ -140,7 +140,7 @@ final class DesktopPlatform: Platform {
     }
 
     func copy(picked file: URL, to place: URL) async throws {
-        try await Task.detached(priority: .userInitiated) { try FileManager.default.copyItem(at: file, to: place) }.value
+        try await Task.detached(priority: .userInitiated) { try FileManager.default.copy(whole: file, to: place) }.value
     }
 
     func mediaType(of ending: String) -> String? { Self.take(indium_media_type("." + ending)) }
