@@ -12,13 +12,14 @@ bin="$(swift build $place --show-bin-path)"; [[ -e "$bin/libIndiumWebProcess.so"
 rm -rf "$build/web-process"; mkdir -p "$build/web-process"; cp "$bin/libIndiumWebProcess.so" "$build/web-process/"
 [[ "${1:-}" == build ]] && exit
 export INDIUM_WEB_PROCESS="$build/web-process" NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory LD_LIBRARY_PATH="$bin:$INDIUM_LIBRARIES"
-work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+# Their files are in memory, as test.sh has them: others use the disk of this machine, and a case has 50 seconds.
+work="$(mktemp -d /dev/shm/indium-web.XXXXXX)"; trap 'rm -rf "$work"' EXIT
 # Each case is a process of its own, with a screen of its own: side by side.
 run() {
     # (Its name without spaces: WebKitGTK cannot confine its pages when the folder for a session's files has any.)
-    local run="$work/${1// /-}/run"; mkdir -p "$work/$1" "$run"; chmod 700 "$run"
+    local run="$work/${1// /-}/run" home="$work/${1// /-}/home"; mkdir -p "$work/$1" "$run" "$home"; chmod 700 "$run"
     local which="DMWebKitGTKTests.WebPortTests"; [[ "$1" != test* ]] || which="DMWebKitGTKTests.EngineTests/$1"
-    (cd "$bin" && CASE="$1" XDG_RUNTIME_DIR="$run" timeout 50 dbus-run-session -- xvfb-run -a ./DMWebKitGTKTests-test-runner "$which") > "$work/$1/log" 2>&1 && code=0 || code=$?
+    (cd "$bin" && CASE="$1" HOME="$home" TMPDIR="$home" XDG_RUNTIME_DIR="$run" timeout 50 dbus-run-session -- xvfb-run -a ./DMWebKitGTKTests-test-runner "$which") > "$work/$1/log" 2>&1 && code=0 || code=$?
     echo $code > "$work/$1/code"
 }
 if [[ -n "${1:-}" ]]; then cases=("$1"); else mapfile -t cases < <(sed -n '/var all:/,/^    }/p' "$INDIUM_ROOT/Packages/DMKit/Sources/DMTestSupport/WebPortCases.swift" | grep -oE '\("[^"]+"' | tr -d '("'
