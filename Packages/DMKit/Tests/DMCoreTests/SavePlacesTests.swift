@@ -238,6 +238,42 @@ final class SavePlacesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: disk.appendingPathComponent("film.bin")), Self.film)
     }
 
+    /// What the disk did not take after all comes again, also when the app was ended in between.
+    func testWhatTheDiskRefusedIsNotHere() throws {
+        let file = disk.appendingPathComponent("a.part"), record = disk.appendingPathComponent("a.json")
+        func made(_ parts: FileParts) { parts.keep(.init(url: URL(string: "http://a.test/a")!, method: "GET", validator: "x")) }
+        // In its order.
+        try Data(count: 100).write(to: file)
+        var parts = FileParts(file, record: record)
+        made(parts)
+        parts.know(size: 1000, gives: true)
+        parts.grew(to: 100)
+        try Data(count: 300).write(to: file)
+        parts.wrote(200)
+        XCTAssertEqual([parts.received, parts.unsettled], [300, 200])
+        parts.lostSome()
+        XCTAssertEqual([parts.received, parts.unsettled, parts.position], [100, 0, 100])
+        parts.save()
+        XCTAssertEqual(FileParts(file, record: record).received, 100)
+        parts.wrote(50)
+        parts.settled()
+        parts.lostSome()
+        XCTAssertEqual(parts.received, 150)
+
+        // With something left out.
+        try Data(count: 1000).write(to: file)
+        try Data(#"{ "url": "http://a.test/a", "method": "GET", "validator": "x", "size": 1000, "parts": [[0, 100], [500, 600]] }"#.utf8).write(to: record)
+        parts = FileParts(file, record: record)
+        parts.begins(HTTPBody(BodyBuffer(left: {})) {}, at: 600)
+        parts.wrote(100)
+        XCTAssertEqual(parts.received, 300)
+        parts.lostSome()
+        parts.save()
+        XCTAssertEqual(parts.received, 200)
+        XCTAssertEqual(FileParts(file, record: record).received, 200)
+        XCTAssertNoThrow(try FileHandle(forWritingTo: file).settle())
+    }
+
     func testFoldersOfTwoDisksAreNotOne() async throws {
         let pack = task(kind: .folder)
         var own = task(kind: .folder)
