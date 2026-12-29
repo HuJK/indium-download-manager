@@ -153,6 +153,8 @@ public struct TorrentStatus: Sendable, Equatable {
     public var progress: Double
     public var totalWanted: Int64
     public var totalWantedDone: Int64
+    /// Pieces that came whole and right.
+    public var pieces: Int
     public var allTimeDownload: Int64
     public var allTimeUpload: Int64
     /// Payload bytes per second.
@@ -160,7 +162,7 @@ public struct TorrentStatus: Sendable, Equatable {
     public var uploadRate: Int
     public var peers: Int
     public var seeds: Int
-    /// Peers that may still be asked to connect. Those that did not answer three times are not among them (`tryPeersAgain`).
+    /// Peers that may still be asked to connect. Those that did not answer three times, or sent a wrong piece, are not among them (`tryPeersAgain`).
     public var connectCandidates: Int
 
     public var isChecking: Bool { state == .checkingFiles || state == .checkingResumeData }
@@ -501,7 +503,7 @@ public final class TorrentSession: @unchecked Sendable {
         withSession(false) { s in host.withCString { ltb_torrent_connect_peer(s, torrent, $0, Int32(port)) } }
     }
 
-    /// Those that did not answer three times are asked once more.
+    /// Those that did not answer three times, or sent a wrong piece, are asked once more.
     public func tryPeersAgain(_ torrent: TorrentID) { withSession(()) { ltb_torrent_try_peers_again($0, torrent) } }
 
     public func setLimits(_ torrent: TorrentID, download: Int, upload: Int) {
@@ -789,6 +791,7 @@ extension TorrentStatus {
         progress = Double(s.progress)
         totalWanted = s.total_wanted
         totalWantedDone = s.total_wanted_done
+        pieces = Int(s.num_pieces)
         allTimeDownload = s.all_time_download
         allTimeUpload = s.all_time_upload
         downloadRate = Int(s.download_rate)

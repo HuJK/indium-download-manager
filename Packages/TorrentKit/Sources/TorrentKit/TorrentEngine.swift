@@ -102,6 +102,13 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         var afterDelete: Bool
     }
 
+    /// Since when there is nobody to ask, and how long that is left so. How many pieces there were.
+    private struct Alone {
+        var since: Date?
+        var patience = 15.0
+        var pieces = 0
+    }
+
     /// Per-task runtime state for a torrent that is in the session.
     private final class Running {
         let taskID: UUID
@@ -119,9 +126,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         var writeError: String?
         var writeTries = 0
         var triedToWrite = Date.distantPast
-        /// Since when there is nobody to ask, and how long that is left so.
-        var aloneSince: Date?
-        var patience = 15.0
+        var alone = Alone()
 
         init(taskID: UUID, torrent: TorrentID, userPaused: Bool, finishHandled: Bool) {
             self.taskID = taskID
@@ -286,6 +291,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         var contents: Contents?
         var error: String?
         var isLeaving = false
+        var alone = Alone()
 
         init(_ torrent: TorrentID, _ folder: URL) {
             self.torrent = torrent
@@ -869,6 +875,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     private func refreshAll() {
         guard !isShutDown else { return }
         for status in session.statuses() {
+            if let lookup = lookups[status.torrent], !lookup.isLeaving { askAgain(status, &lookup.alone) }
             guard let taskID = taskByTorrent[status.torrent], let r = running[taskID] else { continue }
             refresh(r, status)
         }
@@ -894,13 +901,13 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             if let progress {
                 if st.totalWantedDone > r.lastDone {
                     if !st.hasStoppedWriting { r.writeTries = 0 }
-                    r.patience = 15
+                    r.alone.since = nil
                 }
                 r.lastDone = st.totalWantedDone; r.fileCount = progress.count
             }
         }
         let error = st.error ?? writeFailure(r, st)
-        if error == nil { askAgain(r, st) }
+        if error == nil { askAgain(st, &r.alone, isWanted: !r.userPaused) }
         // With mapped files (Windows) the last blocks may still wait to be written when all is known to be right; the next tick looks again.
         let isLate = options.session.diskIO == .mmap
         func isWritten(_ e: TaskEntry) -> Bool {
@@ -950,19 +957,22 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         }
     }
 
-    /// Who does not answer three times is never asked again by libtorrent, and that may be everybody: when the network was gone for a minute, or
-    /// the only one who has it was busy. All are asked once more then, and later and later if nothing comes of it.
-    private func askAgain(_ r: Running, _ st: TorrentStatus) {
-        guard st.peers == 0, st.connectCandidates == 0, !st.isFinished, !st.isPaused, !st.isChecking, !r.userPaused, !isInBackground else {
-            r.aloneSince = nil
+    /// Who does not answer three times is never asked again by libtorrent, nor is who sent a wrong piece, and that may be everybody who has it:
+    /// when the network was gone for a minute, or the only one was busy, or one block came to harm on its way. All are asked once more when
+    /// nothing comes from those that are left, and later and later as long as no piece comes that is right.
+    private func askAgain(_ st: TorrentStatus, _ alone: inout Alone, isWanted: Bool = true) {
+        if st.pieces > alone.pieces { alone.patience = 15 }
+        alone.pieces = st.pieces
+        guard isWanted, st.seeds == 0, st.connectCandidates == 0, !st.isFinished, !st.isPaused, !st.isChecking, !isInBackground else {
+            alone.since = nil
             return
         }
-        let since = r.aloneSince ?? Date()
-        r.aloneSince = since
-        guard Date().timeIntervalSince(since) >= r.patience else { return }
-        r.aloneSince = nil
-        r.patience = min(r.patience * 2, 300)
-        session.tryPeersAgain(r.torrent)
+        let since = alone.since ?? Date()
+        alone.since = since
+        guard Date().timeIntervalSince(since) >= alone.patience else { return }
+        alone.since = nil
+        alone.patience = min(alone.patience * 2, 300)
+        session.tryPeersAgain(st.torrent)
     }
 
     /// When a block cannot be written libtorrent stops asking for more and does not call that an error. It may be for a moment only (on Windows
