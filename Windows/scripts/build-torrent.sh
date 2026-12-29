@@ -66,6 +66,7 @@ replace "$lt/src/torrent.cpp" 5 'indium_blocks(*m_ip_filter' "$filter"'
 replace "$lt/src/peer_list.cpp" 1 'indium_blocks(filter' "$filter"' s/\(filter\.access\(\(\*i\)->address\(\)\) & ip_filter::blocked\) == 0/!indium_blocks(filter, (*i)->ip())/'
 replace "$lt/src/http_tracker_connection.cpp" 1 'indium_blocks(*tracker_req' "$filter"' s/tracker_req\(\)\.filter->access\(i->address\(\)\) == ip_filter::blocked/indium_blocks(*tracker_req().filter, *i)/'
 replace "$lt/src/udp_tracker_connection.cpp" 1 'indium_blocks(*tracker_req' "$filter"' s/tracker_req\(\)\.filter->access\(k->address\(\)\) == ip_filter::blocked/indium_blocks(*tracker_req().filter, *k)/'
+LT_AT="$lt/"; . "$bridge/indium_hurry.sh"
 
 # OpenSSL: the options of the Mac's.
 if [ ! -f "$work/openssl/openssl/lib/libssl.a" ]; then

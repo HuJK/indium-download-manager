@@ -864,7 +864,7 @@ int64_t ltb_torrent_file_ready(ltb_session *s, ltb_torrent_id t, int index, int6
     }
 }
 
-bool ltb_torrent_hurry(ltb_session *s, ltb_torrent_id t, const ltb_part *parts, int count, bool anew) {
+bool ltb_torrent_hurry(ltb_session *s, ltb_torrent_id t, const ltb_part *parts, int count) {
     lt::torrent_handle h;
     if (count < 0 || (count > 0 && !parts) || !find(s, t, h)) return false;
     try {
@@ -891,9 +891,9 @@ bool ltb_torrent_hurry(ltb_session *s, ltb_torrent_id t, const ltb_part *parts, 
             if (listed.empty()) s->hurried.erase(t); else s->hurried[t] = listed;
         }
         // Somewhere else: starting anew makes libtorrent take back what it has asked its peers for.
-        bool jumps = anew || now.empty() || before.count(now.front()) == 0;
+        bool jumps = now.empty() || before.count(now.front()) == 0;
         for (lt::piece_index_t const p : before) jumps = jumps || (listed.count(p) == 0 && !is_here(p));
-        if (jumps && !before.empty()) h.clear_piece_deadlines();
+        std::vector<std::pair<lt::piece_index_t, lt::download_priority_t>> left;
         std::vector<lt::download_priority_t> files;
         for (lt::piece_index_t const p : before) {
             if (listed.count(p) != 0 || is_here(p)) continue;
@@ -904,14 +904,24 @@ bool ltb_torrent_hurry(ltb_session *s, ltb_torrent_id t, const ltb_part *parts, 
                 std::size_t const file(static_cast<int>(part.file_index));
                 priority = std::max(priority, file < files.size() ? files[file] : lt::default_priority);
             }
-            h.piece_priority(p, priority);
+            left.emplace_back(p, priority);
         }
         // Only the order counts. Those far behind are asked for as any other.
+        std::vector<std::pair<lt::piece_index_t, int>> next;
         std::int64_t ahead = 0;
         for (lt::piece_index_t const p : now) {
-            h.set_piece_deadline(p, static_cast<int>(ahead * 250 / (1 << 20)));
+            next.emplace_back(p, static_cast<int>(ahead * 250 / (1 << 20)));
             ahead += ti->piece_size(p);
         }
+        // All in one step of its own thread: with the first piece it asks its peers anew, and has to know the others then.
+        bool const clears = jumps && !before.empty();
+        boost::asio::post(s->ses->get_context(), [torrent = h.native_handle(), clears, left = std::move(left), next = std::move(next)] {
+            try {
+                if (clears) torrent->clear_time_critical();
+                for (auto const &[piece, priority] : left) torrent->set_piece_priority(piece, priority);
+                for (auto const &[piece, deadline] : next) torrent->set_piece_deadline(piece, deadline, {});
+            } catch (...) {}
+        });
         return true;
     } catch (...) {
         return false;

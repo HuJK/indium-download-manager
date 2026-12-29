@@ -115,8 +115,6 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         var forceSeed = false
         /// Trackers from the task options already handed to libtorrent.
         var addedTrackers: Set<String> = []
-        /// How often the first part of what is wanted was asked for again, since it is another one.
-        var hurries = 0
 
         init(taskID: UUID, torrent: TorrentID, userPaused: Bool, finishHandled: Bool) {
             self.taskID = taskID
@@ -167,36 +165,31 @@ public final class TorrentEngine: ForegroundOnlyEngine {
 
     /// The file that plays before everything, the bytes it needs next first; then the one that plays after it.
     public func priority(_ taskID: UUID, _ files: [WantedFile]) {
-        let before = ranks(taskID), known = wanted[taskID]?.first
+        let before = ranks(taskID)
         wanted[taskID] = files.isEmpty ? nil : files
         guard let r = running[taskID] else { return }
         if before != ranks(taskID) { applyPriorities(r) }
-        if let first = files.first, let start = first.ranges.first?.lowerBound, known?.entry != first.entry || known?.ranges.contains(where: { $0.contains(start) }) != true { r.hurries = 0 }
         hurry(r)
     }
 
     private func ranks(_ taskID: UUID) -> [UUID: Int] { Dictionary((wanted[taskID] ?? []).map { ($0.entry, $0.rank) }) { first, _ in first } }
 
-    private func hurry(_ r: Running, again: Bool = false) {
-        let parts = (wanted[r.taskID] ?? []).flatMap { file in
+    private func hurry(_ r: Running) {
+        session.hurry(r.torrent, (wanted[r.taskID] ?? []).flatMap { file in
             index(of: file.entry, in: r.taskID).map { index in file.ranges.map { (index: index, bytes: $0) } } ?? []
-        }
-        if again {
-            guard let first = parts.first, session.readyBytes(r.torrent, index: first.index, from: first.bytes.lowerBound) < Int64(first.bytes.count) else { return }
-            r.hurries += 1
-        }
-        session.hurry(r.torrent, parts, anew: again)
+        })
     }
 
     private func index(of entry: UUID, in taskID: UUID) -> Int? { store.task(taskID)?.entries.first { $0.id == entry }.flatMap { Self.fileIndex($0) } }
 
-    /// The task's files are wanted, those that are played more; the files that are not the task's are not.
+    /// The task's files are wanted, those that are played more, but less than the parts a player needs next (`hurry`: 7, the most there
+    /// is); the files that are not the task's are not.
     private func priorities(of task: DownloadTask, count: Int) -> [UInt8] {
         var priorities = [UInt8](repeating: 0, count: count)
         let ranks = ranks(task.id)
         for entry in task.entries {
             guard let index = Self.fileIndex(entry), index < count else { continue }
-            priorities[index] = ranks[entry.id].map { $0 == 1 ? 7 : 6 } ?? 4
+            priorities[index] = ranks[entry.id].map { $0 == 1 ? 6 : 5 } ?? 4
         }
         return priorities
     }
@@ -870,9 +863,6 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         for status in session.statuses() {
             guard let taskID = taskByTorrent[status.torrent], let r = running[taskID] else { continue }
             refresh(r, status)
-            // A peer that has just come is asked for anything first, and what the player waits for would come after all that.
-            // Not for ever: maybe nobody has it.
-            if wanted[taskID] != nil, status.peers > 0, r.hurries < 5 { hurry(r, again: true) }
         }
     }
 

@@ -57,7 +57,7 @@ done
 fingerprint() {
     {
         cat "${BASH_SOURCE[0]}" "$ROOT/scripts/libtorrent-source.sh"
-        cat "$BRIDGE/CMakeLists.txt" "$BRIDGE/ltbridge.h" "$BRIDGE/ltbridge.cpp" "$BRIDGE/module.modulemap" "$BRIDGE/indium_filter.hpp" "$GATE"/gate.*
+        cat "$BRIDGE/CMakeLists.txt" "$BRIDGE/ltbridge.h" "$BRIDGE/ltbridge.cpp" "$BRIDGE/module.modulemap" "$BRIDGE"/indium_* "$GATE"/gate.*
         xcodebuild -version 2>/dev/null
         echo "sim-x86_64=$SIM_X86_64"
     } | shasum -a 256 | awk '{print $1}'
