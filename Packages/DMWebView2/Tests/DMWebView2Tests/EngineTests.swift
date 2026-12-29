@@ -68,6 +68,8 @@ final class EngineTests: XCTestCase {
     private func wait(_ what: String, seconds: Double = 60, _ done: @MainActor () -> Bool) async throws {
         for _ in 0..<Int(seconds * 50) {
             if done() { return }
+            // It could not even begin.
+            if ear.asked.isEmpty, let failure = ear.failures.first { throw JSHostError("Error", "\(what): \(failure.message)") }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         throw JSHostError("Error", "waited in vain for \(what); asked: \(ear.asked)")
@@ -167,6 +169,20 @@ final class EngineTests: XCTestCase {
         let silent = try await page.call("return await window.webkit.messageHandlers.late.postMessage('x').catch((error) => error.message)", [:], in: world, frame: nil)
         XCTAssertEqual(silent, "nobody listens")
         page.close()
+    }
+
+    /// The answer to a question may come just when somebody begins to wait for it.
+    func testAnAnswerThatComesAtOnce() async throws {
+        let all = 20_000
+        var heard = 0
+        for _ in 0..<all {
+            let answer = Web.Answer()
+            Task { if try await answer.value() == true { heard += 1 } }
+            Task { answer.end(.success(true)) }
+            await Task.yield()
+        }
+        for _ in 0..<100 where heard < all { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(heard, all)
     }
 
     /// What was asked of a frame that goes away comes to an end, and so does what was asked of a dead process.
@@ -315,6 +331,32 @@ final class EngineTests: XCTestCase {
         }
         page.close()
         XCTAssertEqual(heard, ["newTab"])
+    }
+
+    /// A button is pressed on the page, and nobody says that it is let go: so it happens while the page takes the keyboard.
+    func testAButtonIsLetGoThoughNobodySaysSo() async throws {
+        let page = try await open("/one")
+        defer { page.close() }
+        try XCTSkipIf(Self.windowsBelow().contains { $0.name == "Chrome_RenderWidgetHostHWND" }, "no desktop: the page is a window of the engine's here, which gets the mouse by itself")
+        _ = try await page.call("window.heard = []; for (const name of ['pointerdown', 'pointerup']) addEventListener(name, (event) => heard.push(name))", [:], in: .page, frame: nil)
+        let id = try XCTUnwrap(page as? WebView2Page).id, window = try XCTUnwrap(WebView2Page.view(of: id)?.assumingMemoryBound(to: HWND__.self))
+        defer { WebView2Page.leave(id) }
+        SetWindowPos(window, nil, 50, 50, 400, 300, UINT(SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW))
+        PostMessageW(window, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), 60 << 16 | 40)
+        var heard = JSHostValue.null
+        for _ in 0..<100 where heard != "pointerdown, pointerup" {
+            try await Task.sleep(for: .milliseconds(50))
+            heard = try await page.call("return heard.join(', ')", [:], in: .page, frame: nil)
+        }
+        XCTAssertEqual(heard, "pointerdown, pointerup")
+        // It comes after all.
+        PostMessageW(window, UINT(WM_LBUTTONUP), 0, 60 << 16 | 40)
+        try await Task.sleep(for: .milliseconds(200))
+        heard = try await page.call("return heard.join(', ')", [:], in: .page, frame: nil)
+        XCTAssertEqual(heard, "pointerdown, pointerup")
+        var info = GUITHREADINFO()
+        info.cbSize = DWORD(MemoryLayout<GUITHREADINFO>.size)
+        XCTAssertTrue(GetGUIThreadInfo(GetWindowThreadProcessId(window, nil), &info) && info.hwndCapture == nil, "it holds the mouse")
     }
 
     /// The engine's windows are in another process, below one of ours. (Not those of a browser that somebody uses here.)

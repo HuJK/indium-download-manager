@@ -70,12 +70,14 @@ enum Web {
         waiting.end(.failure(JSHostError("Error", value["error"]?["message"]?.stringValue ?? value["message"]?.stringValue ?? "WebView2 \(event.a)")))
     }
 
-    /// What a page will have said.
+    /// What a page will have said. (What is in here is not the main actor's by itself. It has to be, or the answer may come while somebody just begins to
+    /// wait for it, who then waits for ever.)
+    @MainActor
     final class Answer {
         private var result: Result<JSHostValue, any Error>?
         private var waiting: [CheckedContinuation<JSHostValue, any Error>] = []
 
-        fileprivate func end(_ result: Result<JSHostValue, any Error>) {
+        func end(_ result: Result<JSHostValue, any Error>) {
             self.result = result
             waiting.forEach { $0.resume(with: result) }
             waiting = []
