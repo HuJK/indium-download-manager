@@ -607,6 +607,26 @@ final class TorrentEngineTests: XCTestCase {
         _ = try await adding?.value
     }
 
+    #if !os(Windows)
+    /// Who sends has given the connection up and says so.
+    func testALostConnectionIsMadeAnew() async throws { try await lostConnection(losingResets: false) }
+    /// Not everybody says so, or that is lost, too.
+    func testALostConnectionThatNobodySpeaksOfIsMadeAnew() async throws { try await lostConnection(losingResets: true) }
+
+    private func lostConnection(losingResets: Bool) async throws {
+        let content = try makeContent(name: "Lost", files: ["film.bin": 3 << 20])
+        let seeder = try await startSeeder(content: content)
+        let way = try LossyWay(to: seeder.port, losingResets: losingResets)
+        defer { way.stop() }
+        let client = try makeClient(), taskID = try await client.add(torrent: seeder.torrentData)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: way.port)
+        try await waitUntil("a packet is lost") { way.losses > 0 }
+        // (More than a minute when nobody says anything. It is sent three times, if nothing else ends the connection before.)
+        try await waitUntil("it is complete", timeout: 40) { client.store.task(taskID)?.state == .seeding }
+        try assertSameFiles(["film.bin": 0], source: content, copy: client.layout.downloadsRoot.appendingPathComponent("Lost", isDirectory: true))
+    }
+    #endif
+
     /// The only one who has it sends a piece that is wrong: libtorrent sends them away for good. They have what is right, too.
     func testAWrongPieceIsNotTheEnd() async throws { try await wrongPiece(v1Only: false) }
     /// With the older kind libtorrent sends them away a second time, when the piece came right.
@@ -1248,3 +1268,69 @@ final class TorrentEngineTests: XCTestCase {
         }
     }
 }
+
+#if !os(Windows)
+/// Between two that talk uTP: hands on what each sends, but one packet of the film never, however often it is sent.
+private final class LossyWay: @unchecked Sendable {
+    let port: Int
+    private let near: Int32, far: Int32
+    private let lock = NSLock()
+    private var isOver = false
+    private var count = 0
+
+    /// How often the packet was sent.
+    var losses: Int { lock.withLock { count } }
+
+    init(to seeder: Int, losingResets: Bool) throws {
+        func loopback(_ port: Int) -> sockaddr_in {
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = in_port_t(port).bigEndian
+            address.sin_addr.s_addr = in_addr_t(0x7f00_0001).bigEndian
+            return address
+        }
+        func open() throws -> (Int32, Int) {
+            #if canImport(Glibc)
+            let fd = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
+            #else
+            let fd = socket(AF_INET, SOCK_DGRAM, 0)
+            #endif
+            var address = loopback(0), size = socklen_t(MemoryLayout<sockaddr_in>.size), room: Int32 = 1 << 20
+            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &room, socklen_t(MemoryLayout<Int32>.size))
+            let isOpen = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, size) == 0 && getsockname(fd, $0, &size) == 0 } }
+            guard isOpen else { throw POSIXError(.EADDRNOTAVAIL) }
+            return (fd, Int(UInt16(bigEndian: address.sin_port)))
+        }
+        (near, port) = try open()
+        far = try open().0
+        let near = near, far = far
+        Thread.detachNewThread { [weak self] in
+            let other = loopback(seeder)
+            var client = sockaddr_in(), bytes = [UInt8](repeating: 0, count: 65536), lost: ArraySlice<UInt8>?, films = 0
+            while self?.lock.withLock({ self?.isOver }) == false {
+                var both = [pollfd(fd: near, events: Int16(POLLIN), revents: 0), pollfd(fd: far, events: Int16(POLLIN), revents: 0)]
+                guard poll(&both, 2, 100) > 0 else { continue }
+                for (i, one) in both.enumerated() where one.revents != 0 {
+                    var from = sockaddr_in(), size = socklen_t(MemoryLayout<sockaddr_in>.size)
+                    let n = withUnsafeMutablePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(one.fd, &bytes, bytes.count, 0, $0, &size) } }
+                    guard n >= 20 else { continue }
+                    if i == 0 { client = from } else {
+                        // Its kind (0: data, 3: reset), the connection and its number.
+                        let kind = bytes[0] >> 4, name = bytes[2..<4] + bytes[16..<18]
+                        if kind == 0, n > 500 { films += 1 }
+                        if kind == 0, films == 300, lost == nil { lost = name }
+                        if kind == 0, name == lost { self?.lock.withLock { self?.count += 1 }; continue }
+                        if kind == 3, losingResets { continue }
+                    }
+                    var next = i == 0 ? other : client
+                    _ = withUnsafeMutablePointer(to: &next) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(i == 0 ? far : near, bytes, n, 0, $0, size) } }
+                }
+            }
+            close(near)
+            close(far)
+        }
+    }
+
+    func stop() { lock.withLock { isOver = true } }
+}
+#endif
