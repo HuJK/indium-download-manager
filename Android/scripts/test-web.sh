@@ -8,12 +8,17 @@ SERIAL="${ANDROID_SERIAL:-emulator-5580}" APP=org.hujk.indium
 device() { adb -s "$SERIAL" "$@"; }
 device shell am force-stop "$APP"
 device logcat -c
-device shell am start -n "$APP/.MainActivity" --es testWeb "'${1:-}'" > /dev/null
-for _ in $(seq 60); do
+device shell am start -W -n "$APP/.MainActivity" --es testWeb "'${1:-}'" > /dev/null
+# (What the one before said last may come only now.)
+pid="$(device shell pidof "$APP" | tr -d '\r')"
+said() {
+    device logcat -d -v brief -s Indium:V AndroidRuntime:E libc:F DEBUG:F | grep -v '^-* beginning of' | awk -v pid="$pid" '!/^.\/Indium / || $0 ~ "\\( *" pid "\\)"'
+}
+for _ in $(seq 400); do
     sleep 1
-    device logcat -d -s Indium:V | grep -q 'web case: end' && break
-    device shell pidof "$APP" > /dev/null || { echo "the app ended"; break; }
+    ! said | grep 'web case: end' > /dev/null || break
+    [[ "$(device shell pidof "$APP" | tr -d '\r')" == "$pid" ]] || { echo "the app ended"; break; }
 done
-device logcat -d -v brief -s Indium:V AndroidRuntime:E libc:F DEBUG:F | grep -v '^-* beginning of' | tee "$INDIUM_SCRATCH/logs/android-web.txt"
+said | tee "$INDIUM_SCRATCH/logs/android-web.txt"
 grep -q 'web case: end' "$INDIUM_SCRATCH/logs/android-web.txt"
 ! grep -q 'web case: FAILED' "$INDIUM_SCRATCH/logs/android-web.txt"
