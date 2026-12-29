@@ -38,3 +38,11 @@ replace "${LT_AT}src/session_impl.cpp" 1 'udp::socket::receive_buffer_size(1 << 
 replace "${LT_AT}src/utp_stream.cpp" 2 'send_reset(m_ack_nr)' \
     's/(\t+)(m_error = boost::asio::error::timed_out;\n)/$1if (state() == state_t::connected) send_reset(m_ack_nr);\n$1$2/g'
 replace "${LT_AT}src/peer_connection.cpp" 1 '(m_snubbed ? 5 :' 's/(\t\tif \(total_seconds\(d\) < )(timeout\(\) \/ 2)\) return;\n/$1(m_snubbed ? 5 : $2)) return;\n/'
+# Whoever could be reached over uTP is never asked over TCP again. But somebody else may be there: two programs at one address, one of which has the
+# number for TCP and the other one for UDP. Who has gone before saying which torrent it is about is asked in the other way next, in turn: of some
+# only the one or the other can be reached.
+replace "${LT_AT}include/libtorrent/torrent_peer.hpp" 1 'tcp_instead' \
+    's/(\t\tbool confirmed_supports_utp:1;\n)/$1\t\t\/\/ somebody else seemed to be there: over TCP next\n\t\tbool tcp_instead:1;\n/'
+replace "${LT_AT}src/torrent_peer.cpp" 1 'tcp_instead' 's/(\t\t, confirmed_supports_utp\(false\)\n)/$1\t\t, tcp_instead(false)\n/'
+replace "${LT_AT}src/peer_connection.cpp" 1 'has the number for UDP' \
+    's/(\t\tif \(m_disconnecting\) return;\n)(\n\t\tset_close_reason\(m_socket, error_to_close_reason\(ec\)\);\n)/$1\n\t\t\/\/ Perhaps somebody else has the number for UDP.\n\t\tif (m_outgoing && m_peer_info && !m_fast_reconnect && in_handshake())\n\t\t{\n\t\t\tif (is_utp(m_socket)) { m_peer_info->tcp_instead = m_peer_info->confirmed_supports_utp; m_peer_info->confirmed_supports_utp = false; }\n\t\t\telse if (m_peer_info->tcp_instead) { m_peer_info->tcp_instead = false; m_peer_info->confirmed_supports_utp = true; }\n\t\t}\n$2/'
