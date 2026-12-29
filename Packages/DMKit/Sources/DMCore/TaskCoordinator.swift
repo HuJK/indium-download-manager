@@ -140,11 +140,15 @@ public final class TaskCoordinator: EngineHost {
         for name in layout.flatMap({ try? FileManager.default.contentsOfDirectory(atPath: $0.pickedDir.path) }) ?? [] {
             if let id = UUID(uuidString: name), store.task(id)?.madeOfFile != true { removePickedFile(id) }
         }
+        for id in layout?.tasksWithKept ?? [] where store.task(id)?.entries.contains(where: { $0.keptName != nil }) != true { layout?.dropKept(of: id) }
     }
 
     /// A task that is done, or gone, needs the file it was made of no more.
     private func dropPickedFile(_ id: UUID) {
-        guard let task = store.task(id) else { return removePickedFile(id) }
+        guard let task = store.task(id) else {
+            layout?.dropKept(of: id)
+            return removePickedFile(id)
+        }
         guard task.madeOfFile == true, task.state == .completed else { return }
         removePickedFile(id)
         store.update(id) { $0.madeOfFile = nil }
@@ -392,7 +396,7 @@ public final class TaskCoordinator: EngineHost {
         }
         store.update(taskID) { task in
             for i in task.entries.indices where entryIDs.contains(task.entries[i].id) {
-                (task.entries[i].state, task.entries[i].receivedBytes, task.entries[i].savedPath, task.entries[i].error) = (.queued, 0, nil, nil)
+                (task.entries[i].state, task.entries[i].receivedBytes, task.entries[i].savedPath, task.entries[i].error, task.entries[i].keptName) = (.queued, 0, nil, nil, nil)
             }
             (task.completedAt, task.stageProgress) = (nil, nil)
             task.filesAgain = (task.filesAgain ?? []) + files.map(\.innerPath)
@@ -638,6 +642,21 @@ public final class TaskCoordinator: EngineHost {
         defer { resumeSubtasks(of: id) }
         addedWhileRunning[id] = nil
         if let obstacle = obstacle(task) { return stop(id, for: obstacle) }
+        if let layout, task.entries.contains(where: { $0.keptName != nil }) {
+            // Its files are here, and need no engine to get to their place.
+            if let why = store.placeKept(id, layout: layout) {
+                return setEntries(id, where: { [.queued, .downloading, .needsForeground, .needsUser, .paused].contains($0) }) { ($0.state, $0.error) = (.failed, why) }
+            }
+            layout.dropKept(of: id)
+            guard let now = store.task(id), now.state != .completed else { return }
+            return send(start: id)
+        }
+        if let layout, task.subtask?.delivered == false, !task.entries.isEmpty, task.entries.allSatisfy({ entry in
+            entry.savedPath.map { FileManager.default.fileExists(atPath: layout.root(for: task).appendingPathComponent($0).path) } == true
+        }) {
+            // The same of a subtask, whose files could not get to the task it works for (`deliver`).
+            return setEntries(id, where: { _ in true }) { ($0.state, $0.error) = (.completed, nil) }
+        }
         guard let engine = engine(for: task.engine) else {
             // A plugin's engine that is gone or turned off: the task waits for it, and says why.
             store.update(id) { task in

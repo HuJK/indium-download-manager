@@ -113,6 +113,9 @@ public struct TaskEntry: Codable, Identifiable, Hashable, Sendable {
     public var error: String?
     /// Where the finished file was saved, relative to the downloads root.
     public var savedPath: String?
+    /// All of it is here, but it could not get to its place (the disk was full): it is kept, and tries that again when the task starts
+    /// (`TaskStore.placeKept`). What it is called when it has no name.
+    public var keptName: String?
 
     public init(id: UUID = UUID(), name: String, path: String = "", request: TaskRequest,
                 expectedBytes: Int64? = nil) {

@@ -74,6 +74,23 @@ final class SubtaskTests: XCTestCase {
         XCTAssertTrue(((try? FileManager.default.contentsOfDirectory(atPath: layout.stagingDir.appendingPathComponent("subtasks").path)) ?? []).isEmpty)
     }
 
+    /// Its file is here, but the disk of the task it works for is full: it tries again without the server.
+    func testAFileThatCouldNotGetToTheTaskIsFetchedOnce() async throws {
+        let task = parent(.folder)
+        coordinator.add(task)
+        let folder = coordinator.folder(for: task)
+        try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: folder)
+        try Data().write(to: folder)
+        let id = try coordinator.engine(task.id, create: order("/a", name: "a.bin"), handle: nil)
+        await wait("it can't get there") { self.store.task(id)?.state == .failed }
+        try FileManager.default.removeItem(at: folder)
+        coordinator.begin(id)
+        await wait("it is there") { !self.events(.finished).isEmpty }
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("a.bin"), encoding: .utf8), "got:/a")
+        XCTAssertEqual(server.requests.count, 1)
+    }
+
     func testANameLeftOutIsTheServers() async throws {
         let task = parent(.folder)
         coordinator.add(task)

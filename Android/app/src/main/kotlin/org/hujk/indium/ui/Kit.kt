@@ -82,6 +82,9 @@ fun tint(name: String?): Color = when (name) {
 
 private val pictures = HashMap<String, ImageVector>()
 
+/** There is a picture for it. Plug-ins may name any of Apple's: a row goes without one that is not known here. */
+fun isDrawn(symbol: String) = symbol in symbols
+
 /** The picture for one of the shared code's symbols (Symbols.kt). */
 fun picture(name: String): ImageVector = pictures.getOrPut(name) {
     val data = symbols[name] ?: symbols.getValue("questionmark.circle")

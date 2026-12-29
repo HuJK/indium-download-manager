@@ -324,9 +324,14 @@ final class EngineContractTests: XCTestCase {
 
             // Another try, once there is a place.
             try fm.removeItem(at: place)
+            let starts = engine.starts.count
             coordinator.resume(t.id)
-            try make(files, for: t)
-            coordinator.engine(t.id, state: .completed)
+            if kind == .folder {
+                try make(files, for: t)
+                coordinator.engine(t.id, state: .completed)
+            } else {
+                XCTAssertEqual(engine.starts.count, starts, "its files are here: the engine has nothing to do")
+            }
             now = try XCTUnwrap(store.task(t.id))
             XCTAssertEqual(now.state, .completed, "\(kind)")
             XCTAssertTrue(now.entries.allSatisfy { $0.savedPath != nil && $0.error == nil }, "\(now.entries)")

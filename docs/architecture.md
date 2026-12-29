@@ -335,6 +335,8 @@ libtorrent、ed2k、libcurl 和插件的引擎在 App 進背景時會停下來�
 - `always` 的欄位在任務完成後也在。任務沒在跑時改了，協調器用 `start(idle)` 叫醒引擎再送 `update`；引擎回報別的狀態，任務才算在跑。
 - 沒人回報時，`info` 最後的值留在任務裡（`DownloadTask.info`），完成的任務還看得到。
 - 做種的檔案已經在下載位置（同一份檔案的另一個名字）；不能這樣做的磁碟，等引擎結束才搬過去。
+- 檔案下載完整，但放不到下載位置（磁碟滿了）：任務失敗並寫明原因，檔案留在 `Staging/kept/<任務>/`，記在 `TaskEntry.keptName`。
+  任務再開始時先放這些（`TaskStore.placeKept`），不經過引擎，也不重新下載。任務完成、刪除或「重新下載」時才清掉。
 - 引擎要給使用者看網頁（`EnginePage`，錄製用的）：iOS 是從下面上來的一頁，Mac 是一個視窗。
 - 兩道檢查：`scripts/check-interface.py` 不准畫面提到任何引擎；`InterfaceTests` 裝一個宣告和 `builtin/libtorrent` 一樣的插件，比對兩邊畫出來的東西，再從下載做到刪除。
 
