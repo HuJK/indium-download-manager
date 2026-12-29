@@ -144,7 +144,7 @@ final class SocketTests: XCTestCase {
             return process
         }
         try run(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "k.pem", "-out", "c.pem", "-days", "1", "-subj", "/CN=localhost"]).waitUntilExit()
-        let port = Int.random(in: 20000..<40000)
+        let port = try TestSocket.freePort()
         return (port, try run(["s_server", "-accept", "\(port)", "-key", "k.pem", "-cert", "c.pem", "-www"]))
     }
 
