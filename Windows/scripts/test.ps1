@@ -1,7 +1,9 @@
 # Runs a package's tests that build.ps1 built, each TARGET, TARGET.CLASS or TARGET.CLASS/test in a process of its own, ten at a time:
 #   test.ps1 DMKit DMMarketTests DMRuntimeTests.GopeedTests     (test.sh names every class of a package)
-# What they said is in C:\indium\logs; shown are the counts, and what failed.
-param([Parameter(Mandatory)] [string] $Package, [Parameter(ValueFromRemainingArguments)] [string[]] $Tests)
+# What they said is in C:\indium\logs; shown are the counts, and what failed. One that does not come to its end is stopped (-Limit, 240 s); where its
+# threads were then, twice with 2 s between, is in NAME.stacks.txt there.
+[CmdletBinding(PositionalBinding = $false)]
+param([Parameter(Mandatory, Position = 0)] [string] $Package, [Parameter(ValueFromRemainingArguments)] [string[]] $Tests, [int] $Limit = 240)
 . "$PSScriptRoot\env.ps1"
 $products = Products "$root\src\Packages\$Package"
 $env:Path = "$products;$($ours -join ';');$($testing -join ';');$env:Path"
@@ -34,15 +36,22 @@ while ($waiting.Count -or $running.Count) {
         $process = Start-Process "$products\$target-test-runner.exe" -ArgumentList $words -PassThru -NoNewWindow `
             -RedirectStandardOutput "$logs\$name.txt" -RedirectStandardError "$logs\$name.err.txt"
         $null = $process.Handle # or its exit code is not known later
-        $running += [pscustomobject]@{ Test = $test; Target = $target; Name = $name; Process = $process; Until = (Get-Date).AddSeconds(240) }
+        $running += [pscustomobject]@{ Test = $test; Target = $target; Name = $name; Process = $process; Until = (Get-Date).AddSeconds($Limit) }
     }
     Start-Sleep -Milliseconds 100
     $still = @()
     foreach ($run in $running) {
         $late = (Get-Date) -gt $run.Until
         if (-not $run.Process.HasExited -and -not $late) { $still += $run; continue }
-        if (-not $run.Process.HasExited) { Stop-Process -Id $run.Process.Id -Force }
-        $code = if ($late) { 'stopped after 240 s' } else { $run.Process.ExitCode }
+        if (-not $run.Process.HasExited) {
+            if (Test-Path "$products\stacks.exe") {
+                & "$products\stacks.exe" $run.Process.Id > "$logs\$($run.Name).stacks.txt"; Start-Sleep 2
+                & "$products\stacks.exe" $run.Process.Id >> "$logs\$($run.Name).stacks.txt"
+                "$($run.Test): its threads are in $logs\$($run.Name).stacks.txt"
+            }
+            Stop-Process -Id $run.Process.Id -Force -ErrorAction SilentlyContinue
+        }
+        $code = if ($late) { "stopped after $Limit s" } else { $run.Process.ExitCode }
         $said = @(Get-Content "$logs\$($run.Name).txt" -Encoding UTF8) + @(Get-Content "$logs\$($run.Name).err.txt" -Encoding UTF8)
         $sum = $said | Select-String 'Executed (\d+) tests?(?:, with (?:(\d+) tests? skipped and )?(\d+) failure)' | Select-Object -Last 1
         if ($sum) {

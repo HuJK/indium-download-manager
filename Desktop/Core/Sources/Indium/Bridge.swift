@@ -142,6 +142,9 @@ final class Bridge {
             #if os(Linux)
             // At once: with threads of Java, of WebKit and of the Linux environment about, the libraries' own clearing up ends in a crash.
             _exit(failure == nil ? 0 : 1)
+            #elseif os(Windows)
+            // The same: all this is in a library (Windows/starter), whose clearing up would come when its threads are gone.
+            indium_end(failure == nil ? 0 : 1)
             #else
             exit(failure == nil ? 0 : 1)
             #endif

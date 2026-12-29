@@ -346,6 +346,11 @@ static HWND window_named(const wchar_t *title) {
     return search.found;
 }
 
+void indium_end(int code) {
+    fflush(NULL);
+    TerminateProcess(GetCurrentProcess(), (UINT) code);
+}
+
 void indium_front(const char *title) {
     wchar_t *name = wide(title);
     HWND window = name != NULL ? window_named(name) : NULL;
