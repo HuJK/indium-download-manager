@@ -307,10 +307,10 @@ final class ProgramTests: XCTestCase {
             let mounts = try await result("mounts")
             XCTAssertEqual(mounts, try written(#"""
             {
-              "locked": "read-only file system", "unknown": "no such file or directory", "path": "no such file or directory", "real": "operation not permitted", "proc": "operation not permitted",
+              "locked": "read-only file system", "unknown": "no such file or directory", "path": "no such file or directory", "real": "operation not permitted", "proc": null,
               "nowhere": "no such file or directory", "first": null, "same": "device or resource busy", "second": null, "function": "NotSupportedError",
               "listed": ["<id> /srv/b indium ro,direct 0 0", "<id> /mnt/a\\040b indium rw,direct 0 0"], "narrower": true, "busy": "device or resource busy", "free": null,
-              "app": "operation not permitted", "data": "operation not permitted", "empty": true, "left": "remove /srv/b/fresh: read-only file system"
+              "app": "invalid argument", "data": "invalid argument", "empty": true, "left": "remove /srv/b/fresh: read-only file system"
             }
             """#))
         }
