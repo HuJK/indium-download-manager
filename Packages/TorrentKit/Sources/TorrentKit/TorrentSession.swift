@@ -540,11 +540,10 @@ public final class TorrentSession: @unchecked Sendable {
 
     /// Wants these parts of files before everything else, in this order. All of them: what was hurried before and is not
     /// here is not in a hurry any more. To be said again after `.filesPrioritized`.
-    /// - Parameter anew: takes back what else the peers were asked for.
     @discardableResult
-    public func hurry(_ torrent: TorrentID, _ parts: [(index: Int, bytes: Range<Int64>)], anew: Bool = false) -> Bool {
+    public func hurry(_ torrent: TorrentID, _ parts: [(index: Int, bytes: Range<Int64>)]) -> Bool {
         let parts = parts.map { ltb_part(file: Int32($0.index), from: $0.bytes.lowerBound, to: $0.bytes.upperBound) }
-        return withSession(false) { s in parts.withUnsafeBufferPointer { ltb_torrent_hurry(s, torrent, $0.baseAddress, Int32($0.count), anew) } }
+        return withSession(false) { s in parts.withUnsafeBufferPointer { ltb_torrent_hurry(s, torrent, $0.baseAddress, Int32($0.count)) } }
     }
 
     /// Priority per file index; nil until the metadata is known.

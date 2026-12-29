@@ -141,6 +141,7 @@ replace src/torrent.cpp 5 'indium_blocks(*m_ip_filter' "$filter"'
 replace src/peer_list.cpp 1 'indium_blocks(filter' "$filter"' s/\(filter\.access\(\(\*i\)->address\(\)\) & ip_filter::blocked\) == 0/!indium_blocks(filter, (*i)->ip())/'
 replace src/http_tracker_connection.cpp 1 'indium_blocks(*tracker_req' "$filter"' s/tracker_req\(\)\.filter->access\(i->address\(\)\) == ip_filter::blocked/indium_blocks(*tracker_req().filter, *i)/'
 replace src/udp_tracker_connection.cpp 1 'indium_blocks(*tracker_req' "$filter"' s/tracker_req\(\)\.filter->access\(k->address\(\)\) == ip_filter::blocked/indium_blocks(*tracker_req().filter, *k)/'
+LT_AT=""; . "$BRIDGE/indium_hurry.sh"
 if [[ ! -f "$OPENSSL_SRC/.extracted-$OPENSSL_SHA256" ]]; then
     log "Extracting OpenSSL $OPENSSL_VERSION"
     rm -rf "$OPENSSL_SRC"

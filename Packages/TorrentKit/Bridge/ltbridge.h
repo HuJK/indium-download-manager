@@ -248,9 +248,9 @@ typedef struct {
 } ltb_part;
 /// Wants these parts before everything else, in this order: somebody plays them. It is the whole list: what an earlier
 /// one had and this one has not goes back to its file's priority. Setting the files' priorities takes the hurry out of
-/// the pieces: to be said again after LTB_ALERT_FILES_PRIORITIZED. `anew`: also takes back what else was asked for, which
-/// happens by itself only where the first part is a new one, or one is gone.
-LTB_API bool ltb_torrent_hurry(ltb_session *s, ltb_torrent_id t, const ltb_part *parts, int count, bool anew);
+/// the pieces: to be said again after LTB_ALERT_FILES_PRIORITIZED. Where the first part is a new one, or one is gone, what
+/// else the peers were asked for is taken back.
+LTB_API bool ltb_torrent_hurry(ltb_session *s, ltb_torrent_id t, const ltb_part *parts, int count);
 
 // MARK: Torrent state
 
