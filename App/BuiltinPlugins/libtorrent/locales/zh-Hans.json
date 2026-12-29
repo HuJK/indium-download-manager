@@ -19,7 +19,7 @@
     },
     "activeDownloads": {
       "title": "同时下载的种子数",
-      "description": "0 = libtorrent 的默认值（3），-1 = 不限。"
+      "description": "0 = 不限。"
     },
     "activeSeeds": {
       "title": "同时做种的种子数",
@@ -65,6 +65,23 @@
     "trackers": {
       "title": "添加 tracker",
       "description": "http、https 或 udp 地址，用空格、逗号或换行分隔。"
+    }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "错误"
+    },
+    "peers": {
+      "title": "连接"
+    },
+    "uploaded": {
+      "title": "已上传"
+    },
+    "ratio": {
+      "title": "分享率"
+    },
+    "magnet": {
+      "title": "磁力链接"
     }
   }
 }

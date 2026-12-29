@@ -156,6 +156,7 @@ void fill_status(ltb_status *out, lt::torrent_status const &st, ltb_torrent_id i
     out->progress = st.progress;
     out->total_wanted = st.total_wanted;
     out->total_wanted_done = st.total_wanted_done;
+    out->num_pieces = st.num_pieces;
     out->all_time_download = st.all_time_download;
     out->all_time_upload = st.all_time_upload;
     out->download_rate = st.download_payload_rate;
@@ -183,8 +184,9 @@ void set_changeable(lt::settings_pack &sp, ltb_session_config const &cfg) {
     sp.set_int(lt::settings_pack::upload_rate_limit, cfg.upload_rate_limit);
     sp.set_int(lt::settings_pack::connections_limit, cfg.connections_limit > 0
                ? cfg.connections_limit : defaults.get_int(lt::settings_pack::connections_limit));
-    sp.set_int(lt::settings_pack::active_downloads, cfg.active_downloads != 0
-               ? cfg.active_downloads : defaults.get_int(lt::settings_pack::active_downloads));
+    sp.set_int(lt::settings_pack::active_downloads, cfg.active_downloads > 0 ? cfg.active_downloads : -1);
+    // (Both together; without this no more than 500.)
+    sp.set_int(lt::settings_pack::active_limit, -1);
     sp.set_int(lt::settings_pack::active_seeds, cfg.active_seeds != 0
                ? cfg.active_seeds : defaults.get_int(lt::settings_pack::active_seeds));
 }
@@ -493,6 +495,8 @@ void ltb_session_pop_alerts(ltb_session *s, ltb_alert_fn fn, void *ctx) {
                 out.error_code = x->error.value();
                 error = x->error.message();
                 path = ours(x->filename());
+            } else if (lt::alert_cast<lt::hash_failed_alert>(a)) {
+                out.type = LTB_ALERT_PIECE_FAILED;
             } else if (auto const *x = lt::alert_cast<lt::torrent_removed_alert>(a)) {
                 out.type = LTB_ALERT_REMOVED;
                 if (out.torrent != 0) {
@@ -761,7 +765,7 @@ void ltb_torrent_try_peers_again(ltb_session *s, ltb_torrent_id t) {
     try {
         boost::asio::post(s->ses->get_context(), [torrent = h.native_handle()] {
             try {
-                torrent->indium_try_peers_again();
+                torrent->indium_forgive_all();
             } catch (...) {}
         });
     } catch (...) {

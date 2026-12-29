@@ -86,24 +86,8 @@ object AndroidSystem {
     /** The text that was copied last. Only while the app is in front. */
     fun clipboard(): String? = app.getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(app)?.toString()
 
-    /**
-     * The path of a folder the user picked; null: it is none of this device's. The core, like every program in it, knows
-     * files by their paths; `Content` opens what is there.
-     */
-    fun path(tree: Uri): String? {
-        DownloadsProvider.path(tree)?.let { return it }
-        if (tree.authority != "com.android.externalstorage.documents") return null
-        val (volume, path) = DocumentsContract.getTreeDocumentId(tree).split(':', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
-        val root = when (volume) {
-            "primary" -> android.os.Environment.getExternalStorageDirectory()
-            "home" -> File(android.os.Environment.getExternalStorageDirectory(), "Documents")
-            else -> File("/storage/$volume")
-        }
-        return File(root, path).path
-    }
-
     fun mediaType(ending: String): String? = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ending.lowercase())
-    fun mediaType(file: File): String = if (file.isDirectory) DocumentsContract.Document.MIME_TYPE_DIR else mediaType(file.extension) ?: "application/octet-stream"
+    fun mediaType(file: File): String = if (file.isFolder) DocumentsContract.Document.MIME_TYPE_DIR else mediaType(file.extension) ?: "application/octet-stream"
 
     /** The system's proxy, if the network has one. */
     private fun proxy(): String? = app.getSystemService(ConnectivityManager::class.java).defaultProxy
@@ -116,7 +100,7 @@ object AndroidSystem {
     fun view(file: File) = open(Intent(Intent.ACTION_VIEW).setDataAndType(address(file), mediaType(file)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
 
     /** The Files app, at this folder, or at the folder a file is in. */
-    fun show(file: File) = view(if (file.isDirectory) file else file.parentFile!!)
+    fun show(file: File) = view(if (file.isFolder) file else file.parentFile!!)
 
     fun share(file: File) {
         val address = address(file)

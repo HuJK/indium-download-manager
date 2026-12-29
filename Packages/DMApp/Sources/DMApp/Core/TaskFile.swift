@@ -52,9 +52,27 @@ extension AppModel {
         return (item.file.map { _ in 1 } ?? files(of: owner)?.all(in: item.path).compactMap(\.file).count ?? 0) == all
     }
 
-    func canChange(_ item: TaskFiles.Item, in owner: UUID) -> Bool {
-        let files = item.file.map { [$0] } ?? files(of: owner)?.all(in: item.path).compactMap(\.file) ?? []
-        return files.allSatisfy { coordinator.canChange($0.entry.id, of: $0.task) }
+    private func inside(_ item: TaskFiles.Item, of owner: UUID) -> [TaskFiles.File] { item.file.map { [$0] } ?? files(of: owner)?.all(in: item.path).compactMap(\.file) ?? [] }
+
+    func canChange(_ item: TaskFiles.Item, in owner: UUID) -> Bool { inside(item, of: owner).allSatisfy { coordinator.canChange($0.entry.id, of: $0.task) } }
+    func canDelete(_ item: TaskFiles.Item, in owner: UUID) -> Bool { inside(item, of: owner).allSatisfy { coordinator.canDelete($0.entry.id, of: $0.task) } }
+
+    /// Whether the user wants it before the others; nil: that makes no difference any more.
+    func isFirst(_ item: TaskFiles.Item, in owner: UUID) -> Bool? {
+        let left = inside(item, of: owner).filter { $0.entry.savedPath == nil && $0.entry.state != .completed }
+        guard !left.isEmpty, files(of: owner)?.all(in: "").compactMap(\.file).count ?? 0 > 1 else { return nil }
+        return left.allSatisfy { store.task($0.task)?.filesFirst?.contains($0.entry.id) == true }
+    }
+    func setFirst(_ item: TaskFiles.Item, _ isFirst: Bool, in owner: UUID) {
+        for (task, files) in Dictionary(grouping: inside(item, of: owner), by: \.task) { coordinator.setFirst(Set(files.map(\.entry.id)), isFirst, of: task) }
+    }
+
+    func canFetchAgain(_ item: TaskFiles.Item, in owner: UUID) -> Bool {
+        let all = Dictionary(grouping: inside(item, of: owner), by: \.task)
+        return !all.isEmpty && all.allSatisfy { coordinator.canFetchAgain(Set($1.map(\.entry.id)), of: $0) }
+    }
+    func fetchAgain(_ item: TaskFiles.Item, in owner: UUID) {
+        for (task, files) in Dictionary(grouping: inside(item, of: owner), by: \.task) { coordinator.fetchAgain(Set(files.map(\.entry.id)), of: task) }
     }
 
     /// Finished, or an engine that lets it be read on the way.

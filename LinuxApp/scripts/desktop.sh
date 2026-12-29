@@ -2,7 +2,8 @@
 # On the Linux build machine: tests what the app asks of the desktop, on buses, a keyring and a screen of its own.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+# In memory, as for test.sh: others use the disk of this machine.
+work="$(mktemp -d /dev/shm/indium-desktop.XXXXXX)"; trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" XDG_RUNTIME_DIR="$work/run" XDG_CONFIG_HOME="$work/home/.config" XDG_CACHE_HOME="$work/cache" GSETTINGS_BACKEND=memory
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 kit="$INDIUM_ROOT/Desktop/Core/Sources/CIndiumDesktop"

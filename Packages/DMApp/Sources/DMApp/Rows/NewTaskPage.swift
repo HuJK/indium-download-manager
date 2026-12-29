@@ -35,7 +35,7 @@ final class NewTaskPage {
 
     /// The folder is the one the engine saved in last, as long as the user says nothing else.
     private func followLead() {
-        let id = withObservationTracking { form.lead?.id ?? EngineRef.http.id } onChange: { Task { @MainActor [weak self] in self?.followLead() } }
+        let id = withObservationTracking { form.lead?.id ?? "" } onChange: { Task { @MainActor [weak self] in self?.followLead() } }
         guard id != lead else { return }
         lead = id
         if !pickedDirectory { form.spot = model.lastSpot(for: id) }
@@ -44,10 +44,7 @@ final class NewTaskPage {
     private func push(_ other: FormPage) { program.places.push(other, over: page.id) }
     private func name(ofPlugin id: String?) -> String? { id.flatMap { model.plugins.plugin($0)?.manifest.name } }
 
-    /// An engine that has a plug-in is called after it.
-    private func name(of ref: EngineRef) -> String {
-        ref == .http ? L("HTTP (background download)") : model.plugins.plugin(ref.id)?.manifest.name ?? ref.displayName
-    }
+    private func name(of ref: EngineRef) -> String { model.name(of: ref) }
 
     private var content: Form {
         let make = Action(L("Download"), isEnabled: form.canMake && unreadable.isEmpty && !form.isWorking, isBold: true) {

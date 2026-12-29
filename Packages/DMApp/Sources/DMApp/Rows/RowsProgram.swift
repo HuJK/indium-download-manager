@@ -45,8 +45,8 @@ protocol RowsProgram: AnyObject {
     /// "Save In", and how another folder is chosen from there.
     /// - Parameter page: the one that has the row.
     func saveRow(_ spot: SaveSpot, on page: FormPage, failed: @escaping (String) -> Void, _ chosen: @escaping (SaveSpot) -> Void) -> Row
-    /// Copies or shares a magnet link.
-    func magnetRow(_ magnet: String) -> Row
+    /// Copies or shares something a task has.
+    func linkRow(_ title: String, _ link: String) -> Row
     /// The day and the time, as the user writes them.
     func text(of date: Date) -> String
     /// What the screens draw a log by (`Form.log`): a plug-in's, or without one the app's.

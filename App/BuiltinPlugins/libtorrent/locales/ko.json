@@ -19,7 +19,7 @@
     },
     "activeDownloads": {
       "title": "동시에 다운로드할 토렌트 수",
-      "description": "0 = libtorrent 기본값(3), -1 = 무제한."
+      "description": "0 = 무제한."
     },
     "activeSeeds": {
       "title": "동시에 시딩할 토렌트 수",
@@ -65,6 +65,23 @@
     "trackers": {
       "title": "트래커 추가",
       "description": "http, https 또는 udp 주소를 공백, 쉼표 또는 줄 바꿈으로 구분하여 입력하십시오."
+    }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "오류"
+    },
+    "peers": {
+      "title": "연결"
+    },
+    "uploaded": {
+      "title": "업로드됨"
+    },
+    "ratio": {
+      "title": "공유 비율"
+    },
+    "magnet": {
+      "title": "마그넷 링크"
     }
   }
 }

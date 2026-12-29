@@ -15,5 +15,8 @@
       "description": "0 = the engine chooses." },
     { "name": "kad", "title": "Kad", "type": "boolean", "value": true,
       "description": "Finds sources without a server. A change applies the next time the engine starts." }
+  ],
+  "taskInfo": [
+    { "name": "connection", "title": "Connections", "type": "string" }
   ]
 }

@@ -11,9 +11,6 @@
     <!-- So does what plays (FilmPlayer.kt). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
-    <!-- Android 10 only, and only asked for when the user picks a folder outside of the app's own. Later ones need no right (Content.kt). -->
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
-
     <!-- The core has its own firewall, and plain HTTP is the user's choice, as on the other platforms. -->
     <application
         android:name=".IndiumApplication"
@@ -22,7 +19,6 @@
         android:theme="@style/Indium"
         android:allowBackup="false"
         android:localeConfig="@xml/languages"
-        android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true">
 
         <activity

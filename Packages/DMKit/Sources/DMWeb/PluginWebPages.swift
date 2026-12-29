@@ -199,9 +199,11 @@ public final class PluginWebPage: PluginWebPageHandle {
         for cookie in await store.cookies() { await store.deleteCookie(cookie) }
     }
 
-    /// From now on events are kept for `nextEvent()`. Earlier ones are not replayed.
+    /// From now on events are kept for `nextEvent()`. Of earlier ones only that the page was closed is told.
     public func startListening() {
+        guard !listening else { return }
         listening = true
+        if isClosed { emitClosed() }
     }
 
     /// The next event, or nil once the page is closed and its `closed` event was delivered.
@@ -232,7 +234,7 @@ public final class PluginWebPage: PluginWebPageHandle {
         loading.finish(.failure(JSHostError("AbortError", "the page was closed")))
         web.close()
         web.content.silence()
-        emit("closed", ["reason": .string(byUser ? "user" : "api")])
+        emitClosed()
         if let waiter = eventWaiter, events.isEmpty {
             eventWaiter = nil
             waiter.resume(returning: nil)
@@ -247,6 +249,8 @@ public final class PluginWebPage: PluginWebPageHandle {
     func checkOpen() throws {
         if isClosed { throw JSHostError("InvalidStateError", "the webview page is closed") }
     }
+
+    private func emitClosed() { emit("closed", ["reason": .string(wasClosedByUser ? "user" : "api")]) }
 
     private func emit(_ name: String, _ data: JSHostValue) {
         guard listening else { return }

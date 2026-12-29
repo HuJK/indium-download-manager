@@ -14,3 +14,16 @@ enum Bytes {
 
     static func rate(_ bytesPerSecond: Int) -> String { L("\(string(Int64(bytesPerSecond)))/s") }
 }
+
+extension PluginField {
+    /// A value of `taskInfo` in words.
+    func text(_ value: JSONValue) -> String {
+        guard let number = value.numberValue, number.isFinite else { return value.boolValue.map { $0 ? L("Yes") : L("No") } ?? value.displayString }
+        switch format {
+        case "bytes": return Bytes.string(Int64(clamping: Int(number.rounded())))
+        case "rate": return Bytes.rate(Int(number.rounded()))
+        case "ratio": return number.formatted(.number.precision(.fractionLength(2)))
+        default: return value.displayString
+        }
+    }
+}

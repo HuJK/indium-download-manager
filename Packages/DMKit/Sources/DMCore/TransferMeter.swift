@@ -19,7 +19,8 @@ public final class TransferMeter {
         var new: [UUID: Int64] = [:]
         var kept: [UUID: [(time: Date, bytes: Int64)]] = [:]
         for task in store.tasks where task.state == .downloading {
-            let bytes = task.receivedBytes
+            // (Of the stage it is at; one that does not go by bytes has no speed, unless its engine says one.)
+            let bytes = task.shownBytes.received ?? 0
             var list = samples[task.id] ?? []
             // Started over, or nobody looked for a while (the app was suspended): measure afresh.
             if let last = list.last, bytes < last.bytes || now.timeIntervalSince(last.time) > window { list = [] }
@@ -29,7 +30,7 @@ public final class TransferMeter {
             kept[task.id] = list
             if let reported = store.liveProgress[task.id]?.downloadRate {
                 new[task.id] = reported
-            } else if let first = list.first, now.timeIntervalSince(first.time) >= 0.9 {
+            } else if task.shownBytes.received != nil, let first = list.first, now.timeIntervalSince(first.time) >= 0.9 {
                 new[task.id] = Int64(Double(bytes - first.bytes) / now.timeIntervalSince(first.time))
             }
         }

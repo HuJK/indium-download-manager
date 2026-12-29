@@ -50,7 +50,14 @@ public final class TaskStore {
     }
 
     public func setLiveProgress(_ id: UUID, _ progress: EngineProgress?) {
-        liveProgress[id] = progress
+        if progress == nil { keepInfo(id) }
+        if liveProgress[id] != progress { liveProgress[id] = progress }
+    }
+
+    /// The `taskInfo` values last heard stay with a task that nobody reports about any more.
+    func keepInfo(_ id: UUID) {
+        guard let info = liveProgress[id]?.info, !info.isEmpty, let task = task(id), task.info != info else { return }
+        update(id) { $0.info = info }
     }
 
     public func update(_ id: UUID, _ change: (inout DownloadTask) -> Void) {
@@ -66,6 +73,7 @@ public final class TaskStore {
         if tasks[index].completedAt == nil, [.completed, .seeding].contains(tasks[index].state) {
             tasks[index].completedAt = Date()
         }
+        if tasks[index].filesAgain != nil, tasks[index].state == .completed { tasks[index].filesAgain = nil }
         scheduleSave()
         onTaskChange?(id)
     }

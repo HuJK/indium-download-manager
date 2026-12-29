@@ -129,9 +129,7 @@ final class NewTaskForm {
         case .plan(let plan):
             // What the window shows is what the engine gets, also where the user changed nothing.
             var plan = plan
-            if let handle = plan.handle as? MediaSourceHandle {
-                for field in RecordingRange.fields(handle) where plan.offer.options[field.name] == nil { plan.offer.options[field.name] = field.value }
-            }
+            for field in plan.handle?.fields ?? [] where plan.offer.options[field.name] == nil { plan.offer.options[field.name] = field.value }
             let line = Line("plan", plan.offer)
             line.plan = plan
             line.state = .ready
@@ -186,8 +184,8 @@ final class NewTaskForm {
 
     var fields: [PluginField] { fields(of: lead) }
     private func fields(of engine: EngineRef?) -> [PluginField] {
-        if engine?.id == EngineRef.webMSE.id { return RecordingRange.fields(lines.lazy.compactMap { $0.plan?.handle as? MediaSourceHandle }.first) }
-        return engine.flatMap { model.plugins.plugin($0.id) }?.manifest.fields(.newTask) ?? []
+        if let handle = lines.lazy.compactMap({ $0.plan?.handle }).first, handle.engine.id == engine?.id { return handle.fields }
+        return engine.map { model.fields(.newTask, of: $0) } ?? []
     }
 
     var fieldValues: [String: JSONValue] { givenPlan?.offer.options ?? given.merging(values) { $1 } }
@@ -224,12 +222,10 @@ final class NewTaskForm {
 
     /// What the engine can be given of a request.
     func form(_ request: TaskRequest) -> EngineForm {
-        guard let lead, let declaration = coordinator.selector.declaration(for: lead.id) else { return .link }
-        // The app's own engines have a use for more than the link only where it is a web address.
-        guard Self.isWeb(request.url) || !lead.id.hasPrefix("builtin/") else { return .link }
-        // The automatic choice goes by what is asked for: with a proxy it is libcurl.
-        if engine == nil, lead == .http { return .connection }
-        return declaration.form(with: nil) ?? .request
+        guard let lead else { return .link }
+        // Headers and the like are for a server: a link that names none (magnet:) has no use for them.
+        guard Self.isWeb(request.url) || request.url.host?.isEmpty == false else { return .link }
+        return coordinator.selector.form(request, on: lead, isChosen: engine != nil)
     }
 
     private func wantedLines() -> [(id: String, offer: EngineOffer?)] {

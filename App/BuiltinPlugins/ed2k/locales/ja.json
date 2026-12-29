@@ -20,5 +20,10 @@
       "title": "Kad",
       "description": "サーバを使わずにソースを見つけます。変更は次回エンジンが起動したときに適用されます。"
     }
+  },
+  "taskInfo": {
+    "connection": {
+      "title": "接続数"
+    }
   }
 }

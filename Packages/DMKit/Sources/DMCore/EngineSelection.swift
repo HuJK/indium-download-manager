@@ -63,6 +63,10 @@ public struct EngineDeclaration: Hashable, Sendable {
     public var links: LinkReader?
     /// What its subtasks are given, unless who asks for them says otherwise.
     public var subtaskOptions: [String: JSONValue] = [:]
+    /// Fields of its tasks, as a plug-in's manifest declares them (`PluginManifest.fields`): for an engine that is no plug-in.
+    public var taskOptions: [PluginField] = [], taskInfo: [PluginField] = []
+    /// What it is called where the user chooses one, if not as everywhere.
+    public var choiceName: String?
     /// The files of its own library, on each system: threads of its own begin there, which nobody else is to blame for.
     public var libraries: Set<String> = []
 
@@ -135,10 +139,13 @@ extension InstalledPlugin {
 }
 
 extension EngineDeclaration {
-    public static let http = EngineDeclaration(
-        ref: .http, accepts: [EngineAcceptRule(schemes: ["http", "https"])],
-        capabilities: EngineCapabilities(background: true, resume: true, requestBody: true),
-        forms: [.request.several, .handle(.response, "download", L("Current download"))])
+    public static let http: EngineDeclaration = {
+        var made = EngineDeclaration(ref: .http, accepts: [EngineAcceptRule(schemes: ["http", "https"])],
+                                     capabilities: EngineCapabilities(background: true, resume: true, requestBody: true),
+                                     forms: [.request.several, .handle(.response, "download", L("Current download"))])
+        made.choiceName = L("HTTP (background download)")
+        return made
+    }()
 
     /// For what the system's client cannot do: a proxy of its own, a browser's fingerprint, any certificate.
     /// Automatic choice comes to it only then, because it stops with the app.
@@ -170,9 +177,15 @@ extension EngineDeclaration {
     }
 
     /// MSE recording: takes the page itself.
-    public static let webMSE = EngineDeclaration(
-        ref: .webMSE, accepts: [], capabilities: EngineCapabilities(background: false, resume: false, requestBody: false),
-        forms: [.handle(.mediaSource, "page", L("Page"))])
+    public static let webMSE: EngineDeclaration = {
+        var made = EngineDeclaration(ref: .webMSE, accepts: [], capabilities: EngineCapabilities(background: false, resume: false, requestBody: false),
+                                     forms: [.handle(.mediaSource, "page", L("Page"))])
+        var page = PluginField(name: "page", title: L("Open Page"), type: "action"), finish = PluginField(name: "finish", title: L("Stop Here and Save as Video"), type: "action")
+        (page.icon, page.always, finish.icon, finish.always) = ("play.rectangle", true, "stop.circle", true)
+        made.taskOptions = [page, finish]
+        made.taskInfo = [PluginField(name: "recorded", title: L("Recorded"), type: "string"), PluginField(name: "missing", title: L("Missing"), type: "string")]
+        return made
+    }()
 
     /// HLS playlists and DASH manifests by their extension; a sniffed stream names the engine, whatever
     /// its address looks like.
@@ -237,6 +250,15 @@ public struct EngineSelector: Sendable {
             }
             return $0.offset < $1.offset
         }.map(\.decl)
+    }
+
+    /// What can be said of a request on this engine; where nobody chose it, what any other says that takes it as well: the
+    /// automatic choice goes by what is asked for.
+    public func form(_ request: TaskRequest, on ref: EngineRef, isChosen: Bool) -> EngineForm {
+        guard let own = declaration(for: ref.id) else { return .link }
+        let form = own.form(with: nil) ?? .request, plain = TaskRequest(url: request.url)
+        guard !isChosen, own.match(plain) > 0 else { return form }
+        return declarations.filter { $0.madeByHand && $0.match(plain) == own.match(plain) }.compactMap { $0.form(with: nil) }.max { $0.parameters.count < $1.parameters.count } ?? form
     }
 
     /// Whether somebody takes addresses that begin like this one.

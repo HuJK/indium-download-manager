@@ -16,8 +16,6 @@ object Picking {
     /** Whom to answer: one at a time. */
     private var reply: Int? = null
     private var what = ""
-    /** What waits for the right to files (Android 10). */
-    private var afterAccess: (() -> Unit)? = null
 
     fun begin(values: JSONObject) {
         reply?.let { answer(it, null) }
@@ -26,19 +24,14 @@ object Picking {
         open?.invoke(what) ?: end(null)
     }
 
-    /** @param reaches asks for the right to files, which Android 10 has for all of them; `accessAnswered` is called then. Null: none is needed. */
-    fun picked(address: Uri?, reaches: (() -> Unit)?) {
+    fun picked(address: Uri?) {
         val to = reply
         if (address == null || to == null) return end(null)
         when (what) {
             "folder" -> {
-                val path = AndroidSystem.path(address) ?: return end(failed(t("Not supported by this version")))
                 // Its own files the app reaches anyway.
-                val isOwn = path.startsWith(AndroidSystem.app.getExternalFilesDir(null)!!.path)
-                if (!isOwn) try { Content.take(address) } catch (e: SecurityException) { return end(failed(t("Not supported by this version"))) }
-                if (isOwn || reaches == null) return end(JSONObject().put("path", path))
-                afterAccess = { end(JSONObject().put("path", path)) }
-                reaches()
+                val path = DownloadsProvider.path(address) ?: runCatching { Content.take(address) }.getOrNull()
+                end(if (path != null) JSONObject().put("path", path) else failed(t("Not supported by this version")))
             }
             "contents" -> thread {
                 val copy = runCatching { AndroidSystem.copyFolder(address) }.getOrNull()
@@ -48,12 +41,6 @@ object Picking {
                 finish(to, runCatching { AndroidSystem.copyFile(address) }.fold({ JSONObject().put("path", it.path) }, { failed(it.localizedMessage ?: "$it") }))
             }
         }
-    }
-
-    /** Without the right the core says why: the folder cannot be written to. */
-    fun accessAnswered() {
-        afterAccess?.invoke()
-        afterAccess = null
     }
 
     /** The page that asked says it. */

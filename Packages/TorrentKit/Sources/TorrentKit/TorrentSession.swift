@@ -62,8 +62,10 @@ public struct TorrentSettings: Sendable, Equatable {
     public var rateLimitLocalPeers: Bool
     /// 0 keeps libtorrent's default.
     public var connectionsLimit: Int
-    /// Torrents downloading / seeding at the same time (libtorrent's queue); 0 = default, -1 = unlimited.
+    /// Torrents downloading at the same time, the others wait in libtorrent's queue; 0 = unlimited. It is the engine's own: how many tasks the app
+    /// runs at once is not for the engine to know, which gets no `start` for more (`TaskCoordinator.maxConcurrent`).
     public var activeDownloads: Int
+    /// The same for those that seed; 0 = libtorrent's default, -1 = unlimited.
     public var activeSeeds: Int
     public var diskIO: DiskIO
     /// nil keeps libtorrent's ("libtorrent/2.0.x").
@@ -153,6 +155,8 @@ public struct TorrentStatus: Sendable, Equatable {
     public var progress: Double
     public var totalWanted: Int64
     public var totalWantedDone: Int64
+    /// Pieces that came whole and right.
+    public var pieces: Int
     public var allTimeDownload: Int64
     public var allTimeUpload: Int64
     /// Payload bytes per second.
@@ -160,7 +164,7 @@ public struct TorrentStatus: Sendable, Equatable {
     public var uploadRate: Int
     public var peers: Int
     public var seeds: Int
-    /// Peers that may still be asked to connect. Those that did not answer three times are not among them (`tryPeersAgain`).
+    /// Peers that may still be asked to connect. Those that did not answer three times, or sent a wrong piece, are not among them (`tryPeersAgain`).
     public var connectCandidates: Int
 
     public var isChecking: Bool { state == .checkingFiles || state == .checkingResumeData }
@@ -170,7 +174,7 @@ public struct TorrentAlert: Sendable {
     public enum Kind: Sendable, Equatable {
         case added, metadataReceived, metadataFailed, finished, fileCompleted, stateChanged, checked
         case paused, resumed, resumeData, resumeDataFailed, storageMoved, storageMoveFailed
-        case fileRenamed, fileRenameFailed, filesPrioritized, torrentError, fileError, removed, deleted, deleteFailed
+        case fileRenamed, fileRenameFailed, filesPrioritized, torrentError, fileError, pieceFailed, removed, deleted, deleteFailed
         case listenSucceeded, listenFailed, trackerError, other
     }
 
@@ -501,7 +505,7 @@ public final class TorrentSession: @unchecked Sendable {
         withSession(false) { s in host.withCString { ltb_torrent_connect_peer(s, torrent, $0, Int32(port)) } }
     }
 
-    /// Those that did not answer three times are asked once more.
+    /// Those that did not answer three times, or sent a wrong piece, are asked once more.
     public func tryPeersAgain(_ torrent: TorrentID) { withSession(()) { ltb_torrent_try_peers_again($0, torrent) } }
 
     public func setLimits(_ torrent: TorrentID, download: Int, upload: Int) {
@@ -754,6 +758,7 @@ extension TorrentAlert.Kind {
         case LTB_ALERT_FILES_PRIORITIZED: self = .filesPrioritized
         case LTB_ALERT_TORRENT_ERROR: self = .torrentError
         case LTB_ALERT_FILE_ERROR: self = .fileError
+        case LTB_ALERT_PIECE_FAILED: self = .pieceFailed
         case LTB_ALERT_REMOVED: self = .removed
         case LTB_ALERT_DELETED: self = .deleted
         case LTB_ALERT_DELETE_FAILED: self = .deleteFailed
@@ -789,6 +794,7 @@ extension TorrentStatus {
         progress = Double(s.progress)
         totalWanted = s.total_wanted
         totalWantedDone = s.total_wanted_done
+        pieces = Int(s.num_pieces)
         allTimeDownload = s.all_time_download
         allTimeUpload = s.all_time_upload
         downloadRate = Int(s.download_rate)

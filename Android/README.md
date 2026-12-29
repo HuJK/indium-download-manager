@@ -65,7 +65,7 @@
 - 合併進來的修改動到 `Linux/`、`Packages/DMMedia/Bridge` 時要重跑 `build-runtime.sh`，不然影片裝置的測試會失敗。
 - 發佈版的 APK 沒有簽名；要裝到模擬器上試，用 `apksigner` 加除錯金鑰。
 
-## 測試（Android 那欄是 2026-12-29，`64796c5` 之後；其他是 2026-12-27）
+## 測試（Android 那欄是 2026-12-29，`25c6cf5`；其他是 2026-12-27）
 
 Swift 6.4.4，NDK r30。Android 的數字是 Android 16，Android 10 也一樣；失敗都是 0。
 
@@ -74,7 +74,7 @@ Swift 6.4.4，NDK r30。Android 的數字是 Android 16，Android 10 也一樣�
 | DMKit（含 WASM 插件） | 595 個，略過 17 | 541 個，略過 29（沒有 WASM） | 631 個，略過 23 |
 | DMCurl | 39 個，略過 1 | 38 個，略過 1 | 43 個，略過 1 |
 | DMMedia（FFmpeg、影片裝置） | 22 個（12-26） | 沒有函式庫 | 18 個 |
-| TorrentKit | 33 個，略過 1（12-26） | 沒有函式庫 | 31 個 |
+| TorrentKit | 41 個，略過 1（12-29） | 沒有函式庫 | 35 個 |
 | Ed2kKit | 8 個，略過 1（12-26） | 沒有函式庫 | 8 個，略過 1 |
 | DMSockets（本機代理） | 在 DMApple 裡 | 23 個，略過 1 | 23 個，略過 3 |
 | DMApple | 123 個，略過 8（12-26） | | |
@@ -116,7 +116,6 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 - **背景下載**：Android 14 起用使用者發起的資料傳輸工作，更舊的用 dataSync 前景服務。app 在畫面上而且有東西在下載時才申請。
 - **檔案存在 app 自己的空間**，系統的「檔案」app 裡有一個 Indium（`DownloadsProvider`），和 iOS 一樣。目前唯讀。
 - **選 app 外面的資料夾不用任何權限**：系統只授權選到的那一個。引擎照舊用路徑，`Core/Sources/CIndiumAndroid/files.c` 把它接到 `content://`（`docs/architecture.md`「Android 上使用者選的資料夾」）。
-  只有 Android 10 照舊要儲存空間的權限。
 - **換語言會重開 app**，和 iPhone 一樣；下載接著跑。
 - **平板照 iPad**：側欄、清單旁邊開任務頁、設定左右兩欄。寬 600 dp、高 480 dp 以上才用。
 - **播放器用 Media3 ExoPlayer**，排版照 iPhone 的播放器。它有自己的視窗和工作，所以子母畫面可以和 app 並排用。

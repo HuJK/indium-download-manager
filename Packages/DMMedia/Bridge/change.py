@@ -98,6 +98,13 @@ handler_end = ffmpeg.index("\n}\n", handler)
 ffmpeg = (ffmpeg[:handler] + ffmpeg[handler_end + 3:begin] + "void term_init(void)\n{\n    stdin_interaction = 0;" + ffmpeg[end:]
           + REGISTER % ("static void indium_stop(void)\n{\n    received_sigterm = 15;\n    received_nb_signals += 2; /* what blocks is to end, too */\n}", "ffmpeg", "indium_stop", "nb_input_files"))
 changed["fftools/ffmpeg.c"] = ffmpeg
+# A run that was stopped does not encode what still waits, nor the pictures that the encoder keeps back: nobody wants the file,
+# and with a large picture that is many seconds in which no other run gets this copy.
+STOPPED = "if (indium_media_stopped())\n"
+change("fftools/ffmpeg_enc.c",
+       ('#include "ffmpeg.h"\n', '#include "ffmpeg.h"\n#include "indiumhost.h"\n', 1),
+       ("    ret = avcodec_send_frame(enc, frame);\n", f"    {STOPPED}        return AVERROR_EOF;\n    ret = avcodec_send_frame(enc, frame);\n", 1),
+       ("        ret = avcodec_receive_packet(enc, pkt);\n", f"        {STOPPED}            return AVERROR_EOF;\n        ret = avcodec_receive_packet(enc, pkt);\n", 1))
 # Nobody is at a keyboard to be asked.
 change("fftools/ffmpeg_opt.c", ("int stdin_interaction = 1;", "int stdin_interaction = 0;", 1), ("                signal(SIGINT, SIG_DFL);\n", "", 1))
 # exit() would end the app.

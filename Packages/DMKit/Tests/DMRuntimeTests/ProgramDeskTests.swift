@@ -457,6 +457,7 @@ final class ProgramDeskTests: XCTestCase {
         gopeed.events.onStart(async (ctx) => {
           const page = await gopeed.runtime.webview.open({ title: 'Sign in' });
           await new Promise((r) => page.on('closed', r));
+          await new Promise((r) => page.on('closed', r)); // told as well, although it is closed already
         });
         """.utf8).write(to: dir.appendingPathComponent("i.js"))
         let plugin = try install("w", #""engine": { "env": "js", "entry": "e.js" }"#, ["e.js": ""])
@@ -599,7 +600,7 @@ private final class FakeWindows: PluginWebPageProvider {
 private final class FakeWindow: PluginWebPageHandle {
     let id = UUID().uuidString
     var currentURL: URL?
-    private var closers: [@MainActor () -> Void] = [], waiter: CheckedContinuation<PluginWebPageEvent?, Never>?, isClosed = false
+    private var closers: [@MainActor () -> Void] = [], waiter: CheckedContinuation<PluginWebPageEvent?, Never>?, isClosed = false, untold: PluginWebPageEvent?
     func addInitScript(_ script: String) throws {}
     func goto(_ url: URL, timeout: TimeInterval, waitUntil: PluginWebPageWaitUntil) async throws {}
     func execute(_ expression: String, argumentsJSON: String) async throws -> String { "null" }
@@ -608,12 +609,17 @@ private final class FakeWindow: PluginWebPageHandle {
     func deleteCookies(name: String, domain: String?, path: String?) async {}
     func clearCookies() async {}
     func startListening() {}
-    func nextEvent() async -> PluginWebPageEvent? { isClosed ? nil : await withCheckedContinuation { waiter = $0 } }
+    func nextEvent() async -> PluginWebPageEvent? {
+        guard isClosed else { return await withCheckedContinuation { waiter = $0 } }
+        defer { untold = nil }
+        return untold
+    }
     func whenClosed(_ work: @escaping @MainActor () -> Void) { closers.append(work) }
     func close(byUser: Bool) {
         guard !isClosed else { return }
         isClosed = true
-        waiter?.resume(returning: PluginWebPageEvent(name: "closed", data: ["reason": .string(byUser ? "user" : "api")]))
+        let event = PluginWebPageEvent(name: "closed", data: ["reason": .string(byUser ? "user" : "api")])
+        if let waiter { waiter.resume(returning: event) } else { untold = event }
         closers.forEach { $0() }
     }
 }

@@ -86,7 +86,7 @@ fun filled(key: String, word: String) = t(key).replace("%@", word)
 /** What can be done with a file or a folder that is there. */
 @Composable
 fun CupertinoMenuScope.FileEntries(file: File, close: () -> Unit) {
-    if (!file.isDirectory) {
+    if (!file.isFolder) {
         Entry(t("Open"), "eye", close) { AndroidSystem.view(file) }
         Entry(t("Share"), "square.and.arrow.up", close) { AndroidSystem.share(file) }
     }
@@ -94,7 +94,7 @@ fun CupertinoMenuScope.FileEntries(file: File, close: () -> Unit) {
 }
 
 @Composable
-fun fileSwipes(file: File): List<SwipeAction> = (if (file.isDirectory) emptyList() else listOf(SwipeAction(t("Share"), "square.and.arrow.up", tint("blue")) { AndroidSystem.share(file) })) +
+fun fileSwipes(file: File): List<SwipeAction> = (if (file.isFolder) emptyList() else listOf(SwipeAction(t("Share"), "square.and.arrow.up", tint("blue")) { AndroidSystem.share(file) })) +
     SwipeAction(t("Show in Files"), "folder", tint("indigo")) { AndroidSystem.show(file) }
 
 /** Which engine runs the task: a moon for one that goes on in the background, a sun for one that needs the app open. */

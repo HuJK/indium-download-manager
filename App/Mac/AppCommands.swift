@@ -54,7 +54,7 @@ struct TaskCommands: View {
         if !hasKeys, !files.isEmpty { ShareLink(items: files) { Text("Share") } }
         Divider()
         if picked.contains(where: { $0.state == .seeding }) {
-            Button("Stop Seeding") { picked.filter { $0.state == .seeding }.forEach { model.stopSeeding($0.id) } }
+            Button("Stop Seeding") { picked.filter { $0.state == .seeding }.forEach { model.coordinator.stopSeeding($0.id) } }
         }
         let running = picked.filter { $0.isActive && $0.state != .seeding }, stopped = picked.filter { [.paused, .failed, .needsForeground].contains($0.state) }
         Button("Pause") { running.forEach { model.pause($0.id) } }.disabled(running.isEmpty)

@@ -19,7 +19,7 @@
     },
     "activeDownloads": {
       "title": "Загружать торрентов одновременно",
-      "description": "0 — значение libtorrent по умолчанию (3), -1 — без ограничений."
+      "description": "0 — без ограничений."
     },
     "activeSeeds": {
       "title": "Раздавать торрентов одновременно",
@@ -65,6 +65,23 @@
     "trackers": {
       "title": "Добавить трекеры",
       "description": "Адреса http, https или udp через пробел, запятую или с новой строки."
+    }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "Ошибка"
+    },
+    "peers": {
+      "title": "Соединения"
+    },
+    "uploaded": {
+      "title": "Отдано"
+    },
+    "ratio": {
+      "title": "Рейтинг раздачи"
+    },
+    "magnet": {
+      "title": "Magnet-ссылка"
     }
   }
 }

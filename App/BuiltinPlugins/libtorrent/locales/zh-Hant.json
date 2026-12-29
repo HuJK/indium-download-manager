@@ -19,7 +19,7 @@
     },
     "activeDownloads": {
       "title": "同時下載的種子數",
-      "description": "0 = libtorrent 預設（3），-1 = 不限。"
+      "description": "0 = 不限。"
     },
     "activeSeeds": {
       "title": "同時做種的種子數",
@@ -65,6 +65,23 @@
     "trackers": {
       "title": "追加 tracker",
       "description": "http、https 或 udp 的網址，用空白、逗號或換行分隔。"
+    }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "錯誤"
+    },
+    "peers": {
+      "title": "連線"
+    },
+    "uploaded": {
+      "title": "已上傳"
+    },
+    "ratio": {
+      "title": "分享率"
+    },
+    "magnet": {
+      "title": "磁力連結"
     }
   }
 }
