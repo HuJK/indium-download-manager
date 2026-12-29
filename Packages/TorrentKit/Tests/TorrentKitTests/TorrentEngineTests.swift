@@ -624,6 +624,25 @@ final class TorrentEngineTests: XCTestCase {
         try await waitUntil("it is complete", timeout: 40) { client.store.task(taskID)?.state == .seeding }
         try assertSameFiles(["film.bin": 0], source: content, copy: client.layout.downloadsRoot.appendingPathComponent("Lost", isDirectory: true))
     }
+
+    /// Where a seeder listens for TCP somebody else speaks uTP: they say goodbye at once, and are not taken for the seeder for good.
+    func testSomebodyElseHasTheSeedersNumberForUDP() async throws {
+        let film = try makeContent(name: "Film", files: ["film.bin": 300_000]), other = try makeContent(name: "Other", files: ["other.bin": 300_000])
+        for _ in 0..<20 {
+            // Its number is taken for UDP: the first seeder has the next one for that, and the second one listens there for TCP.
+            let taken = try LossyWay(to: 9, losingResets: false)
+            defer { taken.stop() }
+            let first = try await startSeeder(content: other, port: taken.port)
+            guard first.port == taken.port else { continue }
+            let seeder = try await startSeeder(content: film, port: taken.port + 1)
+            guard seeder.port == taken.port + 1 else { continue }
+            let client = try makeClient(), id = try await client.add(torrent: seeder.torrentData)
+            client.engine.connectPeer(id, host: "127.0.0.1", port: seeder.port)
+            try await waitUntil("it is complete", timeout: 30) { client.store.task(id)?.state == .seeding }
+            return
+        }
+        throw XCTSkip("no two numbers beside each other")
+    }
     #endif
 
     /// The only one who has it sends a piece that is wrong: libtorrent sends them away for good. They have what is right, too.
