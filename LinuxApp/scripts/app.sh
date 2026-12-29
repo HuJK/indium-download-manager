@@ -115,7 +115,8 @@ if [[ -n "${ED2K:-}" ]]; then
 fi
 if [[ -n "${SEED:-}" ]]; then
     LD_LIBRARY_PATH="$INDIUM_LIBRARIES" "$INDIUM_HOME"/build/TorrentKit/out/Products/Debug-*/bt-seed "$INDIUM_HOME/films/$SEED" --port 0 --upload-limit 1500 --torrent "$work/$SEED.torrent" > "$work/seed.txt" 2>&1 &
-    for _ in $(seq 100); do grep -q '^magnet:' "$work/seed.txt" && break; sleep 0.1; done
+    for _ in $(seq 600); do grep -q '^magnet:' "$work/seed.txt" && break; sleep 0.1; done
+    grep -q '^magnet:' "$work/seed.txt" || { echo "nobody has the film: $(tail -1 "$work/seed.txt")"; exit 1; }
     magnet="$(grep '^magnet:' "$work/seed.txt")"
 fi
 dbus-daemon --session --nofork --print-address=5 5> "$work/bus" 2> /dev/null &
