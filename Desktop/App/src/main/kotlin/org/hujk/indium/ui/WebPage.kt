@@ -31,7 +31,6 @@ import dev.nucleusframework.window.tao.nucleusHwndPlatformView
 import org.hujk.indium.Core
 import org.jetbrains.skia.Image as Picture
 
-private val isLinux = System.getProperty("os.name") == "Linux"
 
 /** What lies over the web pages of a window. Their views are the system's, and may be above all that Compose draws there: each lets
  *  through what is in its way, or stands still as a picture as long as something covers it. */

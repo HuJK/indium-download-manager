@@ -58,7 +58,7 @@ public final class PickedFile: TaskHandle {
         let target = try EngineFolder.url(path, in: folder, making: true), fm = FileManager.default
         try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
-        try fm.copyItem(at: file, to: target)
+        try fm.copy(whole: file, to: target)
     }
 
     /// The task has it now.

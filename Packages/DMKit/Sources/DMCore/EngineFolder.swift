@@ -66,6 +66,7 @@ package extension Data {
         if opened >= 0 {
             let handle = FileHandle(fileDescriptor: opened, closeOnDealloc: true)
             try handle.write(contentsOf: self)
+            try handle.settle()
             return try handle.close()
         }
         // (That says why not.)

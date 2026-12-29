@@ -350,7 +350,7 @@ extension TaskCoordinator {
                 let target = try EngineFolder.url(saved, in: to)
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
-                try fm.moveItem(at: file, to: target)
+                try file.move(to: target)
                 places[entry.id] = saved
             }
             store.update(child.id) { task in
@@ -368,7 +368,7 @@ extension TaskCoordinator {
             try? fm.removeItem(at: from)
         } catch {
             store.update(child.id) { task in
-                for i in task.entries.indices { task.entries[i].state = .failed; task.entries[i].error = error.localizedDescription }
+                for i in task.entries.indices { task.entries[i].state = .failed; task.entries[i].error = error.told }
             }
         }
     }

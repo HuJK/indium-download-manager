@@ -792,6 +792,37 @@ final class TorrentEngineTests: XCTestCase {
         try await waitUntil("and the last") { state(0) == .downloading && client.engine.torrentStatus(for: tasks[0].0)?.isPaused == false }
     }
 
+    /// Every state is what it was before the app ended; only what was at work goes on.
+    func testStatesStayAsTheyWereAcrossARelaunch() async throws {
+        let states: [(TaskState, waits: Bool)] = [(.downloading, false), (.needsForeground, false), (.paused, false), (.needsUser, false), (.queued, true)]
+        var client = try makeClient(), ids: [UUID] = []
+        for (i, _) in states.enumerated() {
+            let seeder = try await startSeeder(content: try makeContent(name: "Pack \(i)", files: ["film.bin": 400_000 + i]), uploadLimit: 20_000)
+            ids.append(try await client.add(torrent: seeder.torrentData))
+            client.engine.connectPeer(ids[i], host: "127.0.0.1", port: seeder.port)
+        }
+        try await waitUntil("they are saved") { ids.allSatisfy { FileManager.default.fileExists(atPath: client.resumeFile($0).path) } }
+        client.engine.shutdown()
+        for (id, (state, waits)) in zip(ids, states) {
+            client.store.update(id) { task in
+                for i in task.entries.indices { task.entries[i].state = state }
+                task.queuedAt = waits ? Date() : nil
+            }
+        }
+        client.store.saveNow()
+
+        client = try makeClient(layout: client.layout)
+        client.coordinator.maxConcurrent = 2
+        client.engine.restore()
+        try await sleep(2)
+        XCTAssertEqual(ids.map { client.store.task($0)?.state }, [.downloading, .downloading, .paused, .needsUser, .queued])
+        XCTAssertEqual(ids.map { client.engine.torrentStatus(for: $0).map(\.isPaused) }, [false, false, true, nil, nil])
+        XCTAssertEqual(client.store.task(ids[4])?.isWaitingInQueue, true)
+        client.coordinator.pause(ids[0])
+        try await waitUntil("a place is free") { client.store.task(ids[4])?.isWaitingInQueue == false && client.engine.isInSession(ids[4]) }
+        XCTAssertEqual(client.store.task(ids[2])?.state, .paused)
+    }
+
     /// What has failed is not begun again because the app was opened again.
     func testWhatHasFailedWaitsForTheUserAfterARelaunch() async throws {
         let seeder = try await startSeeder(content: try makeContent(name: "Given up", files: ["film.bin": 400_000]), uploadLimit: 20_000)
@@ -1197,13 +1228,15 @@ final class TorrentEngineTests: XCTestCase {
         XCTAssertEqual(Set(says.info.keys), ["state", "error", "peers", "uploaded", "ratio", "magnet"])
         XCTAssertNotNil(says.uploadRate)
 
-        // A file once more while it seeds: only that one, and the task is not done meanwhile.
+        // A file once more while it seeds: only that one, and the task is not done meanwhile. It comes from the seed it had it from, though
+        // the two have left each other: who has everything does not stay with another who has.
+        try await waitUntil("they have left each other") { client.store.liveProgress[id]?.info["peers"]?.stringValue?.hasPrefix("Peers: 0") == true }
+        try await sleep(2)
         let b = try XCTUnwrap(client.store.task(id)?.entries.first { $0.name == "b.bin" })
         XCTAssertTrue(coordinator.canFetchAgain([b.id], of: id))
         coordinator.fetchAgain([b.id], of: id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("b.bin").path))
         XCTAssertNotEqual(client.store.task(id)?.state, .seeding)
-        client.engine.connectPeer(id, host: "127.0.0.1", port: seeder.port)
         try await waitUntil("it is here again") { client.store.task(id)?.state == .seeding }
         try assertSameFiles(files, source: content, copy: folder)
         XCTAssertNil(client.store.task(id)?.filesAgain)
@@ -1220,7 +1253,6 @@ final class TorrentEngineTests: XCTestCase {
         try await sleep(0.5)
         coordinator.fetchAgain([b.id], of: id)
         try await waitUntil("it is asked for") { client.engine.isInSession(id) }
-        client.engine.connectPeer(id, host: "127.0.0.1", port: seeder.port)
         try await waitUntil("it is here a third time") { client.store.task(id)?.state == .completed }
         try assertSameFiles(files, source: content, copy: folder)
 

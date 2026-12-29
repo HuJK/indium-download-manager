@@ -21,6 +21,10 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
     @MainActor var adopted: [UUID: AdoptedTransfer] = [:]
     /// Taken-over entries the user paused (their transfer ends with an error that is not a failure).
     @MainActor var pausingAdopted = Set<UUID>()
+    /// Entries that are paused, while their download still ends, and those of them that are to go on right after.
+    @MainActor private var ending = Set<UUID>(), startWhenEnded = Set<UUID>()
+    /// Entries that were begun since the launch.
+    @MainActor private var begun = Set<UUID>()
     /// Downloads started before there was a task for them (`provisional`, plan section 10 background route).
     @MainActor var provisionals: [UUID: ProvisionalDownload] = [:]
     /// Which entry a provisional download became (`attach`), kept on disk for a relaunch.
@@ -196,7 +200,21 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
     @MainActor
     public func start(_ taskID: UUID) {
         guard let task = store.task(taskID) else { return }
-        enqueue(taskID, task.entries.filter { [.queued, .failed, .paused, .needsForeground, .needsUser].contains($0.state) })
+        let entries = task.entries.filter { [.queued, .failed, .paused, .needsForeground, .needsUser].contains($0.state) }
+        let still = Set(entries.map(\.id)).intersection(ending)
+        startWhenEnded.formUnion(still)
+        store.update(taskID) { task in
+            for i in task.entries.indices where still.contains(task.entries[i].id) { (task.entries[i].state, task.entries[i].error) = (.queued, nil) }
+        }
+        enqueue(taskID, entries.filter { !still.contains($0.id) })
+    }
+
+    /// The download of a paused entry is over, and what it had is kept.
+    @MainActor
+    func ended(_ taskID: UUID, _ entryID: UUID) {
+        ending.remove(entryID)
+        guard startWhenEnded.remove(entryID) != nil else { return }
+        enqueue(taskID, store.task(taskID)?.entries.filter { $0.id == entryID && $0.state == .queued } ?? [])
     }
 
     /// A changed descriptor (plan section 7): files added to a running folder task start at once.
@@ -210,10 +228,14 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
 
     @MainActor
     public func pause(_ taskID: UUID) {
-        let entryIDs = Set(store.task(taskID)?.entries.map(\.id) ?? [])
+        let entries = store.task(taskID)?.entries ?? [], entryIDs = Set(entries.map(\.id))
         waiting[taskID] = nil
+        startWhenEnded.subtract(entryIDs)
+        let going = Set(entries.filter { $0.state == .downloading }.map(\.id))
+        ending.formUnion(going)
+        // At once: the app may end before the downloads have, and they would go on after the next launch.
         store.update(taskID) { task in
-            for i in task.entries.indices where task.entries[i].state == .queued {
+            for i in task.entries.indices where [.queued, .downloading].contains(task.entries[i].state) {
                 task.entries[i].state = .paused
             }
         }
@@ -222,16 +244,17 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
             pausingAdopted.insert(id)
             transfer.cancel()
         }
+        let own = going.subtracting(adopted.keys)
         session.getAllTasks { [weak self] tasks in
             guard let self else { return }
+            let gone = own.subtracting(tasks.compactMap { self.ids($0)?.entry })
+            self.onMain { gone.forEach { self.ended(taskID, $0) } }
             for case let download as URLSessionDownloadTask in tasks {
                 guard let ids = self.ids(download), entryIDs.contains(ids.entry) else { continue }
                 self.lock.withLock { _ = self.pausing.insert(ids.entry) }
                 download.cancel(byProducingResumeData: { data in
                     if let data { try? self.writeResumeData(data, for: ids.entry) }
-                    self.onMain {
-                        self.store.updateEntry(task: taskID, entry: ids.entry) { $0.state = .paused }
-                    }
+                    self.onMain { self.ended(taskID, ids.entry) }
                 })
             }
         }
@@ -297,6 +320,7 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
     func startEntry(task: DownloadTask, entry: TaskEntry) {
         // Its body is coming already: taken over from the proxy, or a provisional download it became.
         guard adopted[entry.id] == nil, !attachments.holds(entry: entry.id) else { return }
+        begun.insert(entry.id)
         if let partial = partialInfo(of: entry.id) {
             return continuePartial(task: task, entry: entry, partial)
         }
@@ -321,22 +345,55 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
 
     /// After a relaunch, entries that were running (or waited for others of their task) when the app last stopped but
     /// have no live URLSession task are restarted (from resume data when there is some). Only entries that were
-    /// at it already at launch are considered, so a download the user starts meanwhile is safe.
+    /// at it already at launch are considered, so a download the user starts meanwhile is safe. The other way round, the system
+    /// stops what is not at work in the app: the app ended just as it was paused, put back into the queue, or removed.
     @MainActor
     private func reconcile() {
         func wasRunning(_ entry: TaskEntry) -> Bool { [.downloading, .queued].contains(entry.state) }
         var candidates = Set<UUID>()
-        for task in store.allTasks where task.engine.id == ref.id && task.runsOnEngine && !task.isWaitingInQueue {
+        for task in store.allTasks where task.engine.id == ref.id && task.runsOnEngine && task.goesOnAfterLaunch {
             candidates.formUnion(task.entries.filter(wasRunning).map(\.id))
         }
-        guard !candidates.isEmpty else { return }
         session.getAllTasks { [weak self] tasks in
             let live = Set(tasks.compactMap { self?.ids($0)?.entry })
             self?.onMain {
                 guard let self else { return }
-                for task in self.store.allTasks where task.engine.id == self.ref.id {
-                    self.enqueue(task.id, task.entries.filter { wasRunning($0) && candidates.contains($0.id) && !live.contains($0.id) })
+                for case let download as URLSessionDownloadTask in tasks {
+                    guard let ids = self.ids(download), !self.isAtWork(ids.entry) else { continue }
+                    self.lock.withLock { _ = self.pausing.insert(ids.entry) }
+                    download.cancel(byProducingResumeData: { [weak self] data in
+                        self?.onMain {
+                            guard let self, let data, self.store.taskID(holding: ids.entry) != nil, !self.begun.contains(ids.entry) else { return }
+                            try? self.writeResumeData(data, for: ids.entry)
+                        }
+                    })
                 }
+                for task in self.store.allTasks where task.engine.id == self.ref.id {
+                    self.enqueue(task.id, task.entries.filter { wasRunning($0) && candidates.contains($0.id) && !live.contains($0.id) && !self.begun.contains($0.id) })
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func isAtWork(_ entryID: UUID) -> Bool {
+        guard let task = store.taskID(holding: entryID).flatMap({ store.task($0) }), owns(task.id), !task.isWaitingInQueue else { return false }
+        return task.entries.contains { $0.id == entryID && [.downloading, .queued].contains($0.state) }
+    }
+
+    /// The user closed the app, and the system ended its downloads with it. One that was at work tries again, from where it was;
+    /// `reconcile` may have begun it from the start by now.
+    @MainActor
+    private func wentWithTheApp(_ ids: (task: UUID, entry: UUID)) {
+        guard owns(ids.task), store.task(ids.task)?.goesOnAfterLaunch == true else { return }
+        let hasMore = FileManager.default.fileExists(atPath: layout.resumeDataFile(for: ids.entry).path)
+        session.getAllTasks { [weak self] tasks in
+            let anew = tasks.filter { self?.ids($0)?.entry == ids.entry && $0.state == .running }
+            guard hasMore || anew.isEmpty else { return }
+            anew.forEach { $0.cancel() }
+            self?.onMain {
+                guard let self, let task = self.store.task(ids.task), task.goesOnAfterLaunch else { return }
+                self.enqueue(ids.task, task.entries.filter { $0.id == ids.entry && [.downloading, .queued].contains($0.state) })
             }
         }
     }
@@ -392,7 +449,7 @@ extension URLSessionEngine: URLSessionDownloadDelegate {
             store.updateEntry(task: ids.task, entry: ids.entry) {
                 $0.receivedBytes = offset + totalBytesWritten
                 if totalBytesExpectedToWrite > 0 { $0.expectedBytes = offset + totalBytesExpectedToWrite }
-                if $0.state != .downloading { $0.state = .downloading }
+                if $0.state == .queued { $0.state = .downloading }
             }
         }
     }
@@ -459,7 +516,7 @@ extension URLSessionEngine: URLSessionDownloadDelegate {
         onMain { [weak self] in
             guard let self else { return }
             if forceQuit {
-                self.store.updateEntry(task: self.current(ids).task, entry: ids.entry) { $0.state = .paused }
+                self.wentWithTheApp(self.current(ids))
             } else if error.code != NSURLErrorCancelled {
                 self.fail(ids, error.localizedDescription)
             }
