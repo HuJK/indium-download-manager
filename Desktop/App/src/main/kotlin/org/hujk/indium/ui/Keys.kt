@@ -64,7 +64,7 @@ class Keys {
     private var list: ((KeyEvent) -> Boolean)? = null
     /** What the user writes while a field is about to open, or has just opened and does not hear every key yet. */
     private class Early {
-        val until = System.nanoTime() + 5_000_000_000
+        val until = System.nanoTime() + 30_000_000_000
         /** So many letters less of what the field has already, and then this. */
         var cut = 0
         val text = StringBuilder()
@@ -72,9 +72,12 @@ class Keys {
         var isThere = false
     }
     private var early: Early? = null
-        get() = field?.takeIf { System.nanoTime() < it.until }
+        // (What is asked for may never come. Once it is there, nothing of this is lost, however slow all is.)
+        get() = field?.takeIf { it.isThere || System.nanoTime() < it.until }
     /** How to write in the fields that something opens with: so many letters less, and then this. */
     internal val fields = mutableMapOf<FocusRequester, (Int, String) -> Unit>()
+    /** The one of them that hears the keys. */
+    internal var focused: FocusRequester? = null
     /** The field that is written in is left. */
     private var leave: () -> Unit = {}
 
@@ -119,25 +122,29 @@ class Keys {
     suspend fun giveTo(field: FocusRequester?) {
         val early = early
         early?.isThere = true
-        var isAsked = false
-        while (field != null && early != null && early === this.early) {
-            // (It says how only when all of what has opened is there.)
-            val write = fields[field]
-            if (write != null && (early.cut > 0 || early.text.isNotEmpty())) {
-                val (cut, text) = early.cut to early.text.toString()
-                early.cut = 0
-                early.text.clear()
-                write(cut, text)
-            } else if (isAsked) break // All that came since is written: from now on it hears the keys itself.
-            else if (write != null) {
-                field.requestFocus()
-                isAsked = true
+        var asked = 0L
+        try {
+            while (field != null && early != null && early === this.early) {
+                // (It says how only when all of what has opened is there.)
+                val write = fields[field]
+                if (write != null && (early.cut > 0 || early.text.isNotEmpty())) {
+                    val (cut, text) = early.cut to early.text.toString()
+                    early.cut = 0
+                    early.text.clear()
+                    write(cut, text)
+                } else if (asked != 0L && (focused === field || System.nanoTime() - asked > 5_000_000_000)) {
+                    break // All that came since is written, and from now on it hears the keys itself.
+                } else if (write != null && asked == 0L) {
+                    field.requestFocus()
+                    asked = System.nanoTime()
+                }
+                // A field goes on from what it has drawn, and has the focus a while after it was asked for.
+                repeat(2) { withFrameNanos {} }
             }
-            // A field goes on from what it has drawn, and not at once when it is asked to.
-            repeat(2) { withFrameNanos {} }
+        } finally {
+            if (early === this.early) this.early = null
         }
-        this.early = null
-        if (!isAsked) field?.requestFocus()
+        if (asked == 0L) field?.requestFocus()
     }
 
     /** Escape closes what was opened last: a menu, a question, a sheet. Compose has its window tell it of the key, and the window library

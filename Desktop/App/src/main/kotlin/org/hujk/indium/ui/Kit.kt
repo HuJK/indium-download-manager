@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -238,11 +240,19 @@ fun ToggleRow(title: String, isOn: Boolean, enabled: Boolean = true, onChange: (
 
 // MARK: Text the user writes
 
+/** What stands in a field now, also before it is drawn, and how to change it. */
+class Written(private val field: MutableState<TextFieldValue>, private val change: (TextFieldValue) -> Unit) {
+    val now get() = field.value
+    operator fun component1() = field.value
+    operator fun component2() = change
+}
+
 /** What is written here goes to Swift, and comes back a little later: what the user wrote meanwhile stays.
  *  @param isPicked all of it is picked at first, to write something else. */
 @Composable
-fun rememberWritten(value: String, isPicked: Boolean, send: (String) -> Unit): Pair<TextFieldValue, (TextFieldValue) -> Unit> {
-    var field by remember { mutableStateOf(TextFieldValue(value, if (isPicked) TextRange(0, value.length) else TextRange(value.length))) }
+fun rememberWritten(value: String, isPicked: Boolean, send: (String) -> Unit): Written {
+    val state = remember { mutableStateOf(TextFieldValue(value, if (isPicked) TextRange(0, value.length) else TextRange(value.length))) }
+    var field by state
     val onTheWay = remember { ArrayDeque<String>() }
     val first = remember { arrayOf<String?>(value) }
     LaunchedEffect(value) {
@@ -254,7 +264,7 @@ fun rememberWritten(value: String, isPicked: Boolean, send: (String) -> Unit): P
             field = TextFieldValue(value, TextRange(value.length))
         }
     }
-    return field to { new ->
+    return Written(state) { new ->
         if (new.text != field.text) {
             onTheWay.addLast(new.text)
             send(new.text)
@@ -266,11 +276,12 @@ fun rememberWritten(value: String, isPicked: Boolean, send: (String) -> Unit): P
 @Composable
 fun Field(value: String, says: String, modifier: Modifier = Modifier, hint: String = "", align: TextAlign = TextAlign.Start, lines: IntRange = 1..1, focus: FocusRequester? = null,
           isSecret: Boolean = false, isCode: Boolean = false, enabled: Boolean = true, onEnter: (() -> Unit)? = null, onChange: (String) -> Unit) {
-    val (field, change) = rememberWritten(value, focus != null, onChange)
+    val written = rememberWritten(value, focus != null, onChange)
+    val (field, change) = written
+    val keys = LocalKeys.current
     if (focus != null) {
-        val keys = LocalKeys.current
         val write by rememberUpdatedState { cut: Int, text: String ->
-            var (has, from, to) = Triple(field.text, field.selection.min, field.selection.max)
+            var (has, from, to) = written.now.run { Triple(this.text, selection.min, selection.max) }
             repeat(cut) {
                 if (from == to && from > 0) from = has.offsetByCodePoints(from, -1)
                 has = has.removeRange(from, to)
@@ -283,12 +294,13 @@ fun Field(value: String, says: String, modifier: Modifier = Modifier, hint: Stri
             onDispose { keys.fields.remove(focus) }
         }
     }
+    val hears = if (focus == null) Modifier else Modifier.onFocusChanged { if (it.isFocused) keys.focused = focus else if (keys.focused === focus) keys.focused = null }
     val held = remember { Held() }
     val enter = if (onEnter == null) Modifier else Modifier.onPreviewKeyEvent { event ->
         val repeats = held.repeats(event)
         (event.key == Key.Enter && event.type == KeyEventType.KeyDown).also { if (it && !repeats) onEnter() }
     }
-    BasicTextField(field, change, modifier.then(if (focus != null) Modifier.focusRequester(focus) else Modifier).then(enter).semantics { contentDescription = says },
+    BasicTextField(field, change, modifier.then(hears).then(if (focus != null) Modifier.focusRequester(focus) else Modifier).then(enter).semantics { contentDescription = says },
         enabled = enabled, visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
         textStyle = (if (isCode) Fonts.mono else Fonts.body).copy(color = if (enabled) Colors.text else Colors.second, textAlign = align), singleLine = lines.last == 1, minLines = lines.first, maxLines = lines.last, cursorBrush = SolidColor(Colors.accent)) { inner ->
         Box(contentAlignment = if (align == TextAlign.End) Alignment.TopEnd else Alignment.TopStart) {
