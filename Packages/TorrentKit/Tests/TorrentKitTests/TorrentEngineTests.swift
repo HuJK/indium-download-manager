@@ -313,7 +313,6 @@ final class TorrentEngineTests: XCTestCase {
         try assertSameFiles(sizes, source: content, copy: client.layout.downloadsRoot.appendingPathComponent("Play"))
     }
 
-    /// Somewhere else in the file: nobody waits for what was wanted before.
     /// A file of these megabytes that no two parts of are the same.
     private func film(megabytes: Int) throws -> (URL, Data) {
         var bytes = Data(count: megabytes << 20)
@@ -349,6 +348,7 @@ final class TorrentEngineTests: XCTestCase {
         XCTAssertTrue(try Data(contentsOf: client.layout.downloadsRoot.appendingPathComponent("film.bin")) == bytes)
     }
 
+    /// Somewhere else in the file: nobody waits for what was wanted before.
     func testAJumpDoesNotWaitForWhatWasWantedBefore() async throws {
         let (content, bytes) = try film(megabytes: 160)
         let seeder = try await startSeeder(content: content, uploadLimit: 4 << 20)
