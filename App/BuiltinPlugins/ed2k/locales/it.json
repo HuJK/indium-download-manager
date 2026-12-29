@@ -20,5 +20,10 @@
       "title": "Kad",
       "description": "Trova fonti senza un server. Le modifiche valgono dal prossimo avvio del motore."
     }
+  },
+  "taskInfo": {
+    "connection": {
+      "title": "Connessioni"
+    }
   }
 }

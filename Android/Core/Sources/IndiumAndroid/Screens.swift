@@ -21,16 +21,13 @@ struct TaskLine: Encodable {
         id = task.id.uuidString
         title = task.title
         state = task.state.rawValue
-        stateText = task.state.label
+        stateText = model.stateText(of: task)
         isFolder = task.kind == .folder
-        fraction = task.state == .completed ? nil : task.fractionCompleted
-        let isStarting = task.state == .downloading && task.receivedBytes == 0 && task.expectedBytes == nil
-        let phase = isStarting ? model.store.liveProgress[task.id]?.phase.flatMap { $0.isEmpty ? nil : $0 } : nil
-        let received = Bytes.string(task.receivedBytes)
-        var words = [phase ?? task.expectedBytes.map { task.state == .completed ? Bytes.string($0) : "\(received) / \(Bytes.string($0))" } ?? received]
+        fraction = AppModel.bar(of: task)
+        var words = [model.amountText(of: task)].filter { !$0.isEmpty }
         if isFolder { words.append(L("\(count: task.entries.count) files")) }
         detail = words.joined(separator: " \u{00B7} ")
-        rate = phase == nil ? model.rateText([task]) : nil
+        rate = model.rateText([task])
         trouble = [.failed, .needsUser].contains(task.state) ? task.trouble : nil
         engine = EngineLine(task.engine)
         actions = task.state == .seeding ? ["stopSeeding"] : task.isActive ? ["pause"]
@@ -44,21 +41,6 @@ struct EngineLine: Encodable {
     /// It goes on in the background.
     var background: Bool
     init(_ engine: EngineRef) { (name, background) = (engine.displayName, engine.backgroundCapable) }
-}
-
-extension TaskState {
-    var label: String {
-        switch self {
-        case .queued: L("Queued")
-        case .downloading: L("Downloading")
-        case .paused: L("Paused")
-        case .needsForeground: L("Paused - Needs the App Open")
-        case .seeding: L("Seeding")
-        case .completed: L("Done")
-        case .failed: L("Failed")
-        case .needsUser: L("Needs You")
-        }
-    }
 }
 
 /// The three pages, and what lies over them.
@@ -113,14 +95,17 @@ struct FileLine: Encodable {
     var fraction: Double?
     /// Where it is, once there is something.
     var place: String?
-    var canChange, canPlay, isAll: Bool
+    var canChange, canDelete, canFetchAgain, canPlay, isAll: Bool
+    /// Whether the user wants it before the others; nil: that makes no difference.
+    var isFirst: Bool?
     var facts: [Fact]
 
     @MainActor
     init(_ item: TaskFiles.Item, of owner: UUID, _ model: AppModel) {
         (id, name, path, task, isFolder) = (item.id, item.name, item.path, owner.uuidString, item.isFolder)
         place = model.place(of: item, in: owner)?.path
-        canChange = model.canChange(item, in: owner)
+        (canChange, canDelete, canFetchAgain) = (model.canChange(item, in: owner), model.canDelete(item, in: owner), model.canFetchAgain(item, in: owner))
+        isFirst = model.isFirst(item, in: owner)
         canPlay = model.canPlay(item)
         isAll = model.isAll(item, of: owner)
         facts = [Fact(L("Name"), item.name)]
@@ -184,16 +169,13 @@ struct TaskScreen: Encodable {
         }
         title = it.title
         line = TaskLine(it, model)
-        facts = [Fact(L("Status"), it.state.label)]
-        if let phase = model.store.liveProgress[id]?.phase, !phase.isEmpty, it.state == .downloading { facts.append(Fact(L("Stage"), phase)) }
-        if let rate = model.rateText([it]) { facts.append(Fact(L("Speed"), rate)) }
-        if let connection = model.connection(of: it) { facts.append(Fact(L("Connections"), connection)) }
+        facts = model.facts(of: it).map { Fact($0.title, $0.value) }
         facts += [Fact(L("Engine"), it.engine.displayName), Fact(L("Type"), it.kind == .file ? L("File") : it.kind == .folder ? L("Folder") : L("Decided when done"))]
         if let plugin = it.source.pluginID { facts.append(Fact(L("From Plug-in"), model.plugins.plugin(plugin)?.manifest.name ?? plugin)) }
         if let origin = it.source.originURL { facts.append(Fact(L("From Address"), LinkText.text(of: origin))) }
         facts.append(Fact(L("Created"), bridge.text(of: it.createdAt)))
         subtasks = model.store.subtasks(of: id).map { TaskLine($0, model) }
-        top = writer.write(bridge.groups(above: it))
+        top = writer.write(bridge.groups(above: it) + [bridge.progress(of: it)])
         bottom = writer.write(bridge.groups(below: it))
     }
 }

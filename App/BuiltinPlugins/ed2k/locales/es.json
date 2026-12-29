@@ -20,5 +20,10 @@
       "title": "Kad",
       "description": "Encuentra fuentes sin servidor. Los cambios se aplican la próxima vez que se inicie el motor."
     }
+  },
+  "taskInfo": {
+    "connection": {
+      "title": "Conexiones"
+    }
   }
 }

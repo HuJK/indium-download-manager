@@ -2,9 +2,10 @@
 # is asked for at once and in its order (indium_hurry.hpp).
 replace "${LT_AT}include/libtorrent/torrent.hpp" 1 'indium_hurried()' \
     's/(\t\tint num_time_critical_pieces\(\) const\n)/\t\tstd::vector<time_critical_piece> const& indium_hurried() const { return m_time_critical_pieces; }\n$1/'
-# Who did not answer three times is not asked again, until this is called (ltb_torrent_try_peers_again).
-replace "${LT_AT}include/libtorrent/torrent.hpp" 1 'indium_try_peers_again()' \
-    's/(\t\tvoid clear_failcount\(torrent_peer\* p\);\n)/$1\t\tvoid indium_try_peers_again() { if (m_peer_list) for (auto p : *m_peer_list) clear_failcount(p); }\n/'
+# Who did not answer three times, or sent a wrong piece, is not asked again, until this is called (ltb_torrent_try_peers_again).
+# (31 is the most: whoever has it is no candidate, banned or not, so libtorrent keeps the right number of them.)
+replace "${LT_AT}include/libtorrent/torrent.hpp" 1 'indium_forgive_all()' \
+    's/(\t\tvoid clear_failcount\(torrent_peer\* p\);\n)/$1\t\tvoid indium_forgive_all()\n\t\t{\n\t\t\tif (m_peer_list) for (auto p : *m_peer_list)\n\t\t\t{\n\t\t\t\tm_peer_list->set_failcount(p, 31);\n\t\t\t\tp->banned = false;\n\t\t\t\tclear_failcount(p);\n\t\t\t}\n\t\t\tfor (auto\& w : m_web_seeds) if (w.peer_info.banned) w.peer_info.banned = w.disabled = false;\n\t\t}\n/'
 replace "${LT_AT}src/request_blocks.cpp" 3 'indium_' 's/(#include "libtorrent\/request_blocks.hpp"\n)/$1#include "indium_hurry.hpp"\n/;
     s/(\t\t\t- int\(c\.request_queue\(\)\.size\(\)\));\n/$1 + indium_taken_back(c);\n/;
     s/(\t\tpiece_picker& p = t\.picker\(\);\n)/$1\t\tif (time_critical_mode && !c.has_peer_choked()\n\t\t\t&& (num_requests -= indium_request_hurried(t, c, num_requests)) <= 0)\n\t\t{\n\t\t\tc.set_endgame(false);\n\t\t\treturn true;\n\t\t}\n/'
@@ -22,3 +23,12 @@ replace "${LT_AT}src/posix_storage.cpp" 1 'f.close()' \
 # A piece whose write failed is not finished, and what its check says is of no interest: libtorrent looks at that only after it has given up for
 # what the check could not read, so that no write was tried again.
 replace "${LT_AT}src/torrent.cpp" 1 'cannot be read either' 's/\t\tif \(disk_error\) (handle_disk_error\("piece_verified", error\);\n)/\t\t\/\/ What could not be written cannot be read either: the write has told of it.\n\t\tif (disk_error && (!has_picker() || m_picker->is_piece_finished(piece))) $1/'
+# uTP. What came while the computer was busy for a moment is lost when the socket has no more room: Windows gives it 64 KB, some 44 packets, Linux not
+# much more. (Not for TCP, whose room the systems see to themselves as long as nobody sets it.)
+replace "${LT_AT}src/session_impl.cpp" 1 'udp::socket::receive_buffer_size(1 << 20)' \
+    's/(\t\tset_socket_buffer_size\(ret->udp_sock->sock, m_settings, err\);\n)/$1\t\terror_code indium_room;\n\t\tret->udp_sock->sock.set_option(udp::socket::receive_buffer_size(1 << 20), indium_room);\n/'
+# Who has sent the same packet three times in vain takes the connection for dead, and did not say so. Who downloads has nothing to send and noticed it only
+# with the next keep-alive, a minute later: the download stood still. Now they are told, and who hears nothing asks after 5 seconds.
+replace "${LT_AT}src/utp_stream.cpp" 2 'send_reset(m_ack_nr)' \
+    's/(\t+)(m_error = boost::asio::error::timed_out;\n)/$1if (state() == state_t::connected) send_reset(m_ack_nr);\n$1$2/g'
+replace "${LT_AT}src/peer_connection.cpp" 1 '(m_snubbed ? 5 :' 's/(\t\tif \(total_seconds\(d\) < )(timeout\(\) \/ 2)\) return;\n/$1(m_snubbed ? 5 : $2)) return;\n/'

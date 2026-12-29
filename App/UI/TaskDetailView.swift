@@ -35,17 +35,13 @@ struct TaskDetailView: View {
                     } header: {
                         Text("Needs You")
                     } footer: {
-                        // Not an engine of the app's own.
-                        let asker = prompt.plugin.hasPrefix("builtin/") ? nil : L("Asked by the plug-in \"\(model.plugins.plugin(prompt.plugin)?.manifest.name ?? prompt.plugin)\"")
-                        Text([prompt.message, asker].compactMap { $0 }.joined(separator: "\n"))
+                        Text([prompt.message, model.asker(of: prompt)].compactMap { $0 }.joined(separator: "\n"))
                     }
                 }
+                TaskProgressSection(task: task)
                 FileListSection(owner: task.id, editMode: $editMode)
                 Section("Details") {
-                    LabeledContent("Status", value: task.state.label)
-                    if let phase = model.store.liveProgress[task.id]?.phase, !phase.isEmpty, task.state == .downloading { LabeledContent("Stage", value: phase) }
-                    if let rate = model.rateText([task]) { LabeledContent("Speed", value: rate) }
-                    if let connection = model.connection(of: task) { LabeledContent("Connections", value: connection) }
+                    ForEach(model.facts(of: task), id: \.title) { LabeledContent($0.title, value: $0.value) }
                     LabeledContent("Engine") { EngineBadge(engine: task.engine) }
                     LabeledContent("Type", value: task.kind.label)
                     if let plugin = task.source.pluginID {
@@ -55,9 +51,9 @@ struct TaskDetailView: View {
                         LabeledContent("From Address") { Text(LinkText.text(of: origin)).lineLimit(2).textSelection(.enabled) }
                     }
                     LabeledContent("Created", value: task.createdAt.formatted(date: .abbreviated, time: .shortened))
+                    ForEach(model.links(of: task), id: \.title) { link in ShareLink(item: link.link) { Label(L("Share \(link.title)"), systemImage: "link") } }
                     if task.canMove { TaskFolderRow(task: task) }
                 }
-                if task.engine.id == EngineRef.webMSE.id { RecordingSection(task: task) }
                 // A daemon's handle (plan section 7): it adds files without asking; the user can take it back.
                 if let manager = task.managedBy {
                     Section {
@@ -65,19 +61,6 @@ struct TaskDetailView: View {
                         Button("Take Back Control", role: .destructive) { model.releaseHandle(of: task.id) }
                     } footer: {
                         Text("If you take back control, the task stays and the plug-in can't touch it any more.")
-                    }
-                }
-                #if HAS_BITTORRENT
-                if task.engine.id == EngineRef.libtorrent.id, let torrents = model.torrentEngine {
-                    TorrentSection(task: task, engine: torrents)
-                }
-                #endif
-                // The options and actions the task's engine declares (plan section 6); changes go to
-                // the engine as an update, and are kept for its next start.
-                if let plugin = model.plugins.plugin(task.engine.id) {
-                    PluginFieldsSection(fields: plugin.manifest.fields(.taskOptions),
-                                        values: task.descriptor?.options ?? [:]) { field, value in
-                        model.coordinator.update(task.id, .options([field.name: value]))
                     }
                 }
                 let children = model.store.subtasks(of: task.id)
@@ -108,6 +91,7 @@ struct TaskDetailView: View {
 }
 
 private struct SubtaskRow: View {
+    @Environment(AppModel.self) private var model
     let task: DownloadTask
 
     var body: some View {
@@ -117,10 +101,10 @@ private struct SubtaskRow: View {
                 Spacer()
                 EngineBadge(engine: task.engine)
             }
-            if task.state != .completed, let done = task.fractionCompleted { ProgressView(value: done) }
+            if let done = AppModel.bar(of: task) { ProgressView(value: done) }
             HStack {
-                Text(task.state.label).foregroundStyle(task.state.color)
-                Text(Bytes.string(task.receivedBytes))
+                Text(model.stateText(of: task)).foregroundStyle(task.state.color)
+                Text(model.amountText(of: task))
                 if let error = task.entries.lazy.compactMap(\.error).first { Text(error).foregroundStyle(.red).lineLimit(1) }
             }
             .font(.caption)
@@ -152,5 +136,56 @@ extension View {
             case .folder(let id, let folder): FileFolderView(owner: id, folder: folder)
             }
         }
+    }
+}
+
+/// How far the task is, and a button for its own fields.
+private struct TaskProgressSection: View {
+    @Environment(AppModel.self) private var model
+    let task: DownloadTask
+    @State private var showsOptions = false
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(model.stateText(of: task)).foregroundStyle(task.state.color)
+                    Spacer()
+                    if !model.options(of: task).isEmpty {
+                        Button("Task Options", systemImage: "gearshape") { showsOptions = true }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                    }
+                }
+                if let done = AppModel.bar(of: task) { ProgressView(value: done) }
+                Text([model.amountText(of: task), model.rateText([task]) ?? ""].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+        .sheet(isPresented: $showsOptions) { TaskOptionsView(taskID: task.id) }
+    }
+}
+
+/// What the task's engine declares for the user (`taskOptions`): what is changed goes to it at once.
+private struct TaskOptionsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let taskID: UUID
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let task = model.store.task(taskID) {
+                    let all = model.options(of: task)
+                    PluginFieldsSection(fields: all.map(\.field), values: task.descriptor?.options ?? [:], disabled: Set(all.filter { !$0.isEnabled }.map(\.field.name)), isLive: true) { model.use($0, $1, of: taskID) }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Task Options")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .showsEnginePages()
+        #if os(macOS)
+        .frame(width: 460, height: 420)
+        #endif
     }
 }

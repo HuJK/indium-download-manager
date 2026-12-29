@@ -114,6 +114,17 @@ final class RecordingSession {
     }
 }
 
+/// A web page that an engine works with, for the user to look at.
+struct EnginePage: Identifiable {
+    let id = UUID()
+    let title: String
+    let page: any RecordablePage
+    /// Said when it opens, with its heading.
+    let about: String, note: String
+    /// The user has closed it.
+    let gone: @MainActor () -> Void
+}
+
 /// `builtin/webmse`: MSE recording. A task holds the page itself; what its player loads goes into an MP4 as it comes
 /// (`RecordedFile`), one per media source: an ad and the video after it are two files of the task, and play while they
 /// grow. The page cannot be opened again where it was, so after the app was ended only what is there can still be saved.
@@ -126,6 +137,8 @@ final class RecordingEngine: ForegroundOnlyEngine {
     private let store: TaskStore
     private let layout: StorageLayout
     private weak var coordinator: TaskCoordinator?
+    /// Shows the user the page of a recording.
+    var show: ((EnginePage) -> Void)?
     private var sessions: [UUID: RecordingSession] = [:]
     private var saving: [UUID: Task<Void, Never>] = [:]
     /// The films of the files that are not in their place yet.
@@ -148,7 +161,32 @@ final class RecordingEngine: ForegroundOnlyEngine {
     var root: URL { layout.stagingDir.appendingPathComponent("recordings", isDirectory: true) }
 
     func session(_ taskID: UUID) -> RecordingSession? { sessions[taskID] }
-    func isSaving(_ taskID: UUID) -> Bool { saving[taskID] != nil }
+
+    // MARK: The task's own fields (`EngineDeclaration.webMSE`)
+
+    /// What the buttons are for now: the page while there is one, and saving as long as there is something to save.
+    private func tellFields(_ taskID: UUID) {
+        let session = sessions[taskID], saves = saving[taskID] == nil && (session != nil || hasLeft(taskID))
+        let title = session == nil ? L("Save What Was Received as Video") : session?.missing.isEmpty == false ? L("Save Anyway") : L("Stop Here and Save as Video")
+        coordinator?.engine(taskID, fields: ["page": FieldChange(state: FieldState(shown: session != nil)), "finish": FieldChange(state: FieldState(shown: saves, title: title))])
+    }
+
+    func update(_ taskID: UUID, _ message: EngineUpdate) {
+        guard case .action(let name) = message else { return }
+        if name == "finish" { return finish(taskID) }
+        guard name == "page", let session = sessions[taskID] else { return }
+        show?(EnginePage(title: store.task(taskID)?.title ?? "", page: session.page, about: L("For Debugging"),
+                         note: L("This is the player the engine downloads the video with. You can close this screen at any time; the download goes on.\n\nTake care that the web page inside does not change to another one, for example through a link or its previous page: the player would be gone and the download broken.\n\nIf the video has stopped and does not go on by itself, press Play here and the download goes on. Please also report what happened."),
+                         gone: { [weak session] in session?.park() }))
+    }
+
+    /// How far it is: seconds are what counts here.
+    private func info(_ session: RecordingSession) -> [String: JSONValue] {
+        let recorded = RecordingRange.time(session.recorded)
+        return ["recorded": .string(session.duration > 0 ? "\(recorded) / \(RecordingRange.time(session.duration))" : recorded),
+                "missing": .string(session.missing.map(Self.time).joined(separator: ", "))]
+    }
+
     /// The page is gone, what it brought is still here.
     func hasLeft(_ taskID: UUID) -> Bool {
         guard let task = store.task(taskID), task.state != .completed, sessions[taskID] == nil, let folder = folder(task) else { return false }
@@ -169,6 +207,8 @@ final class RecordingEngine: ForegroundOnlyEngine {
         session.park()
         page.web?.runsUnseen()
         page.web?.swipesBack(false) // from the edge it would take the video away
+        coordinator?.engine(message.taskID, stages: [TaskStage(id: "record", title: L("Recording"), weight: 95), TaskStage(id: "save", title: L("Saving as video..."), weight: 5)])
+        tellFields(message.taskID)
         recorder.accept(session, RecordingRange(message.descriptor.options))
     }
 
@@ -193,7 +233,7 @@ final class RecordingEngine: ForegroundOnlyEngine {
             if source.ended, session.recorder.sources.values.contains(where: { $0.number != source.number && !$0.ended && $0.bytes > 0 }) { finish(source.file, id, entry.id, session) }
         }
         guard let now = store.task(session.taskID) else { return }
-        coordinator?.engine(session.taskID, progress: EngineProgress(receivedBytes: now.receivedBytes, expectedBytes: now.expectedBytes, isEstimate: now.entries.contains { $0.isEstimate == true }))
+        coordinator?.engine(session.taskID, progress: EngineProgress(stage: "record", receivedBytes: now.receivedBytes, expectedBytes: now.expectedBytes, isEstimate: now.entries.contains { $0.isEstimate == true }, info: info(session)))
     }
 
     /// Every media source is a file of the task, once there is a second of it: the first one takes the place the task began with.
@@ -290,6 +330,7 @@ final class RecordingEngine: ForegroundOnlyEngine {
         set(taskID, .downloading)
         if !session.missing.isEmpty { session.again() }
         session.recorder.play()
+        tellFields(taskID)
     }
 
     func pause(_ taskID: UUID) {
@@ -326,6 +367,8 @@ final class RecordingEngine: ForegroundOnlyEngine {
         if let session { list(session) }
         sessions.removeValue(forKey: taskID)?.end()
         set(taskID, .downloading)
+        coordinator?.engine(taskID, progress: EngineProgress(stage: "save", receivedBytes: nil))
+        defer { tellFields(taskID) }
         saving[taskID] = Task { [weak self] in
             await session?.recorder.close()
             let result = await Task.detached { Result { try Self.finishAll(folder) } }.value
@@ -338,6 +381,7 @@ final class RecordingEngine: ForegroundOnlyEngine {
             case .failure(let error):
                 set(taskID, .failed, error.localizedDescription)
             }
+            tellFields(taskID)
         }
     }
 
@@ -387,6 +431,8 @@ final class RecordingEngine: ForegroundOnlyEngine {
     /// It is not whole. The page stays, for another try.
     func lacks(_ session: RecordingSession) {
         set(session.taskID, .needsUser, L("Missing: \(session.missing.prefix(3).map(Self.time).joined(separator: ", ") + (session.missing.count > 3 ? "..." : ""))"))
+        coordinator?.engine(session.taskID, progress: EngineProgress(receivedBytes: store.task(session.taskID)?.receivedBytes, info: info(session)))
+        tellFields(session.taskID)
     }
 
     static func time(_ part: Range<Double>) -> String { RecordingRange.time(part.lowerBound) + "-" + RecordingRange.time(part.upperBound) }
@@ -394,12 +440,14 @@ final class RecordingEngine: ForegroundOnlyEngine {
     func failed(_ taskID: UUID, _ reason: String) {
         sessions.removeValue(forKey: taskID)?.end()
         set(taskID, .failed, reason)
+        tellFields(taskID)
     }
 
     /// The page is no more (the app was ended, WebKit's process died): what is there can be saved.
     func pageGone(_ taskID: UUID) {
         sessions.removeValue(forKey: taskID)?.end()
         set(taskID, .needsUser, L("The page is closed, so capturing can't go on"))
+        tellFields(taskID)
     }
 
     /// The page's web process died.

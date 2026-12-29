@@ -20,5 +20,10 @@
       "title": "Kad",
       "description": "Trouve des sources sans serveur. Une modification prend effet au prochain démarrage du moteur."
     }
+  },
+  "taskInfo": {
+    "connection": {
+      "title": "Connexions"
+    }
   }
 }

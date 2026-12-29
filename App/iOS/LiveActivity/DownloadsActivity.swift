@@ -27,10 +27,8 @@ struct DownloadsActivityAttributes: ActivityAttributes {
         /// Nil while anything runs or waits for its turn.
         var outcome: Outcome?
 
-        var fraction: Double? {
-            guard let expectedBytes, expectedBytes > 0 else { return nil }
-            return min(1, Double(receivedBytes) / Double(expectedBytes))
-        }
+        /// All of the work, with what comes after the download; nil while nobody knows.
+        var fraction: Double?
     }
 }
 

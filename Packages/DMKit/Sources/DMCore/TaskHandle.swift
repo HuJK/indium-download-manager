@@ -56,11 +56,17 @@ public protocol TaskHandle: AnyObject, Sendable {
     var note: String? { get }
     /// Better names than the request's, learned since (a page's title came late); nil: none.
     var names: TaskNames? { get }
+    /// More fields for the new-task window; their values are the task's options.
+    @MainActor var fields: [PluginField] { get }
     /// Nobody took it: the thing goes on as if it had never been offered. Once an engine took it (which
     /// it does within `start`), this and `discard` do nothing.
     func release()
     /// There is a task, but its engine does without (another one was picked, which asks the server again).
     func discard()
+}
+
+extension TaskHandle {
+    @MainActor public var fields: [PluginField] { [] }
 }
 
 /// Behind it is a program that is still running (a Gopeed extension's `blob:` address): nothing of it is written

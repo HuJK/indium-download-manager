@@ -52,9 +52,7 @@ fun Details(task: DetailsScreen) = Box(Modifier.fillMaxSize()) {
             if (task.folder.isEmpty()) {
                 Gap(18.dp)
                 Head(t("Details"))
-                Line(t("Status")) { Value(task.status) }
-                task.phase?.let { Line(t("Stage")) { Value(it) } }
-                task.rate?.let { Line(t("Speed")) { Value(it) } }
+                for (fact in task.says) Line(fact.title) { Value(fact.value) }
                 Line(t("Engine")) { EngineBadge(task.engine, task.background) }
                 for (fact in task.facts) Line(fact.title) { Value(fact.value) }
                 task.saveIn?.let { place -> Line(t("Save In")) { PlaceChooser(place) { Core.send("saveTaskIn", "task" to task.task, *it) } } }
@@ -119,10 +117,14 @@ private fun FileRow(task: String, file: FileLine, onRename: () -> Unit, onDetail
             MenuEntry(t("Open"), file.place != null, onClick = send("openFile")),
             MenuEntry(t("Show in File Explorer"), file.place != null, onClick = send("revealFile")),
             menuLine,
+            *listOfNotNull(
+                file.isFirst?.let { first -> MenuEntry(t(if (first) "Don't Download First" else "Download First")) { Core.send("fileFirst", "task" to task, "path" to file.path, "item" to file.id, "on" to !first) } },
+                if (file.canFetchAgain) MenuEntry(t("Download Again"), onClick = send("fetchAgain")) else null,
+            ).toTypedArray(),
             MenuEntry(t("Rename"), file.canChange, onClick = onRename),
             MenuEntry(t("Details"), onClick = onDetails),
             menuLine,
-            MenuEntry(t("Delete"), file.canChange, isBad = true, onClick = send("deleteFile")),
+            MenuEntry(t("Delete"), file.canDelete, isBad = true, onClick = send("deleteFile")),
         ))
     }
 }

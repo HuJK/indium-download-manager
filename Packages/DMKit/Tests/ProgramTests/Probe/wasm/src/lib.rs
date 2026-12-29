@@ -155,7 +155,7 @@ fn file(name: &str, request: Option<Request>) -> FileSpec {
 }
 
 fn told(phase: &str) -> report::Amounts {
-    report::Amounts { received: 0, expected: None, rate: None, upload_rate: None, phase: Some(phase.into()), info: vec![] }
+    report::Amounts { stage: None, fraction: None, received: Some(0), expected: None, rate: None, upload_rate: None, phase: Some(phase.into()), info: vec![] }
 }
 
 fn field(name: &str, title: &str) -> prompt::Field {
@@ -196,12 +196,27 @@ async fn scenario(name: &str, begin: &Begin) -> Result<Option<Value>, Error> {
         "play" => {
             let event = next(task, "priority");
             report::set_file_name(task, "film.mkv");
-            report::files(task, &[report::File { path: "film.mkv".into(), size: Some(100), received: Some(40), ready: Some(vec![(0, 40)]), film: None }]);
+            report::files(task, &[report::File { path: "film.mkv".into(), size: Some(100), received: Some(40), ready: Some(vec![(0, 40)]), film: None, origin: None }]);
             report::progress(
                 task,
-                &report::Amounts { received: 40, expected: Some(100), rate: Some(7), upload_rate: None, phase: Some("half".into()), info: vec![("peers".into(), any(&"3".into()))] },
+                &report::Amounts { received: Some(40), expected: Some(100), rate: Some(7), info: vec![("peers".into(), any(&"3".into()))], ..told("half") },
             );
             waited(event).await
+        }
+        "work" => {
+            let stage = |id: &str, title: &str, weight| report::Stage { id: id.into(), title: title.into(), weight };
+            report::stages(task, &[stage("get", "Getting", 80.0), stage("make", "Making", 20.0)]);
+            report::fields(task, &[("depth".into(), report::Field { value: Some(any(&4.into())), enabled: Some(false), shown: None, title: Some("Deep".into()) })]);
+            let origin = Request { headers: vec![("X-Probe".into(), "1".into())], ..address(format!("{}/film.mkv", setting("server"))) };
+            report::files(task, &[report::File { path: "film.mkv".into(), size: Some(100), received: None, ready: None, film: None, origin: Some(origin) }]);
+            report::state(task, &report::TaskStatus::Elsewhere);
+            let mut heard = vec![];
+            for i in 0..4 {
+                let event = next(task, "update");
+                report::progress(task, &report::Amounts { stage: Some("make".into()), fraction: Some(0.5), received: None, upload_rate: Some(5), ..told(&format!("heard {i}")) });
+                heard.push(waited(event).await);
+            }
+            json!({ "heard": heard, "idle": begin.idle, "again": begin.again })
         }
         "folder" => {
             let at = |path: &str| format!("{}/{path}", begin.folder);
@@ -219,7 +234,7 @@ async fn scenario(name: &str, begin: &Begin) -> Result<Option<Value>, Error> {
             std::fs::create_dir_all(format!("{}/.config", begin.folder)).map_err(io)?;
             std::fs::write(format!("{}/.config/a.txt", begin.folder), "dot").map_err(io)?;
             std::fs::write(format!("{}/b.txt", begin.folder), "one").map_err(io)?;
-            let file = |path: &str| report::File { path: path.into(), size: Some(3), received: Some(3), ready: None, film: None };
+            let file = |path: &str| report::File { path: path.into(), size: Some(3), received: Some(3), ready: None, film: None, origin: None };
             report::files(task, &[file(".config/a.txt"), file("b.txt")]);
             json!({
                 "colon": std::fs::write(format!("{}/a:b", begin.folder), "x").is_err(), "own": files::info(None)?.mode, "mode": can.mode, "names": can.names,
@@ -483,6 +498,9 @@ impl Guest for Probe {
     }
 
     async fn start(begin: Begin) -> Result<(), Error> {
+        if begin.idle {
+            return Ok(());
+        }
         if let Some(value) = scenario(host(&begin.descriptor.requests[0].url), &begin).await? {
             report::save(&begin.task, &any(&value));
             report::state(&begin.task, &report::TaskStatus::Completed);
@@ -491,9 +509,18 @@ impl Guest for Probe {
     }
 
     async fn update(task: String, change: Change, _: Vec<TaskFile>) -> Result<(), Error> {
-        if let Change::Options(options) = change {
-            came(&task, "update", json!({ "options": object(&options) }));
-        }
+        let event = match change {
+            Change::Options(options) => json!({ "options": object(&options) }),
+            Change::Descriptor(_) => return Ok(()),
+            Change::Action(name) => {
+                _ = storage::set("action", &name);
+                format!("action {name}").into()
+            }
+            Change::LeftOut(files) => format!("leftOut {}", files.join(",")).into(),
+            Change::Renamed(file) => format!("renamed {} {}", file.from, file.to).into(),
+            Change::Again(files) => format!("again {}", files.join(",")).into(),
+        };
+        came(&task, "update", event);
         Ok(())
     }
 
@@ -519,11 +546,13 @@ impl Guest for Probe {
 
     async fn stop(_: String, reason: StopReason) {
         let reason = match reason {
-            StopReason::Pause => "pause",
-            StopReason::Background => "background",
-            StopReason::Cancel => "cancel",
+            StopReason::Pause => "pause".into(),
+            StopReason::Background => "background".into(),
+            StopReason::Cancel(gone) => {
+                format!("cancel {} {} {}", gone.delete_files, gone.descriptor.map_or(String::new(), |d| d.requests[0].url.clone()), gone.saved.as_ref().map_or(Value::Null, value))
+            }
         };
-        _ = storage::set("stopped", reason);
+        _ = storage::set("stopped", &reason);
     }
 
     async fn settings(settings: Vec<(String, Any)>, changed: Vec<String>) {

@@ -143,10 +143,15 @@ extension TaskCoordinator {
         }
     }
 
-    /// Whether the user can rename a file, or take it away, now.
+    /// Whether the user can rename a file, or take it away (`canDelete`), now.
     public func canChange(_ entryID: UUID, of taskID: UUID) -> Bool {
         guard let task = store.task(taskID), let entry = task.entries.first(where: { $0.id == entryID }) else { return false }
-        return entry.savedPath != nil || task.entries.count == 1 || engine(for: task.engine)?.changesUnfinished == true
+        return entry.savedPath != nil || task.entries.count == 1 || engine(for: task.engine)?.handles.contains(.rename) == true
+    }
+
+    public func canDelete(_ entryID: UUID, of taskID: UUID) -> Bool {
+        guard let task = store.task(taskID), let entry = task.entries.first(where: { $0.id == entryID }) else { return false }
+        return entry.savedPath != nil || task.entries.count == 1 || engine(for: task.engine)?.handles.contains(.leaveOut) == true
     }
 
     /// Deletes files of a task; the task goes with its last one.

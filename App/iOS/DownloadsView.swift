@@ -117,7 +117,7 @@ private struct TaskActions: ViewModifier {
     @ViewBuilder
     private var pauseResumeButton: some View {
         if task.state == .seeding {
-            Button { model.stopSeeding(task.id) } label: { Label("Stop Seeding", systemImage: "stop") }
+            Button { model.coordinator.stopSeeding(task.id) } label: { Label("Stop Seeding", systemImage: "stop") }
                 .tint(.orange)
         } else if task.isActive {
             Button { model.pause(task.id) } label: { Label("Pause", systemImage: "pause") }

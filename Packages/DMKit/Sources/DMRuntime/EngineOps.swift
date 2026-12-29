@@ -16,7 +16,9 @@ package protocol EngineReportOwner: AnyObject {
 
 /// One of the functions of `report`, read from its arguments.
 package enum EngineReport {
+    case stages([TaskStage])
     case progress(EngineProgress)
+    case fields([String: FieldChange])
     case files([EngineFileInfo])
     case state(EngineReportedState)
     case save(JSONValue)
@@ -24,10 +26,23 @@ package enum EngineReport {
 
     package init(_ name: String, _ args: JSHostValue) throws {
         switch name {
+        case "stages":
+            self = .stages((args["stages"]?.arrayValue ?? []).compactMap { stage in
+                stage["id"]?.stringValue.map { TaskStage(id: $0, title: stage["title"]?.stringValue ?? $0, weight: stage["weight"]?.doubleValue ?? 1) }
+            })
+        case "fields":
+            self = .fields((args["fields"]?.objectValue ?? [:]).mapValues { field in
+                FieldChange(value: field["value"].flatMap { value in
+                    if case .null = value { return nil }
+                    return try? value.decode(JSONValue.self)
+                }, state: FieldState(enabled: field["enabled"]?.boolValue, shown: field["shown"]?.boolValue, title: field["title"]?.stringValue))
+            })
         case "progress":
             let args = args["progress"] ?? .null
             self = .progress(EngineProgress(
-                receivedBytes: Int64(args["received"]?.doubleValue ?? 0),
+                stage: args["stage"]?.stringValue,
+                fraction: args["fraction"]?.doubleValue,
+                receivedBytes: args["received"]?.doubleValue.map { Int64($0) },
                 expectedBytes: args["expected"]?.doubleValue.map { Int64($0) },
                 downloadRate: args["rate"]?.doubleValue.map { Int64($0) },
                 uploadRate: args["uploadRate"]?.doubleValue.map { Int64($0) },
@@ -40,7 +55,7 @@ package enum EngineReport {
                 do { _ = try EngineFolder.parts(path) } catch { throw JSHostError.typeError("not a path in the task's folder: \(path)") }
                 return EngineFileInfo(path: path, size: item["size"]?.doubleValue.map { Int64($0) },
                                       receivedBytes: Int64(item["received"]?.doubleValue ?? 0), ready: EngineFileInfo.ready(try? item["ready"]?.decode(JSONValue.self)),
-                                      film: FilmTimes(try? item["film"]?.decode(JSONValue.self)))
+                                      film: FilmTimes(try? item["film"]?.decode(JSONValue.self)), origin: try item["origin"].flatMap(Self.origin))
             })
         case "state":
             let state = args["state"] ?? .null
@@ -55,6 +70,7 @@ package enum EngineReport {
             } else {
                 switch state.stringValue {
                 case "running": self = .state(.running)
+                case "elsewhere": self = .state(.elsewhere)
                 case "seeding": self = .state(.seeding)
                 case "completed": self = .state(.completed)
                 default: throw JSHostError.typeError("unknown state")
@@ -70,10 +86,18 @@ package enum EngineReport {
         }
     }
 
+    /// Where a file can be read: an address, or a request, as for a subtask.
+    private static func origin(_ value: JSHostValue) throws -> TaskRequest? {
+        if case .null = value { return nil }
+        do { return try ResolvedFile(json: .object(["request": value.decode(JSONValue.self)])).request } catch { throw JSHostError.typeError(error.localizedDescription) }
+    }
+
     /// Hands the report to the task's host.
     @MainActor
     package func apply(_ taskID: UUID, _ owner: EngineReportOwner) {
         switch self {
+        case .stages(let stages): owner.host?.engine(taskID, stages: stages)
+        case .fields(let fields): owner.host?.engine(taskID, fields: fields)
         case .progress(let progress): owner.host?.engine(taskID, progress: progress)
         case .files(let files): owner.host?.engine(taskID, files: files)
         case .state(let state):
@@ -149,6 +173,10 @@ package enum EngineOps {
         switch message {
         case .options(let values): change = ["options": .object(values.compactMapValues { JSHostValue(json: $0) })]
         case .descriptor(let descriptor): change = ["descriptor": json(descriptor)]
+        case .action(let name): change = ["action": .string(name)]
+        case .leftOut(let files): change = ["leftOut": .array(files.map { .string($0) })]
+        case .renamed(let from, let to): change = ["renamed": ["from": .string(from), "to": .string(to)]]
+        case .again(let files): change = ["again": .array(files.map { .string($0) })]
         }
         // With the task's files, so a daemon can go on with the longer list (a handle's add).
         return ["task": .string(taskID.uuidString), "change": change, "files": files(of: task)]
@@ -164,13 +192,55 @@ package enum EngineOps {
         ["settings": .object(change.settings.compactMapValues { JSHostValue(json: $0) }), "changed": .array(change.changed.map { .string($0) })]
     }
 
-    /// `engine.stop`, and what the task becomes.
-    package static func reason(_ reason: EngineStopReason) -> JSHostValue {
-        switch reason {
+    /// `engine.stop`, and what the task becomes. A task that goes is told with all there is to clear up what it left elsewhere.
+    @MainActor
+    package static func stop(_ taskID: UUID, _ reason: EngineStopReason, _ task: DownloadTask?) -> [String: JSHostValue] {
+        let why: JSHostValue = switch reason {
         case .pause: "pause"
         case .background: "background"
-        case .cancel: "cancel"
+        case .cancel(let deleteFiles):
+            ["cancel": ["deleteFiles": .bool(deleteFiles), "descriptor": task.map { json($0.effectiveDescriptor) } ?? .null,
+                        "saved": task?.engineState.flatMap(JSHostValue.init(json:)) ?? .null]]
         }
+        return ["task": .string(taskID.uuidString), "reason": why]
+    }
+
+    /// What an engine that says it can (`handles`) hears of the user's changes to the files; the app does the same to what is there.
+    @MainActor
+    package static func rename(_ taskID: UUID, _ entryID: UUID, to path: String, _ engine: any DownloadEngine, _ store: TaskStore) -> FileChange {
+        guard engine.handles.contains(.rename), let entry = store.task(taskID)?.entries.first(where: { $0.id == entryID }) else { return .refused }
+        engine.update(taskID, .renamed(from: entry.innerPath, to: path))
+        return .app
+    }
+
+    @MainActor
+    package static func leaveOut(_ taskID: UUID, _ entryIDs: Set<UUID>, _ engine: any DownloadEngine, _ store: TaskStore) -> FileChange {
+        guard engine.handles.contains(.leaveOut), let task = store.task(taskID) else { return .refused }
+        engine.update(taskID, .leftOut(task.entries.filter { entryIDs.contains($0.id) }.map(\.innerPath)))
+        return .app
+    }
+
+    /// The `start` for a program that is only to hear what the user did to a task that does not run: nil where that is nothing for it.
+    @MainActor
+    package static func wake(_ taskID: UUID, for message: EngineUpdate, _ store: TaskStore, _ coordinator: TaskCoordinator?) -> EngineStart? {
+        guard let coordinator, let task = store.task(taskID) else { return nil }
+        switch message {
+        case .action where task.isIdle: break
+        // One that may go on reads them then.
+        case .options where task.state == .completed: break
+        default: return nil
+        }
+        var start = coordinator.startMessage(for: task)
+        start.idle = true
+        try? FileManager.default.createDirectory(at: start.folder, withIntermediateDirectories: true)
+        return start
+    }
+
+    /// A working folder that was made for `wake` goes again, unless there is work now.
+    @MainActor
+    package static func sleeps(_ taskID: UUID, _ store: TaskStore, _ coordinator: TaskCoordinator?) {
+        guard let coordinator, let task = store.task(taskID), task.state == .completed, task.worksApart else { return }
+        try? FileManager.default.removeItem(at: coordinator.folder(for: task))
     }
 
     /// The task as it is once its program was told to stop.
@@ -224,6 +294,8 @@ package enum EngineOps {
             "pages": seat?.pages ?? .array([]),
             "priority": JSHostValue(json: WantedFile.json(message.wanted)) ?? .array([]),
             "choose": .bool(message.choose),
+            "idle": .bool(message.idle),
+            "again": .array(message.again.map { .string($0) }),
             "file": message.file.flatMap { file in seat.map { $0.give(file) } } ?? .null,
         ].merging(naming(of: task)) { $1 }
     }

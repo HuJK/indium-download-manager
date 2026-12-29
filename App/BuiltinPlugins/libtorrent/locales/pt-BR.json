@@ -19,7 +19,7 @@
     },
     "activeDownloads": {
       "title": "Torrents baixando ao mesmo tempo",
-      "description": "0 = padrão do libtorrent (3), -1 = sem limite."
+      "description": "0 = sem limite."
     },
     "activeSeeds": {
       "title": "Torrents semeando ao mesmo tempo",
@@ -65,6 +65,23 @@
     "trackers": {
       "title": "Adicionar trackers",
       "description": "Endereços http, https ou udp, separados por espaços, vírgulas ou quebras de linha."
+    }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "Erro"
+    },
+    "peers": {
+      "title": "Conexões"
+    },
+    "uploaded": {
+      "title": "Enviado"
+    },
+    "ratio": {
+      "title": "Proporção de compartilhamento"
+    },
+    "magnet": {
+      "title": "Link magnético"
     }
   }
 }

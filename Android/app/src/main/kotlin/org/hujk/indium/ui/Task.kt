@@ -51,6 +51,7 @@ fun TaskPage(page: JSONObject) {
 private class FileState {
     var renaming by mutableStateOf<JSONObject?>(null)
     var deleting by mutableStateOf<JSONObject?>(null)
+    var fetching by mutableStateOf<JSONObject?>(null)
     var details by mutableStateOf<JSONObject?>(null)
 
     fun name(task: String, file: JSONObject) = arrayOf<Pair<String, Any?>>("task" to task, "path" to file.getString("path"), "item" to file.getString("id"))
@@ -59,6 +60,7 @@ private class FileState {
     fun Windows(task: String) {
         renaming?.let { file -> Ask(t("Rename"), file.getString("name"), t("Rename"), close = { renaming = null }) { Core.send("renameFile", *name(task, file), "name" to it) } }
         deleting?.let { file -> Confirm(filled("Delete \"%@\"?", file.getString("name")), t(if (file.isOn("isAll")) "Remove Task and Files" else "Delete"), { deleting = null }) { Core.send("deleteFile", *name(task, file)) } }
+        fetching?.let { file -> Confirm(filled("Delete \"%@\" and download it again?", file.getString("name")), t("Download Again"), { fetching = null }) { Core.send("fetchAgain", *name(task, file)) } }
         details?.let { file ->
             Sheet({ details = null }) { Page(t("Details"), leading = {}, isLarge = false, actions = { BarText(t("Done"), isBold = true) { details = null } }) { group { facts(file.list("facts")) } } }
         }
@@ -70,7 +72,8 @@ private fun LazySectionScope.file(task: String, file: JSONObject, state: FileSta
     val place = file.text("place")?.let(::File)
     val isFolder = file.isOn("isFolder")
     val canChange = file.isOn("canChange")
-    Swipes(place?.let { fileSwipes(it) }.orEmpty(), if (canChange) listOf(SwipeAction(t("Rename"), "pencil", tint("orange")) { state.renaming = file }, SwipeAction(t("Delete"), "trash", tint("red")) { state.deleting = file }) else emptyList()) {
+    val canDelete = file.isOn("canDelete")
+    Swipes(place?.let { fileSwipes(it) }.orEmpty(), listOfNotNull(if (canChange) SwipeAction(t("Rename"), "pencil", tint("orange")) { state.renaming = file } else null, if (canDelete) SwipeAction(t("Delete"), "trash", tint("red")) { state.deleting = file } else null)) {
         FileLine(file, space, { showsMenu = true }) {
             when {
                 isFolder -> Core.send("openFolder", *state.name(task, file))
@@ -81,9 +84,13 @@ private fun LazySectionScope.file(task: String, file: JSONObject, state: FileSta
         Menu(showsMenu, { showsMenu = false }) {
             val close = { showsMenu = false }
             place?.let { FileEntries(it, close) }
+            if (!file.isNull("isFirst")) file.isOn("isFirst").let { first ->
+                Entry(t(if (first) "Don't Download First" else "Download First"), if (first) "minus.circle" else "arrow.up", close) { Core.send("fileFirst", *state.name(task, file), "on" to !first) }
+            }
+            if (file.isOn("canFetchAgain")) Entry(t("Download Again"), "arrow.clockwise", close) { state.fetching = file }
             Entry(t("Rename"), "pencil", close, canChange) { state.renaming = file }
             Entry(t("Details"), "info.circle", close) { state.details = file }
-            Entry(t("Delete"), "trash", close, canChange, isDangerous = true) { state.deleting = file }
+            Entry(t("Delete"), "trash", close, canDelete, isDangerous = true) { state.deleting = file }
         }
     }
 }

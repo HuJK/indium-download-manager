@@ -214,8 +214,11 @@ private fun SheetWindow(close: () -> Unit, content: @Composable () -> Unit) {
 // MARK: Rows of a grouped list
 
 /** Rows on a card, with a heading above and a remark below. */
-fun LazyListScope.group(title: String? = null, note: String? = null, isBad: Boolean = false, content: LazySectionScope.() -> Unit) =
-    section(title = title?.let { { Text(it) } }, caption = note?.let { { Text(it, color = if (isBad) CupertinoColors.systemRed else Color.Unspecified) } }, content = content)
+fun LazyListScope.group(title: String? = null, note: String? = null, isBad: Boolean = false, symbol: String? = null, content: LazySectionScope.() -> Unit) =
+    section(title = title?.let { { Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        symbol?.let { Symbol(it, tint = colors.secondaryLabel, size = 18.dp) }
+        Text(it)
+    } } }, caption = note?.let { { Text(it, color = if (isBad) CupertinoColors.systemRed else Color.Unspecified) } }, content = content)
 
 /** A row that is made for one place. */
 fun LazySectionScope.row(key: Any? = null, onClick: (() -> Unit)? = null, onHold: (() -> Unit)? = null, isEnabled: Boolean = true, content: @Composable RowScope.() -> Unit) = item(key) { space ->
@@ -244,7 +247,8 @@ fun LazySectionScope.link(title: String, value: String? = null, symbol: String? 
     Symbol("chevron.forward", tint = colors.tertiaryLabel, size = 16.dp)
 }
 
-fun LazySectionScope.toggle(title: String, isOn: Boolean, detail: String? = null, isEnabled: Boolean = true, onChange: (Boolean) -> Unit) = row(isEnabled = isEnabled) {
+fun LazySectionScope.toggle(title: String, isOn: Boolean, detail: String? = null, isEnabled: Boolean = true, symbol: String? = null, onChange: (Boolean) -> Unit) = row(isEnabled = isEnabled) {
+    symbol?.let { Symbol(it, tint = tint("accent")) }
     Column(Modifier.weight(1f)) {
         Text(title)
         detail?.let { Caption(it) }
@@ -262,9 +266,10 @@ fun Toggle(says: String, isOn: Boolean, isEnabled: Boolean = true, onChange: (Bo
 }, enabled = isEnabled)
 
 /** One of several, in a menu. */
-fun <T> LazySectionScope.pick(title: String, choices: List<Pair<T, String>>, chosen: T, isEnabled: Boolean = true, onPick: (T) -> Unit) = item(null) { space ->
+fun <T> LazySectionScope.pick(title: String, choices: List<Pair<T, String>>, chosen: T, isEnabled: Boolean = true, symbol: String? = null, onPick: (T) -> Unit) = item(null) { space ->
     var isOpen by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clickable(isEnabled) { isOpen = true }.heightIn(min = 44.dp).padding(space), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        symbol?.let { Symbol(it, Modifier.padding(end = 6.dp), tint = tint("accent")) }
         Text(title, Modifier.weight(1f))
         Text(choices.firstOrNull { it.first == chosen }?.second ?: "", Modifier.widthIn(max = 220.dp), color = colors.secondaryLabel, align = TextAlign.End, lines = 2)
         Box {

@@ -45,7 +45,7 @@ struct NewTaskView: View {
                     if form.isWorking { ProgressView() } else { confirmButton }
                 }
             }
-            .onChange(of: form.lead?.id ?? EngineRef.http.id, initial: true) { _, engine in
+            .onChange(of: form.lead?.id ?? "", initial: true) { _, engine in
                 if !pickedDirectory { form.spot = model.lastSpot(for: engine) }
             }
             .onChange(of: form.text) { form.changed() }
@@ -363,10 +363,7 @@ struct NewTaskView: View {
         model.coordinator.selector.declaration(for: handle.engine.id)?.form(with: handle.kind)?.parameters.first?.title ?? L("What's there now")
     }
 
-    /// An engine that has a plug-in is called after it.
-    private func name(of ref: EngineRef) -> String {
-        ref == .http ? L("HTTP (background download)") : model.plugins.plugin(ref.id)?.manifest.name ?? ref.displayName
-    }
+    private func name(of ref: EngineRef) -> String { model.name(of: ref) }
 
     // MARK: Sign-in and settings (plan sections 1.7 and 7)
 

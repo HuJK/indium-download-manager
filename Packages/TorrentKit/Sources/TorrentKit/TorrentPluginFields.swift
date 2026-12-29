@@ -14,7 +14,7 @@ extension TorrentEngine.Options {
         if let kb = f.int("downloadLimit", in: 0...2_000_000) { session.downloadRateLimit = kb * 1024 }
         if let kb = f.int("uploadLimit", in: 0...2_000_000) { session.uploadRateLimit = kb * 1024 }
         if let n = f.int("maxConnections", in: 0...65_535) { session.connectionsLimit = n }
-        if let n = f.int("activeDownloads", in: -1...1_000) { session.activeDownloads = n }
+        if let n = f.int("activeDownloads", in: 0...1_000) { session.activeDownloads = n }
         if let n = f.int("activeSeeds", in: -1...1_000) { session.activeSeeds = n }
         if let port = f.int("port", in: 0...65_535) {
             // Ports below 1024 are not ours to take: they mean "pick one", like 0.

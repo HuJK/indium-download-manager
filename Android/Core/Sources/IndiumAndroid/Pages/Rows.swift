@@ -47,7 +47,7 @@ extension Bridge: RowsProgram {
         Row.link(L("Save In"), value: spot.name(in: model.layout, root: rootName)) { open(FolderPicker(self, spot, chosen).page) }
     }
 
-    func magnetRow(_ magnet: String) -> Row { .button(L("Share Magnet Link"), "link") { Kotlin.ask("shareText", ["text": .string(magnet)]) } }
+    func linkRow(_ title: String, _ link: String) -> Row { .button(L("Share \(title)"), "link") { Kotlin.ask("shareText", ["text": .string(link)]) } }
     func text(of date: Date) -> String { Kotlin.ask("date", ["time": .number(date.timeIntervalSince1970)])?.stringValue ?? "" }
     /// `LogPage` asks for the lines by this name ("log" in Commands.swift); "": the app's.
     func log(of plugin: String?) -> JSONValue { .string(plugin ?? "") }
@@ -64,7 +64,7 @@ extension Bridge: RowsProgram {
                 }) { self.places.open($0, .here) }
             })
         }
-        recording(task).map { all.append($0) }
+        links(of: task).map { all.append($0) }
         // A daemon's handle: it adds files without asking; the user can take it back.
         if let manager = task.managedBy {
             all.append(Group(note: L("If you take back control, the task stays and the plug-in can't touch it any more.")) {
@@ -72,7 +72,6 @@ extension Bridge: RowsProgram {
                 Row.button(L("Take Back Control"), isDangerous: true) { self.model.releaseHandle(of: task.id) }
             })
         }
-        torrent(task).map { all.append($0) }
-        return all + options(of: task, showsDetails: showsTaskDetails) { self.showsTaskDetails.toggle() }
+        return all
     }
 }

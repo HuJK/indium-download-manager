@@ -107,10 +107,18 @@ interface context {
 
 /// How a task goes. Nothing comes back; what is wrong is in the plug-in's log.
 interface report {
-  use types.{any, task-id, login};
+  use types.{any, task-id, login, request};
 
+  /// A part of the work, and how much of it all it is, next to the others.
+  record stage { id: string, title: string, weight: f64 }
+
+  /// How far the present stage is, or the task where it has none.
   record amounts {
-    received: u64,
+    /// One of `stages`. None: the present one.
+    stage: option<string>,
+    /// 0...1, where bytes do not tell.
+    fraction: option<f64>,
+    received: option<u64>,
     expected: option<u64>,
     /// Bytes a second.
     rate: option<u64>,
@@ -130,12 +138,21 @@ interface report {
     /// What can be read already: it plays while it downloads.
     ready: option<list<tuple<u64, u64>>>,
     film: option<film>,
+    /// Where what is not here yet can be read meanwhile.
+    origin: option<request>,
   }
 
-  /// After `completed`, `failed` and `needs-login` the program is over.
-  variant task-status { running, seeding, completed, failed(string), needs-user(string), needs-login(login) }
+  /// What one of the manifest's `taskOptions` is like now. None: as before.
+  record field { value: option<any>, enabled: option<bool>, shown: option<bool>, title: option<string> }
 
+  /// After `completed`, `failed` and `needs-login` the program is over.
+  /// `elsewhere`: it runs, and goes on without the app.
+  variant task-status { running, elsewhere, seeding, completed, failed(string), needs-user(string), needs-login(login) }
+
+  /// May come again, changed.
+  stages: func(task: task-id, stages: list<stage>);
   progress: func(task: task-id, progress: amounts);
+  fields: func(task: task-id, %fields: list<tuple<string, field>>);
   /// All the files, every time.
   files: func(task: task-id, files: list<file>);
   state: func(task: task-id, state: task-status);
@@ -515,7 +532,7 @@ interface engine {
   }
   record task-file { name: string, path: string, size: option<u64> }
   enum task-kind { file, folder, unknown }
-  /// What somebody plays: `rank` 1 now, 2 next. Bytes and seconds that are needed first.
+  /// `rank`: 1 plays now, 2 plays next, 3 the user wants before the others. Bytes and seconds that are needed first.
   record wanted-file { path: string, rank: u32, ranges: list<tuple<u64, u64>>, times: list<tuple<f64, f64>> }
 
   record begin {
@@ -533,13 +550,27 @@ interface engine {
     file: option<picked-file>,
     /// The user has not seen a list yet and wants to choose (`prompt.files`).
     choose: bool,
+    /// The task does not run, and is not to: the user used one of its fields that are always there, and `update` says which, next.
+    idle: bool,
+    /// Files the user wants once more, by their paths, whatever `saved` says.
+    again: list<string>,
     /// Where the task's folder is for this program: "/task", or "/tasks/<id>" for a daemon.
     folder: string,
     /// Linux: the number to put on the task's sockets (SO_MARK).
     mark: option<u32>,
   }
 
-  variant change { options(list<tuple<string, any>>), descriptor(descriptor) }
+  record renaming { %from: string, to: string }
+  variant change {
+    options(list<tuple<string, any>>),
+    descriptor(descriptor),
+    /// A button of the manifest's `taskOptions`.
+    action(string),
+    /// What the user did to files, by their paths, where the manifest's `handles` says that the program can.
+    left-out(list<string>),
+    renamed(renaming),
+    again(list<string>),
+  }
 
   enum child-news { progress, finished, failed, state }
 
@@ -566,8 +597,9 @@ interface engine {
     closed(string),
   }
 
-  /// "pause", "background" or "cancel".
-  enum stop-reason { pause, background, cancel }
+  record removal { delete-files: bool, descriptor: option<descriptor>, saved: option<any> }
+  /// `cancel`: the task goes. With `handles: ["remove"]` that is said of tasks that do not run, too, in a program started for it.
+  variant stop-reason { pause, background, cancel(removal) }
 
   /// Is this for the plug-in, and which files are there? There is no task yet.
   add: async func(offer: offer, options: list<tuple<string, any>>) -> result<answer, error>;

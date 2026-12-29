@@ -168,7 +168,7 @@ public class HTTPDownloadEngine: DownloadEngine {
     }
 
     /// Files are placed under the names the store has at the end.
-    public var changesUnfinished: Bool { true }
+    public var handles: Set<EngineAbility> { [.leaveOut, .rename, .again] }
 
     public func rename(_ taskID: UUID, _ entryID: UUID, to path: String) -> FileChange { .app }
 

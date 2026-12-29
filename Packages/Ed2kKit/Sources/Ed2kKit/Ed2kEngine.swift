@@ -10,7 +10,7 @@ import Foundation
 /// what is asked is whether this peer may be a source of this file. Servers and Kad are everybody's, like
 /// BitTorrent's DHT.
 @MainActor
-public final class Ed2kEngine: ForegroundOnlyEngine, ConnectedEngine {
+public final class Ed2kEngine: ForegroundOnlyEngine {
     public nonisolated let ref = EngineRef.ed2k
 
     /// The app was suspended, and iOS may have taken njMule's sockets back: the one it listens on and its UDP (Kad)
@@ -20,7 +20,6 @@ public final class Ed2kEngine: ForegroundOnlyEngine, ConnectedEngine {
     public var idleTimeout: TimeInterval = 30
     /// How we are connected, for the task's page; nil while the engine does not run.
     public private(set) var connection: String?
-    public var connectionText: String? { connection.map { $0.isEmpty ? L("Connecting...") : $0 } }
     /// The port others can reach us at, 0 while it does not run.
     public private(set) var port = 0
 
@@ -186,7 +185,7 @@ public final class Ed2kEngine: ForegroundOnlyEngine, ConnectedEngine {
     }
 
     /// Files are placed under the names the store has at the end.
-    public var changesUnfinished: Bool { true }
+    public var handles: Set<EngineAbility> { [.leaveOut, .rename, .again] }
 
     public func rename(_ taskID: UUID, _ entryID: UUID, to path: String) -> FileChange { .app }
 
@@ -214,7 +213,9 @@ public final class Ed2kEngine: ForegroundOnlyEngine, ConnectedEngine {
     /// Files that were added to a task that runs begin. Changed rules: the engine forgets the files' sources and looks for
     /// them again.
     public func update(_ taskID: UUID, _ message: EngineUpdate) {
-        guard case .descriptor(let descriptor) = message, let task = store.task(taskID) else { return }
+        guard let task = store.task(taskID) else { return }
+        if case .again = message { return enqueue(taskID, task.entries.filter { $0.state == .queued }) }
+        guard case .descriptor(let descriptor) = message else { return }
         let hashes = hashes(of: taskID)
         guard !hashes.isEmpty else { return }
         enqueue(taskID, task.entries.filter { $0.state == .queued })
@@ -326,7 +327,8 @@ public final class Ed2kEngine: ForegroundOnlyEngine, ConnectedEngine {
             let phase = running.contains { $0.status == "no_space" } ? L("Not enough space") : sending > 0
                 ? L("\(sending) of \(sources) sources sending") : sources > 0 ? L("Queued, sources: \(sources)") : L("Looking for sources")
             store.setLiveProgress(taskID, EngineProgress(receivedBytes: task.receivedBytes, expectedBytes: task.expectedBytes,
-                                                         downloadRate: running.reduce(0) { $0 + $1.rate }, phase: phase))
+                                                         downloadRate: running.reduce(0) { $0 + $1.rate }, phase: phase,
+                                                         info: connection.map { ["connection": .string($0.isEmpty ? L("Connecting...") : $0)] } ?? [:]))
         }
     }
 

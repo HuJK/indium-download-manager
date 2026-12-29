@@ -35,6 +35,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,21 +58,24 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -87,6 +91,8 @@ import dev.nucleusframework.macoscompose.theme.ControlSize
 import dev.nucleusframework.macoscompose.theme.LocalContentColor
 import dev.nucleusframework.macoscompose.theme.LocalControlSize
 import dev.nucleusframework.macoscompose.theme.LocalTextStyle
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 
 private val pictures = HashMap<String, ImageVector>()
 
@@ -218,8 +224,11 @@ fun Chooser(shown: String, modifier: Modifier = Modifier, isPlace: Boolean = fal
 // MARK: Rows in groups, as in the settings
 
 @Composable
-fun Group(title: String? = null, note: String? = null, noteColor: Color = Colors.second, rows: List<@Composable () -> Unit>) = Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
-    if (title != null) Text(title, Modifier.padding(start = 10.dp, bottom = 10.dp), Fonts.strong)
+fun Group(title: String? = null, note: String? = null, noteColor: Color = Colors.second, symbol: String? = null, rows: List<@Composable () -> Unit>) = Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+    if (title != null) Row(Modifier.padding(start = 10.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        symbol?.let { Symbol(it) }
+        Text(title, style = Fonts.strong)
+    }
     if (rows.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Colors.group)) {
         rows.forEachIndexed { i, row -> Box(Modifier.fillMaxWidth().lineBelow(10.dp, 10.dp, i < rows.lastIndex)) { row() } }
     }
@@ -228,8 +237,11 @@ fun Group(title: String? = null, note: String? = null, noteColor: Color = Colors
 
 /** "name: something". */
 @Composable
-fun FormRow(title: String, content: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-    Text(title)
+fun FormRow(title: String, symbol: String? = null, content: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+    if (symbol == null) Text(title) else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Symbol(symbol, tint = Colors.accent)
+        Text(title)
+    }
     Row(Modifier.weight(1f), Arrangement.End, Alignment.CenterVertically, content)
 }
 
@@ -274,21 +286,25 @@ fun rememberWritten(value: String, isPicked: Boolean, send: (String) -> Unit): W
 }
 
 @Composable
+@Suppress("DEPRECATION") // The new clipboard has no plain text that is the same on all systems.
 fun Field(value: String, says: String, modifier: Modifier = Modifier, hint: String = "", align: TextAlign = TextAlign.Start, lines: IntRange = 1..1, focus: FocusRequester? = null,
           isSecret: Boolean = false, isCode: Boolean = false, enabled: Boolean = true, onEnter: (() -> Unit)? = null, onChange: (String) -> Unit) {
     val written = rememberWritten(value, focus != null, onChange)
     val (field, change) = written
     val keys = LocalKeys.current
-    if (focus != null) {
-        val write by rememberUpdatedState { cut: Int, text: String ->
-            var (has, from, to) = written.now.run { Triple(this.text, selection.min, selection.max) }
-            repeat(cut) {
-                if (from == to && from > 0) from = has.offsetByCodePoints(from, -1)
-                has = has.removeRange(from, to)
-                to = from
-            }
-            change(TextFieldValue(has.replaceRange(from, to, text), TextRange(from + text.length)))
+    val write by rememberUpdatedState { cut: Int, keyed: String ->
+        var (has, from, to) = written.now.run { Triple(this.text, selection.min, selection.max) }
+        repeat(cut) {
+            if (from == to && from > 0) from = has.offsetByCodePoints(from, -1)
+            has = has.removeRange(from, to)
+            to = from
         }
+        var text = if (onEnter != null) keyed.substringBefore(ENTER) else keyed.replace("$ENTER", if (lines.last > 1) "\n" else "")
+        if (lines.last == 1) text = text.trimEnd('\n').replace('\n', ' ')
+        change(TextFieldValue(has.replaceRange(from, to, text), TextRange(from + text.length)))
+        if (ENTER in keyed) onEnter?.invoke()
+    }
+    if (focus != null) {
         DisposableEffect(focus) {
             keys.fields[focus] = { cut, text -> write(cut, text) }
             onDispose { keys.fields.remove(focus) }
@@ -296,11 +312,24 @@ fun Field(value: String, says: String, modifier: Modifier = Modifier, hint: Stri
     }
     val hears = if (focus == null) Modifier else Modifier.onFocusChanged { if (it.isFocused) keys.focused = focus else if (keys.focused === focus) keys.focused = null }
     val held = remember { Held() }
-    val enter = if (onEnter == null) Modifier else Modifier.onPreviewKeyEvent { event ->
+    // Compose goes on from what is drawn. A letter right after Ctrl+V took the place of all that was pasted, and Backspace right after a letter did nothing.
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val early = remember { arrayOf<Early?>(null) }
+    val first = Modifier.onPreviewKeyEvent { event ->
         val repeats = held.repeats(event)
-        (event.key == Key.Enter && event.type == KeyEventType.KeyDown).also { if (it && !repeats) onEnter() }
+        val pasted = { clipboard.getText()?.text }
+        early[0]?.let { return@onPreviewKeyEvent it.hears(event, pasted) }
+        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        if (if (event.isPaste) pasted() != null else event.key == Key.Backspace && !event.isCtrlPressed && !event.isAltPressed && written.now !== field) {
+            val now = Early(isThere = true).also { early[0] = it }
+            now.hears(event, pasted)
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { try { now.writeTo { cut, text -> write(cut, text) } } finally { early[0] = null } }
+            return@onPreviewKeyEvent true
+        }
+        (event.key == Key.Enter && onEnter != null).also { if (it && !repeats) onEnter?.invoke() }
     }
-    BasicTextField(field, change, modifier.then(hears).then(if (focus != null) Modifier.focusRequester(focus) else Modifier).then(enter).semantics { contentDescription = says },
+    BasicTextField(field, change, modifier.then(hears).then(if (focus != null) Modifier.focusRequester(focus) else Modifier).then(first).semantics { contentDescription = says },
         enabled = enabled, visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
         textStyle = (if (isCode) Fonts.mono else Fonts.body).copy(color = if (enabled) Colors.text else Colors.second, textAlign = align), singleLine = lines.last == 1, minLines = lines.first, maxLines = lines.last, cursorBrush = SolidColor(Colors.accent)) { inner ->
         Box(contentAlignment = if (align == TextAlign.End) Alignment.TopEnd else Alignment.TopStart) {

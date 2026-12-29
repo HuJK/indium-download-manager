@@ -1,8 +1,10 @@
 package export_indium_plugin_engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	. "go.bytecodealliance.org/pkg/wit/types"
 	. "wit_component/indium_plugin_engine"
@@ -48,6 +50,9 @@ func Add(offer Offer, _ []Tuple2[string, types.Any]) (out Result[Answer, types.E
 
 func Start(begin Begin) (out Done) {
 	defer Catch(&out)
+	if begin.Idle {
+		return
+	}
 	if value := Scenario(begin); value != nil {
 		indium_plugin_report.Save(begin.Task, AnyOf(value))
 		indium_plugin_report.State(begin.Task, indium_plugin_report.MakeTaskStatusCompleted())
@@ -57,8 +62,18 @@ func Start(begin Begin) (out Done) {
 
 func Update(task string, change Change, _ []TaskFile) (out Done) {
 	defer Catch(&out)
-	if change.Tag() == Change_Options {
+	switch change.Tag() {
+	case Change_Options:
 		Came(task, "update", Object{"options": Values(change.Options())})
+	case Change_Action:
+		indium_plugin_storage.Set("action", change.Action())
+		Came(task, "update", "action "+change.Action())
+	case Change_LeftOut:
+		Came(task, "update", "leftOut "+strings.Join(change.LeftOut(), ","))
+	case Change_Renamed:
+		Came(task, "update", "renamed "+change.Renamed().From+" "+change.Renamed().To)
+	case Change_Again:
+		Came(task, "update", "again "+strings.Join(change.Again(), ","))
 	}
 	return
 }
@@ -102,7 +117,13 @@ func Priority(task string, files []WantedFile) (out Done) {
 }
 
 func Stop(_ string, reason StopReason) {
-	indium_plugin_storage.Set("stopped", []string{"pause", "background", "cancel"}[reason])
+	why := []string{"pause", "background", "cancel"}[reason.Tag()]
+	if reason.Tag() == StopReason_Cancel {
+		gone := reason.Cancel()
+		saved, _ := json.Marshal(Or(gone.Saved))
+		why = fmt.Sprint("cancel ", gone.DeleteFiles, " ", gone.Descriptor.Some().Requests[0].Url, " ", string(saved))
+	}
+	indium_plugin_storage.Set("stopped", why)
 }
 
 func Settings(settings []Tuple2[string, types.Any], changed []string) {
