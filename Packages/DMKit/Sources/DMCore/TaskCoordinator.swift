@@ -80,6 +80,9 @@ public final class TaskCoordinator: EngineHost {
     private var failedOutside: [UUID: Date] = [:]
     /// The app left the foreground, and nothing keeps it running: engines that need it have stopped.
     private var isAway = false
+    /// Tasks that began with something a page had begun (`TaskHandle`), and have not stopped since. They can't always stop and
+    /// go on, so the app never takes their slot away.
+    private var begunByHandle: Set<UUID> = []
     /// Called after a task changed or was removed.
     public var onTaskChange: ((UUID) -> Void)?
     /// A task that waits for an answer goes on with that, not by starting again; true: the user is being asked.
@@ -123,7 +126,10 @@ public final class TaskCoordinator: EngineHost {
         declarations.compactMap(\.links).forEach(LinkText.learn)
         self.fallbackID = fallback.id
         self.maxConcurrent = maxConcurrent
+        // The app may have ended while it was away, when others had the slots of those that stopped.
+        keepToTheLimit()
         store.onTaskChange = { [weak self] id in
+            self?.forgetHandle(id)
             self?.scheduleQueuePump()
             self?.diskMayBeGone(id)
             self?.subtaskChanged(id)
@@ -134,11 +140,15 @@ public final class TaskCoordinator: EngineHost {
         for name in layout.flatMap({ try? FileManager.default.contentsOfDirectory(atPath: $0.pickedDir.path) }) ?? [] {
             if let id = UUID(uuidString: name), store.task(id)?.madeOfFile != true { removePickedFile(id) }
         }
+        for id in layout?.tasksWithKept ?? [] where store.task(id)?.entries.contains(where: { $0.keptName != nil }) != true { layout?.dropKept(of: id) }
     }
 
     /// A task that is done, or gone, needs the file it was made of no more.
     private func dropPickedFile(_ id: UUID) {
-        guard let task = store.task(id) else { return removePickedFile(id) }
+        guard let task = store.task(id) else {
+            layout?.dropKept(of: id)
+            return removePickedFile(id)
+        }
         guard task.madeOfFile == true, task.state == .completed else { return }
         removePickedFile(id)
         store.update(id) { $0.madeOfFile = nil }
@@ -156,6 +166,7 @@ public final class TaskCoordinator: EngineHost {
     public func register(_ engine: DownloadEngine) {
         engines[engine.ref.id] = engine
         engine.limit(files: filesAtOnce(engine))
+        if isAway { (engine as? ForegroundOnlyEngine)?.enterBackground() }
     }
 
     /// The app has the engine, but it could not start. What it is for is refused with the reason, and not left to one that
@@ -190,8 +201,7 @@ public final class TaskCoordinator: EngineHost {
     ///   files yet, or it gets them with subtasks).
     public func restartRunning(engine id: String, ownOnly: Bool = false) {
         guard let engine = engines[id] else { return }
-        for task in store.allTasks where task.engine.id == id && !task.isWaitingInQueue
-            && task.entries.contains(where: { [.downloading, .queued].contains($0.state) }) {
+        for task in store.allTasks where task.engine.id == id && task.goesOnAfterLaunch {
             if let obstacle = obstacle(task) { stop(task.id, for: obstacle) } else if task.openOffer != nil || task.bySubtasks == true {
                 send(start: task.id)
             } else if !ownOnly { engine.start(startMessage(for: task)) }
@@ -291,6 +301,7 @@ public final class TaskCoordinator: EngineHost {
 
     public func pause(_ id: UUID) {
         guard let task = store.task(id) else { return }
+        begunByHandle.remove(id)
         if task.waitsForDisk == true { store.update(id) { $0.waitsForDisk = nil } }
         if task.isWaitingInQueue || task.openOffer != nil || task.bySubtasks == true {
             // Never started, or not by an engine: nothing for one to stop.
@@ -385,7 +396,7 @@ public final class TaskCoordinator: EngineHost {
         }
         store.update(taskID) { task in
             for i in task.entries.indices where entryIDs.contains(task.entries[i].id) {
-                (task.entries[i].state, task.entries[i].receivedBytes, task.entries[i].savedPath, task.entries[i].error) = (.queued, 0, nil, nil)
+                (task.entries[i].state, task.entries[i].receivedBytes, task.entries[i].savedPath, task.entries[i].error, task.entries[i].keptName) = (.queued, 0, nil, nil, nil)
             }
             (task.completedAt, task.stageProgress) = (nil, nil)
             task.filesAgain = (task.filesAgain ?? []) + files.map(\.innerPath)
@@ -502,15 +513,51 @@ public final class TaskCoordinator: EngineHost {
     /// Tasks that hold a slot: started (not waiting) and not finished, paused or seeding.
     public var runningCount: Int { running(except: nil) }
 
+    /// Those that stopped when the app went away give their slot up until it is back.
     private func running(except id: UUID?) -> Int {
-        store.tasks.filter { $0.id != id && !$0.isWaitingInQueue && [.queued, .downloading].contains($0.state) }.count
+        store.tasks.filter { task in
+            guard task.id != id, !task.isWaitingInQueue else { return false }
+            return [.queued, .downloading].contains(task.state) || task.state == .needsForeground && !isAway && engine(for: task.engine) != nil
+        }.count
+    }
+
+    /// The app is back, or was started again: what stopped as it went away goes on as far as there is room, since others have
+    /// begun meanwhile. The rest is next in the queue.
+    private func keepToTheLimit() {
+        guard maxConcurrent > 0 else { return }
+        let stopped = store.tasks.filter { !$0.isWaitingInQueue && $0.state == .needsForeground && !begunByHandle.contains($0.id) }
+        guard !stopped.isEmpty else { return }
+        let others = store.tasks.filter { !$0.isWaitingInQueue && [.queued, .downloading].contains($0.state) || begunByHandle.contains($0.id) }.count
+        for (place, task) in stopped.dropFirst(max(0, maxConcurrent - others)).enumerated() { giveSlotUp(task.id, place: place) }
+    }
+
+    /// Stops a task and puts it before all that wait.
+    func giveSlotUp(_ id: UUID, place: Int = 0) {
+        pause(id)
+        store.update(id) { task in
+            task.queuedAt = Date(timeIntervalSince1970: TimeInterval(place))
+            for i in task.entries.indices where [.paused, .downloading, .needsForeground].contains(task.entries[i].state) { task.entries[i].state = .queued }
+        }
+    }
+
+    /// Whether the app may stop it for another one.
+    func canGiveSlotUp(_ task: DownloadTask) -> Bool { !task.isWaitingInQueue && [.queued, .downloading].contains(task.state) && !begunByHandle.contains(task.id) }
+
+    private func forgetHandle(_ id: UUID) {
+        guard begunByHandle.contains(id) else { return }
+        if let task = store.task(id), [.queued, .downloading, .needsForeground, .needsUser].contains(task.state) { return }
+        begunByHandle.remove(id)
     }
 
     /// Whether a task may start now; the task itself does not count against the limit.
     private func hasFreeSlot(for id: UUID?) -> Bool { maxConcurrent <= 0 || running(except: id) < maxConcurrent }
 
     func startOrQueue(_ id: UUID) {
-        if handles[id] != nil || entryHandles[id] != nil || hasFreeSlot(for: id) {
+        // What a page has begun is half here already and can't wait: it goes on, though there may be one more than the limit then
+        // (user decision 2026-12-30).
+        let isBegun = handles[id] != nil || entryHandles[id] != nil
+        if isBegun || hasFreeSlot(for: id) {
+            if isBegun { begunByHandle.insert(id) }
             store.update(id) { $0.queuedAt = nil }
             send(start: id)
         } else {
@@ -595,6 +642,21 @@ public final class TaskCoordinator: EngineHost {
         defer { resumeSubtasks(of: id) }
         addedWhileRunning[id] = nil
         if let obstacle = obstacle(task) { return stop(id, for: obstacle) }
+        if let layout, task.entries.contains(where: { $0.keptName != nil }) {
+            // Its files are here, and need no engine to get to their place.
+            if let why = store.placeKept(id, layout: layout) {
+                return setEntries(id, where: { [.queued, .downloading, .needsForeground, .needsUser, .paused].contains($0) }) { ($0.state, $0.error) = (.failed, why) }
+            }
+            layout.dropKept(of: id)
+            guard let now = store.task(id), now.state != .completed else { return }
+            return send(start: id)
+        }
+        if let layout, task.subtask?.delivered == false, !task.entries.isEmpty, task.entries.allSatisfy({ entry in
+            entry.savedPath.map { FileManager.default.fileExists(atPath: layout.root(for: task).appendingPathComponent($0).path) } == true
+        }) {
+            // The same of a subtask, whose files could not get to the task it works for (`deliver`).
+            return setEntries(id, where: { _ in true }) { ($0.state, $0.error) = (.completed, nil) }
+        }
         guard let engine = engine(for: task.engine) else {
             // A plugin's engine that is gone or turned off: the task waits for it, and says why.
             store.update(id) { task in
@@ -817,6 +879,7 @@ public final class TaskCoordinator: EngineHost {
     private func comeBack() {
         isAway = false
         limitFiles()
+        keepToTheLimit()
         transfers?.enterForeground()
         for engine in foregroundOnlyEngines { engine.enterForeground() }
     }
@@ -887,7 +950,7 @@ extension TaskCoordinator {
         guard let task = store.task(taskID), task.chosenName == nil, task.worksApart, task.entries.allSatisfy({ $0.savedPath == nil }) else { return nil }
         let name = FileNames.sanitize(fileName, fallback: "")
         guard !name.isEmpty else { return nil }
-        if task.kind == .folder { return giveFolder(taskID, name: name) }
+        if task.kind == .folder { return try? giveFolder(taskID, name: name) }
         store.update(taskID) { task in
             task.engineName = name
             if !task.hasOwnTitle { task.title = name }
@@ -896,20 +959,18 @@ extension TaskCoordinator {
     }
 
     /// A folder task that had no name gets its folder under the downloads root, with what its engine
-    /// made so far. Returns the folder.
-    private func giveFolder(_ taskID: UUID, name: String) -> URL? {
+    /// made so far. Returns the folder. When it throws, all stays where it is, and it is asked again at the end.
+    private func giveFolder(_ taskID: UUID, name: String) throws -> URL? {
         guard layout != nil, let task = store.task(taskID), task.kind == .folder, task.folderName == nil else { return nil }
         let working = folder(for: task), folder = freeFolderName(name, in: task.directory, of: task.outside)
         var named = task
         named.folderName = folder
         if !named.hasOwnTitle { named.title = folder }
         let place = self.folder(for: named), fm = FileManager.default
-        do {
-            try fm.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: working.path) { try working.move(to: place) } else {
-                try fm.createDirectory(at: place, withIntermediateDirectories: true)
-            }
-        } catch { return nil } // stays where it is; asked again at the end
+        try fm.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: working.path) { try working.move(to: place) } else {
+            try fm.createDirectory(at: place, withIntermediateDirectories: true)
+        }
         store.update(taskID) { $0.folderName = named.folderName; $0.title = named.title }
         return place
     }
@@ -1012,14 +1073,14 @@ extension TaskCoordinator {
             setEntries(taskID, where: { $0 != .completed }) { $0.state = .failed; $0.error = message }
             pauseSubtasks(of: taskID)
         case .completed:
-            placeWorkingFiles(of: task)
+            let left = placeWorkingFiles(of: task)
             // Files added while it ran that the engine never reported: not done, the task starts again for them.
             let reported = Set(task.entries.filter { $0.receivedBytes > 0 || $0.savedPath != nil }.map(\.id))
             let late = (addedWhileRunning.removeValue(forKey: taskID) ?? []).subtracting(reported)
             store.update(taskID) { task in
                 (task.stageProgress, task.goesOnElsewhere, task.filesAgain) = (nil, nil, nil)
-                for i in task.entries.indices where !late.contains(task.entries[i].id) {
-                    task.entries[i].state = .completed
+                for i in task.entries.indices where !late.contains(task.entries[i].id) && !left.contains(task.entries[i].id) {
+                    (task.entries[i].state, task.entries[i].error) = (.completed, nil)
                     if let size = task.entries[i].expectedBytes { task.entries[i].receivedBytes = size }
                 }
             }
@@ -1121,15 +1182,21 @@ extension TaskCoordinator {
     /// built-in engines do with `placeFinishedFile`.
     ///
     /// Only what the engine reported counts, and only if it is there: the rest was its own.
-    private func placeWorkingFiles(of task: DownloadTask) {
+    /// - Returns: what could not get there. It has failed, and says why.
+    private func placeWorkingFiles(of task: DownloadTask) -> Set<UUID> {
         guard task.worksApart, let layout else {
             notePlaces(task.id)
             // What it gave to others from there (`placeSeeded`).
-            return (try? FileManager.default.removeItem(at: workingFolder(task.id, task))) ?? ()
+            try? FileManager.default.removeItem(at: workingFolder(task.id, task))
+            return []
         }
         if task.kind == .folder {
-            _ = giveFolder(task.id, name: FileNames.sanitize(task.title, fallback: "download"))
-            return notePlaces(task.id)
+            do { _ = try giveFolder(task.id, name: FileNames.sanitize(task.title, fallback: "download")) } catch {
+                setEntries(task.id, where: { _ in true }) { ($0.state, $0.error) = (.failed, error.told) }
+                return Set(task.entries.map(\.id))
+            }
+            notePlaces(task.id)
+            return []
         }
         let working = folder(for: task)
         var made: [(id: UUID, file: URL)] = []
@@ -1141,6 +1208,8 @@ extension TaskCoordinator {
         decideKind(task.id, made: Set(made.map(\.id)))
         store.placeFinishedFiles(taskID: task.id, Dictionary(uniqueKeysWithValues: made.map { ($0.id, $0.file) }), layout: layout)
         try? FileManager.default.removeItem(at: working)
+        let tried = Set(made.map(\.id))
+        return Set(store.task(task.id)?.entries.filter { tried.contains($0.id) && $0.savedPath == nil }.map(\.id) ?? [])
     }
 }
 

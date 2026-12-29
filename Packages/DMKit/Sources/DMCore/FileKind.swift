@@ -110,7 +110,7 @@ extension URL {
     }
 
     /// Moves this file, or folder, to where nothing is yet.
-    package func move(to place: URL) throws { try patiently { try FileManager.default.moveItem(at: self, to: place) } }
+    package func move(to place: URL) throws { try patiently { try FileManager.default.move(whole: self, to: place) } }
 
     /// This file takes the place of another one, which is there until then.
     package func takePlace(of other: URL) throws {

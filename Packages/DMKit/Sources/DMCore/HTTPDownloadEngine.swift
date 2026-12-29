@@ -366,8 +366,8 @@ public class HTTPDownloadEngine: DownloadEngine {
     /// Restarts entries that were downloading when the last process ended (they resume from their
     /// partial files).
     private func reconcile() {
-        for task in store.allTasks where task.engine.id == ref.id {
-            for entry in task.entries where entry.state == .downloading && !isActive(entry.id) {
+        for task in store.allTasks where task.engine.id == ref.id && task.runsOnEngine && task.goesOnAfterLaunch {
+            for entry in task.entries where [.downloading, .queued].contains(entry.state) && !isActive(entry.id) {
                 begin(task, entry)
             }
         }
@@ -672,7 +672,7 @@ struct Job: Sendable {
         case is CancellationError: .cancelled
         case let error as HTTPTransportError: .failed(Self.message(for: error))
         case let error as Incomplete: .failed(L("Incomplete download: \(error.received) bytes received, \(error.expected) expected"))
-        default: .failed(error.localizedDescription)
+        default: .failed(error.told)
         }
     }
 

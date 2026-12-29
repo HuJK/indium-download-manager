@@ -234,7 +234,16 @@ struct FakeMediaTools: StreamMediaTools {
     func decryptAES128CBC(_ data: Data, key: Data, iv: Data) throws -> Data {
         Data(data.enumerated().map { $0.element ^ key[$0.offset % 16] ^ iv[$0.offset % 16] })
     }
+    /// The disk takes nothing more after so many segments: a folder is where the next one goes.
+    var room = Int.max
+    private let made = Made()
+    private final class Made: @unchecked Sendable { let lock = NSLock(); var count = 0 }
+
     func fragment(_ input: URL, to output: URL) async throws {
+        if made.lock.withLock({ made.count += 1; return made.count > room }) {
+            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            throw UserFacingError("cannot write")
+        }
         let words = String(decoding: try Data(contentsOf: input), as: UTF8.self).split(separator: " ").map(String.init)
         guard words.count > 2, words[0] == "TS", let at = Double(words[1]) else { throw MediaError("no transport stream") }
         let clip = Clip()
@@ -693,6 +702,18 @@ final class StreamEngineTests: XCTestCase {
         let none = await finish(add("/n/p.m3u8"))
         XCTAssertEqual(none?.entries.first?.state, .failed)
         XCTAssertTrue(none?.entries.first?.error?.contains("no transport stream") == true, none?.entries.first?.error ?? "")
+    }
+
+    /// But a full disk does: what is missing then is not the segment's fault.
+    func testAFilmIsNotDoneWhenTheDiskIsFull() async throws {
+        try serve(playlist(4, "n"))
+        engine = StreamEngine(store: store, tools: FakeMediaTools(room: 2))
+        engine.coordinator = coordinator
+        coordinator.register(engine)
+        let id = add("/n/p.m3u8"), task = await finish(id)
+        XCTAssertEqual(task?.entries.first?.state, .failed)
+        XCTAssertNil(task?.entries.first?.savedPath)
+        XCTAssertLessThanOrEqual(asked.filter { $0 == "s2.ts" }.count, 1, "to fetch it again is no help")
     }
 
     /// DASH with one file per track: the index in it says where the pieces are.

@@ -93,11 +93,20 @@ import dev.nucleusframework.macoscompose.theme.LocalControlSize
 import dev.nucleusframework.macoscompose.theme.LocalTextStyle
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import org.hujk.indium.t
 
 private val pictures = HashMap<String, ImageVector>()
 
 /** The Mac has these empty in a toolbar. */
 private val own = mapOf("play" to "M7 4.5v15l12-7.5z", "pause" to "M9 5v14M15 5v14")
+
+internal val isLinux = System.getProperty("os.name") == "Linux"
+
+/** What the system's own program for files is called; on Linux every desktop has another. */
+val showInFolder get() = if (isLinux) t("Show in Folder") else t("Show in File Explorer")
+
+/** There is a picture for it. Plug-ins may name any of Apple's: a row goes without one that is not known here. */
+fun isDrawn(symbol: String) = symbol in own || symbol in symbols
 
 /** The picture for one of the shared code's symbols (Symbols.kt). */
 fun picture(name: String): ImageVector = pictures.getOrPut(name) {
@@ -143,15 +152,17 @@ fun Modifier.lineBelow(start: Dp = 0.dp, end: Dp = 0.dp, on: Boolean = true): Mo
 
 /** The Mac's push button. */
 @Composable
-fun PushButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, isMain: Boolean = false, isBad: Boolean = false, onClick: () -> Unit) {
+fun PushButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, isMain: Boolean = false, isBad: Boolean = false, symbol: String? = null, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val isHovered by source.collectIsHoveredAsState()
     // The main one is blue only in the window in front.
     val fills = isMain && inFront && enabled
-    Box(modifier.height(24.dp).clip(RoundedCornerShape(6.dp))
+    val ink = if (!enabled) Colors.third else if (fills) Color.White else if (isBad) Colors.red else Colors.text
+    Row(modifier.height(24.dp).clip(RoundedCornerShape(6.dp))
         .background(if (fills) Colors.accent else Colors.button).background(if (isHovered && enabled) Colors.button else Color.Transparent)
-        .hoverable(source).clickable(source, null, enabled, role = Role.Button, onClick = onClick).padding(horizontal = 14.dp), Alignment.Center) {
-        Text(text, color = if (!enabled) Colors.third else if (fills) Color.White else if (isBad) Colors.red else Colors.text, lines = 1, weight = if (isMain) FontWeight.Medium else null)
+        .hoverable(source).clickable(source, null, enabled, role = Role.Button, onClick = onClick).padding(horizontal = 14.dp), Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+        symbol?.let { Symbol(it, size = 14.dp, tint = ink) }
+        Text(text, color = ink, lines = 1, weight = if (isMain) FontWeight.Medium else null)
     }
 }
 

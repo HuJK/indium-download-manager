@@ -160,7 +160,7 @@ struct StoredTasks: Codable {
 
 extension TaskStore {
     /// Moves a finished file from staging to its final place under the downloads root
-    /// and marks the entry completed (or failed if the move fails). Shared by all engines.
+    /// and marks the entry completed. Shared by all engines. When the move fails the entry has failed, and the file is kept (`placeKept`).
     public func placeFinishedFile(taskID: UUID, entryID: UUID, staged: URL, suggestedName: String?,
                                   layout: StorageLayout) {
         guard let owner = self.taskID(holding: entryID, hint: taskID) else {
@@ -187,10 +187,19 @@ extension TaskStore {
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try staged.move(to: target)
             } catch {
-                try? fm.removeItem(at: staged)
+                // Nothing is wrong with the file, and the page it is from may be gone.
+                let kept = layout.kept(entry.id, of: task)
+                var isKept = kept.standardizedFileURL == staged.standardizedFileURL
+                if !isKept {
+                    try? fm.createDirectory(at: kept.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? fm.removeItem(at: kept)
+                    isKept = (try? staged.move(to: kept)) != nil
+                }
+                if !isKept { try? fm.removeItem(at: staged) }
                 changes[entry.id] = {
                     $0.state = .failed
-                    $0.error = error.localizedDescription
+                    $0.error = error.told
+                    $0.keptName = isKept ? fallback : nil
                 }
                 continue
             }
@@ -203,6 +212,7 @@ extension TaskStore {
                 if let size { ($0.receivedBytes, $0.expectedBytes, $0.isEstimate) = (size, size, nil) }
                 $0.state = .completed
                 $0.error = nil
+                $0.keptName = nil
             }
         }
         guard !changes.isEmpty else { return }
@@ -217,5 +227,21 @@ extension TaskStore {
         if usedLogin {
             for id in [taskID, task.parent].compactMap({ $0 }) where self.task(id)?.signedInAgain == true { update(id) { $0.signedInAgain = nil } }
         }
+    }
+
+    /// The files of a task that were whole and could not get to their place try that again: nothing is fetched for them.
+    /// - Returns: why one still can't; nil: there are none left.
+    func placeKept(_ taskID: UUID, layout: StorageLayout) -> String? {
+        for entry in task(taskID)?.entries ?? [] {
+            guard let name = entry.keptName, let task = task(taskID) else { continue }
+            let file = layout.kept(entry.id, of: task)
+            guard entry.state != .completed, FileManager.default.fileExists(atPath: file.path) else {
+                updateEntry(task: taskID, entry: entry.id) { $0.keptName = nil }
+                continue
+            }
+            placeFinishedFiles(taskID: taskID, [entry.id: file], suggestedName: name, layout: layout)
+            if let now = self.task(taskID)?.entries.first(where: { $0.id == entry.id }), now.keptName != nil { return now.error ?? "" }
+        }
+        return nil
     }
 }

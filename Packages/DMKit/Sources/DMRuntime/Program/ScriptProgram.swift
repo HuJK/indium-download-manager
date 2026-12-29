@@ -192,6 +192,7 @@ struct EngineFiles {
                 defer { try? handle.close() }
                 try handle.seekToEnd()
                 try handle.write(contentsOf: data)
+                try handle.settle()
             } else {
                 try data.write(quickly: url)
             }
@@ -225,7 +226,7 @@ struct EngineFiles {
             // What is there goes only once there is something for its place.
             guard fm.fileExists(atPath: from.path) else { throw JSHostError("NotFoundError", "there is no \(path ?? "")") }
             try clear(to, args["to"]?.stringValue)
-            try fm.moveItem(at: from, to: to)
+            try from.move(to: to)
             return .null
         case "remove":
             try clear(try resolve(path, changing: true), path)

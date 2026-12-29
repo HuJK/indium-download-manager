@@ -113,6 +113,24 @@ public struct StorageLayout: Sendable {
         task.outside.map { staging(in: $0, root($0)) } ?? stagingDir
     }
 
+    /// Where files of a task are that are whole and could not get to their place yet, by their ids.
+    func kept(_ entryID: UUID, of task: DownloadTask) -> URL {
+        staging(for: task).appendingPathComponent("kept", isDirectory: true).appendingPathComponent(task.id.uuidString, isDirectory: true)
+            .appendingPathComponent(entryID.uuidString)
+    }
+
+    /// The task is done, or gone, or its files are fetched once more.
+    func dropKept(of taskID: UUID) {
+        for staging in [stagingDir] + places.all.compactMap({ place in places.url(place.id).map { self.staging(in: place.id, $0) } }) {
+            try? FileManager.default.removeItem(at: staging.appendingPathComponent("kept", isDirectory: true).appendingPathComponent(taskID.uuidString))
+        }
+    }
+
+    /// The tasks that have some, on the app's own disk (`tidy` looks after the others).
+    var tasksWithKept: [UUID] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: stagingDir.appendingPathComponent("kept").path)) ?? []).compactMap(UUID.init(uuidString:))
+    }
+
     /// One for each app that saves there: a disk goes from device to device.
     private func staging(in place: UUID, _ root: URL) -> URL {
         root.appendingPathComponent(SavePlaces.unfinished, isDirectory: true).appendingPathComponent(place.uuidString, isDirectory: true)
@@ -123,14 +141,15 @@ public struct StorageLayout: Sendable {
     func tidy(_ place: UUID, known: Set<String>) {
         guard let root = places.url(place) else { return }
         let staging = staging(in: place, root), fm = FileManager.default
-        for folder in [staging, staging.appendingPathComponent("tasks"), staging.appendingPathComponent("subtasks")] {
-            for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where !["tasks", "subtasks"].contains(name) {
+        let inner = ["tasks", "subtasks", "kept"], folders = inner.map { staging.appendingPathComponent($0) }
+        for folder in [staging] + folders {
+            for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where !inner.contains(name) {
                 // "<id>.part", "transfer-<id>.part", "<id>", and "._<id>.part", which the system keeps beside one.
                 let id = name.replacingOccurrences(of: "transfer-", with: "").drop { "._".contains($0) }.prefix(36)
                 if !known.contains(String(id)) { try? fm.removeItem(at: folder.appendingPathComponent(name)) }
             }
         }
-        for folder in [staging.appendingPathComponent("tasks"), staging.appendingPathComponent("subtasks"), staging, staging.deletingLastPathComponent()] { folder.removeIfEmpty() }
+        for folder in folders + [staging, staging.deletingLastPathComponent()] { folder.removeIfEmpty() }
     }
 
     /// The folder picked for a task.

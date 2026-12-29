@@ -83,9 +83,10 @@ final class AdoptedTransferTests: XCTestCase {
         transfer.begin(cancel: { [transfer] in transfer.finish(URLError(.cancelled)) })
         transfer.receive(body.prefix(50_000))
         engine.pause(task.id)
-        let paused = await settled(task.id)
-        XCTAssertEqual(paused?.state, .paused)
-        XCTAssertEqual(paused?.receivedBytes, 50_000)
+        XCTAssertEqual(store.task(task.id)?.state, .paused, "at once")
+        // How much there is of it is known when the transfer has ended.
+        for _ in 0..<200 where store.task(task.id)?.receivedBytes != 50_000 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(store.task(task.id)?.receivedBytes, 50_000)
         engine.start(task.id)
         let entry = await settled(task.id)
         XCTAssertEqual(entry?.state, .completed, entry?.error ?? "")

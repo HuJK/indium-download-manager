@@ -504,18 +504,20 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         if task.state != .paused { markFailed(task.id, layout.obstacle(task)?.message ?? "") }
     }
 
-    /// Re-adds unfinished and seeding libtorrent tasks from the store, but for those that have failed: they wait to be started. Call once after launch.
+    /// Re-adds the libtorrent tasks that go on after a launch, those that seed, and the paused ones, which stay so. All others wait to be
+    /// started. Call once after launch.
     /// - Parameter held: tasks that stay out of the session until the user resumes them: one of them may have ended the app.
     public func restore(without held: Set<UUID> = []) {
         guard !isShutDown else { return }
         let ours = store.allTasks.filter { $0.engine.id == ref.id }
-        for task in ours where !held.contains(task.id) && running[task.id] == nil && task.runsOnEngine && !task.isWaitingInQueue && ![.completed, .failed].contains(task.state) {
+        for task in ours where !held.contains(task.id) && running[task.id] == nil && task.runsOnEngine
+            && (task.goesOnAfterLaunch || !task.isWaitingInQueue && [.seeding, .paused].contains(task.state)) {
             guard hasDisk(task) else {
                 endWithoutDisk(task)
                 continue
             }
             guard hasTorrent(task) else {
-                if [.queued, .downloading, .needsForeground].contains(task.state) { start(task.id) }
+                if task.goesOnAfterLaunch { start(task.id) }
                 continue
             }
             do {

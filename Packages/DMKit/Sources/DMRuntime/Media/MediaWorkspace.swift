@@ -172,8 +172,10 @@ final class MediaWorkspace: @unchecked Sendable {
     }
 
     /// Closes the write handle so readers (FFmpeg) see every byte.
-    private func finishWriting(_ token: String) {
-        lock.withLock { try? handles.removeValue(forKey: token)?.close() }
+    private func finishWriting(_ token: String) throws {
+        guard let handle = lock.withLock({ handles.removeValue(forKey: token) }) else { return }
+        defer { try? handle.close() }
+        try handle.settle()
     }
 
     private func addReceived(_ count: Int64, open: String?) {
@@ -223,8 +225,8 @@ final class MediaWorkspace: @unchecked Sendable {
                 self.addReceived(Int64(data.count), open: open)
             },
             completion: { [weak self] result in
-                self?.finishWriting(token)
-                switch result {
+                let closed = Result { try self?.finishWriting(token) }
+                switch result.flatMap({ _ in closed }) {
                 case .success:
                     completion(.success(.string(token)))
                 case .failure(let error):
@@ -248,7 +250,10 @@ final class MediaWorkspace: @unchecked Sendable {
         var tokens: [String: String] = [:], files: [String: URL] = [:]
         for name in names {
             guard let token = args[name]?.stringValue else { continue }
-            finishWriting(token)
+            do { try finishWriting(token) } catch {
+                completion(.failure(error))
+                return nil
+            }
             tokens[name] = token
             files[name] = file(token)
         }
