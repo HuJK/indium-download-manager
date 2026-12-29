@@ -681,7 +681,8 @@ public final class TaskCoordinator: EngineHost {
         if task.isActive, !task.isWaitingInQueue { pause(id) }
         store.update(id) { task in
             task.queuedAt = nil
-            if case .gone = obstacle { task.waitsForDisk = true }
+            // It is there again, or something else was deleted: then the task goes on. A file does not become smaller.
+            if case .tooLarge = obstacle {} else { task.waitsForDisk = true }
             for i in task.entries.indices where task.entries[i].state != .completed {
                 task.entries[i].state = .needsUser
                 task.entries[i].error = obstacle.message
@@ -697,6 +698,8 @@ public final class TaskCoordinator: EngineHost {
             if task.state == .failed, task.waitsForDisk != true, failedOutside[id] == nil {
                 failedOutside[id] = Date()
                 watchDisks()
+                // At once, too: a loose plug is back before the next look, and the task would stay as it is.
+                Task { @MainActor [weak self] in _ = self?.lookAtDisks() }
             } else if task.state != .failed { failedOutside[id] = nil }
             if task.state == .completed { tidy(place) }
         }
@@ -731,7 +734,8 @@ public final class TaskCoordinator: EngineHost {
         for task in store.tasks {
             if task.waitsForDisk == true {
                 goesOn = true
-                guard !isAway, let place = task.outside, layout?.places.url(place) != nil else { continue }
+                // (After a launch a plug-in's engine may come later than the disk.)
+                guard !isAway, engine(for: task.engine) != nil, obstacle(task) == nil else { continue }
                 resume(task.id)
             } else if [.queued, .downloading].contains(task.state), !task.isWaitingInQueue {
                 goesOn = true
@@ -798,6 +802,8 @@ public final class TaskCoordinator: EngineHost {
         for task in store.tasks where task.openOffer != nil && !task.isWaitingInQueue && [.queued, .downloading].contains(task.state) && isRegistered(task.engine) {
             send(start: task.id)
         }
+        // Some have waited for their disk since before the app was launched.
+        if store.tasks.contains(where: { $0.waitsForDisk == true }) { watchDisks() }
         scheduleQueuePump()
         // Work that picked up again (or was restored at launch) is covered by a permit too.
         Task { @MainActor [weak self] in

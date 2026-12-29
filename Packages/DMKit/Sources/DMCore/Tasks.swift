@@ -166,7 +166,7 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     public var directory: String?
     /// The folder outside the app's own space that the user picked to save in (`SavePlaces`): `directory` is in there then.
     public var outside: UUID?
-    /// It stopped because that folder is gone, and goes on when it is back.
+    /// It stopped because that folder is gone or its disk is full, and goes on when that is over.
     public var waitsForDisk: Bool?
     /// The daemon plugin that holds this task's handle (plan section 7): it may add files, pause and
     /// resume without asking again. Nil once the user took it back, or the plugin was turned off.
