@@ -3,6 +3,8 @@
 #include "indium_version.h"
 1 ICON "Indium.ico"
 1 24 "Indium.manifest"
+// For the starter's own dialogs (Windows/starter/Indium.c).
+2 24 "Dialogs.manifest"
 1 VERSIONINFO
 FILEVERSION VERSION_NUMBERS
 PRODUCTVERSION VERSION_NUMBERS

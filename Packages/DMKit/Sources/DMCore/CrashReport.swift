@@ -67,7 +67,7 @@ public struct CrashReport: Sendable, Equatable {
     private static let devices: Set = ["indium_media.dll", "libindium_media.so"]
     private static let media = devices.union(["IndiumMedia", "indiumffmpeg.dll", "libindiumffmpeg.so"])
     /// The program itself and what its screens run in, on computers.
-    private static let program: Set = ["Indium.exe", "Indium", "indium", "jvm.dll", "libjvm.so"]
+    private static let program: Set = ["Indium.exe", "indium_app.dll", "Indium", "indium", "jvm.dll", "libjvm.so"]
 
     /// On a computer a graphics card's driver works inside of the app, for the video devices: it may have been that. It was while they
     /// called it, or on a thread that nobody of the app's made.

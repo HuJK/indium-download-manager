@@ -16,6 +16,7 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 
 - **程式本身是 Swift 的**（`Indium.exe`），在自己的行程裡啟動 Java 給畫面用。這樣第一條執行緒就是 Swift 的主執行緒，
   `@MainActor` 和 `Thread.isMainThread` 才會對；由 Java 啟動的話不會。
+  Windows 的安裝檔裡它是 `indium_app.dll`，由很小的 `Indium.exe` 載入到同一個行程（`Windows/README.md`）。
 - **畫面有自己的執行緒**，所以兩邊都不等對方：Kotlin 送出去的事沒有回傳值，Swift 送來的內容排到畫面的執行緒上才換。
   唯一的例外是查文字（`Core.text`），任何執行緒都能查。
 - 每個畫面是一個值（`Core/Sources/Indium/Screens.swift`、`App/…/Values.kt`），讀到的東西變了就重算，內容不同才送，最多每 80 毫秒一次。

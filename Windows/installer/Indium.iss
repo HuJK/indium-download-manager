@@ -61,6 +61,13 @@ Type: filesandordirs; Name: "{app}\runtime"
 [Files]
 Source: "{#Program}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[UninstallDelete]
+; Microsoft's runtime, which the program got by itself, or the user for it (../starter/Indium.c).
+Type: files; Name: "{app}\vcruntime140.dll*"
+Type: files; Name: "{app}\vcruntime140_1.dll*"
+Type: files; Name: "{app}\msvcp140.dll*"
+Type: files; Name: "{app}\Microsoft.VC.*.vsix"
+
 [Icons]
 Name: "{autoprograms}\Indium"; Filename: "{app}\Indium.exe"
 Name: "{autodesktop}\Indium"; Filename: "{app}\Indium.exe"; Tasks: desktopicon

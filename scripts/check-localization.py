@@ -130,7 +130,7 @@ def sources():
 
 def kotlin():
     """The texts the screens of the other systems ask for: t("...")."""
-    for path in sorted(glob.glob(os.path.join(ROOT, "Desktop/App/src/main/**/*.kt"), recursive=True)):
+    for path in sorted(glob.glob(os.path.join(ROOT, "Desktop/App/src/main/**/*.kt"), recursive=True) + glob.glob(os.path.join(ROOT, "Windows/starter/*.c"))):
         text = open(path, encoding="utf-8").read()
         for found in re.finditer(r'\bt\("((?:[^"\\]|\\.)*)"', text):
             yield f"{os.path.relpath(path, ROOT)}:{text.count(chr(10), 0, found.start()) + 1}", json.loads(f'"{found[1]}"')

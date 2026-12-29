@@ -35,7 +35,7 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 | `to-arm64.sh [套件…]` | Mac | 把開發機編好的 arm64 成品和原始碼帶到 arm64 機器，那台除了 SSH 什麼都不用裝 |
 | `crash.sh` | Mac | 閃退紀錄的測試（`test/crash.c`）：13 種當掉或不該算當掉的情形，不用 Swift |
 | `sync.sh`、`on-windows.sh` | Mac | 傳原始碼；在開發機上跑一個 `.ps1`（`INDIUM_CPU` 會一起帶過去） |
-| `package.ps1` | 開發機 | 做出可以直接執行的 `C:\indium\app`，再做成安裝程式和可攜版，放在 `C:\indium\packages` |
+| `package.ps1` | 開發機 | 做出可以直接執行的 `C:\indium\app`，再做成安裝程式和可攜版，放在 `C:\indium\packages`。`-ProgramOnly` 只做前半 |
 | `run.ps1` | 開發機 | 開真的視窗並截圖。要有人登入才有桌面，SSH 裡開不了 |
 | `setup.ps1 [-Arm64]` | 開發機 | 裝工具，每個下載都先核對雜湊或簽章。`-Arm64` 才裝編 arm64 要的 |
 | 其他 `.ps1` | 開發機 | 上面那些用到的 |
@@ -84,12 +84,28 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 
 使用者定的（2026-12-28）：x64 和 arm64，各有安裝程式和可攜版。以下是這份文件補的，還沒確認：
 
+- **Microsoft 的 DLL**：見下一節。
 - **安裝程式**（`installer/Indium.iss`，Inno Setup 7.1.1）裝在使用者自己的資料夾，不用管理員。只登記「Indium 可以開 `magnet:`、`ed2k:`、`.torrent`、`.emulecollection`」，
   要不要當預設由 Windows 問使用者；`indium:` 是自己的，直接登記。移除時全部拿掉，app 的資料（`%LOCALAPPDATA%\Indium`）和下載的檔案留著。
 - **可攜版**就是程式加上一個空檔案 `app\portable`：看到它，所有東西（設定、插件、登入、下載）都放在程式旁邊的 `Data`，什麼都不登記。放在不能寫的地方會說明並結束。
 - 登入資料用 Windows 的帳號加密（DPAPI）。可攜版換電腦後解不開，等於沒有登入過，要重新登入。
 - 畫面的函式庫（skiko、Nucleus）自帶的 DLL 放在 `app\native`。原本它們會各自解壓到使用者的資料夾（`.skiko`、`nucleus`）。
 - 設定自己存成 `settings.plist`（`SavedSettings`）：Foundation 要人叫才存，而且用「帳號名稱」拼資料夾路徑，帳號名稱和資料夾名稱不同時就寫錯地方。
+
+## Microsoft Visual C++ Runtime
+
+使用者定的（2026-12-29）：安裝檔裡不放 Microsoft 的 DLL，第一次啟動時從 Microsoft 的 CDN 下載；下載失敗就請使用者手動下載，放在 exe 旁邊。以下是這份文件補的，還沒確認：
+
+- **`Indium.exe` 只是啟動程式**（`starter/Indium.c`，不用任何 C 函式庫，只靠 Windows 自己的 DLL）。程式本體是 `indium_app.dll`，在同一個行程裡載入，所以工作列、通知、防火牆看到的都是 `Indium.exe`。
+- 依序找：exe 旁邊的（雜湊要對，或是 14.44 以上而且有 Microsoft 的簽章）、Windows 裡裝好的（14.44 以上）、下載。
+  找到就用完整路徑先載入，之後 Swift、Java 和其他 DLL 要的都是這一份。
+- 下載的是 Visual Studio 用的 `.vsix`（5 MB），網址裡就有它的 SHA-256。先核對雜湊，解開後再核對 DLL 的 Microsoft 簽章，才放到 exe 旁邊。
+  走系統的代理。沒抓完的不留；同時開兩個也只抓一次。x64 要 `vcruntime140.dll`、`vcruntime140_1.dll`、`msvcp140.dll`；arm64 不要第二個（套件裡那個是給 x64 用的）。
+- 手動放的：exe 旁邊任何 `.vsix`，雜湊對就用，檔名不管（瀏覽器會加「(1)」）。
+- `Indium.exe --try-video …`（檢查顯示卡，`DMMedia`）沒有 runtime 時直接結束，不開視窗、不下載。
+- 移除程式時，抓來的 DLL 和手動放的 `.vsix` 一起刪。
+- **換版本**：編譯工具升級後，`starter/Indium.c` 最前面的版本、網址、套件和 DLL 的雜湊要一起換；它們都在 Visual Studio 的 `catalog.json`
+  （`Microsoft.VC.<版本>.CRT.Redist.<CPU>.base`）。版本不能比編譯工具舊。`package.ps1` 會檢查安裝檔裡沒有 Microsoft 的 DLL，也會在用到別的 DLL 時停下來。
 
 ## 在真的桌面上測過的（2026-12-29）
 
@@ -98,7 +114,10 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 - 安裝、從開始功能表啟動、移除（登錄檔不留東西，app 的資料留著）；`magnet:`、`.torrent` 從 Windows 打開；從檔案總管拖檔案進來；下載、右鍵選單；通知和點通知（Windows 不准搶鍵盤焦點，所以只讓視窗浮到最上面）；工作列上的進度。
 - 播放器：網頁引擎的「合成」模式、滑鼠、跳轉、全螢幕、Esc、空白鍵。
 - 可攜版：啟動，和放在不能寫的地方。
-- 啟動：裝好後第一次 10 到 20 秒，之後 arm64 不到 2 秒，模擬的 x64 約 3 秒。
+- 啟動：arm64 不到 2 秒，模擬的 x64 約 3 秒。裝好後第一次慢很多（7 到 20 秒）：那是 Defender 在檢查沒見過的檔案。量過一次：7.4 秒裡 Defender 用了 4.4 秒的 CPU，
+  程式自己載入 DLL 的那三秒幾乎沒有在算；同一份再開只要 1.4 秒。
+- 從「執行」視窗開 PowerShell、再由它開 Indium，Defender 會把 Indium 結束掉（`Behavior:Win32/SuspClickFix.F`，結束代碼 0，沒有閃退紀錄）：那是騙人貼指令的手法，它認的是這個順序。
+  從檔案總管、開始功能表開都沒事。測試時不要那樣開。
 
 當時修掉的：切走焦點就卡死、縮小視窗時下載完成不通知、視窗比螢幕大、拖放沒反應、從來不通知、`magnet:` 沒人接、`Ctrl+N` 疊出好幾個對話框、表格太窄時沒有名稱。
 

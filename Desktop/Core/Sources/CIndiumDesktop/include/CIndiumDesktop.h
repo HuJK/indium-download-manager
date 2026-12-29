@@ -50,6 +50,10 @@ void indium_notify(const char *title, const char *text, const char *id);
 void indium_progress(int percent, bool waits);
 /// The app's window with this title comes to the front.
 void indium_front(const char *title);
+#ifdef _WIN32
+/// Ends the program at once.
+void indium_end(int code);
+#endif
 #endif
 
 #endif

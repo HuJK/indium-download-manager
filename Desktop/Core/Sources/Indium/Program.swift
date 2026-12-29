@@ -10,6 +10,7 @@ import DMWasm
 import Foundation
 
 /// Indium.exe. The first thread is Swift's main thread, with all of the app; the screens have a thread of their own, in Java.
+/// (Packaged for Windows this is indium_app.dll, which Indium.exe loads into itself once Microsoft's runtime is there: Windows/starter/Indium.c.)
 ///
 ///     Indium.exe               the program
 ///     app/files/               texts, scripts, plug-ins, licences (`Bundle.app`)
