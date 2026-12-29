@@ -87,7 +87,8 @@ public struct EngineCases {
         f.engine.pause(task.id)
         try expectEqual(try f.task(task.id).entries[0].state, .paused)
         try await f.waitUntil("the stopped download closes its file") { _ in f.partialSize(entryID) == Int64(Self.stallAfter) }
-        try expectEqual(FileManager.default.fileExists(atPath: f.layout.resumeDataFile(for: entryID).path), true)
+        // (It is written anew then, and where a rename takes more than one step it is not there for a moment.)
+        try await f.waitUntil("what the next start needs is there") { _ in FileManager.default.fileExists(atPath: f.layout.resumeDataFile(for: entryID).path) }
 
         f.engine.start(task.id)
         try await f.waitUntil("the entry ends") { $0.task(task.id)?.state != .downloading }
@@ -401,6 +402,7 @@ public struct EngineCases {
         let f = try Fixture(transport: transport, maxConnectionsPerHost: 20)
         defer { f.close() }
         f.engine.limit(files: 2)
+        f.files.holds = true
         func task(_ name: String) -> DownloadTask {
             .made(of: (0..<5).map { ResolvedFile(name: "\($0).txt", request: f.request("/slow?n=\(name)\($0)")) }, named: name)
         }
@@ -418,10 +420,13 @@ public struct EngineCases {
             f.engine.start(task.id)
         }
         try await f.waitUntil("two of each arrive") { store in look(store); return asked("a").count >= 2 && asked("b").count >= 2 }
-        // The last of them came after it was looked.
-        look(f.store)
-        try expectEqual(most, ["a": 2, "b": 2])
+        // Nothing ends before it is let go, however busy the computer is.
         f.engine.priority(one.id, [WantedFile(entry: one.entries[4].id, path: "4.txt", rank: 1)])
+        try await f.waitUntil("the one that plays") { _ in asked("a").count >= 3 }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        look(f.store)
+        try expectEqual(most, ["a": 3, "b": 2])
+        f.files.holds = false
         try await f.waitUntil("all of them end", seconds: 15) { store in look(store); return [one, two].allSatisfy { store.task($0.id)?.state == .completed } }
         try expectEqual(most, ["a": 3, "b": 2], f.server.requests.map { "\($0.path) \($0.headers["range"] ?? "")" }.joined(separator: ", "))
         try expectEqual(Set(asked("a").prefix(3)), ["0", "1", "4"])
@@ -483,6 +488,7 @@ final class Files: @unchecked Sendable {
     private var _etag = "\"v1\""
     private var _validator = true
     private var _stallFirst = false
+    private var _holds = false
     private var _rate: Int? = 2 << 20
     private var _saysRanges = true
     private var _givesRanges = true
@@ -524,6 +530,12 @@ final class Files: @unchecked Sendable {
     var stallFirst: Bool {
         get { lock.withLock { _stallFirst } }
         set { lock.withLock { _stallFirst = newValue } }
+    }
+
+    /// `/slow` is not answered yet, for 30 s at most.
+    var holds: Bool {
+        get { lock.withLock { _holds } }
+        set { lock.withLock { _holds = newValue } }
     }
 
     private func takeStall() -> Bool {
@@ -583,6 +595,7 @@ final class Files: @unchecked Sendable {
         case "/named":
             return .init(headers: [("Content-Disposition", #"attachment; filename="named.bin""#)], body: Data("named".utf8))
         case "/slow":
+            for _ in 0..<3000 where holds { Thread.sleep(forTimeInterval: 0.01) }
             return .init(body: Data("slow body".utf8), stallAfter: 1, stallSeconds: 0.6)
         default:
             return .init(status: 500)
