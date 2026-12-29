@@ -1,6 +1,9 @@
 package org.hujk.indium
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
 import android.database.Cursor
 import android.net.Uri
@@ -8,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.system.ErrnoException
@@ -36,6 +40,8 @@ object Content {
         val id: String = DocumentsContract.getTreeDocumentId(tree)
         /** The system's own storage, which does not tell upper from lower case, and says at once what others change. */
         val isSystems = tree.authority == SYSTEM
+        /** The card or the stick it is on was taken out. */
+        @Volatile var isAway = false
         val top = Node(null, "", id, true)
         /** Of names that are made, changed or taken away; two that have the same one wait for each other. */
         val locks = Array(64) { Any() }
@@ -86,6 +92,8 @@ object Content {
 
     /** Tells the core which there are: the folders that stand for them, and by what number it asks. */
     @JvmStatic private external fun folders(stands: Array<ByteArray>, keys: LongArray)
+    /** Nothing is open in it any more, whoever opened it. */
+    @JvmStatic private external fun shut(key: Long)
 
     // MARK: Which there are
 
@@ -100,11 +108,41 @@ object Content {
         for (one in all) if (one.top.list == null) ears.post { runCatching { list(one, one.top) } }
     }
 
+    /** Cards and sticks come and go. The system ends an app that still has a file open on one a few seconds after it said that it goes. */
+    fun watch() {
+        val watcher = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val volume = intent.data?.lastPathSegment ?: return
+                val there = all.filter { it.isSystems && volume(it.tree).equals(volume, true) }.ifEmpty { return }
+                if (intent.action == Intent.ACTION_MEDIA_MOUNTED) for (one in there) {
+                    // Another system may have changed what is on it.
+                    moved(one.top)
+                    one.isAway = false
+                } else {
+                    for (one in there) one.isAway = true
+                    // (Again: a file may just have been opening.)
+                    for (round in 0 until 3) {
+                        for (one in there) shut(one.key)
+                        SystemClock.sleep(200)
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_MEDIA_EJECT).apply {
+            for (one in listOf(Intent.ACTION_MEDIA_UNMOUNTED, Intent.ACTION_MEDIA_BAD_REMOVAL, Intent.ACTION_MEDIA_REMOVED, Intent.ACTION_MEDIA_MOUNTED)) addAction(one)
+            addDataScheme("file")
+        }
+        AndroidSystem.app.registerReceiver(watcher, filter, null, ears)
+    }
+
     /** The user just picked it. The path that stands for it. */
     fun take(tree: Uri): String? {
         resolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         val top = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        val name = resolver.query(top, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        var name = resolver.query(top, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+        // "Card › Films", as on a Mac; the card itself has its own name.
+        val card = if (tree.authority == SYSTEM) AndroidSystem.app.getSystemService(StorageManager::class.java).storageVolumes.firstOrNull { it.uuid.equals(volume(tree), true) }?.getDescription(AndroidSystem.app) else null
+        if (card != null && card != name) name = "$card › $name"
         if (stand(tree) == null) {
             // Nothing can be made in any of them: what does not come by here fails, also when the folder is not the app's any more.
             val place = File(place(tree), name.orEmpty().replace('/', '_').ifEmpty { "folder" })
@@ -140,11 +178,12 @@ object Content {
 
     /** What is on a disk that other systems read has a name of its own (FolderAbilities.swift). */
     private fun place(tree: Uri): File {
-        val volume = DocumentsContract.getTreeDocumentId(tree).substringBefore(':')
+        val volume = volume(tree)
         val kind = if (tree.authority == SYSTEM && (volume == "primary" || volume == "home")) "shared" else "card"
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(tree.toString().toByteArray()).take(8).joinToString("") { "%02x".format(it) }
         return File(stands, "$kind-$hash")
     }
+    private fun volume(tree: Uri) = DocumentsContract.getTreeDocumentId(tree).substringBefore(':')
     private fun stand(tree: Uri): File? = place(tree).listFiles()?.firstOrNull { it.isDirectory }
 
     /** What another app can open a file in one of them by, or the folder it was in; null: it is in none. */
@@ -184,7 +223,7 @@ object Content {
     @JvmStatic
     fun ask(what: Int, folder: Long, path: ByteArray, other: ByteArray?, flags: Long, result: LongArray): ByteArray? {
         try {
-            val at = all.firstOrNull { it.key == folder } ?: throw Refused(OsConstants.ENOENT)
+            val at = all.firstOrNull { it.key == folder && !it.isAway } ?: throw Refused(OsConstants.ENOENT)
             val place = path.toString(Charsets.UTF_8)
             when (what) {
                 STAT -> tell(at, status(at, place), result)
@@ -569,7 +608,7 @@ object Content {
         put(into, node)
     }
 
-    /** What is in a folder may have other ids with its new name; which file is which its old list still says. */
+    /** What is in a folder may have other ids, or have changed; which file is which its old list still says. */
     private fun moved(node: Node) {
         val list = node.list ?: return
         list.isOld = true
