@@ -19,7 +19,7 @@
     },
     "activeDownloads": {
       "title": "Torrents téléchargés en même temps",
-      "description": "0 = valeur par défaut de libtorrent (3), -1 = illimité."
+      "description": "0 = illimité."
     },
     "activeSeeds": {
       "title": "Torrents partagés en même temps",

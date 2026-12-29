@@ -607,6 +607,26 @@ final class TorrentEngineTests: XCTestCase {
         _ = try await adding?.value
     }
 
+    #if !os(Windows)
+    /// Who sends has given the connection up and says so.
+    func testALostConnectionIsMadeAnew() async throws { try await lostConnection(losingResets: false) }
+    /// Not everybody says so, or that is lost, too.
+    func testALostConnectionThatNobodySpeaksOfIsMadeAnew() async throws { try await lostConnection(losingResets: true) }
+
+    private func lostConnection(losingResets: Bool) async throws {
+        let content = try makeContent(name: "Lost", files: ["film.bin": 3 << 20])
+        let seeder = try await startSeeder(content: content)
+        let way = try LossyWay(to: seeder.port, losingResets: losingResets)
+        defer { way.stop() }
+        let client = try makeClient(), taskID = try await client.add(torrent: seeder.torrentData)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: way.port)
+        try await waitUntil("a packet is lost") { way.losses > 0 }
+        // (More than a minute when nobody says anything. It is sent three times, if nothing else ends the connection before.)
+        try await waitUntil("it is complete", timeout: 40) { client.store.task(taskID)?.state == .seeding }
+        try assertSameFiles(["film.bin": 0], source: content, copy: client.layout.downloadsRoot.appendingPathComponent("Lost", isDirectory: true))
+    }
+    #endif
+
     /// The only one who has it sends a piece that is wrong: libtorrent sends them away for good. They have what is right, too.
     func testAWrongPieceIsNotTheEnd() async throws { try await wrongPiece(v1Only: false) }
     /// With the older kind libtorrent sends them away a second time, when the piece came right.
@@ -647,9 +667,12 @@ final class TorrentEngineTests: XCTestCase {
         client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
         try await waitUntil("the task has failed") { client.store.task(taskID)?.state == .failed }
         XCTAssertEqual(client.store.task(taskID)?.entries.first?.error, L("The remaining sources only send damaged data"))
-        try await sleep(2)
-        XCTAssertEqual(client.store.task(taskID)?.state, .failed)
+        // Its place may be another's now: it does not go on by itself when somebody comes who has what is right.
         try right.write(to: file)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        try await sleep(3)
+        XCTAssertEqual(client.store.task(taskID)?.state, .failed)
+        XCTAssertEqual(client.engine.torrentStatus(for: taskID)?.isPaused, true)
         client.engine.start(taskID)
         try await waitUntil("it is complete") { client.store.task(taskID)?.state == .seeding }
         XCTAssertTrue(try Data(contentsOf: client.layout.downloadsRoot.appendingPathComponent("Rubbish/film.bin")) == right)
@@ -729,6 +752,67 @@ final class TorrentEngineTests: XCTestCase {
         try allow(true)
         try await waitUntil("it goes on by itself", timeout: 20) { client.store.task(taskID)?.state == .seeding }
         #endif
+    }
+
+    /// How many tasks download is the app's to say. The engine has no limit of its own, and hears nothing of those that wait.
+    func testTheAppsLimitIsTheOnlyOne() async throws {
+        let client = try makeClient(), coordinator = client.coordinator
+        var tasks: [(UUID, Seeder)] = []
+        func add(_ name: String) async throws -> UUID {
+            let seeder = try await startSeeder(content: try makeContent(name: name, files: ["film.bin": 400_000]), uploadLimit: 10_000)
+            let id = try await client.add(torrent: seeder.torrentData)
+            client.engine.connectPeer(id, host: "127.0.0.1", port: seeder.port)
+            tasks.append((id, seeder))
+            return id
+        }
+        func state(_ i: Int) -> TaskState? { client.store.task(tasks[i].0)?.state }
+        func waits(_ i: Int) -> Bool { client.store.task(tasks[i].0)?.isWaitingInQueue == true }
+        for i in 0..<6 { _ = try await add("All\(i)") }
+        try await waitUntil("all six download") { (0..<6).allSatisfy { state($0) == .downloading && client.engine.torrentStatus(for: tasks[$0].0)?.isPaused == false } }
+
+        // Two too many go on, but nothing else begins.
+        coordinator.maxConcurrent = 5
+        let late = try await add("Late")
+        try await sleep(2)
+        XCTAssertTrue(waits(6))
+        XCTAssertFalse(client.engine.isInSession(late))
+        // One that the user stopped waits, too, when it is to go on, and the engine is not asked.
+        coordinator.pause(tasks[0].0)
+        try await waitUntil("paused") { state(0) == .paused }
+        coordinator.resume(tasks[0].0)
+        try await sleep(3)
+        XCTAssertTrue(waits(0))
+        XCTAssertEqual(state(0), .queued)
+        XCTAssertEqual(client.engine.torrentStatus(for: tasks[0].0)?.isPaused, true)
+        // A place is free: who has waited longest.
+        coordinator.pause(tasks[1].0)
+        try await waitUntil("the next begins") { !waits(6) && client.engine.isInSession(late) }
+        XCTAssertTrue(waits(0))
+        coordinator.pause(tasks[2].0)
+        try await waitUntil("and the last") { state(0) == .downloading && client.engine.torrentStatus(for: tasks[0].0)?.isPaused == false }
+    }
+
+    /// What has failed is not begun again because the app was opened again.
+    func testWhatHasFailedWaitsForTheUserAfterARelaunch() async throws {
+        let seeder = try await startSeeder(content: try makeContent(name: "Given up", files: ["film.bin": 400_000]), uploadLimit: 20_000)
+        var client = try makeClient()
+        let taskID = try await client.add(torrent: seeder.torrentData)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        try await waitUntil("some progress") { (client.store.task(taskID)?.receivedBytes ?? 0) > 0 }
+        client.engine.shutdown()
+        client.store.update(taskID) { for i in $0.entries.indices { ($0.entries[i].state, $0.entries[i].error) = (.failed, "why") } }
+        client.store.saveNow()
+
+        client = try makeClient(layout: client.layout)
+        client.engine.restore()
+        try await sleep(2)
+        XCTAssertFalse(client.engine.isInSession(taskID))
+        XCTAssertEqual(client.store.task(taskID)?.state, .failed)
+        XCTAssertEqual(client.store.task(taskID)?.entries.first?.error, "why")
+        seeder.session.setLimits(seeder.torrent, download: 0, upload: 0)
+        client.coordinator.resume(taskID)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        try await waitUntil("it is complete") { client.store.task(taskID)?.state == .seeding }
     }
 
     func testCancelWithDeleteFiles() async throws {
@@ -1014,13 +1098,13 @@ final class TorrentEngineTests: XCTestCase {
     func testPluginSettingsMakeEngineOptions() {
         let o = TorrentEngine.Options(settings: [
             "downloadLimit": .number(500), "uploadLimit": .string("64"), "maxConnections": .number(80),
-            "activeDownloads": .number(-1), "activeSeeds": .number(4), "port": .number(51413),
+            "activeDownloads": .number(7), "activeSeeds": .number(4), "port": .number(51413),
             "dht": .bool(false), "natpmp": .bool(false), "seeding": .bool(false), "shareRatio": .number(1.5),
         ])
         XCTAssertEqual(o.session.downloadRateLimit, 500 * 1024)
         XCTAssertEqual(o.session.uploadRateLimit, 64 * 1024)
         XCTAssertEqual(o.session.connectionsLimit, 80)
-        XCTAssertEqual(o.session.activeDownloads, -1)
+        XCTAssertEqual(o.session.activeDownloads, 7)
         XCTAssertEqual(o.session.activeSeeds, 4)
         XCTAssertEqual(o.session.listenInterfaces, "0.0.0.0:51413,[::]:51413")
         XCTAssertFalse(o.session.enableDHT)
@@ -1037,6 +1121,7 @@ final class TorrentEngineTests: XCTestCase {
         XCTAssertEqual(d.session.listenInterfaces, "0.0.0.0:0,[::]:0")
         XCTAssertNil(d.shareRatioLimit)
         XCTAssertEqual(d.session.uploadRateLimit, 0)
+        XCTAssertEqual(d.session.activeDownloads, 0)
         XCTAssertEqual(d.session.activeSeeds, -1)
         XCTAssertTrue(d.seedingEnabled)
         XCTAssertTrue(d.session.enableDHT)
@@ -1303,3 +1388,69 @@ final class TorrentEngineTests: XCTestCase {
         }
     }
 }
+
+#if !os(Windows)
+/// Between two that talk uTP: hands on what each sends, but one packet of the film never, however often it is sent.
+private final class LossyWay: @unchecked Sendable {
+    let port: Int
+    private let near: Int32, far: Int32
+    private let lock = NSLock()
+    private var isOver = false
+    private var count = 0
+
+    /// How often the packet was sent.
+    var losses: Int { lock.withLock { count } }
+
+    init(to seeder: Int, losingResets: Bool) throws {
+        func loopback(_ port: Int) -> sockaddr_in {
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = in_port_t(port).bigEndian
+            address.sin_addr.s_addr = in_addr_t(0x7f00_0001).bigEndian
+            return address
+        }
+        func open() throws -> (Int32, Int) {
+            #if canImport(Glibc)
+            let fd = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
+            #else
+            let fd = socket(AF_INET, SOCK_DGRAM, 0)
+            #endif
+            var address = loopback(0), size = socklen_t(MemoryLayout<sockaddr_in>.size), room: Int32 = 1 << 20
+            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &room, socklen_t(MemoryLayout<Int32>.size))
+            let isOpen = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, size) == 0 && getsockname(fd, $0, &size) == 0 } }
+            guard isOpen else { throw POSIXError(.EADDRNOTAVAIL) }
+            return (fd, Int(UInt16(bigEndian: address.sin_port)))
+        }
+        (near, port) = try open()
+        far = try open().0
+        let near = near, far = far
+        Thread.detachNewThread { [weak self] in
+            let other = loopback(seeder)
+            var client = sockaddr_in(), bytes = [UInt8](repeating: 0, count: 65536), lost: ArraySlice<UInt8>?, films = 0
+            while self?.lock.withLock({ self?.isOver }) == false {
+                var both = [pollfd(fd: near, events: Int16(POLLIN), revents: 0), pollfd(fd: far, events: Int16(POLLIN), revents: 0)]
+                guard poll(&both, 2, 100) > 0 else { continue }
+                for (i, one) in both.enumerated() where one.revents != 0 {
+                    var from = sockaddr_in(), size = socklen_t(MemoryLayout<sockaddr_in>.size)
+                    let n = withUnsafeMutablePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(one.fd, &bytes, bytes.count, 0, $0, &size) } }
+                    guard n >= 20 else { continue }
+                    if i == 0 { client = from } else {
+                        // Its kind (0: data, 3: reset), the connection and its number.
+                        let kind = bytes[0] >> 4, name = bytes[2..<4] + bytes[16..<18]
+                        if kind == 0, n > 500 { films += 1 }
+                        if kind == 0, films == 300, lost == nil { lost = name }
+                        if kind == 0, name == lost { self?.lock.withLock { self?.count += 1 }; continue }
+                        if kind == 3, losingResets { continue }
+                    }
+                    var next = i == 0 ? other : client
+                    _ = withUnsafeMutablePointer(to: &next) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(i == 0 ? far : near, bytes, n, 0, $0, size) } }
+                }
+            }
+            close(near)
+            close(far)
+        }
+    }
+
+    func stop() { lock.withLock { isOver = true } }
+}
+#endif
