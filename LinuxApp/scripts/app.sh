@@ -2,6 +2,8 @@
 # On the Linux build machine: runs the app on a screen of its own (Xvfb; WAYLAND=1: sway without a monitor), does the steps, and leaves pictures in $INDIUM_HOME/shots.
 #   app.sh [STEP...]    STEP: a number (seconds to wait), shot:NAME, tree (the X windows), again:WORDS (the program is started once more, with
 #                       these words), or words for xdotool ("mousemove 200 300 click 1", "type hello")
+#                       drawn:COLOURS[:WxH+X+Y] waits until so many colours are on the screen (or in this part of it), 3 minutes at the most:
+#                       better than seconds on a busy machine. The app's window has 300, the test film 5000.
 # PACKAGED=1: the program of package.sh. PACKAGED=flatpak: that of flatpak.sh, in its sandbox. PACKAGED=/a/program: this one.
 # ED2K=NAME: another ed2k user has that film; "type ED2KLINK" writes its link.
 # PLUGINS=1: with the plug-ins that the tests of Desktop/App and of this folder have, and the sample that runs in the Linux environment (of
@@ -42,6 +44,14 @@ else
     ! command -v openbox > /dev/null || openbox > "$INDIUM_HOME/logs/openbox.txt" 2>&1 &
 fi
 picture() { if [[ -n "${WAYLAND:-}" ]]; then grim "$1"; else import -window root "$1"; fi; }
+drawn() { # colours, part of the screen
+    local end=$((SECONDS + 180)) have=0
+    while picture "$work/now.png" 2> /dev/null && have="$(convert "$work/now.png" ${2:+-crop "$2" +repage} -format %k info: 2> /dev/null)"; [[ "${have:-0}" -lt "$1" ]]; do
+        kill -0 "$app" 2> /dev/null && [[ $SECONDS -lt $end ]] || { echo "not drawn: $have of $1 colours"; missed=1; return 0; }
+        sleep 0.5
+    done
+    sleep 1
+}
 # xdotool's words that are used here, for both.
 act() {
     [[ -n "${WAYLAND:-}" ]] || { xdotool "$@"; return; }
@@ -120,6 +130,7 @@ for step in "$@"; do
     case "$step" in
         [0-9]*) [[ "$step" =~ ^[0-9.]+$ ]] && sleep "$step" ;;
         tree) [[ -n "${WAYLAND:-}" ]] && swaymsg -t get_tree -r | python3 -I -c 'import json, sys; show = lambda n, d=0: (print("  " * d, n["type"], n.get("app_id"), n["name"], n["rect"]), [show(c, d + 1) for c in n["nodes"] + n["floating_nodes"]]); show(json.load(sys.stdin))' || python3 -I "$INDIUM_ROOT/LinuxApp/test/xtree.py"; echo ;;
+        drawn:*) IFS=: read -r _ colours part <<< "$step"; drawn "$colours" "$part" ;;
         shot:*) picture "$INDIUM_HOME/shots/${step#shot:}.png" ;;
         run:*) bash -c "${step#run:}" & ;; # beside the app, on the same screen
         again:*) word="${step#again:}"; word="${word//TORRENT/$work/${SEED:-}.torrent}"; start ${word//URL/$url} && echo "started again: code $?" ;;
@@ -128,4 +139,5 @@ for step in "$@"; do
         *) step="${step//HOST/${url#http://}}"; act ${step//URL/$url} ;;
     esac
 done
-grep -avE 'dconf|dbind|ALSA|pw.conf|ALSOFT|libEGL|MESA|WebKit wasn|^$' "$INDIUM_HOME/logs/${APP_LOG:-app}.txt" | cut -c1-240 | head -40
+grep -avE 'dconf|dbind|ALSA|pw.conf|ALSOFT|libEGL|MESA|WebKit wasn|^$' "$INDIUM_HOME/logs/${APP_LOG:-app}.txt" | cut -c1-240 | head -40 || true
+exit "${missed:-0}"
