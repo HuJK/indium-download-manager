@@ -90,7 +90,8 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
         guard store.task(message.taskID) != nil else { return }
         desk?.receive(message)
         guard isForeground else { return message.idle ? () : EngineOps.set(message.taskID, .needsForeground, store) }
-        if !message.idle { host?.engine(message.taskID, state: .running) }
+        // (One that seeds goes on seeding until it says something else.)
+        if !message.idle, store.task(message.taskID)?.state != .seeding { host?.engine(message.taskID, state: .running) }
         let id = message.taskID
         let run = runs[id] ?? makeRun(id, folder: message.folder)
         run.isWoken = message.idle

@@ -455,7 +455,8 @@ extension URLSessionEngine: URLSessionDownloadDelegate {
             guard let self else { return }
             let ids = self.current(described)
             guard self.owns(ids.task) else { return }
-            let isWaiting = store.task(ids.task)?.isWaitingInQueue == true
+            // (The last word of a download that was stopped, while the next one of the file waits for its end.)
+            let isWaiting = store.task(ids.task)?.isWaitingInQueue == true || self.ending.contains(ids.entry)
             store.updateEntry(task: ids.task, entry: ids.entry) {
                 $0.receivedBytes = offset + totalBytesWritten
                 if totalBytesExpectedToWrite > 0 { $0.expectedBytes = offset + totalBytesExpectedToWrite }

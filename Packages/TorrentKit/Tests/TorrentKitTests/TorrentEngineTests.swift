@@ -828,6 +828,31 @@ final class TorrentEngineTests: XCTestCase {
         XCTAssertEqual(client.store.task(ids[2])?.state, .paused)
     }
 
+    /// What seeds holds no slot: not when the app went away, not when it ended there and is started again.
+    func testWhatSeedsTakesNoSlotAfterARelaunch() async throws {
+        let done = try await startSeeder(content: try makeContent(name: "Done", files: ["film.bin": 100_000])), slow = try await startSeeder(content: try makeContent(name: "Slow", files: ["film.bin": 400_000]), uploadLimit: 20_000)
+        var client = try makeClient()
+        let seeds = try await client.add(torrent: done.torrentData)
+        client.engine.connectPeer(seeds, host: "127.0.0.1", port: done.port)
+        try await waitUntil("it seeds") { client.store.task(seeds)?.state == .seeding }
+        let loads = try await client.add(torrent: slow.torrentData)
+        client.engine.connectPeer(loads, host: "127.0.0.1", port: slow.port)
+        try await waitUntil("the other loads") { (client.store.task(loads)?.receivedBytes ?? 0) > 0 }
+        client.coordinator.appDidEnterBackground()
+        XCTAssertEqual(client.store.task(seeds)?.state, .seeding)
+        XCTAssertEqual(client.store.task(loads)?.state, .needsForeground)
+        client.engine.shutdown()
+        client.store.saveNow()
+
+        client = try makeClient(layout: client.layout)
+        client.coordinator.maxConcurrent = 1
+        XCTAssertEqual(client.store.task(seeds)?.isWaitingInQueue, false)
+        client.engine.restore()
+        try await waitUntil("both are at it") { client.store.task(loads)?.state == .downloading && client.engine.isInSession(seeds) }
+        XCTAssertEqual(client.store.task(seeds)?.state, .seeding)
+        XCTAssertEqual(client.coordinator.runningCount, 1)
+    }
+
     /// What has failed is not begun again because the app was opened again.
     func testWhatHasFailedWaitsForTheUserAfterARelaunch() async throws {
         let seeder = try await startSeeder(content: try makeContent(name: "Given up", files: ["film.bin": 400_000]), uploadLimit: 20_000)

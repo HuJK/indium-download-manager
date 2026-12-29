@@ -84,6 +84,8 @@ public final class TaskCoordinator: EngineHost {
     /// Tasks that began with something a page had begun (`TaskHandle`), and have not stopped since. They can't always stop and
     /// go on, so the app never takes their slot away.
     private var begunByHandle: Set<UUID> = []
+    /// Tasks that seed may have no engine at work on them: after a launch, when the app is back, and when an engine was replaced.
+    private var seedsAnew = true
     /// Tasks whose engine has got what they were made with (`DownloadTask.given`), or heard that it is gone, since the app began.
     private var handedOver: Set<UUID> = []
     /// Called after a task changed or was removed.
@@ -201,6 +203,7 @@ public final class TaskCoordinator: EngineHost {
     /// Another engine has taken the place of the one that worked on these (its plug-in was updated): they are next in the queue.
     public func restartRunning(engine id: String) {
         for (place, task) in store.tasks.reversed().filter({ $0.engine.id == id && $0.isAtWork }).enumerated() { queueFirst(task.id, place) }
+        seedsAnew = true
         scheduleQueuePump()
     }
 
@@ -539,10 +542,21 @@ public final class TaskCoordinator: EngineHost {
         let goOn = stopped.filter { $0.state != .needsForeground || begunByHandle.contains($0.id) }.map(\.id)
         for (place, task) in stopped.filter({ !goOn.contains($0.id) }).enumerated() { queueFirst(task.id, place) }
         come()
+        seedsAnew = true
         // (The engine may have seen to it: a page that goes on being recorded was never stopped.)
         for id in goOn where store.task(id)?.entries.contains(where: { $0.state == .needsForeground }) == true { send(start: id) }
         pumpQueue()
         for parent in Set(store.subtasks.filter(\.isWaitingInQueue).compactMap(\.parent)) { pumpSubtasks(of: parent) }
+    }
+
+    /// What only seeds holds no slot, so it does not wait for one: it gets another `start`, unless its engine is at it.
+    private func seedAgain() {
+        guard seedsAnew, runsForegroundOnlyWork else { return }
+        seedsAnew = false
+        for task in store.tasks where task.state == .seeding {
+            guard let engine = engine(for: task.engine) as? ForegroundOnlyEngine, !engine.needsForeground(task.id) else { continue }
+            send(start: task.id)
+        }
     }
 
     /// Before all that wait.
@@ -600,6 +614,7 @@ public final class TaskCoordinator: EngineHost {
     /// background, tasks whose engine only runs in the foreground keep waiting, unless a permit keeps the app running.
     public func pumpQueue() {
         func place(_ task: DownloadTask) -> (Int, Date) { (wanted[task.id]?.map(\.rank).min() ?? .max, task.queuedAt ?? .distantPast) }
+        seedAgain()
         // (An engine, or the system, may have seen to it meanwhile: it is done, or has failed.)
         for task in store.tasks where task.isWaitingInQueue && task.state != .queued { store.update(task.id) { $0.queuedAt = nil } }
         let waiting = store.tasks.filter(\.isWaitingInQueue).sorted { place($0) < place($1) }
@@ -681,7 +696,7 @@ public final class TaskCoordinator: EngineHost {
         guard let engine = engine(for: task.engine) else { return waitForEngine(id) }
         transfers?.resume(taskID: id)
         // Starting work that stops with the app: ask for a permit to keep it going (plan section 12).
-        if engine is ForegroundOnlyEngine, isInForeground { backgroundPermits?.requestPermit() }
+        if engine is ForegroundOnlyEngine, isInForeground, task.state != .seeding { backgroundPermits?.requestPermit() }
         func message(_ task: DownloadTask) -> EngineStart {
             var message = startMessage(for: task)
             (message.handle, message.handles) = (handle, entryHandles)

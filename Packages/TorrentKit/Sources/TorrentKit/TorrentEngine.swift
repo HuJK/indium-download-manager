@@ -1085,8 +1085,9 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     private func state(complete: Bool, finished: Bool, status st: TorrentStatus, error: String?, _ r: Running) -> TaskState {
         if r.userPaused { return finished || !complete ? .paused : .completed }
         if error != nil { return complete && !finished ? .completed : .failed }
-        if isInBackground { return complete && !finished ? .completed : .needsForeground }
+        // (Also while the app is away and nothing of it goes on: it is done, and holds no slot when the app is back.)
         if finished { return seeds(r) ? .seeding : .completed }
+        if isInBackground { return complete ? .completed : .needsForeground }
         if complete { return .completed }
         if st.isPaused, st.isAutoManaged { return .queued } // waiting in libtorrent's queue
         return .downloading

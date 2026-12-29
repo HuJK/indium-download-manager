@@ -209,6 +209,34 @@ final class ProgramDeskTests: XCTestCase {
         withExtendedLifetime((engine, desk)) {}
     }
 
+    /// A task that seeds holds no slot, and its program is there again when the app is back or was started again.
+    func testWhatSeedsGoesOnSeeding() async throws {
+        let (plugin, first) = try engine("indium.engine.onStart(async (start) => { indium.log('run ' + start.saved); indium.save((start.saved || 0) + 1); indium.state('seeding'); });")
+        coordinator.maxConcurrent = 1
+        let seeds = task(plugin)
+        coordinator.add(seeds)
+        func runs() -> [String] { logs.entries.map(\.1).filter { $0.hasPrefix("run") } }
+        await wait("it seeds") { self.store.task(seeds.id)?.state == .seeding }
+        coordinator.appWillEnterForeground()
+        coordinator.appDidEnterBackground()
+        XCTAssertEqual(store.task(seeds.id)?.state, .seeding)
+        XCTAssertEqual(runs(), ["run null"], "it was at it all the time")
+        coordinator.appWillEnterForeground()
+        await wait("it runs again") { runs().count == 2 }
+        XCTAssertEqual(store.task(seeds.id)?.state, .seeding, "and never said anything else")
+        await wait("it has saved") { self.store.task(seeds.id)?.engineState == .number(2) }
+
+        store.saveNow()
+        let again = TaskStore(fileURL: layout.tasksFile), launched = TaskCoordinator(store: again, layout: layout, maxConcurrent: 1)
+        let other = PluginTaskEngine(ref: plugin.engineRef!, area: plugin.manifest.engine!, store: again) { self.context(plugin) }
+        other.coordinator = launched
+        launched.register(other, declaration: try XCTUnwrap(EngineDeclaration.plugin(plugin)))
+        await wait("after a launch, too") { runs().count == 3 }
+        XCTAssertEqual(again.task(seeds.id)?.state, .seeding)
+        XCTAssertEqual(launched.runningCount, 0)
+        withExtendedLifetime(first) {}
+    }
+
     func testWhatAPageFindsGoesToASubtask() async throws {
         StubTransport.stub("https://a.test/file.bin", .init(body: Data("hello".utf8)))
         let recorder = Recorder()

@@ -128,8 +128,14 @@ final class URLSessionEngineTests: XCTestCase {
             // Before its download has ended.
             engine.start(task.id)
             XCTAssertEqual(store.task(task.id)?.state, .queued)
+            // Its last word comes late, and is not the one that was asked for now.
+            let late = URLSession.shared.downloadTask(with: task.entries[0].request.url)
+            late.taskDescription = "\(task.id.uuidString)|\(task.entries[0].id.uuidString)"
+            engine.urlSession(engine.session, downloadTask: late, didWriteData: 1, totalBytesWritten: 60_000, totalBytesExpectedToWrite: 600_000)
+            try await Task.sleep(nanoseconds: 1_000_000)
             engine.pause(task.id)
             engine.start(task.id)
+            engine.urlSession(engine.session, downloadTask: late, didWriteData: 1, totalBytesWritten: 60_000, totalBytesExpectedToWrite: 600_000)
             try await until("all of it") { store.task(task.id)?.state == .completed || store.task(task.id)?.state == .failed }
             let done = try XCTUnwrap(store.task(task.id)?.entries[0])
             XCTAssertEqual(done.state, .completed, done.error ?? "")
