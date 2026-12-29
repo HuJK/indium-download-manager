@@ -108,6 +108,15 @@ final class FFmpegTests: XCTestCase {
         XCTAssertEqual(made.codecs, ["h264"])
         XCTAssertEqual(made.streams[0].nb_read_frames, "10")
     }
+    /// The system's decoder is at its end before it has said what the pictures are like.
+    func testDecodesAV1ThatIsOverAtOnce() async throws {
+        try XCTUnwrap(Data(base64Encoded: Self.av1)).write(to: root.appendingPathComponent("a.mkv"))
+        for count in 1...3 {
+            try await core.run(MediaJob(["-t", "\(Double(count) / 10 - 0.05)", "-i", "a.mkv", "-c:v", "h264", "\(count).mp4"], in: root))
+            let made = try await probe("\(count).mp4")
+            XCTAssertEqual(made.streams.first?.nb_read_frames, "\(count)")
+        }
+    }
     /// Ten pictures of 128 by 96.
     private static let av1 = """
         GkXfo6NChoEBQveBAULygQRC84EIQoKIbWF0cm9za2FCh4EEQoWBAhhTgGcBAAAAAAAGdBFNm3TAv4TfHW7+TbuLU6uEFUmpZlOsgaFNu4tTq4QWVK5rU6yBzE27jFOrhBJUw2dTrIIBQk27jFOrhB\

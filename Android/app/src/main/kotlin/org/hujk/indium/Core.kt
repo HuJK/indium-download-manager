@@ -17,6 +17,7 @@ object Core {
     fun start(places: JSONObject) {
         System.loadLibrary("Indium")
         Content.begin()
+        Content.watch()
         begin()
         receive("begin".toByteArray(), places.toString().toByteArray())
     }

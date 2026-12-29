@@ -10,9 +10,11 @@ import Foundation
 /// app may use by itself; Foundation; the shared cases of the download engine; the same plug-in as a script, a component and a
 /// container (DMKit's Tests/ProgramTests/Probe). Each says in the log how it went.
 extension Bridge {
-    /// - Parameter only: one of the engine's cases, and nothing else.
-    func testFiles(only: String? = nil) {
-        guard let folder = model.coordinator.layout?.places.paths.first else { return Kotlin.log("file case: FAILED no folder was picked\nfile case: end", error: true) }
+    /// - Parameters:
+    ///   - kind: "shared" for a folder in the phone's storage, "card" for one on a card or a stick (Content.kt).
+    ///   - only: one of the engine's cases, and nothing else.
+    func testFiles(in kind: String, only: String? = nil) {
+        guard let folder = model.coordinator.layout?.places.paths.first(where: { $0.contains("/Folders/\(kind)-") }) else { return Kotlin.log("file case: FAILED no folder was picked\nfile case: end", error: true) }
         Kotlin.log("file case: in \(URL(fileURLWithPath: folder).lastPathComponent)")
         Task {
             // (Somebody else made them, or the test is not where it should be.)

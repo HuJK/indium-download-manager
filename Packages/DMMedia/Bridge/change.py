@@ -42,6 +42,21 @@ change("libavcodec/mediacodecenc.c",
     }
 """, 1))
 
+# Of a short film Android's decoder says only after the end what the pictures are like. The tool does not expect to hear at the end
+# that there is nothing yet, and would end the whole app: the decoder is asked again until it is at its end, or silent for long.
+change("libavcodec/mediacodecdec_common.c",
+       ("    int64_t output_dequeue_timeout_us = OUTPUT_DEQUEUE_TIMEOUT_US;\n", "    int64_t output_dequeue_timeout_us = OUTPUT_DEQUEUE_TIMEOUT_US;\n    int silent = 0;\n", 1),
+       ("    index = ff_AMediaCodec_dequeueOutputBuffer(codec, &info, output_dequeue_timeout_us);\n", "again:\n    index = ff_AMediaCodec_dequeueOutputBuffer(codec, &info, output_dequeue_timeout_us);\n", 1),
+       ("    if (s->draining && s->eos)\n        return AVERROR_EOF;\n    return AVERROR(EAGAIN);\n", """    if (s->draining && !s->eos) {
+        if (!ff_AMediaCodec_infoTryAgainLater(codec, index) || ++silent < 10)
+            goto again;
+        s->eos = 1;
+    }
+    if (s->draining && s->eos)
+        return AVERROR_EOF;
+    return AVERROR(EAGAIN);
+""", 1))
+
 # Apple's decoder is asked for pictures of the size that is to be seen, and gives them from the first column and line: what a
 # stream cuts off on the left or above would be seen, and as much be missing on the other side. Such a stream is decoded without it.
 change("libavcodec/videotoolbox.c",

@@ -419,6 +419,8 @@ final class FileParts: @unchecked Sendable {
     private let recordFile: URL
     private let lock = NSLock()
     private var here: Parts<Int64>
+    /// What the disk has taken of it for certain (`FileHandle.settle`).
+    private var safe: Parts<Int64>
     private var wanted: [Range<Int64>] = []
     private var size: Int64?
     private var record: Record?
@@ -440,6 +442,7 @@ final class FileParts: @unchecked Sendable {
         record = (try? recordFile.patiently { try Data(contentsOf: recordFile) }).flatMap { try? JSONDecoder().decode(Record.self, from: $0) }
         self.size = record?.size
         here = Parts((record?.parts ?? [[0, size]]).compactMap { $0.count == 2 && 0 <= $0[0] && $0[0] < min($0[1], size) ? $0[0]..<min($0[1], size) : nil })
+        safe = here
     }
 
     // MARK: Whoever plays it
@@ -496,7 +499,7 @@ final class FileParts: @unchecked Sendable {
 
     private func startOver() {
         if !here.here.isEmpty { _thrownAway += 1 }
-        (here, size, record, gives) = (Parts(), nil, nil, nil)
+        (here, safe, size, record, gives) = (Parts(), Parts(), nil, nil, nil)
         for file in [file, recordFile] { try? FileManager.default.removeItem(at: file) }
     }
 
@@ -506,7 +509,7 @@ final class FileParts: @unchecked Sendable {
     func grew(to end: Int64) {
         lock.withLock {
             if end > 0 { here.add(0..<end) }
-            (place, lastNews) = (end, Date())
+            (safe, place, lastNews) = (here, end, Date())
         }
     }
 
@@ -535,7 +538,27 @@ final class FileParts: @unchecked Sendable {
         try? JSONEncoder().encode(now).write(whole: recordFile)
     }
 
-    var received: Int64 { lock.withLock { here.here.reduce(0) { $0 + $1.upperBound - $1.lowerBound } } }
+    var received: Int64 { lock.withLock { Self.count(here) } }
+    /// How much of it the disk may still refuse.
+    var unsettled: Int64 { lock.withLock { Self.count(here) - Self.count(safe) } }
+    private static func count(_ parts: Parts<Int64>) -> Int64 { parts.here.reduce(0) { $0 + $1.upperBound - $1.lowerBound } }
+
+    func settled() { lock.withLock { safe = here } }
+
+    /// The disk refused some of what was written since, and does not say what: all of that has to come again.
+    func lostSome() {
+        lock.withLock {
+            here = safe
+            // One part from the start on is known by the file's size.
+            guard here.here.count < 2, here.here.first?.lowerBound ?? 0 == 0 else { return }
+            place = here.here.first?.upperBound ?? 0
+            if let handle = try? FileHandle(forWritingTo: file) {
+                try? handle.truncate(atOffset: UInt64(place))
+                try? handle.close()
+            }
+        }
+    }
+
     var expected: Int64? { lock.withLock { size } }
     var isPlain: Bool { lock.withLock { here.here.count < 2 && here.here.first?.lowerBound ?? 0 == 0 && place == here.here.first?.upperBound ?? 0 } }
 
@@ -710,6 +733,8 @@ struct Job: Sendable {
         defer { parts.save() }
         let handle = try FileHandle(forWritingTo: parts.file)
         defer { try? handle.close() }
+        // However it ends, what is here is to be on the disk.
+        defer { try? settle(handle) }
 
         // Progress goes out at most five times a second, including after the data stops.
         let first = parts.received
@@ -746,6 +771,7 @@ struct Job: Sendable {
             guard let next = try await go(to: part, validator) else { return .failed(L("The server can't resume")) }
             response = next
         }
+        try settle(handle)
         reporter.cancel()
         await reporter.value
         let received = parts.received, expected = parts.expected
@@ -753,6 +779,14 @@ struct Job: Sendable {
         if let expected, received != expected { throw Incomplete(received: received, expected: expected) }
         parts.keep(nil)
         return .finished(staged: parts.file, suggestedName: name)
+    }
+
+    private func settle(_ handle: FileHandle) throws {
+        do { try handle.settle() } catch {
+            parts.lostSome()
+            throw error
+        }
+        parts.settled()
     }
 
     private enum End {
@@ -771,6 +805,7 @@ struct Job: Sendable {
             try handle.seek(toOffset: UInt64(parts.position))
             try handle.write(contentsOf: data)
             parts.wrote(data.count)
+            if parts.unsettled >= 32 << 20 { try settle(handle) }
         }
         while true {
             do {
