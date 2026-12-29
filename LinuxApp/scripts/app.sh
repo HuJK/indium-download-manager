@@ -16,6 +16,10 @@
 # SEED=NAME: a film of films.sh is on BitTorrent; "type MAGNET" writes its link, "again:TORRENT" opens its file.
 # APP_HOME keeps the app's data between runs; else it begins empty.
 set -euo pipefail
+# A film on BitTorrent is for this run alone: nobody outside hears of it, and those of other runs would be at the same address.
+if [[ -n "${SEED:-}" && -z "${NETWORK_OF_ITS_OWN:-}" ]]; then
+    exec env NETWORK_OF_ITS_OWN=1 unshare -n bash -c 'ip link set lo up && exec "$@"' "$0" "$0" "$@"
+fi
 # In a Flatpak the folder for a session's files is where it always is: here one of our own, which nobody else sees.
 if [[ "${PACKAGED:-}" == flatpak && -z "${RUN_OF_ITS_OWN:-}" ]]; then
     exec env RUN_OF_ITS_OWN=1 unshare -m bash -c 'mount -t tmpfs none /run/user && exec "$@"' "$0" "$0" "$@"
