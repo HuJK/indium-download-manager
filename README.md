@@ -1,6 +1,6 @@
 # Indium Download Manager
 
-開源的 iOS 下載管理器，目前是 0.4.0 alpha。以 [GNU GPL 第 3 版](LICENSE) 授權，另外允許經由 App Store 這類商店發佈（[LICENSE.APPSTORE.md](LICENSE.APPSTORE.md)）、允許插件用任何授權（[LICENSE.PLUGINS.md](LICENSE.PLUGINS.md)）。功能重點：
+開源的下載管理器，目前是 0.4.0 alpha，有 iOS／iPadOS、macOS、Android、Windows、Linux 版。以 [GNU GPL 第 3 版](LICENSE) 授權，另外允許經由 App Store 這類商店發佈（[LICENSE.APPSTORE.md](LICENSE.APPSTORE.md)）、允許插件用任何授權（[LICENSE.PLUGINS.md](LICENSE.PLUGINS.md)）。功能重點：
 
 - **背景下載**：iPhone、iPad 上用 URLSession，App 不在前景時也會繼續下載。斷線、睡眠之後自己接著抓。
 - **插件**：插件只能從有審核的插件目錄安裝。
@@ -11,13 +11,23 @@
 > 網址 scheme 是 `indium://`。
 > 內建的官方插件目錄在 `https://indium-app.github.io/`，分 `se.json`（插件列表(SE)）和 `extra.json`（插件商店(Extra)）兩份清單，後者只有完整版有。
 
+| 平台 | CPU | 安裝檔 | 說明 |
+|---|---|---|---|
+| iOS、iPadOS 17 起 | arm64 | IPA（未簽名） | 這份文件 |
+| macOS 14 起 | arm64 | DMG | 這份文件 |
+| Android 10 起 | arm64 | APK | [Android/README.md](Android/README.md) |
+| Windows 10、11 | x64、arm64 | 安裝程式、可攜版 | [Windows/README.md](Windows/README.md) |
+| Linux | x64、arm64 | Flatpak、deb、rpm、AppImage、tar.xz | [LinuxApp/README.md](LinuxApp/README.md) |
+
+一份程式碼編出全部的平台：核心和 App 的邏輯是 Swift（`Packages/`），畫面在 Apple 上是 SwiftUI（`App/`），Android 是 Jetpack Compose（`Android/`），Windows 和 Linux 共用 Compose Multiplatform（[Desktop/README.md](Desktop/README.md)）。下面寫的功能，沒有特別說明的是 iPhone 版。
+
 ## v0.4 新增（alpha）
 
 - **多語言**：App 有英文、繁體中文、簡體中文、日文、韓文、西班牙文、法文、德文、義大利文、葡萄牙文（巴西）和俄文，跟著系統的語言，也可以在 iOS 的「設定 → Indium → 語言」單獨改。插件可以附任意語言的翻譯。
 - **改名成 Indium**：見上面。改了 Bundle ID，所以模擬器或手機上會是另一個 app，舊版的任務和插件不會帶過來。
 - **授權**：整個專案改用 GPLv3，加上允許經由 App Store 發佈的附加許可。設定的「開放原始碼授權」第一項是本 app。
 - **Indium SE 不含 BitTorrent**：BT 只在完整版。兩個版本是兩個 target，Indium SE 的執行檔不連結 libtorrent；
-  在 Indium SE 貼磁力連結或 .torrent 網址，會提示改用完整版。
+  在 Indium SE 貼磁力連結，和其他沒有引擎認得的連結一樣，顯示未知的 URL Scheme。
 - **完整版**：預計試著上歐盟的 AltStore PAL。比 Indium SE 多了可以自己管理的更新源、官方的插件商店(Extra)（`extra.json`）、BitTorrent、ed2k、從資料夾安裝插件。
 - **資料夾任務**：一個連結解析出多個檔案時是一個任務，點進去看裡面的檔案，每個檔案各自選引擎。
   可以全部暫停、全部繼續、移除（保留檔案，或連檔案一起刪）。同一個連結解析兩次，會放在不同的資料夾。
@@ -149,7 +159,7 @@
   - 另附插件目錄範本 repo 和打包工具 `market-tool`。
 - **兩種版本**：
   - Indium SE：只能用官方插件目錄的 `se.json`，不能從檔案安裝插件。
-  - 完整版：「設定 → 更新源」一行一個，預裝 Indium 官方商店、Indium 官方商店（延伸）、未簽名插件（從資料夾或 `.user.js` 安裝）。
+  - 完整版：「設定 → 更新源」一行一個，預裝 Indium 插件列表(SE)、Indium 插件商店(Extra)、未簽名插件（從資料夾或 `.user.js` 安裝）。
     三個地位相同，都可以刪除、停用、加回；別人的更新源貼上網址就能新增。刪除更新源，從它安裝的插件會變成「已下架」。
 
 設計細節見 [docs/architecture.md](docs/architecture.md)，插件目錄的格式見 [docs/market.md](docs/market.md)。
@@ -157,7 +167,7 @@
 
 ## 建置
 
-需要 Xcode 26 以上、[XcodeGen](https://github.com/yonaskolb/XcodeGen)，以及 cmake 和 ninja（`brew install cmake ninja`，編 libtorrent 和 libcurl 用）。完整版另外要 Rust（編 ed2k 引擎，要有 `aarch64-apple-ios` 和 `aarch64-apple-darwin` 這兩個 target）。
+這裡是 iPhone、iPad 和 Mac 版；其他平台見最上面的表。需要 Xcode 26 以上、[XcodeGen](https://github.com/yonaskolb/XcodeGen)，以及 cmake 和 ninja（`brew install cmake ninja`，編 libtorrent 和 libcurl 用）。完整版另外要 Rust（編 ed2k 引擎，要有 `aarch64-apple-ios` 和 `aarch64-apple-darwin` 這兩個 target）。
 
 先編第三方的函式庫。來源的版本和 sha256 都寫死在腳本裡，沒有變更就直接跳過。
 
