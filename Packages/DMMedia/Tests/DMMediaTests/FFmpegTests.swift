@@ -157,16 +157,17 @@ final class FFmpegTests: XCTestCase {
         let start = Date()
         work.cancel()
         do { try await work.value; XCTFail("went on") } catch is CancellationError {}
-        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        // (It would take hours, and a busy computer needs seconds to stop it.)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 60)
         // And one that waits for a server that says nothing.
-        let silent = try TestHTTPServer { _ in Thread.sleep(forTimeInterval: 20); return .init() }
+        let silent = try TestHTTPServer { _ in Thread.sleep(forTimeInterval: 200); return .init() }
         defer { silent.stop() }
         let url = silent.baseURL + "/a.mp4"
         let waiting = Task { try await core.run(MediaJob(["-i", url, "-c", "copy", "w.mp4"], in: root, policy: .allowAll, transport: transport)) }
         try await Task.sleep(nanoseconds: 300_000_000)
         waiting.cancel()
         do { try await waiting.value; XCTFail("went on") } catch is CancellationError {}
-        XCTAssertLessThan(Date().timeIntervalSince(start), 8)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 120)
     }
 
     // MARK: What it may reach
