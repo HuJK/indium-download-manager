@@ -38,3 +38,7 @@ replace "${LT_AT}src/session_impl.cpp" 1 'udp::socket::receive_buffer_size(1 << 
 replace "${LT_AT}src/utp_stream.cpp" 2 'send_reset(m_ack_nr)' \
     's/(\t+)(m_error = boost::asio::error::timed_out;\n)/$1if (state() == state_t::connected) send_reset(m_ack_nr);\n$1$2/g'
 replace "${LT_AT}src/peer_connection.cpp" 1 '(m_snubbed ? 5 :' 's/(\t\tif \(total_seconds\(d\) < )(timeout\(\) \/ 2)\) return;\n/$1(m_snubbed ? 5 : $2)) return;\n/'
+# A port that another program has for itself alone, or that the system keeps (Windows, for its virtual machines), is not "in use" but "denied": libtorrent
+# did not try another one then, and nobody could reach it.
+replace "${LT_AT}src/session_impl.cpp" 4 'error_code(error::access_denied)' \
+    's/ec == error_code\(error::address_in_use\)/(ec == error_code(error::address_in_use) || ec == error_code(error::access_denied))/g'
