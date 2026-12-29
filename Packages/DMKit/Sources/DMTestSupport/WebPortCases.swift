@@ -314,9 +314,13 @@ public final class WebPortCases {
     }
 
     private func wait(_ what: String, _ done: @MainActor () -> Bool) async throws {
-        // (A browser that starts writes hundreds of files, which takes half a minute while the computer builds something.)
-        for _ in 0..<3000 {
-            if done() { return }
+        // (A browser that starts writes hundreds of files, which took over a minute while the computer did something else.)
+        let start = Date()
+        for _ in 0..<9000 {
+            if done() {
+                if start.timeIntervalSinceNow < -3 { print("  waited \(Int(-start.timeIntervalSinceNow)) s for \(what)") }
+                return
+            }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         throw CaseFailure("waited in vain for \(what)")
