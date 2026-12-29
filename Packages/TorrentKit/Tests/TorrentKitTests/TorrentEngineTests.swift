@@ -1005,6 +1005,31 @@ final class TorrentEngineTests: XCTestCase {
         try await waitUntil("listening on the new port") { client.engine.listenPort == free }
     }
 
+    /// A task does not say that it is done before libtorrent has looked at all of it. (Asked of each a moment later than how much came.)
+    func testNothingIsCompletedBeforeItIsRight() async throws {
+        let client = try makeClient()
+        var options = client.engine.options
+        options.seedingEnabled = false
+        client.engine.apply(options)
+        var early: [String] = [], ids: Set<UUID> = []
+        let heard = client.store.onTaskChange
+        client.store.onTaskChange = { id in
+            // (Once the engine is through with what it does now.)
+            if ids.contains(id) { Task { if client.store.task(id)?.state == .completed, client.engine.isInSession(id) { early.append(client.store.task(id)?.entries.first?.name ?? "") } } }
+            heard?(id)
+        }
+        var seeders: [Seeder] = []
+        for i in 0..<20 { seeders.append(try await startSeeder(content: try makeContent(name: "\(i).bin", files: ["": 3_000_000]))) }
+        var added: [(UUID, Int)] = []
+        for seeder in seeders { added.append((try await client.add(torrent: seeder.torrentData), seeder.port)) }
+        ids = Set(added.map(\.0))
+        for (id, port) in added { client.engine.connectPeer(id, host: "127.0.0.1", port: port) }
+        func left() -> [String] { ids.filter { client.store.task($0)?.state != .completed }.map { "\(String(describing: client.store.task($0)?.state)) \(String(describing: client.engine.torrentStatus(for: $0)))" } }
+        do { try await waitUntil("all complete") { left().isEmpty } } catch { return XCTFail("\(left())") }
+        XCTAssertEqual(early, [])
+        XCTAssertTrue(ids.allSatisfy { !client.engine.isInSession($0) })
+    }
+
     // MARK: Helpers
 
     /// What the coordinator does with changed task options: keep them, then tell the engine.
