@@ -140,9 +140,9 @@ object Content {
         resolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         val top = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         var name = resolver.query(top, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
-        // "Card › Films", as on a Mac; the card itself has its own name.
+        // "Card > Films", as on a Mac; the card itself has its own name.
         val card = if (tree.authority == SYSTEM) AndroidSystem.app.getSystemService(StorageManager::class.java).storageVolumes.firstOrNull { it.uuid.equals(volume(tree), true) }?.getDescription(AndroidSystem.app) else null
-        if (card != null && card != name) name = "$card › $name"
+        if (card != null && card != name) name = "$card \u203A $name"
         if (stand(tree) == null) {
             // Nothing can be made in any of them: what does not come by here fails, also when the folder is not the app's any more.
             val place = File(place(tree), name.orEmpty().replace('/', '_').ifEmpty { "folder" })
