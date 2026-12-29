@@ -31,7 +31,8 @@ import java.util.concurrent.ConcurrentLinkedQueue
  *     until done               a task is in this state (20 s at most)
  *     shot NAME                a picture, in INDIUM_SHOTS
  *     click 120 90             also: right, twice; ctrl or shift after it
- *     key Delete               also with ctrl or shift after it; held: it repeats; plugin: in the first plug-in's window
+ *     key Delete               also with ctrl or shift after it; held: it repeats; plugin: in the first plug-in's window; soon: the next step comes at once
+ *     type TEXT                letters, as fast as they come
  *     send pick tasks=all      a command, as the screens send them; "all" are the ids of all tasks
  *     say                      the tasks, in words
  *     rows                     what the page in front has, by the names that `do` takes
@@ -103,9 +104,16 @@ fun main() {
                 }
                 repeat(if ("held" in words) 5 else 1) {
                     hear(KeyEvent(key, KeyEventType.KeyDown, isCtrlPressed = ctrl, isShiftPressed = shift))
-                    run(40)
+                    if ("soon" !in words) run(40)
                 }
                 hear(KeyEvent(key, KeyEventType.KeyUp, isCtrlPressed = ctrl, isShiftPressed = shift))
+            }
+            "type" -> line.trim().substringAfter(" ").forEachIndexed { i, letter ->
+                // The text fields take it from an event of AWT's only.
+                val typed = java.awt.event.KeyEvent(object : java.awt.Component() {}, java.awt.event.KeyEvent.KEY_TYPED, 0, 0, java.awt.event.KeyEvent.VK_UNDEFINED, letter)
+                val event = KeyEvent(Key.Unknown, KeyEventType.Unknown, letter.code, nativeEvent = typed)
+                if (!front().sendKeyEvent(event)) { if (frontName() == "main") mainKey(event, windowKeys, Core.home!!) { null } else windowKeys.onKey(event) }
+                if (i % 3 == 2) run(0)
             }
             "send" -> Core.send(words[1], *words.drop(2).map { word ->
                 val (key, value) = word.split("=", limit = 2)

@@ -2,16 +2,23 @@ package org.hujk.indium.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.navigationevent.DirectNavigationEventInput
 import androidx.navigationevent.NavigationEventInfo
@@ -55,9 +62,17 @@ class Keys {
     val isCovered get() = covers > 0 || Core.question != null || Core.home?.let { it.deletion != null || it.notice != null } == true
     /** What the list under them does with a key. */
     private var list: ((KeyEvent) -> Boolean)? = null
+    /** What the user wrote when a field was about to open, and was not there yet. */
+    private var early: StringBuilder? = null
+    private var isEarlyUntil = 0L
+    /** How to write in the fields that something opens with. */
+    internal val fields = mutableMapOf<FocusRequester, (String) -> Unit>()
+    /** The field that is written in is left. */
+    private var leave: () -> Unit = {}
 
     fun onKey(event: KeyEvent): Boolean {
         isRepeat = held.repeats(event)
+        if (event.type != KeyEventType.KeyUp && keeps(event)) return true
         if (event.type != KeyEventType.KeyDown) return false
         if (event.key == Key.Escape) {
             if (!isRepeat) back.backCompleted()
@@ -66,10 +81,52 @@ class Keys {
         return !isCovered && list?.invoke(event) == true
     }
 
+    /** Something is asked for that opens with a field to write in: what the user writes from now on is for that field, however long it takes to come. */
+    fun opensField() {
+        leave()
+        early = StringBuilder()
+        isEarlyUntil = System.nanoTime() + 5_000_000_000
+    }
+
+    /** Whether such a field is still to come. */
+    val isOpening get() = early != null && System.nanoTime() < isEarlyUntil
+
+    /** Keeps a text for it. */
+    fun keep(text: String) = isOpening.also { if (it) early?.append(text) }
+
+    private fun keeps(event: KeyEvent): Boolean {
+        if (event.key == Key.Escape) early = null
+        val kept = early?.takeIf { isOpening } ?: return false
+        if (event.type == KeyEventType.KeyDown) when {
+            event.isCtrlPressed || event.isAltPressed -> return false
+            event.key == Key.Backspace -> kept.setLength(maxOf(0, kept.length - 1))
+            event.key == Key.Enter -> kept.append('\n')
+        } else event.utf16CodePoint.takeIf { it >= 32 && it != 127 }?.let { kept.appendCodePoint(it) }
+        return true
+    }
+
+    /** What has just opened has the keys now: its field (null: it has none), with what was written before it was there. */
+    suspend fun giveTo(field: FocusRequester?) {
+        while (field != null && isOpening && early?.isEmpty() == false) {
+            // (It says how only when all of what has opened is there.)
+            fields[field]?.let { write ->
+                val text = early.toString()
+                early?.clear()
+                write(text)
+            }
+            // A field goes on from what it has drawn.
+            repeat(2) { withFrameNanos {} }
+        }
+        early = null
+        field?.requestFocus()
+    }
+
     /** Escape closes what was opened last: a menu, a question, a sheet. Compose has its window tell it of the key, and the window library
      *  (Nucleus, 2.5.2 and 3.0) does not. */
     @Composable
     fun Connected() {
+        val focus = LocalFocusManager.current
+        SideEffect { leave = { focus.clearFocus() } }
         val dispatcher = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher ?: return
         DisposableEffect(dispatcher) {
             dispatcher.addInput(back)

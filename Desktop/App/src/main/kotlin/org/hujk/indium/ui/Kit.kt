@@ -29,10 +29,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -242,7 +244,10 @@ fun ToggleRow(title: String, isOn: Boolean, enabled: Boolean = true, onChange: (
 fun rememberWritten(value: String, isPicked: Boolean, send: (String) -> Unit): Pair<TextFieldValue, (TextFieldValue) -> Unit> {
     var field by remember { mutableStateOf(TextFieldValue(value, if (isPicked) TextRange(0, value.length) else TextRange(value.length))) }
     val onTheWay = remember { ArrayDeque<String>() }
+    val first = remember { arrayOf<String?>(value) }
     LaunchedEffect(value) {
+        // What it was made with is in it. (The user may have written since.)
+        if (first[0].also { first[0] = null } == value) return@LaunchedEffect
         val i = onTheWay.indexOf(value)
         if (i >= 0) repeat(i + 1) { onTheWay.removeFirst() } else if (value != field.text) {
             onTheWay.clear()
@@ -262,6 +267,14 @@ fun rememberWritten(value: String, isPicked: Boolean, send: (String) -> Unit): P
 fun Field(value: String, says: String, modifier: Modifier = Modifier, hint: String = "", align: TextAlign = TextAlign.Start, lines: IntRange = 1..1, focus: FocusRequester? = null,
           isSecret: Boolean = false, isCode: Boolean = false, enabled: Boolean = true, onEnter: (() -> Unit)? = null, onChange: (String) -> Unit) {
     val (field, change) = rememberWritten(value, focus != null, onChange)
+    if (focus != null) {
+        val keys = LocalKeys.current
+        val write by rememberUpdatedState { text: String -> change(TextFieldValue(field.text.replaceRange(field.selection.min, field.selection.max, text), TextRange(field.selection.min + text.length))) }
+        DisposableEffect(focus) {
+            keys.fields[focus] = { write(it) }
+            onDispose { keys.fields.remove(focus) }
+        }
+    }
     val held = remember { Held() }
     val enter = if (onEnter == null) Modifier else Modifier.onPreviewKeyEvent { event ->
         val repeats = held.repeats(event)

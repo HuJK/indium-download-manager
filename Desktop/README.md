@@ -40,6 +40,7 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 | 選單的文字不用視窗的字型 | compose-macos-26-ui | 我們放進去的文字自己指定（`ui/Kit.kt`） |
 | 側欄的項目沒有數字、表格是卡片的樣子 | 沒有這個功能 | 自己畫（`MainWindow.kt`、`TaskTable.kt`） |
 | 按鍵時焦點剛好切走（Alt+Tab、Win 鍵），或輸入法剛好有反應，視窗就永遠卡死 | Nucleus 2.5.2 裡的 tao（只有 Windows） | 用 2.5.18（`App/build.gradle.kts`）；元件庫自己要的是 2.5.2 |
+| 程式正忙時按 `Ctrl+N`，常常只當成 N（`Ctrl+V` 等也是） | Nucleus 2.5.18（只有 Windows）：處理按鍵時才問 Ctrl 現在還有沒有按著 | 它問的那個函式換成我們的（`Core` 的 `java.c`：`indium_window_keys`），不用 fork |
 | 網頁裡打不出字（只有 Linux）；網址列打的字也進到網頁裡 | Nucleus 2.5.18 裡的 tao：每個按鍵先問自己的輸入法，留下它收的。3.x 修了前一半 | 視窗留下的按鍵補給網頁（`DMWebKitGTK` 的 `support.c`）；有欄位在收字、或有東西蓋著網頁時，鍵盤歸畫面（`ui/WebPage.kt`、`Keys.writes`），不用 fork |
 | 視窗縮小時，畫面裡的 `LaunchedEffect` 也停住，要等再畫才動（Linux；Windows 看事件的先後） | Nucleus | 縮小時也要做的事放在 `Dispatchers.Main`（`SaysWhenInFront`） |
 | 不能縮小視窗的 Wayland 桌面（sway）上，按了縮小鈕，畫面就停在那一刻 | Nucleus：以為已經縮小了 | 半秒後視窗還在前面就告訴它沒有縮小（`StaysDrawn`） |

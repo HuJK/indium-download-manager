@@ -159,7 +159,8 @@ fun FormContent(id: String, form: FormScreen, isSheet: Boolean = false) {
     // The first thing to write is what the window is for.
     val first = remember(id) { form.groups.flatMap { it.rows }.firstOrNull()?.takeIf { it.kind == "field" && !it.disabled }?.key }
     val focus = remember(id) { FocusRequester() }
-    if (isSheet && first != null) LaunchedEffect(id) { focus.requestFocus() }
+    val keys = LocalKeys.current
+    if (isSheet) LaunchedEffect(id) { keys.giveTo(focus.takeIf { first != null }) }
     key(id) {
         Scrolling(Modifier.fillMaxSize()) {
             Column(if (form.list) Modifier.padding(horizontal = 16.dp, vertical = 8.dp) else Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp)) {

@@ -11,6 +11,11 @@
 /// has begun to listen for faults (only where it listens for those of the whole process: Windows on arm64).
 char *indium_java_run(const char *library, const char *const *options, int count, const char *main_class, void (*gives_up)(void), void (*listens)(void));
 
+#ifdef _WIN32
+/// Has the window library (nucleus_tao.dll) know which of Ctrl, Shift and Alt were down when a key was pressed. Before Java uses it. False: it is another.
+bool indium_window_keys(const char *library);
+#endif
+
 /// Asks the screens (`Core.call` in Kotlin), from any thread. Null: no answer.
 char *indium_call(const char *name, const char *json);
 

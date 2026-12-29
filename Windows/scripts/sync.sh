@@ -11,6 +11,9 @@ cd "$top"
     ':!Packages/*/Binaries/*.a' ':!docs/images'; find Packages/*/Binaries/windows-* Packages/DMWebView2/Binaries/include -type f ! -name '.*'; } | sort -u | while IFS= read -r file; do if [ -f "$file" ]; then printf '%s\n' "$file"; fi; done > "$scratch/files.txt"
 # The libraries are large, and a program that still runs holds them: only those that are new.
 libraries=$(grep '/Binaries/windows-' "$scratch/files.txt" || true)
+# (One that is not here is taken away there, too: it is new when it comes back.)
+mkdir -p "$scratch/sent"
+ls "$scratch/sent" | while IFS= read -r stamp; do echo "$libraries" | tr / _ | grep -qxF "$stamp" || rm -f "$scratch/sent/$stamp"; done
 : > "$scratch/new.txt"
 for file in $libraries; do
     stamp="$scratch/sent/$(echo "$file" | tr / _)"
@@ -21,5 +24,4 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf "$scratch/src.tar" -T "$scratch/send.txt"
 ssh -o BatchMode=yes "$WINDOWS" 'powershell -NoProfile -Command "New-Item -ItemType Directory -Force C:\indium\scripts, C:\indium\src | Out-Null"'
 scp -q -o BatchMode=yes "$scratch/src.tar" "$scratch/files.txt" "$WINDOWS:C:/indium/"
 "$top/Windows/scripts/on-windows.sh" unpack.ps1
-mkdir -p "$scratch/sent"
 while IFS= read -r file; do cp "$file" "$scratch/sent/$(echo "$file" | tr / _)"; done < "$scratch/new.txt"
