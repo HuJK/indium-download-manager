@@ -323,6 +323,8 @@ public struct TaskTotals: Hashable, Sendable {
     public var expectedBytes: Int64?
     /// All of the work, 0...1: by the tasks' sizes, or each as much as the others where one has none. Nil when nobody knows.
     public var fractionCompleted: Double?
+    /// The bytes of what they are at (`DownloadTask.shownBytes`): nil when none goes by bytes, and the second when one has no size.
+    public var shownReceived: Int64?, shownExpected: Int64?
 
     public init(_ tasks: [DownloadTask]) {
         state = .combined(tasks.map(\.state))
@@ -333,6 +335,9 @@ public struct TaskTotals: Hashable, Sendable {
             total = sum + size
         }
         expectedBytes = total
+        let shown = tasks.map(\.shownBytes), received = shown.compactMap(\.received), expected = shown.compactMap(\.expected)
+        if !received.isEmpty { shownReceived = received.reduce(0, +) }
+        if !received.isEmpty, expected.count == tasks.count { shownExpected = expected.reduce(0, +) }
         if state == .completed || state == .seeding { fractionCompleted = 1 } else if let total, total > 0 {
             fractionCompleted = min(1, Double(receivedBytes) / Double(total))
         } else if tasks.contains(where: { $0.stageProgress != nil }) {
