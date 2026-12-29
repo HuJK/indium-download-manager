@@ -71,13 +71,6 @@ public final class Ed2kEngine: ForegroundOnlyEngine {
         if isRunning { session.apply(settings) }
     }
 
-    /// Tasks that were running when the app last ended go on.
-    public func restore() {
-        for task in store.allTasks where task.engine.id == ref.id && task.runsOnEngine && task.goesOnAfterLaunch {
-            start(task.id)
-        }
-    }
-
     // MARK: DownloadEngine
 
     /// A link is one file; a collection is the files in it.
@@ -96,7 +89,7 @@ public final class Ed2kEngine: ForegroundOnlyEngine {
 
     public func start(_ taskID: UUID) {
         guard let task = store.task(taskID) else { return }
-        let entries = task.entries.filter { entry in entry.state != .completed && !active.values.contains { $0.entry == entry.id } }
+        let entries = task.entries.filter { entry in entry.state.isToDo && !active.values.contains { $0.entry == entry.id } }
         guard isForeground else { return set(taskID, entries) { $0.state = .needsForeground } }
         enqueue(taskID, entries)
     }
@@ -243,12 +236,7 @@ public final class Ed2kEngine: ForegroundOnlyEngine {
         shutDown()
     }
 
-    public func enterForeground() {
-        isForeground = true
-        for task in store.allTasks where task.engine.id == ref.id && task.runsOnEngine {
-            enqueue(task.id, task.entries.filter { $0.state == .needsForeground })
-        }
-    }
+    public func enterForeground() { isForeground = true }
 
     // MARK: Running
 

@@ -486,7 +486,6 @@ final class TorrentEngineTests: XCTestCase {
             asked = files.map(\.name)
             return files.indices.filter { files[$0].name == "one.bin" }
         }
-        client.coordinator.restartRunning(engine: EngineRef.libtorrent.id)
         for _ in 0..<60 where asked.isEmpty {
             client.engine.connectLookups(host: "127.0.0.1", port: seeder.port)
             try await sleep(0.5)
@@ -829,6 +828,31 @@ final class TorrentEngineTests: XCTestCase {
         XCTAssertEqual(client.store.task(ids[2])?.state, .paused)
     }
 
+    /// What seeds holds no slot: not when the app went away, not when it ended there and is started again.
+    func testWhatSeedsTakesNoSlotAfterARelaunch() async throws {
+        let done = try await startSeeder(content: try makeContent(name: "Done", files: ["film.bin": 100_000])), slow = try await startSeeder(content: try makeContent(name: "Slow", files: ["film.bin": 400_000]), uploadLimit: 20_000)
+        var client = try makeClient()
+        let seeds = try await client.add(torrent: done.torrentData)
+        client.engine.connectPeer(seeds, host: "127.0.0.1", port: done.port)
+        try await waitUntil("it seeds") { client.store.task(seeds)?.state == .seeding }
+        let loads = try await client.add(torrent: slow.torrentData)
+        client.engine.connectPeer(loads, host: "127.0.0.1", port: slow.port)
+        try await waitUntil("the other loads") { (client.store.task(loads)?.receivedBytes ?? 0) > 0 }
+        client.coordinator.appDidEnterBackground()
+        XCTAssertEqual(client.store.task(seeds)?.state, .seeding)
+        XCTAssertEqual(client.store.task(loads)?.state, .needsForeground)
+        client.engine.shutdown()
+        client.store.saveNow()
+
+        client = try makeClient(layout: client.layout)
+        client.coordinator.maxConcurrent = 1
+        XCTAssertEqual(client.store.task(seeds)?.isWaitingInQueue, false)
+        client.engine.restore()
+        try await waitUntil("both are at it") { client.store.task(loads)?.state == .downloading && client.engine.isInSession(seeds) }
+        XCTAssertEqual(client.store.task(seeds)?.state, .seeding)
+        XCTAssertEqual(client.coordinator.runningCount, 1)
+    }
+
     /// What has failed is not begun again because the app was opened again.
     func testWhatHasFailedWaitsForTheUserAfterARelaunch() async throws {
         let seeder = try await startSeeder(content: try makeContent(name: "Given up", files: ["film.bin": 400_000]), uploadLimit: 20_000)
@@ -902,6 +926,28 @@ final class TorrentEngineTests: XCTestCase {
         try await waitUntil("download finishes") { client.store.task(taskID)?.state == .seeding }
         try assertSameFiles(files, source: content,
                             copy: client.layout.downloadsRoot.appendingPathComponent("Trip", isDirectory: true))
+    }
+
+    /// Back in the foreground, torrents go on as far as there is room; the others wait, and hold no connection meanwhile.
+    func testComingBackKeepsToTheLimit() async throws {
+        let client = try makeClient(), coordinator = client.coordinator
+        var ids: [UUID] = []
+        for i in 0..<3 {
+            let seeder = try await startSeeder(content: try makeContent(name: "Pack \(i)", files: ["film.bin": 400_000 + i]), uploadLimit: 20_000)
+            ids.append(try await client.add(torrent: seeder.torrentData))
+            client.engine.connectPeer(ids[i], host: "127.0.0.1", port: seeder.port)
+        }
+        try await waitUntil("all go") { ids.allSatisfy { client.store.task($0)?.state == .downloading } }
+        coordinator.appDidEnterBackground()
+        XCTAssertEqual(Set(ids.map { client.store.task($0)?.state }), [.needsForeground])
+        coordinator.maxConcurrent = 1
+        coordinator.appWillEnterForeground()
+        try await sleep(1)
+        XCTAssertEqual(coordinator.runningCount, 1)
+        XCTAssertEqual(ids.filter { client.store.task($0)?.isWaitingInQueue == true }.count, 2)
+        XCTAssertEqual(ids.filter { client.engine.torrentStatus(for: $0)?.isPaused == false }.count, 1)
+        coordinator.maxConcurrent = 0
+        try await waitUntil("and then all") { ids.allSatisfy { client.store.task($0)?.state == .downloading && client.engine.torrentStatus(for: $0)?.isPaused == false } }
     }
 
     // Only iOS takes sockets back.
@@ -1076,7 +1122,7 @@ final class TorrentEngineTests: XCTestCase {
         client = try makeClient(layout: client.layout)
         client.engine.restore()
         XCTAssertFalse(client.engine.isInSession(taskID))
-        XCTAssertEqual(client.store.task(taskID)?.state, .downloading)
+        try await waitUntil("it is started") { client.store.task(taskID)?.state == .downloading }
         for _ in 0..<60 where !client.engine.isInSession(taskID) {
             client.engine.connectLookups(host: "127.0.0.1", port: seeder.port)
             try await sleep(0.5)
@@ -1296,16 +1342,7 @@ final class TorrentEngineTests: XCTestCase {
         ids = Set(added.map(\.0))
         for (id, port) in added { client.engine.connectPeer(id, host: "127.0.0.1", port: port) }
         func left() -> [String] { ids.filter { client.store.task($0)?.state != .completed }.map { "\(String(describing: client.store.task($0)?.state)) \(String(describing: client.engine.torrentStatus(for: $0)))" } }
-        do { try await waitUntil("all complete") { left().isEmpty } } catch {
-            // Whose fault is it? (It happened once in 120 runs: two had an address to connect to, and nobody connected for a minute.)
-            var told: [String] = []
-            for (i, (id, port)) in added.enumerated() where client.store.task(id)?.state != .completed {
-                told.append("\(port): answers \(String(describing: Self.answers(port))), gives \(String(describing: seeders[i].session.status(seeders[i].torrent)))")
-            }
-            told += left()
-            try? await waitUntil("all complete, later", timeout: 90) { left().isEmpty }
-            return XCTFail("\(told.joined(separator: "\n"))\nlater: \(left())")
-        }
+        do { try await waitUntil("all complete") { left().isEmpty } } catch { return XCTFail("\(left())") }
         XCTAssertEqual(early, [])
         XCTAssertTrue(ids.allSatisfy { !client.engine.isInSession($0) })
     }
@@ -1382,9 +1419,19 @@ final class TorrentEngineTests: XCTestCase {
         return root
     }
 
+    /// A port to listen on that is likely free for TCP and UDP both. The system's own choice for TCP may be taken for UDP, by another process that runs
+    /// these tests: libtorrent takes the next one for UDP then, and whoever connects to this one with uTP, which is tried first, talks to the other
+    /// process for ever. (Below those that systems give out.)
+    private nonisolated static var anyPort: Int { Int.random(in: 20_000..<32_000) }
+
     private func startSeeder(content: URL, uploadLimit: Int = 0, port: Int = 0, v1Only: Bool = false) async throws -> Seeder {
         let data = try TorrentSession.createTorrent(at: content, v1Only: v1Only)
-        let session = try TorrentSession(settings: .localOnly(port: port))
+        var wanted = port == 0 ? Self.anyPort : port, session = try TorrentSession(settings: .localOnly(port: wanted))
+        // Somebody has it, and libtorrent took the next one.
+        while port == 0, session.listenPort != wanted {
+            wanted = Self.anyPort
+            session = try TorrentSession(settings: .localOnly(port: wanted))
+        }
         seeders.append(session)
         let torrent = try session.add(TorrentAddParams(torrentData: data,
                                                        savePath: content.deletingLastPathComponent().path,
@@ -1395,20 +1442,7 @@ final class TorrentEngineTests: XCTestCase {
         return Seeder(session: session, torrent: torrent, torrentData: data, port: port)
     }
 
-    /// Whether somebody listens there; nil: nobody looked.
-    private static func answers(_ port: Int) -> Bool? {
-        #if canImport(Darwin)
-        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        defer { close(socket) }
-        var address = sockaddr_in()
-        (address.sin_family, address.sin_port, address.sin_addr.s_addr) = (sa_family_t(AF_INET), in_port_t(port).bigEndian, inet_addr("127.0.0.1"))
-        return withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(socket, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } } == 0
-        #else
-        return nil
-        #endif
-    }
-
-    private func makeClient(options: TorrentEngine.Options = .localOnly(), layout: StorageLayout? = nil) throws -> Client {
+    private func makeClient(options: TorrentEngine.Options = .localOnly(port: anyPort), layout: StorageLayout? = nil) throws -> Client {
         let root = tempRoot.appendingPathComponent("client-\(UUID().uuidString)", isDirectory: true)
         let layout = layout ?? StorageLayout(downloadsRoot: root.appendingPathComponent("Documents", isDirectory: true),
                                              supportRoot: root.appendingPathComponent("Support", isDirectory: true))

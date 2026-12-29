@@ -296,7 +296,8 @@ package enum EngineOps {
             "choose": .bool(message.choose),
             "idle": .bool(message.idle),
             "again": .array(message.again.map { .string($0) }),
-            "file": message.file.flatMap { file in seat.map { $0.give(file) } } ?? .null,
+            "file": message.file.flatMap { file in seat.map { $0.give(file) } }
+                ?? (task?.madeOfFile == true ? ProgramSeat.lostFile(task?.entries.lazy.compactMap(\.request.pickedFile).first ?? "") : .null),
         ].merging(naming(of: task)) { $1 }
     }
 

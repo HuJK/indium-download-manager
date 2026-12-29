@@ -71,3 +71,26 @@ public protocol WebPageHandle: TaskHandle {
     /// - Parameter rules: the task's, which its whole pages are held to from now on.
     func take(_ rules: [FirewallRules]) -> (any ProgramPage)?
 }
+
+extension WebPageHandle {
+    /// It stays where it is until the task begins.
+    public var canWait: Bool { true }
+}
+
+/// What is left of a page a task was given: where it was, and why it is no more. Its program gets this in the place of the page.
+@MainActor
+struct LostPage {
+    let id = "w_" + UUID().uuidString.prefix(8).lowercased()
+    let url: URL?, title: String, why: String
+
+    init(_ handle: any TaskHandle) {
+        (url, title, why) = (handle.request.url, handle.names?.title ?? "", handle.gone ?? L("The page was closed"))
+    }
+
+    init(_ page: any ProgramPage) { (url, title, why) = (page.url, page.title, L("The page was closed")) }
+
+    var value: JSHostValue {
+        HandleKind.page.handle(id, ["url": url.map { .string($0.absoluteString) } ?? .null, "title": .string(title), "loading": .bool(false), "given": .bool(true),
+                                    "moved": .bool(false), "gone": .string(why)])
+    }
+}

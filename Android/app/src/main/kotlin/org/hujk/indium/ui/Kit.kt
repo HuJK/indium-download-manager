@@ -6,8 +6,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -17,13 +19,14 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.*
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.*
@@ -259,14 +262,25 @@ fun LazySectionScope.toggle(title: String, isOn: Boolean, detail: String? = null
     Toggle(title, isOn, isEnabled, onChange)
 }
 
-/** @param says what it is for whoever has the screen read out: with it comes whether it is on, which the drawn one leaves out. */
+/**
+ * The drawn one only shows how it is. By itself it would also take a touch that scrolls the page for one that was meant for it, and
+ * leave every touch to the row it is in as well.
+ * @param says what it is for whoever has the screen read out.
+ */
 @Composable
-fun Toggle(says: String, isOn: Boolean, isEnabled: Boolean = true, onChange: (Boolean) -> Unit) = CupertinoSwitch(isOn, onChange, Modifier.clearAndSetSemantics {
-    contentDescription = says
-    role = Role.Switch
-    toggleableState = ToggleableState(isOn)
-    if (isEnabled) onClick { onChange(!isOn); true } else disabled()
-}, enabled = isEnabled)
+fun Toggle(says: String, isOn: Boolean, isEnabled: Boolean = true, onChange: (Boolean) -> Unit) = Box {
+    val haptic = LocalHapticFeedback.current
+    var way by remember { mutableFloatStateOf(0f) }
+    fun change(on: Boolean) {
+        haptic.performHapticFeedback(if (on) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+        onChange(on)
+    }
+    CupertinoSwitch(isOn, {}, Modifier.clearAndSetSemantics {}, enabled = isEnabled)
+    Box(Modifier.matchParentSize()
+        .draggable(rememberDraggableState { way += it }, Orientation.Horizontal, isEnabled, onDragStarted = { way = 0f }, onDragStopped = { if (way != 0f && way > 0 != isOn) change(!isOn) })
+        .toggleable(isOn, null, null, isEnabled, Role.Switch) { change(it) }
+        .semantics { contentDescription = says })
+}
 
 /** One of several, in a menu. */
 fun <T> LazySectionScope.pick(title: String, choices: List<Pair<T, String>>, chosen: T, isEnabled: Boolean = true, symbol: String? = null, onPick: (T) -> Unit) = item(null) { space ->

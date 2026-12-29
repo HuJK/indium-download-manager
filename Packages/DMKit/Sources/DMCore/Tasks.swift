@@ -95,6 +95,8 @@ public enum TaskState: String, Codable, Sendable {
     }
 
     public var isActive: Bool { [.queued, .downloading, .seeding].contains(self) }
+    /// What `start` is for: not a file that is here, and not one that has failed or asks the user, unless they said to go on with it.
+    public var isToDo: Bool { [.queued, .downloading, .paused, .needsForeground].contains(self) }
 }
 
 /// One file inside a task.
@@ -226,6 +228,9 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     public var runsOnEngine: Bool { openOffer == nil && bySubtasks != true }
     /// It is made of a file the user picked, which the app keeps for it (`PickedFile`).
     public var madeOfFile: Bool?
+    /// What it was made with that nobody can write down (`TaskHandle`), as far as somebody can: after a launch its engine gets this in the
+    /// place of the thing itself (`LostHandle`).
+    public var given: GivenHandle?
     /// The user signed in again for it: when the site still refuses, that is an error.
     public var signedInAgain: Bool?
 
@@ -271,9 +276,15 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     /// Waiting in the coordinator's queue (shown as "Queued"), not started yet.
     public var isWaitingInQueue: Bool { queuedAt != nil }
 
-    /// It was at work when the app ended, and tries again after a launch. All others stay as they are until the user or the queue
-    /// starts them: no engine begins anything by itself, or there would be more at once than the user wants.
-    public var goesOnAfterLaunch: Bool { !isWaitingInQueue && [.queued, .downloading, .needsForeground].contains(state) }
+    /// Somebody works on it, or did when the app left or ended. (After a launch these wait in the queue, as no engine begins anything by
+    /// itself: there would be more at once than the user wants.)
+    public var isAtWork: Bool { !isWaitingInQueue && [.queued, .downloading, .needsForeground].contains(state) }
+
+    /// The user goes on with it, also with the files that have failed or asked them something. (When the app goes on with a task by itself, because
+    /// it is back, those stay as they are: `TaskState.isToDo`.)
+    public mutating func goOn() {
+        for i in entries.indices where [.paused, .failed, .needsForeground, .needsUser].contains(entries[i].state) { (entries[i].state, entries[i].error) = (.queued, nil) }
+    }
 
     public var receivedBytes: Int64 { entries.reduce(0) { $0 + $1.receivedBytes } }
 

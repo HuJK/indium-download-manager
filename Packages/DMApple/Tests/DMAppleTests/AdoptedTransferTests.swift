@@ -113,6 +113,7 @@ final class AdoptedTransferTests: XCTestCase {
         XCTAssertEqual(failed?.error, "The disk is full")
         XCTAssertTrue(server.requests.isEmpty)
         // There is room again: it goes on where the file ends.
+        store.update(task.id) { $0.goOn() }
         engine.start(task.id)
         let entry = await settled(task.id)
         XCTAssertEqual(entry?.state, .completed, entry?.error ?? "")

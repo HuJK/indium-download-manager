@@ -56,6 +56,9 @@ public protocol TaskHandle: AnyObject, Sendable {
     var note: String? { get }
     /// Better names than the request's, learned since (a page's title came late); nil: none.
     var names: TaskNames? { get }
+    /// Whether its task may wait in the queue. What a page has begun already may not: it is half here, or the page stands still until
+    /// somebody takes it.
+    var canWait: Bool { get }
     /// More fields for the new-task window; their values are the task's options.
     @MainActor var fields: [PluginField] { get }
     /// Nobody took it: the thing goes on as if it had never been offered. Once an engine took it (which
@@ -67,6 +70,37 @@ public protocol TaskHandle: AnyObject, Sendable {
 
 extension TaskHandle {
     @MainActor public var fields: [PluginField] { [] }
+    public var canWait: Bool { false }
+}
+
+/// What a task keeps of a handle.
+public struct GivenHandle: Codable, Hashable, Sendable {
+    public var kind: String
+    public var url: URL
+    public var title: String?
+
+    @MainActor init(_ handle: any TaskHandle) {
+        // (What a handle says of itself begins with its name.)
+        (kind, url, title) = (handle.kind.rawValue, handle.request.url, handle.names?.title ?? handle.stringify().split(separator: "\n").first.map(String.init))
+    }
+}
+
+/// A handle that is no more, in the place of the one there was: the app was ended meanwhile, or its page was closed while the task waited.
+/// It is of the same kind and says why (`gone`); whoever works with it finds out as with one that is lost later on.
+@MainActor
+public final class LostHandle: TaskHandle {
+    public let kind: TaskHandleKind, engine: EngineRef, request: TaskRequest, gone: String?, names: TaskNames?
+
+    init(_ given: GivenHandle, _ engine: EngineRef, _ why: String? = nil) {
+        kind = TaskHandleKind(rawValue: given.kind)
+        self.engine = engine
+        request = TaskRequest(url: given.url)
+        names = given.title.map { TaskNames(title: $0) }
+        gone = why ?? L("The app was closed meanwhile")
+    }
+
+    public func stringify() -> String { [names?.title, request.url.absoluteString].compactMap { $0 }.joined(separator: "\n") }
+    public func release() {}
 }
 
 /// Behind it is a program that is still running (a Gopeed extension's `blob:` address): nothing of it is written
@@ -79,6 +113,11 @@ public protocol ContentHandle: TaskHandle {
     func produce(_ progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws -> ProducedContent
     /// The task has the file, or is gone: the program may end.
     func end()
+}
+
+extension ContentHandle {
+    /// Its program makes the file when it is asked to.
+    public var canWait: Bool { true }
 }
 
 public struct ProducedContent: Sendable {

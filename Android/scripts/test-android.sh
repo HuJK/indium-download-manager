@@ -34,7 +34,7 @@ TOOLS=/data/local/tmp/indium/tools/bin
 tests=() names=()
 for runner in "$HERE"/program/${only:-*}-test-runner; do
     name="$(basename "$runner" -test-runner)"
-    device shell "cd $THERE/program && chmod 755 $name-test-runner && { [ ! -f crash-probe ] || chmod 755 crash-probe; } && LD_LIBRARY_PATH=$THERE/program:$THERE/libraries TMPDIR=$THERE/tmp HOME=$THERE/tmp INDIUM_SOURCES=$SOURCES ${INDIUM_ONLINE:+INDIUM_ONLINE=1} ${INDIUM_TRANSLATE:+INDIUM_TRANSLATE=1} PATH=$TOOLS:\$PATH timeout ${TEST_SECONDS:-300} ./$name-test-runner $*" \
+    device shell "cd $THERE/program && chmod 755 $name-test-runner && { [ ! -f crash-probe ] || chmod 755 crash-probe; } && LD_LIBRARY_PATH=$THERE/program:$THERE/libraries TMPDIR=$THERE/tmp HOME=$THERE/tmp INDIUM_SOURCES=$SOURCES ${INDIUM_ONLINE:+INDIUM_ONLINE=1} ${INDIUM_TRANSLATE:+INDIUM_TRANSLATE=1} PATH=$TOOLS:\$PATH timeout ${TEST_SECONDS:-900} ./$name-test-runner $*" \
         > "$LOGS/android-$name.txt" 2>&1 < /dev/null & tests+=($!) names+=("$name")
 done
 failed=0

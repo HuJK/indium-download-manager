@@ -217,7 +217,6 @@ final class DesktopPlatform: Platform {
     func transfers(_ ledger: TransferLedger, _ layout: StorageLayout) -> any TransferService {
         let service = HTTPTransferService(ledger: ledger, transport: curl, stagingDir: layout.stagingDir)
         transferService = service
-        Task { service.resumeUnfinished() }
         return service
     }
 

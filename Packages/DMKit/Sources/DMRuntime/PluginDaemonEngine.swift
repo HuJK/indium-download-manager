@@ -162,7 +162,8 @@ public final class PluginDaemonEngine: ForegroundOnlyEngine {
         guard isForeground else { return message.idle ? () : EngineOps.set(message.taskID, .needsForeground, store) }
         if message.idle { woken.insert(message.taskID) } else {
             woken.remove(message.taskID)
-            host?.engine(message.taskID, state: .running)
+            // (One that seeds goes on seeding until it says something else.)
+            if store.task(message.taskID)?.state != .seeding { host?.engine(message.taskID, state: .running) }
         }
         let id = message.taskID, run = run ?? launch(), first = active.insert(id).inserted
         let seat = seats[id] ?? desk?.seat(.task(id), plugin: plugin, area: area, files: run.calls.files) { [weak self] in self?.tell(page: $0, $1) }
@@ -267,13 +268,7 @@ public final class PluginDaemonEngine: ForegroundOnlyEngine {
         endRun(after: 2)
     }
 
-    public func enterForeground() {
-        isForeground = true
-        for task in store.tasks where task.engine.id == ref.id && task.runsOnEngine && !active.contains(task.id)
-            && task.entries.contains(where: { $0.state == .needsForeground }) {
-            start(task.id)
-        }
-    }
+    public func enterForeground() { isForeground = true }
 
     public func needsForeground(_ taskID: UUID) -> Bool { active.contains(taskID) && host?.subtasksGoOn(taskID) != true }
 
