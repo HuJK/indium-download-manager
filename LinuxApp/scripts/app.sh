@@ -16,9 +16,9 @@
 # SEED=NAME: a film of films.sh is on BitTorrent; "type MAGNET" writes its link, "again:TORRENT" opens its file.
 # APP_HOME keeps the app's data between runs; else it begins empty.
 set -euo pipefail
-# A film on BitTorrent is for this run alone: nobody outside hears of it, and those of other runs would be at the same address.
-if [[ -n "${SEED:-}" && -z "${NETWORK_OF_ITS_OWN:-}" ]]; then
-    exec env NETWORK_OF_ITS_OWN=1 unshare -n bash -c 'ip link set lo up && exec "$@"' "$0" "$0" "$@"
+# A film on BitTorrent or ed2k is for this run alone: nobody outside hears of it, and those of other runs would be at the same address.
+if [[ -n "${SEED:-}${ED2K:-}" && -z "${NETWORK_OF_ITS_OWN:-}" ]]; then
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/alone.sh" "$0" "$@"
 fi
 # In a Flatpak the folder for a session's files is where it always is: here one of our own, which nobody else sees.
 if [[ "${PACKAGED:-}" == flatpak && -z "${RUN_OF_ITS_OWN:-}" ]]; then
@@ -40,7 +40,8 @@ if [[ -n "${WAYLAND:-}" ]]; then
     for _ in $(seq 50); do [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && -S "$SWAYSOCK" ]] && break; sleep 0.1; done
     mkfifo "$work/hands-do"; "$work/hands" ${size/x/ } < "$work/hands-do" & exec 4> "$work/hands-do"
 else
-    Xvfb -displayfd 3 -screen 0 "${size}x24" -nolisten tcp 3> "$work/display" > /dev/null 2>&1 &
+    # (A number of our own: in a network of its own each finds the first one free.)
+    Xvfb ":$((100 + $$ % 50000))" -displayfd 3 -screen 0 "${size}x24" -nolisten tcp 3> "$work/display" > /dev/null 2>&1 &
     for _ in $(seq 50); do [[ -s "$work/display" ]] && break; sleep 0.1; done
     export DISPLAY=":$(cat "$work/display")"
     xsetroot -solid '#5b7a99' 2>/dev/null || true

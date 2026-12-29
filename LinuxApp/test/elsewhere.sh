@@ -15,7 +15,7 @@ look() { # which package, its program: a web page on Wayland, as root, whom the 
     rm -f "$INDIUM_HOME/shots/$system-$1"-*.png
     PACKAGED="$2" WAYLAND=1 APP_LOG="$system-$1-page" timeout 600 bash "$INDIUM_HOME/src/LinuxApp/scripts/app.sh" drawn:300 "mousemove 170 293 click 1" drawn:700 "mousemove 1148 262 click 1" drawn:100:260x24+310+745 2 "shot:$system-$1-page" 6 &
     shown=$!
-    runuser -u somebody -- env "INDIUM_HOME=$theirs" "PACKAGED=$2" ED2K=tracks.mkv "APP_LOG=$system-$1-film" timeout 600 bash "$theirs/src/LinuxApp/scripts/app.sh" drawn:300 "mousemove 1004 86 click 1" 2 "type ED2KLINK" 4 "mousemove 846 672 click 1" \
+    bash "$INDIUM_HOME/src/LinuxApp/scripts/alone.sh" runuser -u somebody -- env "INDIUM_HOME=$theirs" "PACKAGED=$2" ED2K=tracks.mkv "APP_LOG=$system-$1-film" timeout 600 bash "$theirs/src/LinuxApp/scripts/app.sh" drawn:300 "mousemove 1004 86 click 1" 2 "type ED2KLINK" 4 "mousemove 846 672 click 1" \
         25 "mousemove 500 157 click 1" 2 "mousemove 1159 172 click 1" drawn:5000 "shot:$system-$1-film" &
     plays=$!
     # Whether what runs the web page is confined: once it is drawn. (Before, there is only what confines it.)
