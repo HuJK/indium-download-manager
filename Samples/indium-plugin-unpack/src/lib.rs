@@ -13,10 +13,10 @@ use indium::plugin::{context, report, subtasks};
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Seek, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const ARCHIVE: &str = "archive.download";
@@ -51,6 +51,8 @@ impl Guest for Unpack {
     async fn start(begin: Begin) -> Result<(), Error> {
         let Some(request) = begin.descriptor.requests.first() else { return Err(failure("There is no download address", "")) };
         *ARCHIVE_NAME.lock().unwrap() = begin.descriptor.name.clone().unwrap_or_else(|| "download".into());
+        let stage = |id: &str, title, weight| report::Stage { id: id.into(), title: t(title), weight };
+        report::stages(&begin.task, &[stage("download", "Downloading", 80.0), stage("unpack", "Unpacking", 20.0)]);
         // The subtask of an earlier run, if there was one: when it is done, unpack what it fetched.
         match begin.children.first() {
             None => fetch(&begin.task, request).await,
@@ -63,7 +65,7 @@ impl Guest for Unpack {
 
     async fn child(task: String, news: ChildNews, child: Subtask) -> Result<(), Error> {
         match news {
-            ChildNews::Progress => tell(&task, child.received, child.expected, "Downloading"),
+            ChildNews::Progress => tell(&task, "download", None, Some(child.received), child.expected),
             ChildNews::Finished => return unpack(&task, "/task").await,
             ChildNews::Failed => return Err(failure("Download failed: %s", child.error.unwrap_or_default())),
             ChildNews::State => {}
@@ -95,13 +97,34 @@ async fn fetch(task: &str, request: &Request) -> Result<(), Error> {
     Ok(())
 }
 
-fn tell(task: &str, received: u64, expected: Option<u64>, phase: &str) {
-    report::progress(task, &report::Amounts { received, expected, rate: None, upload_rate: None, phase: Some(t(phase)), info: vec![] });
+fn tell(task: &str, stage: &str, fraction: Option<f64>, received: Option<u64>, expected: Option<u64>) {
+    report::progress(task, &report::Amounts { stage: Some(stage.into()), fraction, received, expected, rate: None, upload_rate: None, phase: None, info: vec![] });
+}
+
+/// The archive, and how much of it has been read: what is in it is only known at its end.
+struct Archive {
+    file: File,
+    read: Arc<AtomicU64>,
+}
+
+impl Read for Archive {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.file.read(buffer)?;
+        self.read.fetch_add(count as u64, Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
+impl Seek for Archive {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(to)
+    }
 }
 
 async fn unpack(task: &str, folder: &str) -> Result<(), Error> {
     let name = ARCHIVE_NAME.lock().unwrap().clone();
-    let mut out = Out { task, folder: Path::new(folder), files: vec![], bytes: 0, told: Instant::now(), rested: Instant::now() };
+    tell(task, "unpack", Some(0.0), None, None);
+    let mut out = Out { task, folder: Path::new(folder), files: vec![], bytes: 0, size: 0, read: Default::default(), told: Instant::now(), rested: Instant::now() };
     // What a stop left half way.
     _ = fs::remove_dir_all(out.folder.join(STAGING));
     let archive = out.folder.join(ARCHIVE);
@@ -130,6 +153,9 @@ struct Out<'a> {
     folder: &'a Path,
     files: Vec<(String, u64)>,
     bytes: u64,
+    /// Of the archive, and what of it has been read.
+    size: u64,
+    read: Arc<AtomicU64>,
     told: Instant,
     rested: Instant,
 }
@@ -138,7 +164,9 @@ impl Out<'_> {
     /// False: it was told to stop.
     async fn all(&mut self, archive: &Path, name: &str) -> Result<bool, Error> {
         let broken = |e: std::io::Error| failure("The archive is damaged: %s", e);
-        let mut file = BufReader::with_capacity(1 << 20, File::open(archive).map_err(broken)?);
+        let file = File::open(archive).map_err(broken)?;
+        self.size = file.metadata().map_err(broken)?.len();
+        let mut file = BufReader::with_capacity(1 << 20, Archive { file, read: self.read.clone() });
         let head = file.fill_buf().map_err(broken)?;
         if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
             return self.zip(file).await;
@@ -217,7 +245,7 @@ impl Out<'_> {
     async fn goes_on(&mut self) -> bool {
         if self.told.elapsed() > Duration::from_millis(250) {
             self.told = Instant::now();
-            tell(self.task, self.bytes, None, "Unpacking");
+            tell(self.task, "unpack", Some(self.read.load(Ordering::Relaxed) as f64 / self.size.max(1) as f64), None, None);
         }
         if self.rested.elapsed() > Duration::from_millis(50) {
             wit_bindgen::yield_async().await;
@@ -241,7 +269,7 @@ impl Out<'_> {
             let target = self.folder.join(&path);
             fs::create_dir_all(target.parent().unwrap()).map_err(failed)?;
             fs::rename(self.folder.join(STAGING).join(name), target).map_err(failed)?;
-            placed.push(report::File { path, size: Some(*size), received: Some(*size), ready: None, film: None });
+            placed.push(report::File { path, size: Some(*size), received: Some(*size), ready: None, film: None, origin: None });
         }
         _ = fs::remove_dir_all(self.folder.join(STAGING));
         Ok(placed)
@@ -256,7 +284,7 @@ fn list(folder: &Path, path: &str, files: &mut Vec<report::File>) {
         if about.is_dir() {
             list(&entry.path(), &path, files);
         } else {
-            files.push(report::File { path, size: Some(about.len()), received: Some(about.len()), ready: None, film: None });
+            files.push(report::File { path, size: Some(about.len()), received: Some(about.len()), ready: None, film: None, origin: None });
         }
     }
 }

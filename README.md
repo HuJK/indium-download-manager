@@ -360,10 +360,11 @@ TEST_RUNNER_CFFIXED_USER_HOME=/tmp/indium-home TEST_RUNNER_INDIUM_SITE=http://12
 
 ### 檢查翻譯
 
-兩個版本都編譯過之後跑，漏翻的、多餘的、代換的值對不上的都會列出來：
+iOS 和 Mac 的兩個版本都編譯過之後跑，漏翻的、多餘的、代換的值對不上的都會列出來：
 
 ```bash
-python3 -I scripts/check-localization.py --derived Vendor/scratch/dd-Indium-Full-sim --derived Vendor/scratch/dd-Indium-Store-sim
+python3 -I scripts/check-localization.py --derived Vendor/scratch/dd-Indium-Full-sim --derived Vendor/scratch/dd-Indium-Store-sim \
+  --derived Vendor/scratch/dd-Indium-Mac-Full --derived Vendor/scratch/dd-Indium-Mac-Store
 ```
 
 - `--derived` 是 `xcodebuild -derivedDataPath` 的資料夾。`--missing` 把漏翻的和它在哪裡印成 JSON，`--write` 把新的句子加進翻譯表，翻譯留給你填。
@@ -375,6 +376,14 @@ python3 -I scripts/check-localization.py --derived Vendor/scratch/dd-Indium-Full
 
 ```bash
 python3 -I scripts/check-ascii.py
+```
+
+### 檢查畫面
+
+畫面不能認得任何一個引擎（見 [docs/architecture.md](docs/architecture.md)「任務和引擎的接口」），這個腳本檢查：
+
+```bash
+python3 -I scripts/check-interface.py
 ```
 
 ### 從其他 App 叫進來

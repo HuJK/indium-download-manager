@@ -13,7 +13,9 @@ import XCTest
 final class DocumentationHelloTests: XCTestCase {
     override class func setUp() { Engines.chosen }
 
-    private static let site = sourceFile(#filePath).appendingPathComponent("../../../../../website/site").standardizedFileURL
+    /// INDIUM_DOC_EXAMPLES names the examples of another copy, as for DocumentationExamplesTests.
+    private static let site = ProcessInfo.processInfo.environment["INDIUM_DOC_EXAMPLES"].map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
+        ?? sourceFile(#filePath).appendingPathComponent("../../../../../website/site").standardizedFileURL
     private var root: URL!
     private var folder: URL!
     private let logs = ProgramTests.Lines()

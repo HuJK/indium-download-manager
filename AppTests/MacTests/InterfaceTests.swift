@@ -145,5 +145,6 @@ final class InterfaceTests: XCTestCase {
         try await Task.sleep(for: .seconds(0.5))
         model.delete(id, deleteFiles: true)
         try await Stage.until("it was told") { self.model.plugins.storage(for: plugin.id).get("gone") == "true" }
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".bin") }, [])
     }
 }
