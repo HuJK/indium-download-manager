@@ -269,9 +269,17 @@ fun Field(value: String, says: String, modifier: Modifier = Modifier, hint: Stri
     val (field, change) = rememberWritten(value, focus != null, onChange)
     if (focus != null) {
         val keys = LocalKeys.current
-        val write by rememberUpdatedState { text: String -> change(TextFieldValue(field.text.replaceRange(field.selection.min, field.selection.max, text), TextRange(field.selection.min + text.length))) }
+        val write by rememberUpdatedState { cut: Int, text: String ->
+            var (has, from, to) = Triple(field.text, field.selection.min, field.selection.max)
+            repeat(cut) {
+                if (from == to && from > 0) from = has.offsetByCodePoints(from, -1)
+                has = has.removeRange(from, to)
+                to = from
+            }
+            change(TextFieldValue(has.replaceRange(from, to, text), TextRange(from + text.length)))
+        }
         DisposableEffect(focus) {
-            keys.fields[focus] = { write(it) }
+            keys.fields[focus] = { cut, text -> write(cut, text) }
             onDispose { keys.fields.remove(focus) }
         }
     }

@@ -63,6 +63,12 @@ final class Overlay {
         if newTask == nil { newTask = request } else { queuedNewTasks.append(request) }
     }
 
+    /// Not wanted any more, whether it is shown already or not.
+    func withdraw(_ id: UUID) {
+        queuedNewTasks.removeAll { $0.id == id }
+        if newTask?.id == id { newTaskClosed() }
+    }
+
     /// Queued windows about something that is no more (a page that loads itself again and again asks each time) are not shown:
     /// as if the user had cancelled them.
     private func withdrawGone() {

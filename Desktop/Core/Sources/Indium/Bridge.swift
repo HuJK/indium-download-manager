@@ -180,6 +180,8 @@ final class Bridge {
     /// What a window was opened for already.
     private var followed: Set<UUID> = []
     private var shownSettings: SettingsPage?
+    /// The new download the user asked for last.
+    var askedFor: UUID?
 
     /// One new-task window for one request.
     private func show(_ request: NewTaskRequest?, over window: Places.Window, _ overlay: Overlay) {

@@ -54,6 +54,7 @@ fun main() {
     // What the user sees: the settings lie over the main window, and questions over both.
     fun frontName() = if (own() != null) "own" else if (Core.settings != null) "settings" else "main"
     fun front() = scenes.getValue(frontName())
+    fun hearsFirst(event: KeyEvent) = frontName() == "main" && mainPreviewKey(event, windowKeys) { null }
     // What lies over a plug-in's window is answered first.
     fun page(): String = Core.places!!.let { all -> all.sheets.lastOrNull { sheet -> Core.windows.orEmpty().any { "plugin/${it.id}" == sheet.window } }?.pages?.last() ?: own()?.pages?.last() ?: frontName().let { name -> all.sheets.lastOrNull { it.window == name }?.pages?.last() ?: (if (name == "settings") all.settings else all.plugins).last() } }
     fun run(milliseconds: Long) {
@@ -100,7 +101,7 @@ fun main() {
                 val plugin = if ("plugin" in words) Core.windows.orEmpty().first() else null
                 fun hear(event: KeyEvent) {
                     if (plugin != null) pluginKey(event, windowKeys, plugin)
-                    else if (!front().sendKeyEvent(event)) { if (frontName() == "main") mainKey(event, windowKeys, Core.home!!) { null } else windowKeys.onKey(event) }
+                    else if (!hearsFirst(event) && !front().sendKeyEvent(event)) { if (frontName() == "main") mainKey(event, windowKeys, Core.home!!) { null } else windowKeys.onKey(event) }
                 }
                 repeat(if ("held" in words) 5 else 1) {
                     hear(KeyEvent(key, KeyEventType.KeyDown, isCtrlPressed = ctrl, isShiftPressed = shift))
@@ -112,7 +113,7 @@ fun main() {
                 // The text fields take it from an event of AWT's only.
                 val typed = java.awt.event.KeyEvent(object : java.awt.Component() {}, java.awt.event.KeyEvent.KEY_TYPED, 0, 0, java.awt.event.KeyEvent.VK_UNDEFINED, letter)
                 val event = KeyEvent(Key.Unknown, KeyEventType.Unknown, letter.code, nativeEvent = typed)
-                if (!front().sendKeyEvent(event)) { if (frontName() == "main") mainKey(event, windowKeys, Core.home!!) { null } else windowKeys.onKey(event) }
+                if (!hearsFirst(event) && !front().sendKeyEvent(event)) { if (frontName() == "main") mainKey(event, windowKeys, Core.home!!) { null } else windowKeys.onKey(event) }
                 if (i % 3 == 2) run(0)
             }
             "send" -> Core.send(words[1], *words.drop(2).map { word ->
@@ -169,6 +170,6 @@ fun main() {
 private val waiting = ConcurrentLinkedQueue<() -> Unit>()
 private val windowKeys = Keys()
 private val keys = mapOf("Delete" to Key.Delete, "Down" to Key.DirectionDown, "Up" to Key.DirectionUp, "A" to Key.A, "Enter" to Key.Enter, "Escape" to Key.Escape,
-    "N" to Key.N, "T" to Key.T, "W" to Key.W)
+    "Backspace" to Key.Backspace, "N" to Key.N, "T" to Key.T, "W" to Key.W)
 
 private fun scene(width: Int, height: Int, content: @Composable () -> Unit) = ImageComposeScene(width, height, Density(1f)) { IndiumTheme(windowKeys, false, content) }

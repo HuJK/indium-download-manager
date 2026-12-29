@@ -91,7 +91,12 @@ extension Bridge {
             guard let owner, let item else { return }
             shell.deletion = Deletion(title: L("Delete \"\(item.name)\"?"), button: model.isAll(item, of: owner) ? L("Remove Task and Files") : L("Delete")) { [model] in model.delete(item, in: owner) }
 
-        case "newTask": shell.overlayInFront(for: nil).present(NewTaskRequest())
+        case "newTask":
+            let request = NewTaskRequest()
+            askedFor = request.id
+            shell.overlayInFront(for: nil).present(request)
+        // The user thought better of it before it was there.
+        case "noNewTask": if let askedFor { shell.overlayInFront(for: nil).withdraw(askedFor) }
 
         // MARK: Pages made of rows, and windows
         case "act": act(text("page"), text("act"), values["value"] ?? .null)

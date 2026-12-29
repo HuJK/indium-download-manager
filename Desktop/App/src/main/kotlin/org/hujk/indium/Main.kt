@@ -122,7 +122,7 @@ private fun NucleusApplicationScope.Main(home: HomeScreen) {
     var pasted by remember { mutableStateOf<() -> String?>({ null }) }
     val keys = remember { Keys() }
     MacosDecoratedWindow({ if (home.running > 0) asksToQuit = true else quit() }, rememberKept("main", DpSize(1100.dp, 680.dp)), isOpen,
-        title = "Indium", icon = icon, minimumSize = DpSize(720.dp, 420.dp), onKeyEvent = { mainKey(it, keys, home, pasted) }) {
+        title = "Indium", icon = icon, minimumSize = DpSize(720.dp, 420.dp), onPreviewKeyEvent = { mainPreviewKey(it, keys, pasted) }, onKeyEvent = { mainKey(it, keys, home, pasted) }) {
         val clipboard = LocalClipboardManager.current
         SideEffect { pasted = { clipboard.getText()?.text } }
         StaysDrawn()
@@ -135,6 +135,9 @@ private fun NucleusApplicationScope.Main(home: HomeScreen) {
     }
 }
 
+/** What is written while the new download's window opens is for its field. */
+fun mainPreviewKey(event: KeyEvent, keys: Keys, pasted: () -> String?) = keys.onPreviewKey(event, pasted) { Core.send("noNewTask") }
+
 /** What a key does in the main window, once for each time it is pressed. */
 fun mainKey(event: KeyEvent, keys: Keys, home: HomeScreen, pasted: () -> String?): Boolean {
     if (keys.onKey(event)) return true
@@ -144,7 +147,7 @@ fun mainKey(event: KeyEvent, keys: Keys, home: HomeScreen, pasted: () -> String?
         Key.O -> { -> if (home.fileEndings.isNotEmpty()) Core.send("pickFiles") }
         Key.Comma -> { -> Core.send("showSettings") }
         // Not in a field, which takes it before.
-        Key.V -> pasted()?.takeIf { keys.isOpening || "://" in it || ":?" in it }?.let { { if (!keys.keep(it)) Core.send("newTaskWith", "links" to it.trim()) } } ?: return false
+        Key.V -> pasted()?.takeIf { "://" in it || ":?" in it }?.let { { Core.send("newTaskWith", "links" to it.trim()) } } ?: return false
         else -> return false
     }
     if (!keys.isRepeat) act()
