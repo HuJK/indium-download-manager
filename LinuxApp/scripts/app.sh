@@ -3,7 +3,8 @@
 #   app.sh [STEP...]    STEP: a number (seconds to wait), shot:NAME, tree (the X windows), again:WORDS (the program is started once more, with
 #                       these words), or words for xdotool ("mousemove 200 300 click 1", "type hello")
 #                       drawn:COLOURS[:WxH+X+Y] waits until so many colours are on the screen (or in this part of it), 3 minutes at the most:
-#                       better than seconds on a busy machine. The app's window has 300, the test film 5000.
+#                       better than seconds on a busy machine. The app's window has 300, the test film 5000. If they do not come, what was there
+#                       is in shots/<APP_LOG>-not-drawn.png.
 # PACKAGED=1: the program of package.sh. PACKAGED=flatpak: that of flatpak.sh, in its sandbox. PACKAGED=/a/program: this one.
 # ED2K=NAME: another ed2k user has that film; "type ED2KLINK" writes its link.
 # PLUGINS=1: with the plug-ins that the tests of Desktop/App and of this folder have, and the sample that runs in the Linux environment (of
@@ -40,19 +41,24 @@ if [[ -n "${WAYLAND:-}" ]]; then
     for _ in $(seq 50); do [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && -S "$SWAYSOCK" ]] && break; sleep 0.1; done
     mkfifo "$work/hands-do"; "$work/hands" ${size/x/ } < "$work/hands-do" & exec 4> "$work/hands-do"
 else
-    # (A number of our own: in a network of its own each finds the first one free.)
-    Xvfb ":$((100 + $$ % 50000))" -displayfd 3 -screen 0 "${size}x24" -nolisten tcp 3> "$work/display" > /dev/null 2>&1 &
+    # (A number of our own: in a network of its own each finds the first one free. And it does not begin anew whenever a picture was taken.)
+    Xvfb ":$((100 + $$ % 50000))" -displayfd 3 -noreset -screen 0 "${size}x24" -nolisten tcp 3> "$work/display" > "$INDIUM_HOME/logs/${APP_LOG:-app}-screen.txt" 2>&1 &
     for _ in $(seq 50); do [[ -s "$work/display" ]] && break; sleep 0.1; done
     export DISPLAY=":$(cat "$work/display")"
     xsetroot -solid '#5b7a99' 2>/dev/null || true
     # Without one, keys stay with the first window.
     ! command -v openbox > /dev/null || openbox > "$INDIUM_HOME/logs/openbox.txt" 2>&1 &
 fi
+[[ -n "${WAYLAND:-}" && -S "$XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-}" || "${DISPLAY:-}" == :[0-9]* ]] || { echo "no screen"; exit 1; }
 picture() { if [[ -n "${WAYLAND:-}" ]]; then grim "$1"; else import -window root "$1"; fi; }
 drawn() { # colours, part of the screen
     local end=$((SECONDS + 180)) have=0
     while picture "$work/now.png" 2> /dev/null && have="$(convert "$work/now.png" ${2:+-crop "$2" +repage} -format %k info: 2> /dev/null)"; [[ "${have:-0}" -lt "$1" ]]; do
-        kill -0 "$app" 2> /dev/null && [[ $SECONDS -lt $end ]] || { echo "not drawn: $have of $1 colours"; missed=1; return 0; }
+        kill -0 "$app" 2> /dev/null && [[ $SECONDS -lt $end ]] || {
+            echo "not drawn: $have of $1 colours; $(kill -0 "$app" 2> /dev/null && echo "the app runs" || echo "the app has ended")"
+            cp "$work/now.png" "$INDIUM_HOME/shots/${APP_LOG:-app}-not-drawn.png" 2> /dev/null || echo "no picture: the screen is gone"
+            missed=1; return 0
+        }
         sleep 0.5
     done
     sleep 1

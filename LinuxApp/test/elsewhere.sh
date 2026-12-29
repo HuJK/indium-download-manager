@@ -23,7 +23,7 @@ look() { # which package, its program: a web page on Wayland, as root, whom the 
     page="$(pgrep -u root -f 'WebKitWebProcess [0-9]' | tail -1)"
     [[ -n "$page" ]] && for kind in mnt net pid; do [[ "$(readlink "/proc/$page/ns/$kind")" != "$(readlink "/proc/self/ns/$kind")" ]] || wrong "$1: its web pages share this system's $kind"; done || wrong "$1: no web page"
     wait $shown || wrong "$1: the web page is not drawn"
-    wait $plays || wrong "$1: the film is not drawn"
+    wait $plays || { cp "$theirs"/shots/*-not-drawn.png "$theirs"/logs/"$system-$1"-film*.txt "$INDIUM_HOME/logs/" 2> /dev/null; wrong "$1: the film is not drawn"; }
     ! grep -h 'cannot be installed' "$INDIUM_HOME/logs/$system-$1-page.txt" "$theirs/logs/$system-$1-film.txt" | cut -c1-300 || wrong "$1: its plug-ins"
     cp "$theirs/shots/$system-$1-film.png" "$INDIUM_HOME/shots/"
 }
