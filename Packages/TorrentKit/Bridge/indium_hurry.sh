@@ -6,6 +6,12 @@ replace "${LT_AT}include/libtorrent/torrent.hpp" 1 'indium_hurried()' \
 # (31 is the most: whoever has it is no candidate, banned or not, so libtorrent keeps the right number of them.)
 replace "${LT_AT}include/libtorrent/torrent.hpp" 1 'indium_forgive_all()' \
     's/(\t\tvoid clear_failcount\(torrent_peer\* p\);\n)/$1\t\tvoid indium_forgive_all()\n\t\t{\n\t\t\tif (m_peer_list) for (auto p : *m_peer_list)\n\t\t\t{\n\t\t\t\tm_peer_list->set_failcount(p, 31);\n\t\t\t\tp->banned = false;\n\t\t\t\tclear_failcount(p);\n\t\t\t}\n\t\t\tfor (auto\& w : m_web_seeds) if (w.peer_info.banned) w.peer_info.banned = w.disabled = false;\n\t\t}\n/'
+# Who has everything is no candidate for a torrent that needs nothing more. When it does again (a file is fetched once more, or one is wanted that was left
+# out), libtorrent counts them anew only on its way to connect to one, and never sets out, for by the old count there is nobody.
+replace "${LT_AT}src/peer_list.cpp" 1 'indium: or it needs' \
+    's/(\t\tif \(state->max_failcount == m_max_failcount)(\) return;\n)/\t\t\/\/ indium: or it needs something again, or nothing more\n$1 && bool(m_finished) == state->is_finished$2/'
+replace "${LT_AT}src/torrent.cpp" 2 'indium_peers' \
+    's/(\t\tupdate_gauge\(\);\n)(\t\tupdate_want_peers\(\);\n\t\tupdate_want_tick\(\);\n\t\tupdate_state_list\(\);\n\n\t\tstate_updated\(\);\n)/$1\t\tif (m_peer_list) { torrent_state indium_peers = get_peer_list_state(); m_peer_list->set_max_failcount(&indium_peers); }\n$2/'
 replace "${LT_AT}src/request_blocks.cpp" 3 'indium_' 's/(#include "libtorrent\/request_blocks.hpp"\n)/$1#include "indium_hurry.hpp"\n/;
     s/(\t\t\t- int\(c\.request_queue\(\)\.size\(\)\));\n/$1 + indium_taken_back(c);\n/;
     s/(\t\tpiece_picker& p = t\.picker\(\);\n)/$1\t\tif (time_critical_mode && !c.has_peer_choked()\n\t\t\t&& (num_requests -= indium_request_hurried(t, c, num_requests)) <= 0)\n\t\t{\n\t\t\tc.set_endgame(false);\n\t\t\treturn true;\n\t\t}\n/'
