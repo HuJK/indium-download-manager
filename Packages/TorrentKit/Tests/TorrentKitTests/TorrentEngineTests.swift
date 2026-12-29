@@ -314,17 +314,43 @@ final class TorrentEngineTests: XCTestCase {
     }
 
     /// Somewhere else in the file: nobody waits for what was wanted before.
-    func testAJumpDoesNotWaitForWhatWasWantedBefore() async throws {
-        let size = 160 << 20, content = tempRoot.appendingPathComponent("film.bin")
-        var bytes = Data(count: size)
+    /// A file of these megabytes that no two parts of are the same.
+    private func film(megabytes: Int) throws -> (URL, Data) {
+        var bytes = Data(count: megabytes << 20)
         bytes.withUnsafeMutableBytes { raw in
             var next = UInt64.random(in: 1...(.max))
-            for at in stride(from: 0, to: size, by: 8) {
+            for at in stride(from: 0, to: raw.count, by: 8) {
                 next = next &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
                 raw.storeBytes(of: next, toByteOffset: at, as: UInt64.self)
             }
         }
-        try bytes.write(to: content)
+        let place = tempRoot.appendingPathComponent("film.bin")
+        try bytes.write(to: place)
+        return (place, bytes)
+    }
+
+    /// The user jumps while a film comes, and all of it comes all the same.
+    func testAFilmComesWhollyAfterJumps() async throws {
+        let (content, bytes) = try film(megabytes: 48)
+        let seeder = try await startSeeder(content: content, uploadLimit: 8 << 20)
+        let client = try makeClient(), coordinator = client.coordinator
+        let taskID = try await client.add(torrent: seeder.torrentData)
+        let entry = try XCTUnwrap(client.store.task(taskID)?.entries.first?.id), file = ArrivingFile(coordinator, task: taskID, entry: entry)
+        coordinator.want([(taskID, entry)])
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        for place in [0, 44, 20] {
+            let from = place << 20, reader = file.reader(from: Int64(from))
+            var got = Data()
+            while got.count < 1 << 20, let more = try await reader.next() { got += more }
+            reader.close()
+            XCTAssertTrue(got == bytes[from..<(from + got.count)])
+        }
+        try await waitUntil("all of it came", timeout: 60) { client.store.task(taskID)?.entries.first?.savedPath != nil }
+        XCTAssertTrue(try Data(contentsOf: client.layout.downloadsRoot.appendingPathComponent("film.bin")) == bytes)
+    }
+
+    func testAJumpDoesNotWaitForWhatWasWantedBefore() async throws {
+        let (content, bytes) = try film(megabytes: 160)
         let seeder = try await startSeeder(content: content, uploadLimit: 4 << 20)
         let client = try makeClient(), coordinator = client.coordinator
         let taskID = try await client.add(torrent: seeder.torrentData)
