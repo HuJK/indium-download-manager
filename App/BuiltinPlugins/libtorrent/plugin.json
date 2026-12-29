@@ -15,7 +15,7 @@
     { "name": "shareRatio", "title": "Stop seeding at share ratio", "type": "number", "value": 0,
       "description": "Uploaded / file size. 0 = never stop." },
     { "name": "activeDownloads", "title": "Torrents downloading at once", "type": "number", "value": 0,
-      "description": "0 = libtorrent's default (3), -1 = unlimited." },
+      "description": "0 = unlimited." },
     { "name": "activeSeeds", "title": "Torrents seeding at once", "type": "number", "value": 0,
       "description": "0 = libtorrent's default (5), -1 = unlimited." },
     { "name": "maxConnections", "title": "Maximum connections", "type": "number", "value": 0,

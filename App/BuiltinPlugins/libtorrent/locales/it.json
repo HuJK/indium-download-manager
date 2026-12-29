@@ -19,7 +19,7 @@
     },
     "activeDownloads": {
       "title": "Torrent simultanei in download",
-      "description": "0 = valore predefinito di libtorrent (3), -1 = nessun limite."
+      "description": "0 = nessun limite."
     },
     "activeSeeds": {
       "title": "Torrent simultanei in seeding",

@@ -62,8 +62,10 @@ public struct TorrentSettings: Sendable, Equatable {
     public var rateLimitLocalPeers: Bool
     /// 0 keeps libtorrent's default.
     public var connectionsLimit: Int
-    /// Torrents downloading / seeding at the same time (libtorrent's queue); 0 = default, -1 = unlimited.
+    /// Torrents downloading at the same time, the others wait in libtorrent's queue; 0 = unlimited. It is the engine's own: how many tasks the app
+    /// runs at once is not for the engine to know, which gets no `start` for more (`TaskCoordinator.maxConcurrent`).
     public var activeDownloads: Int
+    /// The same for those that seed; 0 = libtorrent's default, -1 = unlimited.
     public var activeSeeds: Int
     public var diskIO: DiskIO
     /// nil keeps libtorrent's ("libtorrent/2.0.x").

@@ -19,7 +19,7 @@
     },
     "activeDownloads": {
       "title": "Gleichzeitige Torrent-Downloads",
-      "description": "0 = Standard von libtorrent (3), -1 = unbegrenzt."
+      "description": "0 = unbegrenzt."
     },
     "activeSeeds": {
       "title": "Gleichzeitig geseedete Torrents",

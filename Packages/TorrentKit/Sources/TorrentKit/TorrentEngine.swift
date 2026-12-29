@@ -133,6 +133,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         var writeTries = 0
         var triedToWrite = Date.distantPast
         var alone = Alone()
+        /// Why it has failed, when that was found here and not by libtorrent.
+        var failure: String?
 
         init(taskID: UUID, torrent: TorrentID, userPaused: Bool, finishHandled: Bool) {
             self.taskID = taskID
@@ -471,12 +473,12 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         if task.state != .paused { markFailed(task.id, layout.obstacle(task)?.message ?? "") }
     }
 
-    /// Re-adds unfinished and seeding libtorrent tasks from the store. Call once after launch.
+    /// Re-adds unfinished and seeding libtorrent tasks from the store, but for those that have failed: they wait to be started. Call once after launch.
     /// - Parameter held: tasks that stay out of the session until the user resumes them: one of them may have ended the app.
     public func restore(without held: Set<UUID> = []) {
         guard !isShutDown else { return }
         let ours = store.allTasks.filter { $0.engine.id == ref.id }
-        for task in ours where !held.contains(task.id) && running[task.id] == nil && task.runsOnEngine && !task.isWaitingInQueue && task.state != .completed {
+        for task in ours where !held.contains(task.id) && running[task.id] == nil && task.runsOnEngine && !task.isWaitingInQueue && ![.completed, .failed].contains(task.state) {
             guard hasDisk(task) else {
                 endWithoutDisk(task)
                 continue
@@ -507,6 +509,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         if let r = running[taskID] {
             r.userPaused = false
             r.writeTries = 0
+            r.failure = nil
             session.resume(r.torrent)
             if r.alone.tries > 0 { session.tryPeersAgain(r.torrent) }
             r.alone = Alone()
@@ -914,8 +917,13 @@ public final class TorrentEngine: ForegroundOnlyEngine {
                 r.lastDone = st.totalWantedDone; r.fileCount = progress.count
             }
         }
-        var error = st.error ?? writeFailure(r, st)
-        if error == nil, !askAgain(st, &r.alone, isWanted: !r.userPaused) { error = L("The remaining sources only send damaged data") }
+        if st.error == nil, r.failure == nil {
+            r.failure = writeFailure(r, st)
+            if r.failure == nil, !askAgain(st, &r.alone, isWanted: !r.userPaused) { r.failure = L("The remaining sources only send damaged data") }
+            // It does not go on by itself, whoever comes: another task may have its place by then.
+            if r.failure != nil { session.pause(r.torrent) }
+        }
+        let error = st.error ?? r.failure
         func came(_ e: TaskEntry) -> Int64 {
             guard let index = Self.fileIndex(e), let progress, index < progress.count else { return e.receivedBytes }
             return progress[index]
@@ -940,8 +948,9 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             if complete, e.savedPath == nil {
                 e.savedPath = Self.join(FileNames.sanitizePath(task.directory ?? ""), relativePath(of: e, in: task))
             }
-            if st.isChecking && !isInBackground && !r.userPaused && error == nil {
-                // Keep what the entry showed before (e.g. seeding) while libtorrent re-checks.
+            if task.isWaitingInQueue || (st.isChecking && !isInBackground && !r.userPaused && error == nil) {
+                // It is to go on when there is a place, and is still stopped here until `start`. Or libtorrent re-checks: the entry keeps what it
+                // showed before (e.g. seeding).
             } else {
                 e.state = state(complete: complete, finished: finished, status: st, error: error, r)
                 // A subtask's files are taken away once it is done: not before libtorrent has let go of them.

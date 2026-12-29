@@ -19,7 +19,7 @@
     },
     "activeDownloads": {
       "title": "同時にダウンロードするトレント数",
-      "description": "0 = libtorrentのデフォルト（3）、-1 = 無制限。"
+      "description": "0 = 無制限。"
     },
     "activeSeeds": {
       "title": "同時にシードするトレント数",

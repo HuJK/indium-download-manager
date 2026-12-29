@@ -667,9 +667,12 @@ final class TorrentEngineTests: XCTestCase {
         client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
         try await waitUntil("the task has failed") { client.store.task(taskID)?.state == .failed }
         XCTAssertEqual(client.store.task(taskID)?.entries.first?.error, L("The remaining sources only send damaged data"))
-        try await sleep(2)
-        XCTAssertEqual(client.store.task(taskID)?.state, .failed)
+        // Its place may be another's now: it does not go on by itself when somebody comes who has what is right.
         try right.write(to: file)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        try await sleep(3)
+        XCTAssertEqual(client.store.task(taskID)?.state, .failed)
+        XCTAssertEqual(client.engine.torrentStatus(for: taskID)?.isPaused, true)
         client.engine.start(taskID)
         try await waitUntil("it is complete") { client.store.task(taskID)?.state == .seeding }
         XCTAssertTrue(try Data(contentsOf: client.layout.downloadsRoot.appendingPathComponent("Rubbish/film.bin")) == right)
@@ -749,6 +752,67 @@ final class TorrentEngineTests: XCTestCase {
         try allow(true)
         try await waitUntil("it goes on by itself", timeout: 20) { client.store.task(taskID)?.state == .seeding }
         #endif
+    }
+
+    /// How many tasks download is the app's to say. The engine has no limit of its own, and hears nothing of those that wait.
+    func testTheAppsLimitIsTheOnlyOne() async throws {
+        let client = try makeClient(), coordinator = client.coordinator
+        var tasks: [(UUID, Seeder)] = []
+        func add(_ name: String) async throws -> UUID {
+            let seeder = try await startSeeder(content: try makeContent(name: name, files: ["film.bin": 400_000]), uploadLimit: 10_000)
+            let id = try await client.add(torrent: seeder.torrentData)
+            client.engine.connectPeer(id, host: "127.0.0.1", port: seeder.port)
+            tasks.append((id, seeder))
+            return id
+        }
+        func state(_ i: Int) -> TaskState? { client.store.task(tasks[i].0)?.state }
+        func waits(_ i: Int) -> Bool { client.store.task(tasks[i].0)?.isWaitingInQueue == true }
+        for i in 0..<6 { _ = try await add("All\(i)") }
+        try await waitUntil("all six download") { (0..<6).allSatisfy { state($0) == .downloading && client.engine.torrentStatus(for: tasks[$0].0)?.isPaused == false } }
+
+        // Two too many go on, but nothing else begins.
+        coordinator.maxConcurrent = 5
+        let late = try await add("Late")
+        try await sleep(2)
+        XCTAssertTrue(waits(6))
+        XCTAssertFalse(client.engine.isInSession(late))
+        // One that the user stopped waits, too, when it is to go on, and the engine is not asked.
+        coordinator.pause(tasks[0].0)
+        try await waitUntil("paused") { state(0) == .paused }
+        coordinator.resume(tasks[0].0)
+        try await sleep(3)
+        XCTAssertTrue(waits(0))
+        XCTAssertEqual(state(0), .queued)
+        XCTAssertEqual(client.engine.torrentStatus(for: tasks[0].0)?.isPaused, true)
+        // A place is free: who has waited longest.
+        coordinator.pause(tasks[1].0)
+        try await waitUntil("the next begins") { !waits(6) && client.engine.isInSession(late) }
+        XCTAssertTrue(waits(0))
+        coordinator.pause(tasks[2].0)
+        try await waitUntil("and the last") { state(0) == .downloading && client.engine.torrentStatus(for: tasks[0].0)?.isPaused == false }
+    }
+
+    /// What has failed is not begun again because the app was opened again.
+    func testWhatHasFailedWaitsForTheUserAfterARelaunch() async throws {
+        let seeder = try await startSeeder(content: try makeContent(name: "Given up", files: ["film.bin": 400_000]), uploadLimit: 20_000)
+        var client = try makeClient()
+        let taskID = try await client.add(torrent: seeder.torrentData)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        try await waitUntil("some progress") { (client.store.task(taskID)?.receivedBytes ?? 0) > 0 }
+        client.engine.shutdown()
+        client.store.update(taskID) { for i in $0.entries.indices { ($0.entries[i].state, $0.entries[i].error) = (.failed, "why") } }
+        client.store.saveNow()
+
+        client = try makeClient(layout: client.layout)
+        client.engine.restore()
+        try await sleep(2)
+        XCTAssertFalse(client.engine.isInSession(taskID))
+        XCTAssertEqual(client.store.task(taskID)?.state, .failed)
+        XCTAssertEqual(client.store.task(taskID)?.entries.first?.error, "why")
+        seeder.session.setLimits(seeder.torrent, download: 0, upload: 0)
+        client.coordinator.resume(taskID)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        try await waitUntil("it is complete") { client.store.task(taskID)?.state == .seeding }
     }
 
     func testCancelWithDeleteFiles() async throws {
@@ -1034,13 +1098,13 @@ final class TorrentEngineTests: XCTestCase {
     func testPluginSettingsMakeEngineOptions() {
         let o = TorrentEngine.Options(settings: [
             "downloadLimit": .number(500), "uploadLimit": .string("64"), "maxConnections": .number(80),
-            "activeDownloads": .number(-1), "activeSeeds": .number(4), "port": .number(51413),
+            "activeDownloads": .number(7), "activeSeeds": .number(4), "port": .number(51413),
             "dht": .bool(false), "natpmp": .bool(false), "seeding": .bool(false), "shareRatio": .number(1.5),
         ])
         XCTAssertEqual(o.session.downloadRateLimit, 500 * 1024)
         XCTAssertEqual(o.session.uploadRateLimit, 64 * 1024)
         XCTAssertEqual(o.session.connectionsLimit, 80)
-        XCTAssertEqual(o.session.activeDownloads, -1)
+        XCTAssertEqual(o.session.activeDownloads, 7)
         XCTAssertEqual(o.session.activeSeeds, 4)
         XCTAssertEqual(o.session.listenInterfaces, "0.0.0.0:51413,[::]:51413")
         XCTAssertFalse(o.session.enableDHT)
@@ -1057,6 +1121,7 @@ final class TorrentEngineTests: XCTestCase {
         XCTAssertEqual(d.session.listenInterfaces, "0.0.0.0:0,[::]:0")
         XCTAssertNil(d.shareRatioLimit)
         XCTAssertEqual(d.session.uploadRateLimit, 0)
+        XCTAssertEqual(d.session.activeDownloads, 0)
         XCTAssertEqual(d.session.activeSeeds, -1)
         XCTAssertTrue(d.seedingEnabled)
         XCTAssertTrue(d.session.enableDHT)

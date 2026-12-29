@@ -184,8 +184,9 @@ void set_changeable(lt::settings_pack &sp, ltb_session_config const &cfg) {
     sp.set_int(lt::settings_pack::upload_rate_limit, cfg.upload_rate_limit);
     sp.set_int(lt::settings_pack::connections_limit, cfg.connections_limit > 0
                ? cfg.connections_limit : defaults.get_int(lt::settings_pack::connections_limit));
-    sp.set_int(lt::settings_pack::active_downloads, cfg.active_downloads != 0
-               ? cfg.active_downloads : defaults.get_int(lt::settings_pack::active_downloads));
+    sp.set_int(lt::settings_pack::active_downloads, cfg.active_downloads > 0 ? cfg.active_downloads : -1);
+    // (Both together; without this no more than 500.)
+    sp.set_int(lt::settings_pack::active_limit, -1);
     sp.set_int(lt::settings_pack::active_seeds, cfg.active_seeds != 0
                ? cfg.active_seeds : defaults.get_int(lt::settings_pack::active_seeds));
 }
