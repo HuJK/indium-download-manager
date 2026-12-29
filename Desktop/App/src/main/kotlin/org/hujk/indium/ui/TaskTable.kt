@@ -196,7 +196,7 @@ private fun taskMenu(picked: List<TaskLine>): List<MenuEntry> {
     val seeding = picked.filter { it.state == "seeding" }
     return buildList {
         add(MenuEntry(t("Open"), there.isNotEmpty(), onClick = send("openTasks", there)))
-        add(MenuEntry(t("Show in File Explorer"), there.isNotEmpty(), onClick = send("revealTasks", there)))
+        add(MenuEntry(showInFolder, there.isNotEmpty(), onClick = send("revealTasks", there)))
         add(menuLine)
         if (seeding.isNotEmpty()) add(MenuEntry(t("Stop Seeding"), onClick = send("stopSeeding", seeding)))
         add(MenuEntry(t("Pause"), running.isNotEmpty(), onClick = send("pause", running)))

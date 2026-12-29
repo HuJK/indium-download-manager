@@ -93,11 +93,17 @@ import dev.nucleusframework.macoscompose.theme.LocalControlSize
 import dev.nucleusframework.macoscompose.theme.LocalTextStyle
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+import org.hujk.indium.t
 
 private val pictures = HashMap<String, ImageVector>()
 
 /** The Mac has these empty in a toolbar. */
 private val own = mapOf("play" to "M7 4.5v15l12-7.5z", "pause" to "M9 5v14M15 5v14")
+
+internal val isLinux = System.getProperty("os.name") == "Linux"
+
+/** What the system's own program for files is called; on Linux every desktop has another. */
+val showInFolder get() = t(if (isLinux) "Show in Folder" else "Show in File Explorer")
 
 /** The picture for one of the shared code's symbols (Symbols.kt). */
 fun picture(name: String): ImageVector = pictures.getOrPut(name) {

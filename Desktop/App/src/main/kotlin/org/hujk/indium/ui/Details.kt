@@ -115,7 +115,7 @@ private fun FileRow(task: String, file: FileLine, onRename: () -> Unit, onDetail
     }) {
         ContextEntries(listOf(
             MenuEntry(t("Open"), file.place != null, onClick = send("openFile")),
-            MenuEntry(t("Show in File Explorer"), file.place != null, onClick = send("revealFile")),
+            MenuEntry(showInFolder, file.place != null, onClick = send("revealFile")),
             menuLine,
             *listOfNotNull(
                 file.isFirst?.let { first -> MenuEntry(t(if (first) "Don't Download First" else "Download First")) { Core.send("fileFirst", "task" to task, "path" to file.path, "item" to file.id, "on" to !first) } },
