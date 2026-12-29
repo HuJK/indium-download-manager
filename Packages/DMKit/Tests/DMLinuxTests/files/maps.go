@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 	"syscall"
 )
 
@@ -35,7 +36,19 @@ func cut(path string) {
 
 func beyond(path string) {
 	fd, m := shared(path, 300000)
-	fmt.Println(code(syscall.Ftruncate(fd, 100000)), m[200000], m[299999])
-	m[250000] = 1
+	// Linux tells who touches it, by SIGBUS.
+	debug.SetPanicOnFault(true)
+	touch := func(at int, writes bool) (said string) {
+		defer func() {
+			if recover() != nil {
+				said = "fault"
+			}
+		}()
+		if writes {
+			m[at] = 1
+		}
+		return fmt.Sprint(m[at])
+	}
+	fmt.Println(code(syscall.Ftruncate(fd, 100000)), touch(200000, false), touch(299999, false), touch(250000, true))
 	fmt.Println("and goes on:", about(fd), sum(m[:100000]) == sum(content(300000, 7)[:100000]))
 }

@@ -196,35 +196,14 @@ static int find_handle(int container, const char *id, void *answer, void (*tell)
 static int seen;
 static bool count_file(void *context, const char *path) { (void) context, (void) path; return ++seen < 100000; }
 
-// ---- A video device that only answers
+// ---- A decoder that never has anything
 
-struct session { void (*wake)(void *context); void *context; char *memory; };
-static int released;
-static void *video_open(int device, void (*wake)(void *context), void *context, int *error) {
-    if (device != 0) {
-        *error = -19;
-        return NULL;
-    }
-    struct session *s = calloc(1, sizeof(*s));
-    s->wake = wake, s->context = context;
-    return s;
+static const uint32_t *video_coded(bool encoder) {
+    static const uint32_t some[] = {0x34363248, 0}, none[] = {0}; // H264
+    return encoder ? none : some;
 }
-static void video_close(void *session) { free(session); }
-static int video_ioctl(void *session, uint32_t command, void *argument) {
-    (void) session;
-    if (command != 0x80685600)      // VIDIOC_QUERYCAP
-        return -25;
-    strcpy(argument, "indium-test");
-    return 0;
-}
-static int video_ready(void *session) { (void) session; return 0; }
-static void video_release(void *owner) { (void) owner; released++; }
-static int video_map(void *session, uint64_t offset, uint64_t size, void **memory, void (**release)(void *owner), void **owner) {
-    (void) session, (void) offset, (void) size, (void) memory, (void) release, (void) owner;
-    (void) video_release;
-    return -22;
-}
-static const struct ilx_video video = {video_open, video_close, video_ioctl, video_ready, video_map};
+static void *video_open(uint32_t coded) { return coded == 0x34363248 ? calloc(1, 1) : NULL; }
+static const struct ilx_video video = {.coded = video_coded, .open_decoder = video_open, .close = free};
 
 // ---- The checks
 
@@ -377,8 +356,8 @@ static int interface_test(const char *archive, const char *folder) {
 
     run(1, 0, "ls /dev/video0 2>&1 | grep -c 'No such'");
     check(strcmp(output, "1\n") == 0, "no video without the permission", output);
-    run(1, ILX_VIDEO, "ls /dev/video0 /dev/video1 | wc -l; exec 3<>/dev/video0 && echo opened; (exec 4<>/dev/video1) 2>&1 | grep -c 'No such device'");
-    check(strcmp(output, "2\nopened\n1\n") == 0, "with it, what the app has", output);
+    run(1, ILX_VIDEO, "ls /dev/video0 /dev/video1 | wc -l; exec 3<>/dev/video0 && echo opened");
+    check(strcmp(output, "2\nopened\n") == 0, "with it, what the app has", output);
 
     // The network: nothing without the flags; with them, what the firewall lets through
     ilx_set_firewall(firewall);
@@ -397,18 +376,25 @@ static int interface_test(const char *archive, const char *folder) {
 
     // Terminals
     run(1, 0, "exec 3<>/dev/ptmx && ls /dev/pts; ls -l /dev/tty | cut -c1; exec 4<>/dev/tty; echo no");
-    check(strncmp(output, "0\nc\n", 4) == 0 && strstr(output, "no\n") == NULL, "a terminal", output);
-    const char *with_terminal[] = {"/bin/sh", "-c", "exec 3<>/dev/ptmx; ls /dev/pts > /tmp/own; sleep 100", NULL};
+    check(strncmp(output, "0\nptmx\nc\n", 9) == 0 && strstr(output, "no\n") == NULL, "a terminal", output);
+    check_number(open_root("/c/two", "store-two", "base.erofs", NULL), 0, "another root");
+    const char *with_terminal[] = {"/bin/sh", "-c", "exec 3<>/dev/ptmx; sleep 100", NULL};
     ended[2] = 0;
-    check(ilx_start(2, 0, "/c/one", "/", with_terminal, environment, 1, 2) > 0, "a container with a terminal", "");
+    check(ilx_start(2, 0, "/c/two", "/", with_terminal, environment, 1, 2) > 0, "a container with a terminal", "");
     wait_ms(500);
-    run(1, 0, "cat /tmp/own; ls /dev/pts; mknod /tmp/t c 136 0; (exec 3<>/tmp/t) 2>/dev/null && echo opened; ls -ld /dev/pts/0 2>/dev/null; rm /tmp/t");
-    check(strcmp(output, "0\n") == 0, "no other container sees it", output);
+    run(1, 0, "ls /dev/pts; ps | wc -l; ls -d /c /~* 2>/dev/null; hostname other; echo end");
+    check(strncmp(output, "ptmx\n4\nend\n", 12) == 0, "no other container sees it, nor its processes", output);
+    check(ilx_start(3, 0, "/c/two", "/", with_terminal, environment, 1, 2) == -BUSY, "one container at a time in a root", "");
     ilx_signal(2, 9);
     for (int i = 0; i < 300 && !ended[2]; i++)
         wait_ms(10);
-    run(1, 0, "for d in '4 1' '5 1' '136 900000' '128 3' '3000 1' '1 900000' '10 5000' '81 77' '240 900000'; do mknod /tmp/d c $d; (exec 3<>/tmp/d) 2>/dev/null && echo opened $d; rm /tmp/d; done; echo alive");
-    check(strcmp(output, "alive\n") == 0, "devices that are not there", output);
+    wait_ms(200);
+    check_number(ilx_root_close("/c/two"), 0, "close it");
+
+    // It is root of what is its own, and of no more
+    run(1, 0, "mknod /tmp/d c 1 3 2>&1 | grep -c 'not permitted'; mkdir -p /m; for t in real erofs dbfs; do mount -t $t / /m 2>&1 | grep -c 'permi'; done; mount -t tmpfs none /m && echo x > /m/x && umount /m && echo mounted; "
+              "umount /indium/settings 2>/dev/null; ls -d /indium/settings; umount /proc 2>/dev/null; ls /proc/self >/dev/null && echo proc; chown 5:6 /m && stat -c %u:%g /m; cat /proc/self/cgroup; hostname");
+    check(strcmp(output, "1\n1\n1\n1\n1\nmounted\n/indium/settings\nproc\n5:6\n0::/\nlocalhost\n") == 0, "root of its own only", output);
 
     // Signals
     const char *sleeper[] = {"/bin/sh", "-c", "sleep 100 & sleep 100", NULL};
