@@ -136,6 +136,27 @@ int parent(char const *path, std::string &name) {
     return folder;
 }
 
+// No program that the app starts has a socket of a library's: it would keep the port, or the connection, when the app has closed it.
+int new_socket(int domain, int type, int protocol) {
+#ifdef __linux__
+    return SYS(socket)(domain, type | SOCK_CLOEXEC, protocol);
+#else
+    int const fd = SYS(socket)(domain, type, protocol);
+    if (fd >= 0) SYS(fcntl)(fd, F_SETFD, FD_CLOEXEC);
+    return fd;
+#endif
+}
+
+int next_client(int fd, sockaddr *address, socklen_t *length) {
+#ifdef __linux__
+    return SYS(accept4)(fd, address, length, SOCK_CLOEXEC);
+#else
+    int const client = SYS(accept)(fd, address, length);
+    if (client >= 0) SYS(fcntl)(client, F_SETFD, FD_CLOEXEC);
+    return client;
+#endif
+}
+
 int closing(int fd, int result) {
     int const error = errno;
     SYS(close)(fd);
@@ -231,7 +252,7 @@ bool replace(int fd, Kept const &old) {
     if (fstat(fd, &status) != 0 || !S_ISSOCK(status.st_mode)
         || (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) == 0 && type != old.type)) return false;
     int const flags = fcntl(fd, F_GETFL), descriptor = fcntl(fd, F_GETFD);
-    int const fresh = SYS(socket)(old.domain, old.type, old.protocol);
+    int const fresh = new_socket(old.domain, old.type, old.protocol);
     if (fresh < 0) return false;
     for (auto const &option : old.options)
         SYS(setsockopt)(fresh, option.level, option.name, option.value.data(), socklen_t(option.value.size()));
@@ -289,7 +310,7 @@ void indium_gate_resumed(int *replaced, int *failed) {
 }
 
 int indium_socket(int domain, int type, int protocol) {
-    int const fd = SYS(socket)(domain, type, protocol);
+    int const fd = new_socket(domain, type, protocol);
     if (fd >= 0 && (domain == AF_INET || domain == AF_INET6)) {
         std::lock_guard<std::mutex> lock(kept_mutex);
         Kept made;
@@ -415,7 +436,7 @@ int indium_connect(int fd, sockaddr const *address, socklen_t length) {
 int indium_accept(int fd, sockaddr *address, socklen_t *length) {
     socklen_t const room = length ? *length : 0;
     for (;;) {
-        int const client = SYS(accept)(fd, address, length);
+        int const client = next_client(fd, address, length);
         if (client >= 0) forget(client); // a number that was another socket's
         auto allows = check.load(std::memory_order_acquire);
         if (client < 0 || !allows) return client;

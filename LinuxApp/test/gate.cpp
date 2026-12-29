@@ -38,6 +38,12 @@ int main() {
     CHECK((fcntl(client, F_GETFD) & FD_CLOEXEC) && (fcntl(client, F_GETFL) & O_NONBLOCK));
     fcntl(listener, F_SETFL, O_NONBLOCK);
     CHECK(accept4(listener, nullptr, nullptr, 0) == -1 && errno == EAGAIN);
+    // Not for the programs that the app starts, whether the library thinks of that or not.
+    int const third = made(SOCK_STREAM, good);
+    CHECK(connect(third, reinterpret_cast<sockaddr *>(&server), size) == 0);
+    int const other = accept(listener, nullptr, nullptr), device = open("/dev/urandom", O_RDONLY);
+    CHECK(other >= 0 && device >= 0);
+    for (int const fd : {listener, third, other, device}) CHECK(fcntl(fd, F_GETFD) & FD_CLOEXEC);
 
     int const receiver = made(SOCK_DGRAM, server), one = made(SOCK_DGRAM, bad), two = made(SOCK_DGRAM, good);
     refused_port = ntohs(bad.sin_port);

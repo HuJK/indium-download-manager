@@ -353,6 +353,10 @@ static void run(const char *work, char *said, size_t room) {
     posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_adddup2(&files, ends_of[1], 1);
     if (!getenv("INDIUM_VIDEO_LOG")) posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
+#ifdef __GLIBC__
+    // What else the app has open is not for a driver that may hang.
+    posix_spawn_file_actions_addclosefrom_np(&files, 3);
+#endif
     // This thread may have some held back, which would go on there.
     posix_spawnattr_setsigmask(&attributes, &none), posix_spawnattr_setsigdefault(&attributes, &all);
     posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
