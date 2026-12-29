@@ -7,8 +7,9 @@
 // Texts are UTF-8. What is returned as `char *` is the caller's to free.
 
 /// Starts Java from its library (jvm.dll, libjvm.so) and runs `main` of a class, on this thread; returns when it is over. Null: it went
-/// well. Else why not. `gives_up` (or NULL) is called when Java found something wrong and is about to end the program.
-char *indium_java_run(const char *library, const char *const *options, int count, const char *main_class, void (*gives_up)(void));
+/// well. Else why not. `gives_up` (or NULL) is called when Java found something wrong and is about to end the program; `listens` (or NULL) when it
+/// has begun to listen for faults (only where it listens for those of the whole process: Windows on arm64).
+char *indium_java_run(const char *library, const char *const *options, int count, const char *main_class, void (*gives_up)(void), void (*listens)(void));
 
 /// Asks the screens (`Core.call` in Kotlin), from any thread. Null: no answer.
 char *indium_call(const char *name, const char *json);

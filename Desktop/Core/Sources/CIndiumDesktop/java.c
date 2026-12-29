@@ -160,6 +160,60 @@ static jbyteArray JNICALL view_still(JNIEnv *env, jclass type, jbyteArray page) 
     return bytes;
 }
 
+#if defined(_WIN32) && defined(__aarch64__)
+// Java for arm64 listens for the faults of the whole process, before all others, and ends the program for each that is not its own. But others
+// cause them, too, and take care of them: Windows (FindClose does, of a handle that is none), the Linux environment, WebAssembly. So Java is asked
+// after all who listen, and only about its own code: that in jvm.dll, and what is made as it runs, which is in no library.
+static struct {
+    HMODULE library;
+    JavaVM *vm;
+    PVECTORED_EXCEPTION_HANDLER handler;
+    void (*listens)(void);
+} java;
+
+static LONG CALLBACK hear_java(EXCEPTION_POINTERS *what) {
+    DWORD code = what->ExceptionRecord->ExceptionCode;
+    void *module = NULL, *env;
+    RtlPcToFileHeader((void *) what->ContextRecord->Pc, &module);
+    bool is_its = module == NULL || module == java.library;
+    // When a stack of its threads runs over, or a file it has in memory is gone, that is Java's wherever it was.
+    if (!is_its && (code == EXCEPTION_STACK_OVERFLOW || code == EXCEPTION_IN_PAGE_ERROR))
+        is_its = java.vm != NULL && (*java.vm)->GetEnv(java.vm, &env, JNI_VERSION_10) == JNI_OK;
+    return is_its ? java.handler(what) : EXCEPTION_CONTINUE_SEARCH;
+}
+
+static PVOID WINAPI add_last(ULONG first, PVECTORED_EXCEPTION_HANDLER handler) {
+    if (java.handler != NULL)
+        return AddVectoredExceptionHandler(first, handler);
+    java.handler = handler;
+    PVOID added = AddVectoredExceptionHandler(0, hear_java);
+    if (java.listens != NULL)
+        java.listens();
+    return added;
+}
+
+// It has no setting for that: jvm.dll's AddVectoredExceptionHandler is the one above.
+static bool let_listen_last(void) {
+    BYTE *base = (BYTE *) java.library;
+    const IMAGE_NT_HEADERS *head = (const IMAGE_NT_HEADERS *) (base + ((const IMAGE_DOS_HEADER *) base)->e_lfanew);
+    const IMAGE_IMPORT_DESCRIPTOR *from = (const IMAGE_IMPORT_DESCRIPTOR *) (base + head->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
+    for (; from->Name != 0; from++) {
+        const IMAGE_THUNK_DATA *name = (const IMAGE_THUNK_DATA *) (base + from->OriginalFirstThunk);
+        IMAGE_THUNK_DATA *place = (IMAGE_THUNK_DATA *) (base + from->FirstThunk);
+        for (; name->u1.AddressOfData != 0; name++, place++) {
+            if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal) || strcmp(((const IMAGE_IMPORT_BY_NAME *) (base + name->u1.AddressOfData))->Name, "AddVectoredExceptionHandler") != 0)
+                continue;
+            DWORD before;
+            if (!VirtualProtect(place, sizeof *place, PAGE_READWRITE, &before))
+                return false;
+            place->u1.Function = (ULONG_PTR) add_last;
+            return VirtualProtect(place, sizeof *place, before, &before) != 0;
+        }
+    }
+    return false;
+}
+#endif
+
 typedef jint(JNICALL *Create)(JavaVM **, void **, void *);
 
 static Create load(const char *library) {
@@ -169,6 +223,9 @@ static Create load(const char *library) {
         return NULL;
     // Its neighbours are found next to it.
     HMODULE module = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+#ifdef __aarch64__
+    java.library = module;
+#endif
     return module != NULL ? (Create) (void *) GetProcAddress(module, "JNI_CreateJavaVM") : NULL;
 #else
     void *module = dlopen(library, RTLD_NOW | RTLD_GLOBAL);
@@ -185,10 +242,17 @@ static char *failure(JNIEnv *env, const char *what) {
     return copy != NULL ? strcpy(copy, what) : NULL;
 }
 
-char *indium_java_run(const char *library, const char *const *options, int count, const char *main_class, void (*gives_up)(void)) {
+char *indium_java_run(const char *library, const char *const *options, int count, const char *main_class, void (*gives_up)(void), void (*listens)(void)) {
     Create create = load(library);
     if (create == NULL)
         return failure(NULL, "Java is missing");
+#if defined(_WIN32) && defined(__aarch64__)
+    java.listens = listens;
+    if (!let_listen_last())
+        return failure(NULL, "this Java is another");
+#else
+    (void) listens;
+#endif
     prepare();
     JavaVMOption *list = calloc((size_t) count + 1, sizeof *list);
     if (list == NULL)
@@ -204,6 +268,9 @@ char *indium_java_run(const char *library, const char *const *options, int count
     free(list);
     if (code != JNI_OK)
         return failure(NULL, "Java does not start");
+#if defined(_WIN32) && defined(__aarch64__)
+    java.vm = made;
+#endif
 
     jclass found = (*env)->FindClass(env, "org/hujk/indium/Core");
     const JNINativeMethod methods[] = {

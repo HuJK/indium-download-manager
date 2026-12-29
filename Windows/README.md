@@ -79,6 +79,10 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 - Linux 環境用它自己的 JIT，不需要 dynarmic。x18 是 Windows 的，JIT 本來就不碰。
 - Swift 要用 `--arch`：`--triple` 從 6.4 起不報錯也不理會，照樣編成 x64。
 - Java 用 Microsoft 的 JDK，和 x64 的 Temurin 是同一個版本（25.0.5.1+2）：由 x64 的 `jlink` 拿它的模組來組。
+- **Java 在 arm64 上會把整個程式的記憶體錯誤都當成當機**，而且比別人先聽到（x64 不會）。可是有些錯誤是故意的、有人會處理：`FindClose` 收到空的 handle
+  （Swift 的 Foundation 會這樣呼叫）、Linux 環境第一次碰到的記憶體、WebAssembly。結果是程式開著開著就沒了，容器插件一啟動必定如此；套件的測試裡沒有 Java，看不到。
+  `Desktop/Core/Sources/CIndiumDesktop/java.c` 把 `jvm.dll` 登記的那個函式換成自己的：排到最後，而且只有 Java 自己的程式碼出錯才問它。
+  換 JDK 的時候，如果 `jvm.dll` 不再那樣登記，程式會說「this Java is another」就不開，要重新看一次。
 
 ## 安裝檔
 

@@ -53,12 +53,14 @@ struct Java: Sendable {
             #if os(Windows)
             // Nobody else hears of that: then it ends all by itself.
             let givesUp = CrashRecorder.givesUp
+            let listens: (@convention(c) () -> Void)? = { CrashRecorder.again() }
             #else
             let givesUp: (@convention(c) () -> Void)? = nil
+            let listens: (@convention(c) () -> Void)? = nil
             #endif
             let words = options(log).map { strdup($0) }
             let failure = words.map { UnsafePointer($0) }.withUnsafeBufferPointer {
-                indium_java_run(library.nativePath, $0.baseAddress, Int32(words.count), mainClass, givesUp)
+                indium_java_run(library.nativePath, $0.baseAddress, Int32(words.count), mainClass, givesUp, listens)
             }.map { text in
                 defer { free(text) }
                 return String(cString: text)

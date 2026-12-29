@@ -444,6 +444,11 @@ static void aborted(int sig) {
 }
 
 void indium_crash_again(void) {
+    // After those who came since. (Java's on arm64: what is its own seems lost from outside.)
+    static void *asked;
+    if (asked != NULL)
+        RemoveVectoredExceptionHandler(asked);
+    asked = AddVectoredExceptionHandler(0, asked_last);
     LPTOP_LEVEL_EXCEPTION_FILTER other = SetUnhandledExceptionFilter(unhandled);
     if (other != unhandled)
         filter_before = other;
@@ -464,9 +469,6 @@ int indium_crash_begin(const char *path, const char *about) {
         head[i] = about[i] == '\n' ? ' ' : about[i];
     began = GetTickCount64();
     find_images();
-    static bool is_asked;
-    if (!is_asked)
-        is_asked = AddVectoredExceptionHandler(0, asked_last) != NULL;
     indium_crash_again();
     // The caller's own stack may run over, too.
     mine(true);
