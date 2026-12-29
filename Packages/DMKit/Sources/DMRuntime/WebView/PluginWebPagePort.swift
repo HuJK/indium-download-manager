@@ -72,7 +72,7 @@ public protocol PluginWebPageHandle: AnyObject, Sendable {
     /// Deletes cookies with this name, narrowed by domain and path when given.
     func deleteCookies(name: String, domain: String?, path: String?) async
     func clearCookies() async
-    /// From now on events are kept for `nextEvent()`. Earlier ones are not replayed.
+    /// From now on events are kept for `nextEvent()`. Of earlier ones only that the page was closed is told.
     func startListening()
     /// The next event, or nil once the page is closed and its `closed` event was delivered.
     func nextEvent() async -> PluginWebPageEvent?

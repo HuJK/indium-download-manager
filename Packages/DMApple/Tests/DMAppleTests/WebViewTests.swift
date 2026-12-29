@@ -65,6 +65,18 @@ final class WebViewTests: XCTestCase {
         XCTAssertEqual(presenter.removed.count, 1)
     }
 
+    /// The user can be faster than the plugin: what listens afterwards is told as well.
+    func testAPageThatIsClosedBeforeAnybodyListens() async throws {
+        let pages = makePages(RecordingPresenter())
+        let page = pages.openPage(profile: UUID(), network: .allowAll, options: PluginWebPageOptions(headless: true))
+        page.close(byUser: true)
+        page.startListening()
+        let first = await page.nextEvent(), second = await page.nextEvent()
+        XCTAssertEqual(first?.name, "closed")
+        XCTAssertEqual(first?.data["reason"], "user")
+        XCTAssertNil(second)
+    }
+
     func testUnavailableWithoutPages() async throws {
         let storage = MemoryKeyValueStore()
         let directory = try makeExtension("""
