@@ -38,8 +38,16 @@ while [[ ${#todo[@]} -gt 0 ]]; do
     done < <(objdump -p "$file" | awk '/NEEDED/ {print $2}')
 done
 strip --strip-unneeded "$to/Indium" "$to"/lib/*.so "$to"/app/native/*.so
+# Swift has the program look for its libraries where they are on this machine first.
+python3 -I - "$to/Indium" "$SWIFT_HOME/usr/lib/swift/linux:" <<'PLACES'
+import sys
+path, here = sys.argv[1], sys.argv[2].encode()
+data, ours = open(path, "rb").read(), b"$ORIGIN:$ORIGIN/lib"
+if data.count(here + ours + b"\0") != 1: sys.exit("the places for libraries are not what they were")
+open(path, "r+b").write(data.replace(here + ours, ours + b"\0" * len(here)))
+PLACES
 # Nobody's folders of this machine.
-! strings -a "$to/Indium" "$to"/lib/libindium*.so | grep -F "$INDIUM_HOME" | sort -u | head -3 | grep . || echo "  (paths of this machine are in it)"
+! strings -a "$to/Indium" "$to"/lib/libindium*.so | grep -F -e "$INDIUM_HOME" -e "$SWIFT_HOME" | sort -u | head -3 | grep . || echo "  (paths of this machine are in it)"
 
 "$java/bin/jlink" --add-modules java.base,java.desktop,java.logging,java.management,java.prefs,jdk.unsupported --strip-debug --no-header-files --no-man-pages --compress zip-6 --output "$to/runtime"
 cp -L "$to/runtime/legal/java.base/LICENSE" "$to/app/files/Licenses/openjdk.txt" 2> /dev/null || cp -L /usr/share/doc/openjdk-*-jre-headless/copyright "$to/app/files/Licenses/openjdk.txt"
