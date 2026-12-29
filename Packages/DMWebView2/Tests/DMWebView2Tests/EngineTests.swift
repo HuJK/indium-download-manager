@@ -359,6 +359,28 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(GetGUIThreadInfo(GetWindowThreadProcessId(window, nil), &info) && info.hwndCapture == nil, "it holds the mouse")
     }
 
+    /// The mouse was on the page, and is somewhere else: what a page shows under it goes away.
+    func testTheMouseLeaves() async throws {
+        let page = try await open("/one")
+        defer { page.close() }
+        try XCTSkipIf(Self.windowsBelow().contains { $0.name == "Chrome_RenderWidgetHostHWND" }, "no desktop: the page is a window of the engine's here, which gets the mouse by itself")
+        _ = try await page.call("window.heard = []; for (const name of ['mouseenter', 'mouseleave']) document.documentElement.addEventListener(name, () => heard.push(name))", [:], in: .page, frame: nil)
+        let id = try XCTUnwrap(page as? WebView2Page).id, window = try XCTUnwrap(WebView2Page.view(of: id)?.assumingMemoryBound(to: HWND__.self))
+        defer { WebView2Page.leave(id) }
+        var mouse = POINT()
+        GetCursorPos(&mouse)
+        // Beside the real mouse.
+        SetWindowPos(window, nil, mouse.x < 500 ? 600 : 0, 50, 400, 300, UINT(SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW))
+        var heard = JSHostValue.null
+        for _ in 0..<100 where heard != "mouseenter, mouseleave" {
+            // (It leaves at once, and a page that gets both together says nothing of it.)
+            PostMessageW(window, UINT(WM_MOUSEMOVE), 0, 60 << 16 | 40)
+            try await Task.sleep(for: .milliseconds(50))
+            heard = try await page.call("return heard.slice(0, 2).join(', ')", [:], in: .page, frame: nil)
+        }
+        XCTAssertEqual(heard, "mouseenter, mouseleave")
+    }
+
     /// The engine's windows are in another process, below one of ours. (Not those of a browser that somebody uses here.)
     private static func windowsBelow() -> [(handle: HWND, name: String)] {
         final class Found { var all: [HWND] = [] }

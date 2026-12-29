@@ -256,6 +256,8 @@ struct Page {
     bool hasKeys = false, isOwedKeys = false;
     /// The mouse buttons (MK_...) that were pressed on it, and not let go yet.
     WPARAM held = 0;
+    /// The system says when the mouse leaves the window: it does so once for each time it is asked.
+    bool isOver = false;
     std::vector<Task> waiting;
 
     void tell(char const *what, std::string const &a = "", std::string const &b = "", int64_t number = 0, int64_t wait = 0) const {
@@ -657,7 +659,11 @@ LRESULT CALLBACK shows(HWND window, UINT message, WPARAM a, LPARAM b) {
             ScreenToClient(window, &at);
             data = static_cast<UINT32>(GET_WHEEL_DELTA_WPARAM(a));
         } else if (message == WM_XBUTTONDOWN || message == WM_XBUTTONUP || message == WM_XBUTTONDBLCLK) data = GET_XBUTTON_WPARAM(a);
-        if (message == WM_MOUSELEAVE) at = {0, 0};
+        if (message == WM_MOUSELEAVE) (at = {0, 0}, page->isOver = false);
+        if (message == WM_MOUSEMOVE && !page->isOver && !InSendMessage()) {
+            TRACKMOUSEEVENT leaves = {sizeof leaves, TME_LEAVE, window, 0};
+            page->isOver = TrackMouseEvent(&leaves);
+        }
         for (Button const &button : buttons) {
             if (message == button.down) {
                 page->held |= button.mask;
