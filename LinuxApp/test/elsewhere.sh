@@ -12,14 +12,18 @@ ln -s "$INDIUM_HOME"/{src,films,media,runtime,build,guests} "$theirs/"; chown -R
 tries() { [[ "$("$2" --try-video "d 30385056 VA-API" 2>&1)" == *"indium:done "* ]] || wrong "$1: it does not try the video hardware"; }
 
 look() { # which package, its program: a web page on Wayland, as root, whom the machine under the container lets confine it; a film on X11, as somebody
-    PACKAGED="$2" WAYLAND=1 APP_LOG="$system-$1-page" timeout 90 bash "$INDIUM_HOME/src/LinuxApp/scripts/app.sh" 10 "mousemove 170 293 click 1" 1.2 "mousemove 1148 262 click 1" 12 "shot:$system-$1-page" &
-    runuser -u somebody -- env "INDIUM_HOME=$theirs" "PACKAGED=$2" ED2K=tracks.mkv "APP_LOG=$system-$1-film" timeout 90 bash "$theirs/src/LinuxApp/scripts/app.sh" 10 "mousemove 1004 86 click 1" 1.5 "type ED2KLINK" 3 "mousemove 846 672 click 1" \
-        20 "mousemove 500 157 click 1" 1.5 "mousemove 1159 172 click 1" 10 "shot:$system-$1-film" &
-    sleep 21
-    # Whether what runs the web page is confined.
+    rm -f "$INDIUM_HOME/shots/$system-$1"-*.png
+    PACKAGED="$2" WAYLAND=1 APP_LOG="$system-$1-page" timeout 600 bash "$INDIUM_HOME/src/LinuxApp/scripts/app.sh" drawn:300 "mousemove 170 293 click 1" drawn:700 "mousemove 1148 262 click 1" drawn:100:260x24+310+745 2 "shot:$system-$1-page" 6 &
+    shown=$!
+    runuser -u somebody -- env "INDIUM_HOME=$theirs" "PACKAGED=$2" ED2K=tracks.mkv "APP_LOG=$system-$1-film" timeout 600 bash "$theirs/src/LinuxApp/scripts/app.sh" drawn:300 "mousemove 1004 86 click 1" 2 "type ED2KLINK" 4 "mousemove 846 672 click 1" \
+        25 "mousemove 500 157 click 1" 2 "mousemove 1159 172 click 1" drawn:5000 "shot:$system-$1-film" &
+    plays=$!
+    # Whether what runs the web page is confined: once it is drawn. (Before, there is only what confines it.)
+    until [[ -f "$INDIUM_HOME/shots/$system-$1-page.png" ]] || ! kill -0 $shown 2> /dev/null; do sleep 0.5; done
     page="$(pgrep -u root -f 'WebKitWebProcess [0-9]' | tail -1)"
     [[ -n "$page" ]] && for kind in mnt net pid; do [[ "$(readlink "/proc/$page/ns/$kind")" != "$(readlink "/proc/self/ns/$kind")" ]] || wrong "$1: its web pages share this system's $kind"; done || wrong "$1: no web page"
-    wait
+    wait $shown || wrong "$1: the web page is not drawn"
+    wait $plays || wrong "$1: the film is not drawn"
     ! grep -h 'cannot be installed' "$INDIUM_HOME/logs/$system-$1-page.txt" "$theirs/logs/$system-$1-film.txt" | cut -c1-300 || wrong "$1: its plug-ins"
     cp "$theirs/shots/$system-$1-film.png" "$INDIUM_HOME/shots/"
 }

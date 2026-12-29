@@ -1,9 +1,56 @@
+#define _GNU_SOURCE // dlfcn.h: RTLD_NEXT
 #include "CWebKitSupport.h"
 
 #include <X11/extensions/shape.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <fcntl.h>
 #include <gdk/gdkx.h>
 #include <math.h>
+#include <netinet/in.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+// ==== The processes that WebKit starts ====
+
+/// WebKit hands over all that is open in the app. Its pages would be on the network, which they are kept from, by the app's connections; and
+/// who is at the other end of one would never hear that the app has closed it. What WebKit means to hand over are pipes, sockets inside of
+/// this computer and files in memory.
+static void keep_what_is_the_apps(void) {
+    DIR *all = opendir("/proc/self/fd");
+    if (all == NULL)
+        return;
+    for (struct dirent *one; (one = readdir(all)) != NULL;) {
+        int fd = atoi(one->d_name), flags;
+        struct stat what;
+        if (fd <= STDERR_FILENO || (flags = fcntl(fd, F_GETFD)) < 0 || (flags & FD_CLOEXEC) != 0 || fstat(fd, &what) != 0)
+            continue;
+        bool is_ours = false;
+        if (S_ISSOCK(what.st_mode)) {
+            struct sockaddr_storage address = {0};
+            socklen_t size = sizeof address;
+            is_ours = getsockname(fd, (struct sockaddr *) &address, &size) == 0 && (address.ss_family == AF_INET || address.ss_family == AF_INET6);
+        } else if (S_ISREG(what.st_mode)) {
+            char path[16] = "";
+            is_ours = readlinkat(dirfd(all), one->d_name, path, sizeof path - 1) < 0 || strncmp(path, "/memfd:", 7) != 0;
+        }
+        if (is_ours)
+            fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    }
+    closedir(all);
+}
+
+/// GLib's, by which WebKit starts all of them: the program's own is found before the library's.
+GSubprocess *g_subprocess_launcher_spawnv(GSubprocessLauncher *launcher, const gchar *const *words, GError **error) {
+    static GSubprocess *(*spawn)(GSubprocessLauncher *, const gchar *const *, GError **);
+    if (spawn == NULL)
+        spawn = (GSubprocess * (*) (GSubprocessLauncher *, const gchar *const *, GError **) ) dlsym(RTLD_NEXT, "g_subprocess_launcher_spawnv");
+    keep_what_is_the_apps();
+    return spawn(launcher, words, error);
+}
+
+// ==== What Swift cannot call ====
 
 WebKitWebsiteDataManager *indium_data_manager(const char *data, const char *cache) {
     return webkit_website_data_manager_new("base-data-directory", data, "base-cache-directory", cache, NULL);

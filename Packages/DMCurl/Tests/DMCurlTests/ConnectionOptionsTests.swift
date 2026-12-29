@@ -123,7 +123,7 @@ final class ConnectionOptionsTests: XCTestCase {
             return process
         }
         try openssl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "k.pem", "-out", "c.pem", "-days", "2", "-subj", "/CN=localhost"]).waitUntilExit()
-        let port = Int.random(in: 20000..<40000)
+        let port = try TestSocket.freePort()
         let tls = try openssl(["s_server", "-accept", "\(port)", "-key", "k.pem", "-cert", "c.pem", "-www"])
         defer { tls.terminate() }
         // The head is enough: this server hangs up without a word at the end.

@@ -8,6 +8,7 @@ import DMTestSupport
 import DMWeb
 import Foundation
 import FoundationNetworking
+import Glibc
 import XCTest
 
 /// What WebKitGTK does not do by itself.
@@ -207,6 +208,27 @@ final class EngineTests: XCTestCase {
         page.load(URL(string: server.baseURL)!)
         try await wait("the frames again") { frames.count == 3 }
         page.close()
+    }
+
+    /// A page's process has nothing of the app's: with a connection of its own it would be on the network, and the other end would never
+    /// hear that the app has closed it.
+    func testPagesHaveNothingOfTheApps() async throws {
+        let (client, mine) = (socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0), Glibc.open(folder.path + ".ours", O_CREAT | O_RDWR, 0o600))
+        defer { [client, mine].forEach { close($0) }; unlink(folder.path + ".ours") }
+        XCTAssertEqual([fcntl(client, F_GETFD), fcntl(mine, F_GETFD)], [0, 0], "they would be handed over")
+        func link(_ path: String) -> String? { try? FileManager.default.destinationOfSymbolicLink(atPath: path) }
+        let ours = Set([client, mine].compactMap { link("/proc/self/fd/\($0)") }), me = "\(ProcessInfo.processInfo.processIdentifier)"
+        XCTAssertEqual(ours.count, 2)
+        let page = try await open("/")
+        defer { page.close() }
+        var seen = 0
+        for process in try FileManager.default.contentsOfDirectory(atPath: "/proc") where Int(process) != nil && process != me {
+            guard let open = try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(process)/fd") else { continue }
+            let name = (try? String(contentsOfFile: "/proc/\(process)/comm", encoding: .utf8)) ?? ""
+            if name.hasPrefix("WebKit") { seen += 1 }
+            XCTAssertEqual(open.compactMap { link("/proc/\(process)/fd/\($0)") }.filter(ours.contains), [], name)
+        }
+        XCTAssertGreaterThan(seen, 0)
     }
 
     /// What the page does not use of the keys WebKit hands on to the window, which had them before: a shortcut would count twice, and

@@ -52,6 +52,13 @@ public struct TestSocket: Sendable {
         return (made, UInt16(bigEndian: address.sin_port))
     }
 
+    /// For a program that is told where to listen: one that nobody has. (A number by chance may be another server's, which then answers.)
+    public static func freePort() throws -> Int {
+        let (socket, port) = try listening()
+        socket.close()
+        return Int(port)
+    }
+
     /// A client of who listens there on 127.0.0.1. (Closed at once, it may be gone before anybody sees it.)
     static func calling(_ port: UInt16) -> TestSocket {
         #if canImport(Glibc)
