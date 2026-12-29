@@ -62,17 +62,24 @@ class Keys {
     val isCovered get() = covers > 0 || Core.question != null || Core.home?.let { it.deletion != null || it.notice != null } == true
     /** What the list under them does with a key. */
     private var list: ((KeyEvent) -> Boolean)? = null
-    /** What the user wrote when a field was about to open, and was not there yet. */
-    private var early: StringBuilder? = null
-    private var isEarlyUntil = 0L
-    /** How to write in the fields that something opens with. */
-    internal val fields = mutableMapOf<FocusRequester, (String) -> Unit>()
+    /** What the user writes while a field is about to open, or has just opened and does not hear every key yet. */
+    private class Early {
+        val until = System.nanoTime() + 5_000_000_000
+        /** So many letters less of what the field has already, and then this. */
+        var cut = 0
+        val text = StringBuilder()
+        /** What opens is there. */
+        var isThere = false
+    }
+    private var early: Early? = null
+        get() = field?.takeIf { System.nanoTime() < it.until }
+    /** How to write in the fields that something opens with: so many letters less, and then this. */
+    internal val fields = mutableMapOf<FocusRequester, (Int, String) -> Unit>()
     /** The field that is written in is left. */
     private var leave: () -> Unit = {}
 
     fun onKey(event: KeyEvent): Boolean {
         isRepeat = held.repeats(event)
-        if (event.type != KeyEventType.KeyUp && keeps(event)) return true
         if (event.type != KeyEventType.KeyDown) return false
         if (event.key == Key.Escape) {
             if (!isRepeat) back.backCompleted()
@@ -84,41 +91,53 @@ class Keys {
     /** Something is asked for that opens with a field to write in: what the user writes from now on is for that field, however long it takes to come. */
     fun opensField() {
         leave()
-        early = StringBuilder()
-        isEarlyUntil = System.nanoTime() + 5_000_000_000
+        early = Early()
     }
 
-    /** Whether such a field is still to come. */
-    val isOpening get() = early != null && System.nanoTime() < isEarlyUntil
-
-    /** Keeps a text for it. */
-    fun keep(text: String) = isOpening.also { if (it) early?.append(text) }
-
-    private fun keeps(event: KeyEvent): Boolean {
-        if (event.key == Key.Escape) early = null
-        val kept = early?.takeIf { isOpening } ?: return false
-        if (event.type == KeyEventType.KeyDown) when {
-            event.isCtrlPressed || event.isAltPressed -> return false
-            event.key == Key.Backspace -> kept.setLength(maxOf(0, kept.length - 1))
-            event.key == Key.Enter -> kept.append('\n')
-        } else event.utf16CodePoint.takeIf { it >= 32 && it != 127 }?.let { kept.appendCodePoint(it) }
+    /** Before anything in the window hears of a key.
+     *  @param pasted what Ctrl+V brings.
+     *  @param unwanted the user takes back what is about to open. */
+    fun onPreviewKey(event: KeyEvent, pasted: () -> String?, unwanted: () -> Unit): Boolean {
+        val early = early ?: return false
+        val text = early.text
+        if (event.type == KeyEventType.KeyUp) return false
+        if (event.type != KeyEventType.KeyDown) event.utf16CodePoint.takeIf { it >= 32 && it != 127 }?.let { text.appendCodePoint(it) }
+        else if (event.key == Key.Escape) {
+            this.early = null
+            if (early.isThere) return false
+            unwanted()
+        } else if (event.isCtrlPressed && event.key == Key.V) pasted()?.let { text.append(it) }
+        else if (event.isCtrlPressed || event.isAltPressed) return false
+        else if (event.key == Key.Enter) text.append('\n')
+        else if (event.key != Key.Backspace) return !early.isThere
+        else if (text.isNotEmpty()) text.setLength(text.offsetByCodePoints(text.length, -1))
+        else if (early.isThere) early.cut++
         return true
     }
 
     /** What has just opened has the keys now: its field (null: it has none), with what was written before it was there. */
     suspend fun giveTo(field: FocusRequester?) {
-        while (field != null && isOpening && early?.isEmpty() == false) {
+        val early = early
+        early?.isThere = true
+        var isAsked = false
+        while (field != null && early != null && early === this.early) {
             // (It says how only when all of what has opened is there.)
-            fields[field]?.let { write ->
-                val text = early.toString()
-                early?.clear()
-                write(text)
+            val write = fields[field]
+            if (write != null && (early.cut > 0 || early.text.isNotEmpty())) {
+                val (cut, text) = early.cut to early.text.toString()
+                early.cut = 0
+                early.text.clear()
+                write(cut, text)
+            } else if (isAsked) break // All that came since is written: from now on it hears the keys itself.
+            else if (write != null) {
+                field.requestFocus()
+                isAsked = true
             }
-            // A field goes on from what it has drawn.
+            // A field goes on from what it has drawn, and not at once when it is asked to.
             repeat(2) { withFrameNanos {} }
         }
-        early = null
-        field?.requestFocus()
+        this.early = null
+        if (!isAsked) field?.requestFocus()
     }
 
     /** Escape closes what was opened last: a menu, a question, a sheet. Compose has its window tell it of the key, and the window library
