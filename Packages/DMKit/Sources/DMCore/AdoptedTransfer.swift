@@ -76,6 +76,7 @@ public final class AdoptedTransfer: @unchecked Sendable {
 
     public func finish(_ error: (any Error)?) {
         let (total, failure) = lock.withLock {
+            if failure == nil { do { try handle?.settle() } catch { failure = error } }
             try? handle?.close()
             handle = nil
             return (count, failure)

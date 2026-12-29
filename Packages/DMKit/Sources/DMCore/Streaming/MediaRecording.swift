@@ -319,7 +319,15 @@ public final class RecordedFile: @unchecked Sendable {
                 if let place = Bytes(head).find(["mvex", "mehd"], in: 8..<head.count) { lengths.append(at + UInt64(place.lowerBound) + 4) }
             }
             for run in Self.runs(frames) { piece(Array(frames[run]), of: track, data, to: &out) }
-            try file!.write(contentsOf: out)
+            do {
+                try file!.write(contentsOf: out)
+                // What it was made from goes next.
+                try file!.settle()
+            } catch {
+                // Nobody knows how much of it is there: it ends with what is, and can go on from that.
+                try? file!.truncate(atOffset: UInt64(contents.bytes))
+                throw error
+            }
             lock.withLock {
                 known.bytes += Int64(out.count)
                 known.seconds = tracks.map(\.seconds).max() ?? 0

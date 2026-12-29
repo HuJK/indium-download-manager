@@ -192,6 +192,7 @@ struct EngineFiles {
                 defer { try? handle.close() }
                 try handle.seekToEnd()
                 try handle.write(contentsOf: data)
+                try handle.settle()
             } else {
                 try data.write(quickly: url)
             }

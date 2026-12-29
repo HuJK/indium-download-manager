@@ -27,7 +27,7 @@ lies torrent; SEED=bag run torrent Downloads 12000000 drawn:300 "$new" 1.2 "type
 lies whole; run whole . 40000000 drawn:300 "$new" 1.2 "type http://HOST/film.zip" 2.5 "$go" 13 "$pick" 1 "$(step full)" shot:full-whole-1 "$more" 1 "$resume" 16 "$(step after)" shot:full-whole-2 &
 lies ed2k; ED2K=tracks.mkv run ed2k Downloads 5000000 drawn:300 "$new" 1.2 "type ED2KLINK" 3.5 "$go" 16 "$pick" 1 "$(step full)" shot:full-ed2k-1 "$more" 1 "$resume" 24 "$(step after)" shot:full-ed2k-2 &
 # A film that is put together: into a folder that is full, and where everything is on that disk.
-for one in stream:Downloads:12000000 streams:.:40000000 free:Downloads:1000000000; do IFS=: read -r name part room <<< "$one"
+for one in stream:Downloads:12000000 streams:.:15000000 free:Downloads:1000000000; do IFS=: read -r name part room <<< "$one"
     lies "$name"; run "$name" "$part" "$room" drawn:300 "$new" 1.2 "type http://HOST/live.m3u8" 4 "$go" 22 "$pick" 1 "$(step full)" "shot:full-$name-1" "$more" 1 "$resume" 14 "$(step after)" "shot:full-$name-2" & done
 # The system knows it, and what takes the room goes by itself.
 run room . 100000000 drawn:300 "$new" 1.2 "type http://HOST/film.zip" 2.5 "$go" 1.5 'run:head -c 70000000 /dev/zero > "$disk/other"' 6 "$pick" 1 "$(step full)" shot:full-room-1 'run:rm "$disk/other"' 22 "$(step after)" shot:full-room-2 &
@@ -36,12 +36,17 @@ result=0
 is() { if [[ "$2" == "$3" ]]; then echo "ok      $1"; else echo "FAILED  $1: $2, not $3"; result=1; fi; }
 film="$(python3 -Ic 'import hashlib; b = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(256)) * 16; n = 60_000_000; print(hashlib.sha256((b * (n // len(b) + 1))[:n]).hexdigest())')"
 sum() { sha256sum "$1" 2> /dev/null | cut -d' ' -f1; }
-for name in http torrent whole room; do
+for name in http torrent whole room ed2k stream streams free; do
     sed "s/^/        $name, /" "$all/$name/seen" || result=1
-    [[ "$name" == torrent ]] || grep -q '^full:.*Not enough space' "$all/$name/seen" || { echo "FAILED  $name: it does not say that there is no room"; result=1; }
+    [[ "$name" != free ]] || continue
+    grep -qE '^full:.*(Not enough space|No space left)' "$all/$name/seen" || { echo "FAILED  $name: it does not say that there is no room"; result=1; }
     if grep -q '^full:.*completed' "$all/$name/seen"; then echo "FAILED  $name: done, on a full disk"; result=1; fi
 done
 is "http: all of it is there" "$(sum "$all/http/disk/film.zip")" "$film"
 for name in whole room; do is "$name: all of it is there" "$(sum "$(find "$all/$name/disk" -name film.zip | head -1)")" "$film"; done
+is "ed2k: all of it is there" "$(sum "$all/ed2k/disk/tracks.mkv")" "$(sum "$films/tracks.mkv")"
+# (The same film each time, but for the hour in it.)
+size() { stat -c %s "$(find "$all/$1/disk" -name "live*.mp4" | head -1)" 2> /dev/null; }
+for name in stream streams; do is "$name: all of the film is there" "$(size "$name")" "$(size free)"; done
 for name in one two three; do is "torrent: all of $name.bin is there" "$(sum "$all/torrent/disk/bag/$name.bin")" "$(sum "$films/bag/$name.bin")"; done
 exit $result

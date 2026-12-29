@@ -692,7 +692,14 @@ public final class StreamEngine: DownloadEngine {
         }
         let output = work.appendingPathComponent("segment.mp4")
         try? fm.removeItem(at: output)
-        try await RunLabel.$current.withValue(RunLabel("ffmpeg", plugin: EngineRef.hls.id)) { try await tools.fragment(input, to: output) }
+        do {
+            try await RunLabel.$current.withValue(RunLabel("ffmpeg", plugin: EngineRef.hls.id)) { try await tools.fragment(input, to: output) }
+        } catch is CancellationError { throw CancellationError() } catch {
+            // What it says does not tell a full disk from a segment that cannot be read: this does.
+            try Data(contentsOf: input).write(quickly: output)
+            try? fm.removeItem(at: output)
+            throw error
+        }
         guard let span = try MovieSegment.read([output]).span else { return nil }
         let isRaw = head.starts(with: Array("ID3".utf8)) || (head.count > 1 && head[0] == 0xff && head[1] & 0xf6 == 0xf0)
         return Ready(files: [output], span: span, hasOwnClock: isRaw)

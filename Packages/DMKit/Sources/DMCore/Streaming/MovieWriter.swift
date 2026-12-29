@@ -10,8 +10,15 @@ extension RecordedFile {
         let file = try FileHandle(forUpdating: url)
         defer { try? file.close() }
         let end = try file.seekToEnd(), index = index(tracks, wide: end > UInt64(UInt32.max))
-        try file.write(contentsOf: index)
-        try file.synchronize()
+        do {
+            try file.write(contentsOf: index)
+            try file.synchronize()
+            try file.settle()
+        } catch {
+            // As it was, for another try.
+            try? file.truncate(atOffset: end)
+            throw error
+        }
         // Everything before the index is media now, the fragments' own heads too.
         var media = Data()
         media.u32(1)

@@ -80,6 +80,7 @@ package final class HandleFiles: @unchecked Sendable {
             defer { try? handle.close() }
             try handle.seek(toOffset: place)
             try handle.write(contentsOf: data)
+            try handle.settle()
         }
     }
 
