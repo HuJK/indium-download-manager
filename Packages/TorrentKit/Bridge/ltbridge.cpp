@@ -494,6 +494,8 @@ void ltb_session_pop_alerts(ltb_session *s, ltb_alert_fn fn, void *ctx) {
                 out.error_code = x->error.value();
                 error = x->error.message();
                 path = ours(x->filename());
+            } else if (lt::alert_cast<lt::hash_failed_alert>(a)) {
+                out.type = LTB_ALERT_PIECE_FAILED;
             } else if (auto const *x = lt::alert_cast<lt::torrent_removed_alert>(a)) {
                 out.type = LTB_ALERT_REMOVED;
                 if (out.torrent != 0) {

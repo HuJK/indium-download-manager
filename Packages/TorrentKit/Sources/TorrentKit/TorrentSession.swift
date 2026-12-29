@@ -172,7 +172,7 @@ public struct TorrentAlert: Sendable {
     public enum Kind: Sendable, Equatable {
         case added, metadataReceived, metadataFailed, finished, fileCompleted, stateChanged, checked
         case paused, resumed, resumeData, resumeDataFailed, storageMoved, storageMoveFailed
-        case fileRenamed, fileRenameFailed, filesPrioritized, torrentError, fileError, removed, deleted, deleteFailed
+        case fileRenamed, fileRenameFailed, filesPrioritized, torrentError, fileError, pieceFailed, removed, deleted, deleteFailed
         case listenSucceeded, listenFailed, trackerError, other
     }
 
@@ -756,6 +756,7 @@ extension TorrentAlert.Kind {
         case LTB_ALERT_FILES_PRIORITIZED: self = .filesPrioritized
         case LTB_ALERT_TORRENT_ERROR: self = .torrentError
         case LTB_ALERT_FILE_ERROR: self = .fileError
+        case LTB_ALERT_PIECE_FAILED: self = .pieceFailed
         case LTB_ALERT_REMOVED: self = .removed
         case LTB_ALERT_DELETED: self = .deleted
         case LTB_ALERT_DELETE_FAILED: self = .deleteFailed

@@ -136,6 +136,7 @@ typedef enum {
     LTB_ALERT_FILES_PRIORITIZED,    // ltb_torrent_prioritize_files is done
     LTB_ALERT_TORRENT_ERROR,        // path: file involved (may be empty), error
     LTB_ALERT_FILE_ERROR,           // path, error
+    LTB_ALERT_PIECE_FAILED,         // it came whole, but is not right
     LTB_ALERT_REMOVED,
     LTB_ALERT_DELETED,
     LTB_ALERT_DELETE_FAILED,        // error

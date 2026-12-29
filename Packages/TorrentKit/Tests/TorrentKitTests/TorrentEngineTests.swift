@@ -622,7 +622,9 @@ final class TorrentEngineTests: XCTestCase {
             try handle.write(contentsOf: Data([byte]))
         }
         try write(~right[1_500_000])
-        let client = try makeClient(), taskID = try await client.add(torrent: seeder.torrentData)
+        var options = TorrentEngine.Options.localOnly()
+        options.askAgainAfter = 2
+        let client = try makeClient(options: options), taskID = try await client.add(torrent: seeder.torrentData)
         client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
         try await waitUntil("it is sent away") {
             guard let status = client.engine.torrentStatus(for: taskID) else { return false }
@@ -632,6 +634,25 @@ final class TorrentEngineTests: XCTestCase {
         try write(right[1_500_000])
         try await waitUntil("it is complete") { client.store.task(taskID)?.state == .seeding }
         XCTAssertTrue(try Data(contentsOf: client.layout.downloadsRoot.appendingPathComponent("Harmed/film.bin")) == right)
+    }
+
+    /// The only one who has it sends nothing that is right: that is not asked for for ever, and the user hears of it.
+    func testNothingButWrongPieces() async throws {
+        let content = try makeContent(name: "Rubbish", files: ["film.bin": 3 << 20]), file = content.appendingPathComponent("film.bin")
+        let seeder = try await startSeeder(content: content), right = try Data(contentsOf: file)
+        try Data(count: right.count).write(to: file)
+        var options = TorrentEngine.Options.localOnly()
+        options.askAgainAfter = 0.5
+        let client = try makeClient(options: options), taskID = try await client.add(torrent: seeder.torrentData)
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        try await waitUntil("the task has failed") { client.store.task(taskID)?.state == .failed }
+        XCTAssertEqual(client.store.task(taskID)?.entries.first?.error, L("The remaining sources only send damaged data"))
+        try await sleep(2)
+        XCTAssertEqual(client.store.task(taskID)?.state, .failed)
+        try right.write(to: file)
+        client.engine.start(taskID)
+        try await waitUntil("it is complete") { client.store.task(taskID)?.state == .seeding }
+        XCTAssertTrue(try Data(contentsOf: client.layout.downloadsRoot.appendingPathComponent("Rubbish/film.bin")) == right)
     }
 
     /// A write that fails stops nothing for good: for a moment nobody hears of it, later the task says so, and the user can go on.

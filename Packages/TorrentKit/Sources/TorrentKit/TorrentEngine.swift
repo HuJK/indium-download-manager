@@ -36,13 +36,16 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         public var shareRatioLimit: Double?
         /// How often modified resume data is saved while running.
         public var resumeSaveInterval: TimeInterval
+        /// How long nothing comes and nobody is left before all are asked once more. Twice as long each time.
+        public var askAgainAfter: TimeInterval
 
         public init(session: TorrentSettings = .default, seedingEnabled: Bool = true,
-                    shareRatioLimit: Double? = nil, resumeSaveInterval: TimeInterval = 60) {
+                    shareRatioLimit: Double? = nil, resumeSaveInterval: TimeInterval = 60, askAgainAfter: TimeInterval = 15) {
             self.session = session
             self.seedingEnabled = seedingEnabled
             self.shareRatioLimit = shareRatioLimit
             self.resumeSaveInterval = resumeSaveInterval
+            self.askAgainAfter = askAgainAfter
         }
 
         /// Local-only session (127.0.0.1, no DHT/LSD/UPnP/NAT-PMP), for tests.
@@ -102,11 +105,14 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         var afterDelete: Bool
     }
 
-    /// Since when there is nobody to ask, and how long that is left so. How many pieces there were.
+    /// Since when there is nobody to ask, and how often all were asked once more since a piece came that is right.
     private struct Alone {
         var since: Date?
-        var patience = 15.0
+        var tries = 0
         var pieces = 0
+        /// Whether a wrong piece came since the last time, and how often one did.
+        var isWrong = false
+        var wrongTries = 0
     }
 
     /// Per-task runtime state for a torrent that is in the session.
@@ -502,6 +508,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             r.userPaused = false
             r.writeTries = 0
             session.resume(r.torrent)
+            if r.alone.tries > 0 { session.tryPeersAgain(r.torrent) }
+            r.alone = Alone()
             refresh(r)
             return
         }
@@ -906,8 +914,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
                 r.lastDone = st.totalWantedDone; r.fileCount = progress.count
             }
         }
-        let error = st.error ?? writeFailure(r, st)
-        if error == nil { askAgain(st, &r.alone, isWanted: !r.userPaused) }
+        var error = st.error ?? writeFailure(r, st)
+        if error == nil, !askAgain(st, &r.alone, isWanted: !r.userPaused) { error = L("The remaining sources only send damaged data") }
         func came(_ e: TaskEntry) -> Int64 {
             guard let index = Self.fileIndex(e), let progress, index < progress.count else { return e.receivedBytes }
             return progress[index]
@@ -967,19 +975,25 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     /// Who does not answer three times is never asked again by libtorrent, nor is who sent a wrong piece, and that may be everybody who has it:
     /// when the network was gone for a minute, or the only one was busy, or one block came to harm on its way. All are asked once more when
     /// nothing comes from those that are left, and later and later as long as no piece comes that is right.
-    private func askAgain(_ st: TorrentStatus, _ alone: inout Alone, isWanted: Bool = true) {
-        if st.pieces > alone.pieces { alone.patience = 15 }
+    /// False: a wrong piece came each time, and it is enough.
+    @discardableResult
+    private func askAgain(_ st: TorrentStatus, _ alone: inout Alone, isWanted: Bool = true) -> Bool {
+        if st.pieces > alone.pieces { alone = Alone() }
         alone.pieces = st.pieces
         guard isWanted, st.seeds == 0, st.connectCandidates == 0, !st.isFinished, !st.isPaused, !st.isChecking, !isInBackground else {
             alone.since = nil
-            return
+            return true
         }
+        if alone.isWrong, alone.wrongTries >= 4 { return false }
         let since = alone.since ?? Date()
         alone.since = since
-        guard Date().timeIntervalSince(since) >= alone.patience else { return }
+        guard Date().timeIntervalSince(since) >= min(options.askAgainAfter * pow(2, Double(alone.tries)), 300) else { return true }
         alone.since = nil
-        alone.patience = min(alone.patience * 2, 300)
+        alone.tries += 1
+        if alone.isWrong { alone.wrongTries += 1 }
+        alone.isWrong = false
         session.tryPeersAgain(st.torrent)
+        return true
     }
 
     /// When a block cannot be written libtorrent stops asking for more and does not call that an error. It may be for a moment only (on Windows
@@ -1070,6 +1084,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             if let r, wanted[r.taskID] != nil { hurry(r) }
         case .finished, .fileCompleted, .checked, .stateChanged, .paused, .resumed, .torrentError:
             if let r { refresh(r) }
+        case .pieceFailed:
+            r?.alone.isWrong = true
         case .fileError:
             if let r {
                 r.writeError = alert.error
