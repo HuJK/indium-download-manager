@@ -11,7 +11,7 @@ final class Windows: DesktopWindows {
     /// Set right after both are made.
     weak var shell: DesktopShell?
     private var plugins: [String: AppWindow] = [:]
-    private var recordings: [UUID: AppWindow] = [:]
+    private var enginePages: [ObjectIdentifier: AppWindow] = [:]
     private var settings: AppWindow?
     /// The main window is SwiftUI's: set once it knows how to open it (`AppCommands`).
     var openMain: () -> Void = {}
@@ -67,13 +67,14 @@ final class Windows: DesktopWindows {
                   content: LoginView(request: request).surrounded(model, shell, shell.overlay, self)).show()
     }
 
-    /// The page a recording plays; closed, the download goes on.
-    func showRecording(_ session: RecordingSession, title: String) {
-        if let open = recordings[session.taskID] { return open.show() }
-        let window = AppWindow(title, size: CGSize(width: 1000, height: 700), content: RecordingPageView(session: session, title: title)) { [weak self] in
-            self?.recordings[session.taskID] = nil
+    /// The page an engine works with; closed, the download goes on.
+    func show(_ page: EnginePage) {
+        let key = ObjectIdentifier(page.page)
+        if let open = enginePages[key] { return open.show() }
+        let window = AppWindow(page.title, size: CGSize(width: 1000, height: 700), content: EnginePageView(shown: page)) { [weak self] in
+            self?.enginePages[key] = nil
         }
-        recordings[session.taskID] = window
+        enginePages[key] = window
         window.show()
     }
 }
@@ -105,13 +106,19 @@ struct FileActions: View {
     }
 }
 
-/// Opens the page a recording plays.
-struct RecordingPageButton: View {
-    @Environment(\.windows) private var windows
-    let session: RecordingSession
-    let title: String
+extension View {
+    /// Pages that an engine shows (`AppModel.enginePage`) get windows of their own.
+    func showsEnginePages() -> some View { modifier(EnginePages()) }
+}
 
-    var body: some View {
-        Button { windows?.showRecording(session, title: title) } label: { Label("Open Page", systemImage: "play.rectangle") }
+private struct EnginePages: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.windows) private var windows
+    func body(content: Content) -> some View {
+        content.onChange(of: model.enginePage?.id) {
+            guard let page = model.enginePage else { return }
+            model.enginePage = nil
+            windows?.show(page)
+        }
     }
 }

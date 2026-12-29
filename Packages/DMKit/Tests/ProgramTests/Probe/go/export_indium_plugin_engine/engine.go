@@ -50,7 +50,7 @@ func Add(offer Offer, _ []Tuple2[string, types.Any]) (out Result[Answer, types.E
 
 func Start(begin Begin) (out Done) {
 	defer Catch(&out)
-	if begin.Done {
+	if begin.Idle {
 		return
 	}
 	if value := Scenario(begin); value != nil {

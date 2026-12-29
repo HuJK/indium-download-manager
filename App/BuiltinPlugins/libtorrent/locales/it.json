@@ -66,5 +66,22 @@
       "title": "Aggiungi tracker",
       "description": "Indirizzi http, https o udp, separati da spazi, virgole o ritorni a capo."
     }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "Errore"
+    },
+    "peers": {
+      "title": "Connessioni"
+    },
+    "uploaded": {
+      "title": "Dati inviati"
+    },
+    "ratio": {
+      "title": "Rapporto di condivisione"
+    },
+    "magnet": {
+      "title": "Link magnet"
+    }
   }
 }

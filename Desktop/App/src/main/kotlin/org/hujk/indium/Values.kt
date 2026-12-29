@@ -31,7 +31,7 @@ data class Fact(val title: String, val value: String)
 @Serializable
 data class FileLine(
     val id: String, val name: String, val path: String, val isFolder: Boolean, val symbol: String, val size: String? = null, val stateText: String? = null,
-    val state: String? = null, val error: String? = null, val fraction: Double? = null, val place: String? = null, val canChange: Boolean,
+    val state: String? = null, val error: String? = null, val fraction: Double? = null, val place: String? = null, val canChange: Boolean, val canDelete: Boolean, val canFetchAgain: Boolean, val isFirst: Boolean? = null,
     val canPlay: Boolean, val isAll: Boolean, val facts: List<Fact>,
 )
 
@@ -42,8 +42,8 @@ data class SavePlace(val name: String, val path: String, val places: List<Known>
 
 @Serializable
 data class DetailsScreen(
-    val task: String, val title: String, val folder: String, val folderTitle: String? = null, val files: List<FileLine>, val status: String,
-    val phase: String? = null, val rate: String? = null, val engine: String, val background: Boolean, val facts: List<Fact>, val saveIn: SavePlace? = null,
+    val task: String, val title: String, val folder: String, val folderTitle: String? = null, val files: List<FileLine>,
+    val says: List<Fact> = emptyList(), val engine: String, val background: Boolean, val facts: List<Fact>, val saveIn: SavePlace? = null,
     val manager: String? = null, val subtasks: List<TaskLine>, val above: List<FormGroup> = emptyList(), val below: List<FormGroup> = emptyList(),
 )
 

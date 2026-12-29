@@ -225,7 +225,7 @@ func Scenario(begin indium_plugin_engine.Begin) any {
 		var hear func()
 		hear = func() {
 			if len(heard) == 4 {
-				done(task, Object{"heard": heard, "done": begin.Done, "again": begin.Again})
+				done(task, Object{"heard": heard, "idle": begin.Idle, "again": begin.Again})
 				return
 			}
 			expect(task, "update")

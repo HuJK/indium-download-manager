@@ -173,10 +173,41 @@ public final class TorrentEngine: ForegroundOnlyEngine {
 
     /// Changed task options: the coordinator keeps them in the descriptor first.
     public func update(_ taskID: UUID, _ message: EngineUpdate) {
-        guard let r = running[taskID] else { return }
-        if case .descriptor(let descriptor) = message { return session.setRules(r.torrent, descriptor.firewall ?? []) }
-        applyTaskOptions(r)
-        refresh(r)
+        switch message {
+        case .options(let changed):
+            let choice = changed["seeding"] == nil ? nil : taskOptions(taskID).seeding
+            guard let r = running[taskID] else {
+                // It is done, and the user wants it to seed after all.
+                if let choice, choice == .on || choice == .global && options.seedingEnabled { startSeeding(taskID) }
+                return
+            }
+            if let choice { r.forceSeed = choice == .on }
+            applyTaskOptions(r)
+            refresh(r)
+        case .descriptor(let descriptor): running[taskID].map { session.setRules($0.torrent, descriptor.firewall ?? []) }
+        case .again: running[taskID].map(lookAgain)
+        case .action, .leftOut, .renamed: break
+        }
+    }
+
+    /// Files are gone that libtorrent believes to have (`filesAgain`): it looks, and gets them.
+    private func lookAgain(_ r: Running) {
+        guard store.task(r.taskID)?.filesAgain != nil else { return }
+        store.update(r.taskID) { $0.filesAgain = nil }
+        (r.finishHandled, r.lastDone, r.userPaused) = (false, -1, false)
+        session.forceRecheck(r.torrent)
+        session.resume(r.torrent)
+        requestResumeData(r.torrent)
+    }
+
+    public func endSeeding(_ taskID: UUID) {
+        // Its page says so, too.
+        store.update(taskID) { task in
+            var descriptor = task.effectiveDescriptor
+            descriptor.options["seeding"] = .string(TorrentTaskOptions.Seeding.off.rawValue)
+            task.descriptor = descriptor
+        }
+        stopSeeding(taskID)
     }
 
     // MARK: Playing, and the user's changes to the files
@@ -226,7 +257,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         return ready > 0 ? ReadablePart(file: root(of: task).appendingPathComponent(relativePath(of: entry, in: task)), bytes: ready) : nil
     }
 
-    public var changesUnfinished: Bool { true }
+    public var handles: Set<EngineAbility> { [.leaveOut, .rename, .again] }
 
     /// libtorrent moves the file, and keeps on serving it.
     public func rename(_ taskID: UUID, _ entryID: UUID, to path: String) -> FileChange {
@@ -729,7 +760,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
     }
 
     /// A magnet link for the task's torrent while it is in the session.
-    public func magnetLink(for taskID: UUID) -> String? {
+    func magnetLink(for taskID: UUID) -> String? {
         running[taskID].flatMap { session.magnetLink($0.torrent) }
     }
 
@@ -758,6 +789,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         running[r.taskID] = nil
         taskByTorrent[r.torrent] = nil
         stats[r.taskID] = nil
+        store.setLiveProgress(r.taskID, nil)
     }
 
     /// Adds a task that already exists in the store back into the session.
@@ -786,6 +818,7 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         applyTaskOptions(r)
         refresh(r)
         requestResumeData(torrent)
+        lookAgain(r)
     }
 
     // MARK: File layout
@@ -958,6 +991,8 @@ public final class TorrentEngine: ForegroundOnlyEngine {
                                  seeds: st.seeds, downloadedBytes: st.allTimeDownload,
                                  uploadedBytes: st.allTimeUpload, shareRatio: ratio)
             if stats[r.taskID] != s { stats[r.taskID] = s }
+            store.setLiveProgress(r.taskID, EngineProgress(receivedBytes: store.task(r.taskID)?.receivedBytes, expectedBytes: task.expectedBytes, downloadRate: Int64(st.downloadRate),
+                                                           uploadRate: Int64(st.uploadRate), info: info(st, s)))
         }
 
         let seeding = seeds(r)
@@ -970,6 +1005,20 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             // Seeding was turned off, or the share ratio reached the limit.
             stopSeeding(r.taskID)
         }
+    }
+
+    /// The values of the plug-in's `taskInfo` (App/BuiltinPlugins/libtorrent/plugin.json).
+    private func info(_ status: TorrentStatus, _ stats: TorrentStats) -> [String: JSONValue] {
+        let state = switch status.state {
+        case .checkingFiles, .checkingResumeData: L("Checking files")
+        case .downloadingMetadata: L("Getting torrent info")
+        case .downloading: L("Downloading")
+        case .finished: L("Selected files finished")
+        case .seeding: L("Seeding")
+        }
+        return ["state": .string(status.isPaused ? L("\(state) (paused)") : state), "error": .string(status.error ?? ""),
+                "peers": .string(L("Peers: \(stats.peers) (seeds: \(stats.seeds))")), "uploaded": .number(Double(stats.uploadedBytes)), "ratio": .number(stats.shareRatio),
+                "magnet": .string(session.magnetLink(status.torrent) ?? "")]
     }
 
     /// Who does not answer three times is never asked again by libtorrent, nor is who sent a wrong piece, and that may be everybody who has it:

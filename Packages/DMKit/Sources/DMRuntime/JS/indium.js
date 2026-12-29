@@ -73,9 +73,9 @@
 //     A plugin without onStart: the app fetches the files itself, each with a subtask on the engine that fits.
 //     indium.engine.onStart(async (start) => ...)      start: { task, descriptor, saved, children, pages,
 //                                                              files: [{ name, path, size }] (where each goes),
-//                                                              kind: "file" | "folder" | "unknown", name, choose, file, done, again }
-//       done: the task is done, and the user used one of its fields that are there then (`whenDone`): onUpdate says which, next. Only
-//       a report of another state makes the task run again. again: paths of files the user wants once more, whatever saved says.
+//                                                              kind: "file" | "folder" | "unknown", name, choose, file, idle, again }
+//       idle: the task does not run, and is not to: the user used one of its fields that are always there (`always`), and onUpdate says
+//       which, next. Only a report of another state makes the task run. again: paths of files the user wants once more, whatever saved says.
 //       descriptor.requests: what the task is made of, in the order of files. file: the file the user picked, or null.
 //       choose: the user wants to choose from the files and has not seen a list: indium.prompt.files(files) asks them.
 //       kind: a file task keeps one of the files it reports; an unknown one becomes a file task when there is one in

@@ -59,6 +59,9 @@ public enum TaskKind: String, Codable, Sendable {
 }
 
 extension EngineRef {
+    /// Whether the app brings this engine along: any plug-in may use it.
+    public static func isOwn(_ id: String) -> Bool { id.hasPrefix("builtin/") }
+
     /// What a task for one address is on this engine, unless something says more.
     public var taskKind: TaskKind { id.hasPrefix("builtin/") && ![Self.webMSE.id, Self.gopeed.id].contains(id) ? .file : .unknown }
 }

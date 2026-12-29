@@ -613,8 +613,8 @@ public struct PluginField: Codable, Hashable, Sendable, Identifiable {
     public var step: Double?
     /// `taskInfo`: what the number counts, "bytes", "rate" (bytes a second) or "ratio".
     public var format: String?
-    /// `taskOptions` and `taskInfo`: also there once the task is done.
-    public var whenDone: Bool?
+    /// `taskOptions` and `taskInfo`: also there when the task is done; a button also when it does not run otherwise.
+    public var always: Bool?
 
     public var id: String { name }
 
@@ -663,7 +663,7 @@ public struct PluginField: Codable, Hashable, Sendable, Identifiable {
         max = try c.decodeIfPresent(Double.self, forKey: .max)
         step = try c.decodeIfPresent(Double.self, forKey: .step)
         format = try c.decodeIfPresent(String.self, forKey: .format)
-        whenDone = try c.decodeIfPresent(Bool.self, forKey: .whenDone)
+        always = try c.decodeIfPresent(Bool.self, forKey: .always)
     }
 
     /// How the app draws it.

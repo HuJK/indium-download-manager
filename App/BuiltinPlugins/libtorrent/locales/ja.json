@@ -66,5 +66,22 @@
       "title": "トラッカーを追加",
       "description": "http、https、またはudpのURLを、スペース、カンマ、または改行で区切って入力します。"
     }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "エラー"
+    },
+    "peers": {
+      "title": "接続数"
+    },
+    "uploaded": {
+      "title": "アップロード済み"
+    },
+    "ratio": {
+      "title": "共有比"
+    },
+    "magnet": {
+      "title": "マグネットリンク"
+    }
   }
 }

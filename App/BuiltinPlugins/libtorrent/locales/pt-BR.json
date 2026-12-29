@@ -66,5 +66,22 @@
       "title": "Adicionar trackers",
       "description": "Endereços http, https ou udp, separados por espaços, vírgulas ou quebras de linha."
     }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "Erro"
+    },
+    "peers": {
+      "title": "Conexões"
+    },
+    "uploaded": {
+      "title": "Enviado"
+    },
+    "ratio": {
+      "title": "Proporção de compartilhamento"
+    },
+    "magnet": {
+      "title": "Link magnético"
+    }
   }
 }

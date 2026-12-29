@@ -12,13 +12,6 @@ public protocol BackgroundPermitProvider: AnyObject {
     func requestPermit()
 }
 
-/// An engine with networks of its own, which says how it is connected: its tasks' pages show it.
-@MainActor
-public protocol ConnectedEngine: DownloadEngine {
-    /// In the user's words; nil while it does not run.
-    var connectionText: String? { get }
-}
-
 /// An engine that only runs while the app is in the foreground. The coordinator stops it when the
 /// app leaves the foreground and lets it pick up again when the app returns.
 @MainActor
@@ -371,7 +364,7 @@ public final class TaskCoordinator: EngineHost {
             store.update(id) { $0.descriptor = descriptor }
         case .options(let options):
             // An engine that is not running gets them with its next start, or is started for them once the task is done
-            // (`EngineStart.done`). Tasks made before
+            // (`EngineStart.idle`). Tasks made before
             // descriptors existed (and the torrent engine's own) get one here to keep them in.
             store.update(id) { task in
                 var descriptor = task.effectiveDescriptor
@@ -388,7 +381,7 @@ public final class TaskCoordinator: EngineHost {
         guard canFetchAgain(entryIDs, of: taskID), let task = store.task(taskID) else { return }
         let files = task.entries.filter { entryIDs.contains($0.id) }
         if let layout {
-            for case let saved? in files.map(\.savedPath) { try? FileManager.default.removeItem(at: layout.root(for: task).appendingPathComponent(saved)) }
+            for file in files { try? FileManager.default.removeItem(at: file.savedPath.map(layout.root(for: task).appendingPathComponent) ?? folder(for: task).appendingPathComponent(file.innerPath)) }
         }
         store.update(taskID) { task in
             for i in task.entries.indices where entryIDs.contains(task.entries[i].id) {
@@ -399,6 +392,14 @@ public final class TaskCoordinator: EngineHost {
         }
         // One that runs hears it now, the others with their `start`.
         if task.isActive, task.bySubtasks != true { engine(for: task.engine)?.update(taskID, .again(files.map(\.innerPath))) } else { startOrQueue(taskID) }
+    }
+
+    /// Ends the seeding of a task, whichever engine it is on: it is done.
+    public func stopSeeding(_ id: UUID) {
+        guard let task = store.task(id), task.state == .seeding else { return }
+        store.keepInfo(id)
+        engine(for: task.engine)?.endSeeding(id)
+        setEntries(id, where: { $0 == .seeding }) { $0.state = .completed }
     }
 
     /// Whether the user may ask for that: of a whole task when it is over, or where its engine can do it file by file.
@@ -687,6 +688,7 @@ public final class TaskCoordinator: EngineHost {
         } else {
             store.remove(id)
         }
+        if !task.worksApart { try? FileManager.default.removeItem(at: workingFolder(id, task)) }
     }
 
     // MARK: Folders
@@ -866,7 +868,6 @@ extension TaskCoordinator {
         guard let task = store.task(taskID) else { return }
         store.setLiveProgress(taskID, progress)
         if progress.fraction != nil || task.stages != nil || task.stageProgress != nil { store.update(taskID) { $0.report(progress) } }
-        if !progress.info.isEmpty, progress.info != task.info { store.update(taskID) { $0.info = progress.info } }
         // A task with one file: the bytes are that file's. Several files report through `files`, and so does a task with stages.
         if task.entries.count == 1, let entry = task.entries.first, let received = progress.receivedBytes, store.task(taskID)?.stageProgress == nil {
             store.updateEntry(task: taskID, entry: entry.id) {
@@ -984,14 +985,17 @@ extension TaskCoordinator {
 
     public func engine(_ taskID: UUID, state: EngineReportedState) {
         guard let task = store.task(taskID) else { return }
+        if state != .running, state != .elsewhere { store.keepInfo(taskID) }
         switch state {
         case .running, .elsewhere:
             store.update(taskID) { ($0.needsLogin, $0.goesOnElsewhere) = (nil, state == .elsewhere ? true : nil) }
-            // Work on a task that was done (`EngineStart.done`) is work on all of it.
+            // Work on a task that was done (`EngineStart.idle`) is work on all of it.
             let wasDone = task.state == .completed
             setEntries(taskID, where: { wasDone || $0 != .completed }) { $0.state = .downloading; $0.error = nil }
             if wasDone { store.update(taskID) { $0.completedAt = nil } }
         case .seeding:
+            placeSeeded(task)
+            store.update(taskID) { ($0.stageProgress, $0.goesOnElsewhere) = (nil, nil) }
             setEntries(taskID, where: { _ in true }) { $0.state = .seeding }
         case .needsUser(let message):
             setEntries(taskID, where: { $0 != .completed }) { $0.state = .needsUser; $0.error = message }
@@ -1018,6 +1022,44 @@ extension TaskCoordinator {
             removeSubtasks(of: taskID)
             if !late.isEmpty { startOrQueue(taskID) }
         }
+    }
+
+    /// The files of a folder task lie where they stay: once they are finished the user can have them.
+    private func notePlaces(_ taskID: UUID) {
+        guard let task = store.task(taskID), !task.worksApart, layout != nil else { return }
+        let inside = folder(for: task), above = [task.directory.map(FileNames.sanitizePath) ?? "", task.folderName ?? ""].filter { !$0.isEmpty }.joined(separator: "/")
+        let there = Set(task.entries.filter { $0.savedPath == nil && FileManager.default.fileExists(atPath: inside.appendingPathComponent($0.innerPath).path) }.map(\.id))
+        guard !there.isEmpty else { return }
+        store.update(taskID) { task in
+            for i in task.entries.indices where there.contains(task.entries[i].id) { task.entries[i].savedPath = above + "/" + task.entries[i].innerPath }
+        }
+    }
+
+    /// All is here, and the engine still gives it to others from its working folder: the user has the same files in their place, as
+    /// further names of them. Where a disk has no such thing they come when the engine is through.
+    private func placeSeeded(_ task: DownloadTask) {
+        guard task.worksApart, let layout, task.entries.contains(where: { $0.savedPath == nil }) else { return notePlaces(task.id) }
+        let working = folder(for: task), names = working.appendingPathComponent(".names-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: names) }
+        var made: [UUID: URL] = [:]
+        do {
+            try FileManager.default.createDirectory(at: names, withIntermediateDirectories: true)
+            for entry in task.entries where entry.savedPath == nil {
+                guard !entry.name.isEmpty, let file = try EngineFolder.file(entry.innerPath, in: working) else { continue }
+                let name = names.appendingPathComponent(entry.id.uuidString)
+                try FileManager.default.linkItem(at: file, to: name)
+                made[entry.id] = name
+            }
+        } catch { return }
+        decideKind(task.id, made: Set(made.keys))
+        store.placeFinishedFiles(taskID: task.id, made, layout: layout)
+    }
+
+    /// Where an engine works that is not in the task's own folder.
+    private func workingFolder(_ taskID: UUID, _ task: DownloadTask) -> URL {
+        var apart = task
+        (apart.kind, apart.folderName) = (.unknown, nil)
+        return folder(for: apart)
     }
 
     public func engine(_ taskID: UUID, save: JSONValue) {
@@ -1074,10 +1116,14 @@ extension TaskCoordinator {
     ///
     /// Only what the engine reported counts, and only if it is there: the rest was its own.
     private func placeWorkingFiles(of task: DownloadTask) {
-        guard task.worksApart, let layout else { return }
+        guard task.worksApart, let layout else {
+            notePlaces(task.id)
+            // What it gave to others from there (`placeSeeded`).
+            return (try? FileManager.default.removeItem(at: workingFolder(task.id, task))) ?? ()
+        }
         if task.kind == .folder {
             _ = giveFolder(task.id, name: FileNames.sanitize(task.title, fallback: "download"))
-            return
+            return notePlaces(task.id)
         }
         let working = folder(for: task)
         var made: [(id: UUID, file: URL)] = []

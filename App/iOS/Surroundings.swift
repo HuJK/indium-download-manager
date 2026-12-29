@@ -102,14 +102,15 @@ struct ProgressButton: View {
     }
 }
 
-/// Opens the page a recording plays.
-struct RecordingPageButton: View {
-    let session: RecordingSession
-    let title: String
-    @State private var isShown = false
+extension View {
+    /// Pages that an engine shows (`AppModel.enginePage`) come up over this.
+    func showsEnginePages() -> some View { modifier(EnginePages()) }
+}
 
-    var body: some View {
-        Button { isShown = true } label: { Label("Open Page", systemImage: "play.rectangle") }
-            .sheet(isPresented: $isShown) { RecordingPageView(session: session, title: title) }
+private struct EnginePages: ViewModifier {
+    @Environment(AppModel.self) private var model
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        content.sheet(item: $model.enginePage) { EnginePageView(shown: $0) }
     }
 }

@@ -14,6 +14,8 @@ struct FieldGroups {
     var signedIn: (PluginField) -> Bool? = { _ in nil }
     var onAccount: ((PluginField) -> Void)?
     var onSignOut: ((PluginField) -> Void)?
+    /// Those that can't be used now, by their names.
+    var disabled: Set<String> = []
     /// The `advanced` ones are shown.
     var showsDetails = false
     var onDetails: () -> Void = {}
@@ -41,7 +43,12 @@ struct FieldGroups {
     private func group(_ field: PluginField) -> Group {
         // Rows that show their own title (switches, menus, buttons, accounts) need no heading.
         let title = [.string, .number, .secret].contains(field.kind) ? field.required == true ? L("\(field.title) (required)") : field.title : nil
-        return Group(title, note: field.description) { row(field).with { $0.key = field.name } }
+        return Group(title, note: field.description) {
+            row(field).with {
+                ($0.key, $0.symbol) = (field.name, field.icon ?? $0.symbol)
+                if disabled.contains(field.name) { $0.isEnabled = false }
+            }
+        }
     }
 
     private func row(_ field: PluginField) -> Row {
@@ -55,6 +62,7 @@ struct FieldGroups {
             return accountRow(account, title: field.title, signedIn: signedIn(field), isEnabled: onAccount != nil && account != nil, { onAccount?(field) }, onSignOut.map { out in { out(field) } })
         case .action: return .button(field.title) { change(field, .bool(true)) }
         case .number: return Row.field(nil, text, keyboard: "number") { change(field, Double($0).map(JSONValue.number) ?? .string($0)) }.with { $0.says = field.title }
+        case .link: return .fact(field.title, text)
         case .string: return Row.field(nil, text, lines: 0) { change(field, .string($0)) }.with { $0.says = field.title }
         }
     }
@@ -105,7 +113,7 @@ extension AreaPermissions {
         if !sockets.isEmpty { lines.append(L("Sockets: \(sockets.joinedAsList())")) }
         if tasks { lines.append(L("Add download tasks")) }
         // The built-in ones are anybody's.
-        let others = engines.filter { !$0.hasPrefix("builtin/") }
+        let others = engines.filter { !EngineRef.isOwn($0) }
         if !others.isEmpty { lines.append(L("Hand tasks over to other plug-ins' engines: \(others.joinedAsList())")) }
         if storage { lines.append(L("Store data")) }
         return lines.isEmpty ? L("None") : lines.joined(separator: "\n")

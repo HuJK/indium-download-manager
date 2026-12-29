@@ -20,5 +20,10 @@
       "title": "Kad",
       "description": "不靠伺服器找來源。下一次啟動引擎時生效。"
     }
+  },
+  "taskInfo": {
+    "connection": {
+      "title": "連線"
+    }
   }
 }

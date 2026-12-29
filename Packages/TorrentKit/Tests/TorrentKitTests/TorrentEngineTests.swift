@@ -1098,6 +1098,61 @@ final class TorrentEngineTests: XCTestCase {
         try await waitUntil("listening on the new port") { client.engine.listenPort == free }
     }
 
+    /// What a task's page shows of a torrent and does to it, by the interface every engine has.
+    func testTheTasksPage() async throws {
+        let client = try makeClient(), coordinator = TaskCoordinator(store: client.store, layout: client.layout)
+        coordinator.register(client.engine)
+        let files = ["a.bin": 70_000, "b.bin": 90_000, "c.bin": 50_000]
+        let content = try makeContent(name: "Album", files: files), seeder = try await startSeeder(content: content)
+        let id = try await client.add(torrent: seeder.torrentData), folder = client.layout.downloadsRoot.appendingPathComponent("Album", isDirectory: true)
+        client.engine.connectPeer(id, host: "127.0.0.1", port: seeder.port)
+        try await waitUntil("it seeds") { client.store.task(id)?.state == .seeding }
+        let says = try XCTUnwrap(client.store.liveProgress[id])
+        XCTAssertEqual(says.info["magnet"]?.stringValue?.hasPrefix("magnet:?xt=urn:bt"), true, "\(says.info)")
+        XCTAssertEqual(Set(says.info.keys), ["state", "error", "peers", "uploaded", "ratio", "magnet"])
+        XCTAssertNotNil(says.uploadRate)
+
+        // A file once more while it seeds: only that one, and the task is not done meanwhile.
+        let b = try XCTUnwrap(client.store.task(id)?.entries.first { $0.name == "b.bin" })
+        XCTAssertTrue(coordinator.canFetchAgain([b.id], of: id))
+        coordinator.fetchAgain([b.id], of: id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("b.bin").path))
+        XCTAssertNotEqual(client.store.task(id)?.state, .seeding)
+        client.engine.connectPeer(id, host: "127.0.0.1", port: seeder.port)
+        try await waitUntil("it is here again") { client.store.task(id)?.state == .seeding }
+        try assertSameFiles(files, source: content, copy: folder)
+        XCTAssertNil(client.store.task(id)?.filesAgain)
+
+        // No more seeding: the task says so, and what is worth knowing of it stays.
+        coordinator.stopSeeding(id)
+        XCTAssertEqual(client.store.task(id)?.state, .completed)
+        XCTAssertEqual(client.store.task(id)?.descriptor?.options["seeding"], .string("off"))
+        XCTAssertNil(client.store.liveProgress[id])
+        XCTAssertEqual(client.store.task(id)?.info?["magnet"], says.info["magnet"])
+        try await waitUntil("it has left") { !client.engine.isInSession(id) }
+
+        // A file of a task that is over.
+        try await sleep(0.5)
+        coordinator.fetchAgain([b.id], of: id)
+        try await waitUntil("it is asked for") { client.engine.isInSession(id) }
+        client.engine.connectPeer(id, host: "127.0.0.1", port: seeder.port)
+        try await waitUntil("it is here a third time") { client.store.task(id)?.state == .completed }
+        try assertSameFiles(files, source: content, copy: folder)
+
+        // And seeding after all, whatever the settings say.
+        var options = client.engine.options
+        options.seedingEnabled = false
+        client.engine.apply(options)
+        try await sleep(0.5)
+        coordinator.update(id, .options(["seeding": .string("default")]))
+        try await sleep(0.3)
+        XCTAssertEqual(client.store.task(id)?.state, .completed, "the settings say no")
+        coordinator.update(id, .options(["seeding": .string("on")]))
+        try await waitUntil("it seeds again") { client.store.task(id)?.state == .seeding }
+        coordinator.update(id, .options(["seeding": .string("off")]))
+        try await waitUntil("and stops") { client.store.task(id)?.state == .completed }
+    }
+
     /// A task does not say that it is done before libtorrent has looked at all of it. (Asked of each a moment later than how much came.)
     func testNothingIsCompletedBeforeItIsRight() async throws {
         let client = try makeClient()

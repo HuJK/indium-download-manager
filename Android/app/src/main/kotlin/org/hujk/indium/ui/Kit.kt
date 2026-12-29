@@ -244,7 +244,8 @@ fun LazySectionScope.link(title: String, value: String? = null, symbol: String? 
     Symbol("chevron.forward", tint = colors.tertiaryLabel, size = 16.dp)
 }
 
-fun LazySectionScope.toggle(title: String, isOn: Boolean, detail: String? = null, isEnabled: Boolean = true, onChange: (Boolean) -> Unit) = row(isEnabled = isEnabled) {
+fun LazySectionScope.toggle(title: String, isOn: Boolean, detail: String? = null, isEnabled: Boolean = true, symbol: String? = null, onChange: (Boolean) -> Unit) = row(isEnabled = isEnabled) {
+    symbol?.let { Symbol(it, tint = tint("accent")) }
     Column(Modifier.weight(1f)) {
         Text(title)
         detail?.let { Caption(it) }
@@ -262,9 +263,10 @@ fun Toggle(says: String, isOn: Boolean, isEnabled: Boolean = true, onChange: (Bo
 }, enabled = isEnabled)
 
 /** One of several, in a menu. */
-fun <T> LazySectionScope.pick(title: String, choices: List<Pair<T, String>>, chosen: T, isEnabled: Boolean = true, onPick: (T) -> Unit) = item(null) { space ->
+fun <T> LazySectionScope.pick(title: String, choices: List<Pair<T, String>>, chosen: T, isEnabled: Boolean = true, symbol: String? = null, onPick: (T) -> Unit) = item(null) { space ->
     var isOpen by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clickable(isEnabled) { isOpen = true }.heightIn(min = 44.dp).padding(space), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        symbol?.let { Symbol(it, tint = tint("accent")) }
         Text(title, Modifier.weight(1f))
         Text(choices.firstOrNull { it.first == chosen }?.second ?: "", Modifier.widthIn(max = 220.dp), color = colors.secondaryLabel, align = TextAlign.End, lines = 2)
         Box {

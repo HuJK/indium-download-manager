@@ -159,8 +159,8 @@ public final class PluginDaemonEngine: ForegroundOnlyEngine {
     public func start(_ message: EngineStart) {
         guard store.task(message.taskID) != nil else { return }
         desk?.receive(message)
-        guard isForeground else { return message.done ? () : EngineOps.set(message.taskID, .needsForeground, store) }
-        if message.done { woken.insert(message.taskID) } else {
+        guard isForeground else { return message.idle ? () : EngineOps.set(message.taskID, .needsForeground, store) }
+        if message.idle { woken.insert(message.taskID) } else {
             woken.remove(message.taskID)
             host?.engine(message.taskID, state: .running)
         }
@@ -190,7 +190,7 @@ public final class PluginDaemonEngine: ForegroundOnlyEngine {
             self.dispatch(run, id, "engine.start", ["begin": .object(begin)])
         }
     }
-    /// Those that are done, and the program has them only to hear what the user did.
+    /// Those that do not run, and the program has them only to hear what the user did.
     private var woken: Set<UUID> = []
     /// Where the running tasks are for the program.
     private var taken: [UUID: [String: JSHostValue]] = [:]
@@ -348,7 +348,7 @@ public final class PluginDaemonEngine: ForegroundOnlyEngine {
         run.program.call(method, params, patience: method == "engine.start" ? nil : timeout) { [weak self] result in
             guard let self, self.run === run, self.active.contains(id) else { return }
             guard case .failure(let error) = result else {
-                if method == "engine.update", self.woken.contains(id), self.store.task(id)?.state == .completed {
+                if method == "engine.update", self.woken.contains(id), self.store.task(id)?.isIdle == true {
                     self.active.remove(id)
                     self.woken.remove(id)
                     EngineOps.sleeps(id, self.store, self.coordinator)

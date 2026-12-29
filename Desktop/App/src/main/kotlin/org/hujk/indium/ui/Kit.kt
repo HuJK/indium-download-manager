@@ -234,8 +234,11 @@ fun Group(title: String? = null, note: String? = null, noteColor: Color = Colors
 
 /** "name: something". */
 @Composable
-fun FormRow(title: String, content: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-    Text(title)
+fun FormRow(title: String, symbol: String? = null, content: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+    if (symbol == null) Text(title) else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Symbol(symbol, tint = Colors.accent)
+        Text(title)
+    }
     Row(Modifier.weight(1f), Arrangement.End, Alignment.CenterVertically, content)
 }
 

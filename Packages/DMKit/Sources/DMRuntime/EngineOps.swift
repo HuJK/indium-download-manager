@@ -220,16 +220,18 @@ package enum EngineOps {
         return .app
     }
 
-    /// The `start` for a program that is only to hear what the user did to a task that is done: nil where that is nothing for it.
+    /// The `start` for a program that is only to hear what the user did to a task that does not run: nil where that is nothing for it.
     @MainActor
     package static func wake(_ taskID: UUID, for message: EngineUpdate, _ store: TaskStore, _ coordinator: TaskCoordinator?) -> EngineStart? {
+        guard let coordinator, let task = store.task(taskID) else { return nil }
         switch message {
-        case .options, .action: break
-        case .descriptor, .leftOut, .renamed, .again: return nil
+        case .action where task.isIdle: break
+        // One that may go on reads them then.
+        case .options where task.state == .completed: break
+        default: return nil
         }
-        guard let coordinator, let task = store.task(taskID), task.state == .completed else { return nil }
         var start = coordinator.startMessage(for: task)
-        start.done = true
+        start.idle = true
         try? FileManager.default.createDirectory(at: start.folder, withIntermediateDirectories: true)
         return start
     }
@@ -292,7 +294,7 @@ package enum EngineOps {
             "pages": seat?.pages ?? .array([]),
             "priority": JSHostValue(json: WantedFile.json(message.wanted)) ?? .array([]),
             "choose": .bool(message.choose),
-            "done": .bool(message.done),
+            "idle": .bool(message.idle),
             "again": .array(message.again.map { .string($0) }),
             "file": message.file.flatMap { file in seat.map { $0.give(file) } } ?? .null,
         ].merging(naming(of: task)) { $1 }

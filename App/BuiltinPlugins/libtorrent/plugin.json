@@ -27,19 +27,27 @@
     { "name": "natpmp", "title": "Ask the router to open the port (NAT-PMP)", "type": "boolean", "value": true }
   ],
   "taskOptions": [
-    { "name": "downloadLimit", "title": "Download limit for this task (KB/s)", "type": "number",
+    { "name": "downloadLimit", "title": "Download limit for this task (KB/s)", "type": "number", "icon": "arrow.down.circle", "min": 0, "step": 1,
       "description": "0 or empty = only the overall limit applies." },
-    { "name": "uploadLimit", "title": "Upload limit for this task (KB/s)", "type": "number",
+    { "name": "uploadLimit", "title": "Upload limit for this task (KB/s)", "type": "number", "icon": "arrow.up.circle", "min": 0, "step": 1,
       "description": "0 or empty = only the overall limit applies." },
-    { "name": "sequential", "title": "Download in order (watch while downloading)", "type": "boolean", "value": false,
+    { "name": "sequential", "title": "Download in order (watch while downloading)", "type": "boolean", "value": false, "icon": "list.bullet.below.rectangle",
       "description": "Slower than the usual order." },
-    { "name": "seeding", "title": "When done", "type": "select", "value": "default",
+    { "name": "seeding", "title": "When done", "type": "select", "value": "default", "icon": "arrow.up.arrow.down", "always": true,
       "options": [
         { "label": "Follow settings", "value": "default" },
         { "label": "Keep seeding", "value": "on" },
         { "label": "Stop seeding", "value": "off" }
       ] },
-    { "name": "trackers", "title": "Add trackers", "type": "string",
+    { "name": "trackers", "title": "Add trackers", "type": "string", "icon": "globe",
       "description": "http, https or udp addresses, separated by spaces, commas or new lines." }
+  ],
+  "taskInfo": [
+    { "name": "state", "title": "libtorrent", "type": "string" },
+    { "name": "error", "title": "Error", "type": "string" },
+    { "name": "peers", "title": "Connections", "type": "string" },
+    { "name": "uploaded", "title": "Uploaded", "type": "number", "format": "bytes" },
+    { "name": "ratio", "title": "Share Ratio", "type": "number", "format": "ratio", "always": true },
+    { "name": "magnet", "title": "Magnet Link", "type": "link", "always": true }
   ]
 }

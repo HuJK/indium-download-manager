@@ -2,11 +2,9 @@ import DMCore
 import DMRuntime
 import DMWeb
 import Foundation
-#if HAS_BITTORRENT
-import TorrentKit
-#endif
+import Observation
 
-/// What a task's page has besides its files (App/UI/TaskDetailView.swift, RecordingSection.swift).
+/// What a task's page has besides its files (App/UI/TaskDetailView.swift).
 @MainActor
 extension RowsProgram {
     /// Above the files: what the user has to do.
@@ -23,87 +21,49 @@ extension RowsProgram {
         }
         // What its program asks; shown by itself while this page is open.
         if let prompt = task.prompts?.first {
-            // Not an engine of the app's own.
-            let asker = prompt.plugin.hasPrefix("builtin/") ? nil : L("Asked by the plug-in \"\(model.plugins.plugin(prompt.plugin)?.manifest.name ?? prompt.plugin)\"")
-            all.append(Group(L("Needs You"), note: [prompt.message, asker].compactMap { $0 }.joined(separator: "\n")) { Row.button(prompt.title, "questionmark.bubble") { self.model.pluginService.desk.present(task.id) } })
+            all.append(Group(L("Needs You"), note: [prompt.message, model.asker(of: prompt)].compactMap { $0 }.joined(separator: "\n")) { Row.button(prompt.title, "questionmark.bubble") { self.model.pluginService.desk.present(task.id) } })
         }
         return all
     }
 
-    /// What the task's engine declares; changes go to it as an update, and are kept for its next start.
-    func options(of task: DownloadTask, showsDetails: Bool, onDetails: @escaping () -> Void) -> [Group] {
-        guard let plugin = model.plugins.plugin(task.engine.id) else { return [] }
-        return FieldGroups(fields: plugin.manifest.fields(.taskOptions), values: task.descriptor?.options ?? [:], showsDetails: showsDetails, onDetails: onDetails) { field, value in
-            self.model.coordinator.update(task.id, .options([field.name: value]))
-        }.groups
+    /// How far it is, with a button for the task's own fields: the engine declares them, and what the user does goes to it at once.
+    func progress(of task: DownloadTask) -> Group {
+        Group {
+            Row.card(model.stateText(of: task), key: "progress", detail: [model.amountText(of: task), model.rateText([task])].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " \u{00B7} "),
+                     buttons: model.options(of: task).isEmpty ? [] : [Action(L("Task Options"), "gearshape") { self.openOptions(of: task.id) }]).with { $0.fraction = task.state == .completed ? nil : task.fractionCompleted }
+        }
     }
 
-    /// Speeds, peers, share ratio, seeding, and the magnet link (App/UI/TorrentSection.swift).
-    func torrent(_ task: DownloadTask) -> Group? {
-        #if HAS_BITTORRENT
-        guard task.engine.id == EngineRef.libtorrent.id, let engine = model.torrentEngine else { return nil }
-        func describe(_ status: TorrentStatus) -> String {
-            let state = switch status.state {
-            case .checkingFiles, .checkingResumeData: L("Checking files")
-            case .downloadingMetadata: L("Getting torrent info")
-            case .downloading: L("Downloading")
-            case .finished: L("Selected files finished")
-            case .seeding: L("Seeding")
+    private func openOptions(of id: UUID) {
+        let folds = Folds()
+        places.open(FormPage { [unowned self] in
+            guard let task = model.store.task(id) else { return Form(L("Task Options")) }
+            let all = model.options(of: task), off = Set(all.filter { !$0.isEnabled }.map(\.field.name))
+            return Form(L("Task Options")).with { form in
+                form.groups = FieldGroups(fields: all.map(\.field), values: task.descriptor?.options ?? [:], disabled: off, showsDetails: folds.isOpen, onDetails: { folds.isOpen.toggle() }) { field, value in
+                    self.model.use(field, value, of: id)
+                }.groups
             }
-            return status.isPaused ? L("\(state) (paused)") : state
-        }
-        return Group("BitTorrent") {
-            if let status = engine.torrentStatus(for: task.id) {
-                Row.fact("libtorrent", describe(status))
-                status.error.map { Row.note($0, color: "red") }
-            }
-            if let stats = engine.stats[task.id] {
-                Row.fact(L("Download Speed"), Bytes.rate(stats.downloadRate))
-                Row.fact(L("Upload Speed"), Bytes.rate(stats.uploadRate))
-                Row.fact(L("Connections"), L("Peers: \(stats.peers) (seeds: \(stats.seeds))"))
-                Row.fact(L("Uploaded"), Bytes.string(stats.uploadedBytes))
-                Row.fact(L("Share Ratio"), stats.shareRatio.formatted(.number.precision(.fractionLength(2))))
-            }
-            if task.state == .seeding { Row.button(L("Stop Seeding"), "stop.circle") { self.model.stopSeeding(task.id) } } else if task.state == .completed {
-                Row.button(L("Resume Seeding"), "arrow.up.circle") { self.model.startSeeding(task.id) }
-            }
-            engine.magnetLink(for: task.id).map(magnetRow)
-        }
-        #else
-        return nil
-        #endif
+        }, .here)
     }
 
-    /// A page that is recorded, or was.
-    func recording(_ task: DownloadTask) -> Group? {
-        guard task.engine.id == EngineRef.webMSE.id else { return nil }
-        let recordings = model.recordings
-        if let session = recordings.session(task.id) {
-            return Group(L("Recording")) {
-                Row.fact(session.duration > 0 ? L("Progress") : L("Recorded"), session.duration > 0 ? "\(RecordingRange.time(session.recorded)) / \(RecordingRange.time(session.duration))" : RecordingRange.time(session.recorded))
-                Row.button(L("Open Page"), "play.rectangle") { self.show(session, task.title) }
-                if session.missing.isEmpty { Row.button(L("Stop Here and Save as Video"), "stop.circle") { recordings.finish(task.id) } } else {
-                    session.missing.map { Row.fact(L("Missing"), RecordingEngine.time($0)) }
-                    Row.button(L("Try Again"), "arrow.clockwise") { self.model.resume(task.id) }
-                    Row.button(L("Save Anyway"), "square.and.arrow.down") { recordings.finish(task.id) }
-                }
-            }
-        }
-        if recordings.isSaving(task.id) { return Group(L("Recording")) { Row.note(L("Saving as video...")).with { $0.isBusy = true } } }
-        guard recordings.hasLeft(task.id) else { return nil }
-        return Group(L("Recording"), note: task.entries.first?.error) { Row.button(L("Save What Was Received as Video"), "square.and.arrow.down") { recordings.finish(task.id) } }
+    /// What its engine gives to copy or to share.
+    func links(of task: DownloadTask) -> Group? {
+        let links = model.links(of: task)
+        return links.isEmpty ? nil : Group { links.map { linkRow($0.title, $0.link) } }
     }
 
-    /// The recorded page, as it was in the browser. For debugging: the user is told what can break the task.
-    private func show(_ session: RecordingSession, _ title: String) {
-        places.open(FormPage(gone: { session.park() }) {
-            Form(title, bar: [Action(L("Report a Problem"), "exclamationmark.bubble") { self.model.platform.open(URL(string: "https://github.com/HuJK/indium-download-manager/issues")!) }]).with {
-                $0.web = WebPart(page: session.page.web.flatMap(self.viewID))
+    /// The page an engine works with. For debugging: the user is told what can break the task.
+    func show(_ shown: EnginePage) {
+        places.open(FormPage(gone: shown.gone) {
+            Form(shown.title, bar: [Action(L("Report a Problem"), "exclamationmark.bubble") { self.model.platform.open(URL(string: "https://github.com/HuJK/indium-download-manager/issues")!) }]).with {
+                $0.web = WebPart(page: shown.page.web.flatMap(self.viewID))
             }
         }, .window)
-        Task {
-            _ = await ask(L("This is the player the engine downloads the video with. You can close this screen at any time; the download goes on.\n\nTake care that the web page inside does not change to another one, for example through a link or its previous page: the player would be gone and the download broken.\n\nIf the video has stopped and does not go on by itself, press Play here and the download goes on. Please also report what happened."),
-                                       title: L("For Debugging"), buttons: [(L("OK"), true)], over: session.page.web)
-        }
+        Task { _ = await ask(shown.note, title: shown.about, buttons: [(L("OK"), true)], over: shown.page.web) }
     }
 }
+
+/// Whether all of the fields are shown.
+@MainActor @Observable
+private final class Folds { var isOpen = false }

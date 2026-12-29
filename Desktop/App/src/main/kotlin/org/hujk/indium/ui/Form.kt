@@ -215,13 +215,14 @@ private fun FormLineRow(row: FormLine, deeds: Deeds, move: ((Int) -> Unit)?, foc
             Symbol("chevron.forward", size = 12.dp, tint = Colors.third)
         }
         "toggle" -> Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = edge, vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            row.symbol?.let { Symbol(it, tint = Colors.accent) }
             Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
                 Text(row.title)
                 row.detail?.let { Caption(it) }
             }
             SmallSwitch(row.on, enabled) { deeds.act(row.act, it) }
         }
-        "pick" -> FormRow(row.title) {
+        "pick" -> FormRow(row.title, row.symbol) {
             val shown = row.choices.firstOrNull { it.id == row.value }?.title.orEmpty()
             if (enabled) Chooser(shown) { row.choices.map { MenuEntry(it.title, isOn = it.id == row.value) { deeds.act(row.act, it.id) } } } else Text(shown, color = Colors.second)
         }
@@ -246,7 +247,8 @@ private fun FieldRow(row: FormLine, deeds: Deeds, focus: FocusRequester?) {
     val hint = row.hint.ifEmpty { row.says }
     Column(Modifier.fillMaxWidth().padding(10.dp), Arrangement.spacedBy(5.dp)) {
         row.detail?.let { Caption(it) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            row.symbol?.let { Symbol(it, tint = Colors.accent) }
             Field(row.value.orEmpty(), row.detail ?: row.title.ifEmpty { hint }, Modifier.weight(1f), hint, lines = lines, focus = focus, isSecret = row.secret, isCode = row.code, enabled = !row.disabled) { deeds.act(row.act, it) }
             for (button in row.buttons) ActionButton(button, deeds)
         }

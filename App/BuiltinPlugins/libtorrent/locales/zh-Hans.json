@@ -66,5 +66,22 @@
       "title": "添加 tracker",
       "description": "http、https 或 udp 地址，用空格、逗号或换行分隔。"
     }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "错误"
+    },
+    "peers": {
+      "title": "连接"
+    },
+    "uploaded": {
+      "title": "已上传"
+    },
+    "ratio": {
+      "title": "分享率"
+    },
+    "magnet": {
+      "title": "磁力链接"
+    }
   }
 }

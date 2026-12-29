@@ -66,5 +66,22 @@
       "title": "Ajouter des trackers",
       "description": "Adresses http, https ou udp, séparées par des espaces, des virgules ou des retours à la ligne."
     }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "Erreur"
+    },
+    "peers": {
+      "title": "Connexions"
+    },
+    "uploaded": {
+      "title": "Envoyé"
+    },
+    "ratio": {
+      "title": "Ratio de partage"
+    },
+    "magnet": {
+      "title": "Lien magnet"
+    }
   }
 }

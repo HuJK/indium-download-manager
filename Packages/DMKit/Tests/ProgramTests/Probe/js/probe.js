@@ -45,7 +45,7 @@ const scenarios = {
       t.progress({ stage: 'make', fraction: 0.5, uploadRate: 5, phase: `heard ${i}` });
       heard.push(change(await event));
     }
-    return { heard, done: start.done, again: start.again };
+    return { heard, idle: start.idle, again: start.again };
   },
 
   folder: async (t) => {
@@ -254,7 +254,7 @@ indium.engine.onAdd(async (offer, options) => {
     default: return true;
   }
 });
-indium.engine.onStart((start) => { if (!start.done) run(start); });
+indium.engine.onStart((start) => { if (!start.idle) run(start); });
 indium.engine.onUpdate((event) => {
   if (event.action) indium.storage.set('action', event.action);
   came(event.task, 'update', event);

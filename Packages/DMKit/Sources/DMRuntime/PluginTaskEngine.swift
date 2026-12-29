@@ -27,7 +27,7 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
         var program: (any Program)!
         var seat: ProgramSeat?
         init(_ calls: ProgramCalls) { self.calls = calls }
-        /// Started for a task that is done, to hear what the user did.
+        /// Started for a task that does not run, to hear what the user did.
         var isWoken = false
 
         @MainActor func end(after grace: TimeInterval = 0) {
@@ -89,11 +89,11 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
     public func start(_ message: EngineStart) {
         guard store.task(message.taskID) != nil else { return }
         desk?.receive(message)
-        guard isForeground else { return message.done ? () : EngineOps.set(message.taskID, .needsForeground, store) }
-        if !message.done { host?.engine(message.taskID, state: .running) }
+        guard isForeground else { return message.idle ? () : EngineOps.set(message.taskID, .needsForeground, store) }
+        if !message.idle { host?.engine(message.taskID, state: .running) }
         let id = message.taskID
         let run = runs[id] ?? makeRun(id, folder: message.folder)
-        run.isWoken = message.done
+        run.isWoken = message.idle
         run.seat?.folder = { [weak self] in self?.store.task(id).flatMap { self?.coordinator?.folder(for: $0) } }
         places.set(id, rules: message.descriptor.firewall)
         run.program.call("engine.starts", [:], patience: timeout) { [weak self] result in
@@ -207,7 +207,7 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
             guard let self, self.runs[taskID] === run else { return }
             guard case .failure(let error) = result else {
                 // It heard what it was started for, and nothing came of it that goes on.
-                if run.isWoken, method == "engine.update", self.store.task(taskID)?.state == .completed { self.endRun(taskID) }
+                if run.isWoken, method == "engine.update", self.store.task(taskID)?.isIdle == true { self.endRun(taskID) }
                 return
             }
             self.context().logger(.error, "\(method) failed: \(error.localizedDescription)")

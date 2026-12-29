@@ -169,7 +169,7 @@ func called(id any, method string, p object) {
 	case "engine.start":
 		begin := obj(p["begin"])
 		go answer(func() any {
-			if begin["done"] == true {
+			if begin["idle"] == true {
 				return nil
 			}
 			value := scenario(host(obj(items(obj(begin["descriptor"])["requests"])[0])["url"]), begin)
@@ -299,7 +299,7 @@ func scenario(name string, begin object) any {
 			}
 			heard = append(heard, text)
 		}
-		return object{"heard": heard, "done": begin["done"], "again": begin["again"]}
+		return object{"heard": heard, "idle": begin["idle"], "again": begin["again"]}
 	case "folder":
 		at := func(path string) string { return filepath.Join(str(begin["folder"]), path) }
 		check(os.MkdirAll(at("sub"), 0o755))

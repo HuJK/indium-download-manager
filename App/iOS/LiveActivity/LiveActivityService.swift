@@ -50,7 +50,7 @@ final class LiveActivityService {
         return .init(activeCount: running.tasks.count, waitingCount: running.waiting, receivedBytes: totals.receivedBytes,
                      expectedBytes: totals.expectedBytes, title: running.tasks.first?.title ?? L("Queued"),
                      needsForegroundCount: coordinator.foregroundOnlyWork.count,
-                     needsUserCount: needsUser.count, outcome: nil)
+                     needsUserCount: needsUser.count, outcome: nil, fraction: totals.fractionCompleted)
     }
 
     func refresh() {
@@ -110,7 +110,7 @@ final class LiveActivityService {
         let final = DownloadsActivityAttributes.ContentState(
             activeCount: 0, waitingCount: 0, receivedBytes: totals.receivedBytes, expectedBytes: totals.expectedBytes,
             title: about?.title ?? "",
-            needsForegroundCount: 0, needsUserCount: 0, outcome: outcome)
+            needsForegroundCount: 0, needsUserCount: 0, outcome: outcome, fraction: totals.fractionCompleted)
         // Something for the user to come back for stays on the Lock Screen until they do.
         let stays = outcome != .completed && !coordinator.isInForeground
         if stays { left = activity }

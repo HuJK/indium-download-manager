@@ -41,9 +41,9 @@ public struct EngineStart: Sendable {
     public var file: PickedFile?
     /// The user wants to choose from the files, and has not seen the list: the engine asks once it has it.
     public var choose = false
-    /// The task is done already: the user used one of its fields (`whenDone`), and the `update` that says so comes next. Its state
-    /// stays what it is until the engine reports another.
-    public var done = false
+    /// The task does not run (`DownloadTask.isIdle`), and this does not make it: the user used one of its fields that are always there
+    /// (`always`), and the `update` that says so comes next. Its state stays what it is until the engine reports another.
+    public var idle = false
     /// Files that are to be fetched once more, by their paths: they are gone, whatever `savedState` says.
     public var again: [String] = []
 
@@ -259,6 +259,8 @@ extension DownloadEngine {
         case .background: break // foreground-only engines hear about it through ForegroundOnlyEngine
         }
     }
+
+    @MainActor public func endSeeding(_ taskID: UUID) { stop(taskID, reason: .pause, deadline: Date().addingTimeInterval(5)) }
 
     @MainActor public func transferEvent(_ taskID: UUID, _ event: TransferEvent) {}
 

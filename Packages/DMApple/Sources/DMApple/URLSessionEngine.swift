@@ -152,7 +152,7 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
     }
 
     /// Files are placed under the names the store has at the end.
-    @MainActor public var changesUnfinished: Bool { true }
+    @MainActor public var handles: Set<EngineAbility> { [.leaveOut, .rename, .again] }
 
     @MainActor public func rename(_ taskID: UUID, _ entryID: UUID, to path: String) -> FileChange { .app }
 

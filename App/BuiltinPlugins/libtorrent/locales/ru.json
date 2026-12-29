@@ -66,5 +66,22 @@
       "title": "Добавить трекеры",
       "description": "Адреса http, https или udp через пробел, запятую или с новой строки."
     }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "Ошибка"
+    },
+    "peers": {
+      "title": "Соединения"
+    },
+    "uploaded": {
+      "title": "Отдано"
+    },
+    "ratio": {
+      "title": "Рейтинг раздачи"
+    },
+    "magnet": {
+      "title": "Magnet-ссылка"
+    }
   }
 }

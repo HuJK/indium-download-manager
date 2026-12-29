@@ -20,6 +20,8 @@ public protocol DownloadEngine: AnyObject {
     @MainActor func start(_ message: EngineStart)
     @MainActor func update(_ taskID: UUID, _ message: EngineUpdate)
     @MainActor func stop(_ taskID: UUID, reason: EngineStopReason, deadline: Date)
+    /// The user has had enough of a task that only gives to others (`seeding`); it is done then.
+    @MainActor func endSeeding(_ taskID: UUID)
     @MainActor func transferEvent(_ taskID: UUID, _ event: TransferEvent)
     /// How a subtask of the task goes.
     @MainActor func subtaskEvent(_ taskID: UUID, _ event: SubtaskEvent)

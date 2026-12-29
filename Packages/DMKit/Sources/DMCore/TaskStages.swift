@@ -112,24 +112,27 @@ extension DownloadTask {
         }
     }
 
+    /// Nobody works on it, and nobody is about to.
+    public var isIdle: Bool { [.completed, .paused, .failed].contains(state) }
+
     /// The fields the user can use now, as they are now: all of them while the task is not done, then those that say so
-    /// (`whenDone`). A button does nothing for a program that does not run.
+    /// (`always`). A button needs a program that runs, or says that it does not.
     public func usable(_ declared: [PluginField]) -> [(field: PluginField, isEnabled: Bool)] {
-        let isDone = [.completed, .failed].contains(state), runs = [.downloading, .seeding, .needsUser].contains(state)
-        return declared.compactMap { field in
-            let now = fieldStates?[field.name]
-            guard now?.shown != false, !isDone || field.whenDone == true else { return nil }
+        declared.compactMap { field in
+            let now = fieldStates?[field.name], isAlways = field.always == true
+            guard now?.shown != false, state != .completed || isAlways else { return nil }
             var field = field
             if let title = now?.title { field.title = title }
-            return (field, now?.enabled != false && (field.kind != .action || runs || isDone))
+            return (field, now?.enabled != false && (field.kind != .action || isAlways || [.downloading, .seeding, .needsUser].contains(state)))
         }
     }
 
     /// The values its engine reported for these fields (`taskInfo`), in their order.
-    public func info(_ declared: [PluginField]) -> [(field: PluginField, value: JSONValue)] {
-        let isDone = [.completed, .failed].contains(state)
+    /// - Parameter live: what it says now (`TaskStore.liveProgress`).
+    public func info(_ declared: [PluginField], live: EngineProgress?) -> [(field: PluginField, value: JSONValue)] {
+        let known = live.map(\.info).flatMap { $0.isEmpty ? nil : $0 } ?? info
         return declared.compactMap { field in
-            guard !isDone || field.whenDone == true, let value = info?[field.name], value != .null, value != .string("") else { return nil }
+            guard !isIdle || field.always == true, let value = known?[field.name], value != .null, value != .string("") else { return nil }
             return (field, value)
         }
     }

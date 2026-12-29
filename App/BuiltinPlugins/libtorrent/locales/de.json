@@ -66,5 +66,22 @@
       "title": "Tracker hinzufügen",
       "description": "http-, https- oder udp-Adressen, getrennt durch Leerzeichen, Kommas oder Zeilenumbrüche."
     }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "Fehler"
+    },
+    "peers": {
+      "title": "Verbindungen"
+    },
+    "uploaded": {
+      "title": "Hochgeladen"
+    },
+    "ratio": {
+      "title": "Share-Ratio"
+    },
+    "magnet": {
+      "title": "Magnet-Link"
+    }
   }
 }

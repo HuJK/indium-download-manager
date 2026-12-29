@@ -459,7 +459,7 @@ final class ProgramTests: XCTestCase {
         }
         value = try await ending(id)
         XCTAssertEqual(value.engineState, .object(["heard": .array(["action save", "leftOut a.txt", "renamed a b", "again a.txt"].map { .string($0) }),
-                                                   "done": .bool(false), "again": .array([])]))
+                                                   "idle": .bool(false), "again": .array([])]))
         XCTAssertNil(value.stageProgress)
         XCTAssertNil(value.goesOnElsewhere)
 
@@ -673,7 +673,7 @@ final class ProgramTests: XCTestCase {
         try Data("""
         { "id": "probe", "name": "Probe", "version": "1", "type": "\(kind.isDaemon ? "daemon" : "task")", "language": "zh-Hant",
           "settings": [{ "name": "server", "title": "Server", "type": "string" }, { "name": "word", "title": "Word", "type": "string", "value": "one" }, { "name": "key", "title": "Key", "type": "secret" }],
-          "taskOptions": [{ "name": "depth", "title": "Depth", "type": "number", "step": 1 }, { "name": "save", "title": "Save", "type": "action", "whenDone": true }],
+          "taskOptions": [{ "name": "depth", "title": "Depth", "type": "number", "step": 1 }, { "name": "save", "title": "Save", "type": "action", "always": true }],
           "\(kind.isDaemon ? "runtime" : "engine")": { \(environment.fields), \(area)\(kind.isDaemon ? #", "browser": { "toolbar": [{ "id": "go" }] }"# : "") } }
         """.utf8).write(to: folder.appendingPathComponent("plugin.json"))
         plugin = try registry.install(from: folder, namespace: "local")

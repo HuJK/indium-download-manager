@@ -25,7 +25,7 @@ struct TaskLine: Encodable {
         id = task.id.uuidString
         title = task.title
         state = task.state.rawValue
-        stateText = task.state.label
+        stateText = model.stateText(of: task)
         // How large it is, or how much of it is there while nobody knows.
         bytes = task.expectedBytes ?? task.receivedBytes
         size = Bytes.string(bytes)
@@ -34,25 +34,10 @@ struct TaskLine: Encodable {
         (engine, background) = (task.engine.displayName, task.engine.backgroundCapable)
         isFolder = task.kind == .folder
         fraction = task.state == .completed ? nil : task.fractionCompleted
-        rate = task.state == .downloading ? model.rateText([task]) ?? fraction?.formatted(.percent.precision(.fractionLength(0))) : nil
+        rate = task.state == .downloading ? model.rateText([task]) ?? fraction.map(AppModel.percent) : nil
         trouble = [.failed, .needsUser].contains(task.state) ? task.trouble : nil
         path = task.openURL(in: model.layout)?.nativePath
         (isActive, hasLink) = (task.isActive, task.source.originURL != nil)
-    }
-}
-
-extension TaskState {
-    var label: String {
-        switch self {
-        case .queued: L("Queued")
-        case .downloading: L("Downloading")
-        case .paused: L("Paused")
-        case .needsForeground: L("Paused - Needs the App Open")
-        case .seeding: L("Seeding")
-        case .completed: L("Done")
-        case .failed: L("Failed")
-        case .needsUser: L("Needs You")
-        }
     }
 }
 
@@ -138,7 +123,9 @@ struct FileLine: Encodable {
     var fraction: Double?
     /// Where it is, once there is something.
     var place: String?
-    var canChange, canPlay, isAll: Bool
+    var canChange, canDelete, canFetchAgain, canPlay, isAll: Bool
+    /// Whether the user wants it before the others; nil: that makes no difference.
+    var isFirst: Bool?
     /// What there is to know of it.
     var facts: [Fact]
 
@@ -146,7 +133,8 @@ struct FileLine: Encodable {
     init(_ item: TaskFiles.Item, of owner: UUID, _ model: AppModel) {
         (id, name, path, isFolder) = (item.id, item.name, item.path, item.isFolder)
         place = model.place(of: item, in: owner)?.nativePath
-        canChange = model.canChange(item, in: owner)
+        (canChange, canDelete, canFetchAgain) = (model.canChange(item, in: owner), model.canDelete(item, in: owner), model.canFetchAgain(item, in: owner))
+        isFirst = model.isFirst(item, in: owner)
         #if HAS_WEB
         canPlay = model.canPlay(item)
         #else
@@ -209,8 +197,8 @@ struct DetailsScreen: Encodable {
     var folder: String
     var folderTitle: String?
     var files: [FileLine]
-    var status: String
-    var phase, rate: String?
+    /// What its engine says of it.
+    var says: [Fact]
     var engine: String
     var background: Bool
     var facts: [Fact]
@@ -229,10 +217,8 @@ struct DetailsScreen: Encodable {
         folder = place.task == id ? place.folder : ""
         folderTitle = folder.split(separator: "/").last.map(String.init)
         files = (model.files(of: id)?.items(in: folder) ?? []).map { FileLine($0, of: id, model) }
-        status = it.state.label
-        phase = it.state == .downloading ? model.store.liveProgress[id]?.phase.flatMap { $0.isEmpty ? nil : $0 } : nil
-        rate = model.rateText([it])
         (engine, background) = (it.engine.displayName, it.engine.backgroundCapable)
+        says = model.facts(of: it).map { Fact($0.title, $0.value) }
         facts = [Fact(L("Type"), it.kind == .file ? L("File") : it.kind == .folder ? L("Folder") : L("Decided when done"))]
         if let plugin = it.source.pluginID { facts.append(Fact(L("From Plug-in"), model.plugins.plugin(plugin)?.manifest.name ?? plugin)) }
         if let origin = it.source.originURL { facts.append(Fact(L("From Address"), LinkText.text(of: origin))) }
@@ -240,8 +226,8 @@ struct DetailsScreen: Encodable {
         saveIn = it.canMove ? SavePlace(SaveSpot(outside: it.outside, directory: it.directory), model) : nil
         manager = it.managedBy.map { model.plugins.plugin($0)?.manifest.name ?? $0 }
         subtasks = model.store.subtasks(of: id).map { TaskLine($0, model) }
-        above = writer.write(bridge.groups(above: it))
-        below = writer.write([bridge.recording(it), bridge.torrent(it)].compactMap { $0 } + bridge.options(of: it, showsDetails: place.showsFields) { place.showsFields.toggle() })
+        above = writer.write(bridge.groups(above: it) + [bridge.progress(of: it)])
+        below = writer.write([bridge.links(of: it)].compactMap { $0 })
     }
 }
 

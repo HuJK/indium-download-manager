@@ -66,5 +66,22 @@
       "title": "Añadir trackers",
       "description": "Direcciones http, https o udp, separadas por espacios, comas o saltos de línea."
     }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "Error"
+    },
+    "peers": {
+      "title": "Conexiones"
+    },
+    "uploaded": {
+      "title": "Subido"
+    },
+    "ratio": {
+      "title": "Ratio de compartición"
+    },
+    "magnet": {
+      "title": "Enlace magnet"
+    }
   }
 }

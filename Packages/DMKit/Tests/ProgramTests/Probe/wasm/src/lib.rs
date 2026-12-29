@@ -216,7 +216,7 @@ async fn scenario(name: &str, begin: &Begin) -> Result<Option<Value>, Error> {
                 report::progress(task, &report::Amounts { stage: Some("make".into()), fraction: Some(0.5), received: None, upload_rate: Some(5), ..told(&format!("heard {i}")) });
                 heard.push(waited(event).await);
             }
-            json!({ "heard": heard, "done": begin.done, "again": begin.again })
+            json!({ "heard": heard, "idle": begin.idle, "again": begin.again })
         }
         "folder" => {
             let at = |path: &str| format!("{}/{path}", begin.folder);
@@ -498,7 +498,7 @@ impl Guest for Probe {
     }
 
     async fn start(begin: Begin) -> Result<(), Error> {
-        if begin.done {
+        if begin.idle {
             return Ok(());
         }
         if let Some(value) = scenario(host(&begin.descriptor.requests[0].url), &begin).await? {

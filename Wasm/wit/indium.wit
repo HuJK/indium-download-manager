@@ -550,8 +550,8 @@ interface engine {
     file: option<picked-file>,
     /// The user has not seen a list yet and wants to choose (`prompt.files`).
     choose: bool,
-    /// The task is done: the user used one of its fields that are there then, and `update` says which, next.
-    done: bool,
+    /// The task does not run, and is not to: the user used one of its fields that are always there, and `update` says which, next.
+    idle: bool,
     /// Files the user wants once more, by their paths, whatever `saved` says.
     again: list<string>,
     /// Where the task's folder is for this program: "/task", or "/tasks/<id>" for a daemon.

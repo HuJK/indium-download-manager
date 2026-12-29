@@ -55,7 +55,7 @@ extension Bridge {
         case "revealTasks": platform.reveal(tasks.compactMap { $0.openURL(in: model.layout) })
         case "pause": tasks.filter { $0.isActive && $0.state != .seeding }.forEach { model.pause($0.id) }
         case "resume": tasks.filter { [.paused, .failed, .needsForeground].contains($0.state) }.forEach { model.resume($0.id) }
-        case "stopSeeding": tasks.filter { $0.state == .seeding }.forEach { model.stopSeeding($0.id) }
+        case "stopSeeding": tasks.filter { $0.state == .seeding }.forEach { model.coordinator.stopSeeding($0.id) }
         case "pauseAll": model.store.tasks.filter(\.isActive).forEach { model.pause($0.id) }
         case "resumeAll": model.store.tasks.filter { $0.state == .paused }.forEach { model.resume($0.id) }
         case "copyLinks": platform.copy(tasks.compactMap(\.source.originURL).map(LinkText.text(of:)).joined(separator: "\n"), html: false)
@@ -87,6 +87,10 @@ extension Bridge {
         case "revealFile": if let owner, let item, let place = model.place(of: item, in: owner) { platform.reveal([place]) }
         case "play": if let owner, let item { model.player.play(item, of: owner) }
         case "renameFile": if let owner, let item { model.rename(item, to: text("name"), in: owner) }
+        case "fileFirst": if let owner, let item { model.setFirst(item, isOn("on"), in: owner) }
+        case "fetchAgain":
+            guard let owner, let item else { return }
+            shell.deletion = Deletion(title: L("Delete \"\(item.name)\" and download it again?"), button: L("Download Again")) { [model] in model.fetchAgain(item, in: owner) }
         case "deleteFile":
             guard let owner, let item else { return }
             shell.deletion = Deletion(title: L("Delete \"\(item.name)\"?"), button: model.isAll(item, of: owner) ? L("Remove Task and Files") : L("Delete")) { [model] in model.delete(item, in: owner) }

@@ -4,14 +4,10 @@ import DMCore
 import TorrentKit
 #endif
 
-// BitTorrent is in the full build only (HAS_BITTORRENT, see project.yml). The Store build keeps
-// the same entry points.
+// BitTorrent is in the full build only (HAS_BITTORRENT, see project.yml).
 
 #if HAS_BITTORRENT
 extension AppModel {
-    func stopSeeding(_ id: UUID) { torrentEngine?.stopSeeding(id) }
-    func startSeeding(_ id: UUID) { torrentEngine?.startSeeding(id) }
-
     /// The engine options the settings of the built-in plugin `builtin/libtorrent` make.
     static func torrentOptions(_ plugins: PluginRegistry) -> TorrentEngine.Options {
         TorrentEngine.Options(settings: plugins.settingValues(for: EngineRef.libtorrent.id))
@@ -32,11 +28,5 @@ extension AppModel {
             self.torrentEngine?.apply(Self.torrentOptions(self.plugins))
         }
     }
-}
-#else
-extension AppModel {
-    // No task can be seeding without BitTorrent.
-    func stopSeeding(_ id: UUID) {}
-    func startSeeding(_ id: UUID) {}
 }
 #endif
