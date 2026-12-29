@@ -460,6 +460,7 @@ func scenario(name string, begin object) any {
 			"real": try("/", "/mnt/a", "real", 0), "proc": try("proc", "/mnt/a", "proc", 0), "nowhere": code(syscall.Mount(str(work["id"]), "/not/there", "indium", 0, "")),
 			"first": try(work["id"], "/mnt/a b", "indium", syscall.MS_RELATIME), "same": try(work["id"], "/mnt/a b", "indium", 0), "second": try(work["id"], "/srv/b", "indium", syscall.MS_RDONLY),
 			"function": nameOf(ask("files.mount", object{"id": work["id"]}))}
+		check(syscall.Unmount("/mnt/a", 0)) // the proc
 		mounts, _ := os.ReadFile("/proc/mounts")
 		lines := list{}
 		for _, line := range strings.Split(string(mounts), "\n") {

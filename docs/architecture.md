@@ -190,7 +190,7 @@ Task 可以建立子任務，呼叫約定和 UI 邏輯「創建任務」相同�
   - `ProgramCalls.takesShortcuts = false` 把它們關掉；`ProgramTests` 的 `…WithoutShortcuts` 用同一套測試再跑一次。新的環境要兩種都過。
 - **掛載**是每個環境自己的事（`Program.mount`，不做就回 `NotSupportedError`）：JS 是 `indium.fs` 認得 `/mnt/<id>`（`ScriptMounts`）；
   WASM 是 `folders.rs` 把 `/mnt/<id>` 轉過去；Linux 是核心的 `mount(2)`，類型 `indium`，來源是 `id`：核心問 app（`ilx_set_handles`），app 查同一張表。
-  容器只能掛這一種、只能卸自己掛的。使用者收回時 `ilx_unmount_handle` 先讓那裡停用，再卸下（有檔案開著時核心不給卸）。
+  容器還能掛 Linux 准許的那些（`proc`、`tmpfs`、`devpts`、`cgroup2`、`overlay`），卸不掉 app 掛的。使用者收回時 `ilx_unmount_handle` 先讓那裡停用，再卸下（有檔案開著時核心不給卸）。
 - **使用者選的資料夾**（`prompt.folder`，`PickedFolders`）：直接用原本的，不複製，也不刪裡面的連結。記在 `Application Support/Indium/picked-folders.json`，
   用插件、任務、問題的 `id` 找；使用者在插件的設定頁收回。同一個問題不再問第二次。
 - 使用者選的檔案由 app 複製一份（原檔不動），建立任務時搬到 `Application Support/Indium/Picked/<任務 id>/`，任務完成或刪除時刪掉；取消就馬上刪。app 重開後 `start.file` 是同一份的新代號。
@@ -222,7 +222,7 @@ Task 可以建立子任務，呼叫約定和 UI 邏輯「創建任務」相同�
 - 名稱：使用者取的（`chosenName`）最優先，引擎改不掉；沒有取時引擎可以叫 `setFileName(name)`（`engineName`）。
   - 引擎回報的檔名只是它在任務資料夾裡的路徑；使用者的名字沒有副檔名時補上檔案的。
   - 檔案和未知型到完成才用到名稱。資料夾型沒有名稱時先在工作資料夾寫，取名後 app 把整個資料夾搬進下載位置，只能取一次
-    （引擎照常寫：JS 換路徑時鎖住 `indium.fs`，WASM 和 Linux 靠開著的資料夾，Linux 再告訴核心新路徑 `ilx_mount_moved`）。
+    （引擎照常寫：JS 換路徑時鎖住 `indium.fs`，WASM 和 Linux 靠開著的資料夾）。
 - 一個任務是一個 `DownloadTask`、一個引擎，裡面有一個或好幾個檔案。相簿是一個，一次貼上、合併的一堆網址是一個。
 - 下載列表一個任務一列：進度、大小、速度、剩餘時間，失敗或等使用者時寫原因（`DownloadTask.trouble`）。
 - **有些檔案失敗**：其他的照常下載，最後任務算失敗，寫出幾個失敗；重試只抓失敗的。
@@ -1745,10 +1745,10 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 - **掛載**：插件自己的資料夾（`PluginState/<id>/data`）在 `/indium/data`；每個在跑的任務的資料夾在
   `/indium/tasks/<任務 id>`，任務結束就卸載。另外有 `/dev`（null、zero、full、random、urandom、shm）、`/tmp`、`/proc`、
   主機 DNS 寫成的 `/etc/resolv.conf`。
-- **影片編解碼**（`runtime.devices: ["video"]`；`Linux/bridge/ilx_video.c`、`Packages/DMMedia/Bridge/videodevice.c`、`videocodec.c`）：
+- **影片編解碼**（`runtime.devices: ["video"]`；分支的 `fs/video.c`、`fs/video-device.c`，`Packages/DMMedia/Bridge/videotable.c`、`videocodec.c`）：
   `/dev/video0` 解碼、`/dev/video1` 編碼，照 V4L2 有狀態編解碼器的介面，現成的 ffmpeg 用 `h264_v4l2m2m` 這類編解碼器就能用。
-  - fork 只做核心才做得到的事：複製呼叫裡的指標、等待、把緩衝區對應進容器。其他都在一張函式表（`struct ilx_video`）後面，別的後端可以共用。
-  - 表的另一邊是佇列、控制項、事件和一條工作執行緒，編解碼交給 libavcodec。硬體是一張張的表（`videohardware.h`），`videohardware.c` 列出每個平台有哪些、
+  - 裝置整個在分支裡（佇列、控制項、事件、工作執行緒），但它沒有編解碼器：app 交給它一張函式表（`fs/video.h`，這裡是 `struct ilx_video`），沒有就沒有這兩個裝置。
+  - 表的另一邊是 `videocodec.c`，用 libavcodec。硬體是一張張的表（`videohardware.h`），`videohardware.c` 列出每個平台有哪些、
     照什麼順序問。在執行的那台機器上才知道有沒有，每個串流都從頭問起，都不行就用軟體：
 
     | 平台 | 後端 | 解碼 | 編碼 |
@@ -1784,17 +1784,27 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
 - **檔名**：App 的資料夾裡外看到的一樣（`FolderAbilities`），磁碟放不下的名稱給 `EINVAL`、`EILSEQ`、`ENAMETOOLONG`，連結、管線、裝置給 `EPERM`。
   容器自己的根目錄收 Linux 的所有名稱。每個掛載點能放什麼在 `/sys/fs/indium/<major>:<minor>/`，`/proc/self/mounts` 寫 `direct` 或 `escape`。
 - **和 Linux 一樣**：`DMLinuxTests/files` 照種子做幾千個隨機的檔案操作，`linux.txt` 是真的 Linux 做同樣操作的結果（`record.sh`），容器要一模一樣。
-- **關在裡面**（fork 裡用 `task->container` 判斷，2026-12-23）：容器裡的程式是 root，但不能 `mount`、`umount`
-  （以前可以用 `real` 掛載 app 沙盒裡的任何資料夾，卸載 tmpfs 還會讓 app 結束），看不到也不能發信號給別的容器的程序
-  （以前可以讀寫它們的記憶體），`/proc/mounts` 不寫主機的路徑，沒有 `/proc/ish`。`DMLinuxTests/jail` 是一個試著跑出來的程式。
+- **關在裡面**：用 Linux 自己的命名空間和控制群組，沒有自己的做法（2026-12-29，使用者定的；之前是核心裡的容器編號）。
+
+  | 誰的 | 什麼時候做 | 有什麼 |
+  |---|---|---|
+  | 根目錄（`ilx_root_open`） | 開根目錄時 | 掛載、使用者的命名空間。裡面只有自己的東西，沒有別的插件的，也沒有主機的 |
+  | 容器（`ilx_start`，`enter_container`） | 每次啟動 | 程序、網路（連到主機的網路）、主機名稱（`localhost`）、IPC、控制群組的命名空間；控制群組 `/indium/<編號>` |
+
+  - 程式是 root，但只在自己的使用者命名空間裡：可以 `chown`、掛 `tmpfs`、`proc`，不能掛主機的資料夾（`real` 給 `EPERM`）、不能建裝置檔。
+  - 橋接層用控制群組認出是哪個插件的程序：防火牆、送信號、`mount -t indium`、當掉時記是誰都看它。
+  - 它的第一個程序是 1 號。Linux 不把沒有處理函式的信號給 1 號，所以 app 送 SIGTERM 而程式沒有處理時，橋接層改送 SIGKILL。
+  - app 掛的資料夾，容器卸不掉。`/proc/mounts` 不寫主機的路徑，沒有 `/proc/ish`。
+  - 一個根目錄同時只有一個容器，再啟動給 `EBUSY`。
+  - `DMLinuxTests/jail` 是一個試著跑出來的程式。
 - **啟動**：以 root 跑 `init` 和 `args`，工作目錄 `/`，環境變數 `PATH`、`HOME=/root`、`LANG=C.UTF-8`、
   `INDIUM_PROTOCOL=0`、`INDIUM_PORT`、`INDIUM_DATA`、`INDIUM_TASKS`。stdout、stderr 一行一行進插件的紀錄。
   程式要用 `AF_VSOCK` 聽 `port`，app 每 0.1 秒試一次，最多 60 秒（第一次要下載和展開映像檔，另外最多 15 分鐘）。
-- **映射著的檔案被截短**：容器自己的檔案先改紀錄，沒人映射了才截主機的（`fs/dbfs.c`）；直接用主機檔案的資料夾照截，讀到不在的部分時核心補 0（`kernel/memory.c`），App 不會被結束。
+- **映射著的檔案被截短**：容器自己的檔案先改紀錄，沒人映射了才截主機的（`fs/dbfs.c`）；直接用主機檔案的資料夾照截。讀到不在的部分時，程式和在 Linux 一樣收到 `SIGBUS`（Windows 主機上是讀到 0），App 不會被結束。
 - **具名管線**在核心的記憶體裡（fork 的 `fs/fifo.c`，`generic_openat` 開），檔案系統只記名稱，主機上沒有。
 - **設定的檔案**：`/indium/settings` 是記憶體裡的唯讀掛載（和 `/sys` 一樣是沒有資料夾的 `dbfs`），App 用 `ilx_setting` 換掉裡面的檔案。`LinuxProgram.settingsChanged` 先換檔案，
   這段期間要給程式的訊息先排著，換完才送。`secret` 欄位不放。
-- **通訊**：vsock 上每行一個 JSON（fork 的 `fs/vsock.c`）。只有 app 開得了連線（`ilx_connect`，直接交一對主機 socket），埠是容器自己的，
+- **通訊**：vsock 上每行一個 JSON（fork 的 `fs/vsock.c`）。只有 app 和容器自己開得了連線（`ilx_connect`，直接交一對主機 socket），埠是它的網路命名空間的，
   所以不必密碼，也不佔裝置的埠。app 先送 `hello`，之後兩邊都是 `call`（介面的函式名稱和參數）和 `reply`。
   程式呼叫時不寫 `id` 就沒有回答；app 呼叫的只有 `engine.add`、`daemon.request` 一定要回答。`engine.start` 多帶 `folder` 和 `mark`。
 - **頁面**：`ui.serve: "runtime"` 時整頁（不只 `/api/…`）都交給程式回答，入口是 `ui.start`。
@@ -1802,9 +1812,9 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
   2026-12-22 以前，閒置關掉的 Linux 插件在同一次執行期間再也啟動不了：準備根目錄時對已經掛著 procfs 的 `/proc` 再建一次資料夾，回 EPERM。
 - **何時在跑**：和 QuickJS 的守護進程一樣，閒置 30 秒結束；結束時先送 SIGTERM，5 秒後 SIGKILL，
   卸載所有資料夾，釋放容器編號（最多 63 個）。程式自己結束時，還在跑、不是在等子任務的任務標成失敗。
-- **網路**（容器的 socket 都經過 fork 的 `sock_policy_hook`）：
+- **網路**（容器的 socket 都經過分支的 `fs/netpolicy.h`，App 用 `ish_netpolicy_set_decider` 決定）：
   - 問 App、插件、任務的防火牆（見上面「防火牆」）。任務的看 socket 的 `SO_MARK`：程式替任務開的 socket 要標上 `start` 給的 `mark`；標了不是自己的就擋。
-  - 送往迴路以外 53 埠的 TCP、UDP 都轉到 App 的小 DNS（`LinuxNameServer`；橋接層在 `sock_policy_hook` 裡改寫位址，核心讓容器看到的還是原本的位址），
+  - 送往迴路以外 53 埠的 TCP、UDP 都轉到 App 的小 DNS（`LinuxNameServer`；橋接層要核心轉向，容器看到的還是原本的位址），
     不管程式寫的是哪一台伺服器：先比對 L4，擋下的回 NXDOMAIN；其他交給系統查（`DNSServiceQueryRecord`，VPN 和 DNS 描述檔照樣有效）。
     容器看到的來源位址還是它問的那一台。`.local` 會變成 mDNS，所以 L3 擋 5353 時一律回查無此名稱，否則最多等 2 秒。
   - 迴路（127.0.0.0/8、::1）都可以連。`listen` 才能在迴路以外的位址聽。
@@ -1813,14 +1823,13 @@ GPLv3＋LICENSE.IOS）在自己的容器裡跑它。
     `ilx_sockets_resume` 換成同樣設定的新 socket（號碼不變），等它的 poll 重新登記，卡在 accept 和 poll 裡的重新開始等。
     原本 iSH 只在暫停前記下聽連線的名字，回來時只重新 bind，沒有 `listen`、UDP 和 kqueue 的登記，而且沒有人呼叫；改寫成這樣。
     誰在等也改成每次等待記一次（原本每個 poll 成員記一次，等待中成員有增減就對不上，task 結束後還留在清單上），task 結束時拿掉。
-- **chroot**：分支修了絕對路徑的符號連結和 `..` 會走出 chroot 的問題（`fs/path.c`）。這只是把檔案分開，不是安全邊界：
-  所有容器在同一個行程、同一個模擬器裡。
+- **不是安全邊界**：所有容器在同一個行程、同一個模擬器裡。模擬器有錯的話，命名空間擋不住。
 - **建置**：`Linux/meson.build` 把分支當子專案（`subprojects/ish`，`build.sh` 做的連結，指向 `ISH_SRC`），和 `Linux/bridge/` 編成一個函式庫；
   介面在 `Linux/include/indium_linux.h`。`Linux/build.sh` 編 macOS、iOS 模擬器、iOS 三份並做成 xcframework；
   `Linux/build.sh linux-arm64|linux-x64|android-arm64|windows-x64|windows-arm64` 編其他平台的共用函式庫。
-  `Linux/test/ilx_test.c` 是在每個平台上跑的測試。`ilx_bridge.c`、`ilx_image.c` 是 MIT；從分支搬來的 `ilx_video` 維持分支的授權。
+  `Linux/test/ilx_test.c` 是在每個平台上跑的測試。`Linux/bridge/` 是 MIT。
 - **分工**：分支只放通用的功能，自己就能編譯使用（`ish` 命令列）。只有 Indium 用的都在 `Linux/bridge/`，從核心的接入點接上：
-  檔案系統用 `fs_register()`（容器自己掛的 `indium`），裝置用 `char_devs`，連線的規則用 `sock_policy_hook`。
+  檔案系統用 `fs_register()`（容器自己掛的 `indium`），連線的規則用 `ish_netpolicy_set_decider`，影片用 `video_set_codecs`，容器用 `kernel/ns.h` 和 `kernel/cgroup.h`。
   分支的測試在 `tests/regress/`（`regress_overlay`、`regress_fifo`、`regress_sock_rules` 也能在真的 Linux 上跑）。
 - **速度**：iPhone、iPad 和 Mac 的 Indium SE 逐段直譯；**Mac 完整版把客體的程式翻成機器碼**（分支的 `-Djit=true`，只有 macOS 那份有編進去）。
   由 `LinuxBackend.translates` 決定（環境變數 `ISH_JIT`），沒開就是直譯；系統不給可執行的記憶體時也退回直譯。

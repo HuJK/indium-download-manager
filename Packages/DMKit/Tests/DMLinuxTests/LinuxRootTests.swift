@@ -154,7 +154,8 @@ final class LinuxRootTests: XCTestCase {
         #endif
         for (path, owner) in places {
             let said = try await say(["/bin/files", "beyond", path], in: guest, backend)
-            XCTAssertEqual(said, "ok 0 0\nand goes on: 100644 \(owner) 100000 links 1 true\n", path)
+            // As on Linux it is told so, by a signal; on a Windows host it finds zeros.
+            XCTAssertTrue(["ok fault fault fault\n", "ok 0 0 1\n"].contains { said == $0 + "and goes on: 100644 \(owner) 100000 links 1 true\n" }, "\(path): \(said)")
         }
         #if !os(Windows)
         XCTAssertEqual(try fm.attributesOfItem(atPath: folder.appendingPathComponent("big").path)[.size] as? Int, 100_000)
@@ -294,8 +295,8 @@ final class LinuxRootTests: XCTestCase {
         said = try await say(["/bin/files", "abilities", "/tmp"], in: guest, backend)
         XCTAssertEqual(said, "case_sensitive=1 forbidden= max_file=0 max_name=255 mode=escape names=bytes normalized=0 permissions=1 reserved=0 sparse=1 type=indium\n")
         said = try await say(["/bin/files", "cat", "/proc/self/mounts"], in: guest, backend)
-        XCTAssertEqual(said.split(separator: "\n").sorted(), [";", "dbfs /sys dbfs ro 0 0", "devpts /dev/pts devpts rw 0 0", "overlay / overlay rw,escape 0 0", "proc /proc proc rw 0 0",
-                                                              "settings /indium/settings dbfs ro 0 0", "shared /indium/tasks/1 shared rw,direct 0 0"])
+        XCTAssertEqual(said.split(separator: "\n").sorted(), [";", "devpts /dev/pts devpts rw 0 0", "indium /indium/tasks/1 shared rw,direct 0 0", "none /indium/settings dbfs ro 0 0", "none /sys dbfs ro 0 0",
+                                                              "overlay / overlay rw,escape 0 0", "proc /proc proc rw 0 0"])
         let closed = await environment.close(root: guest)
         XCTAssertTrue(closed)
     }
@@ -336,19 +337,21 @@ final class LinuxRootTests: XCTestCase {
         for name in ["aes", "pmull", "sha1", "sha2", "crc32", "sha512"] { XCTAssertTrue(about.contains(" \(name)"), name) }
     }
 
-    /// Every container has ports of its own, and only the app comes to them.
+    /// Every container has ports of its own, and only it and the app come to them.
     func testPortsAreTheAppsOnly() async throws {
         let base = root.appendingPathComponent("base")
         try fm.createDirectory(at: base, withIntermediateDirectories: true)
         try program(into: base)
         let environment = try environment(pack(base, as: "base.tar.gz")), backend = environment.backend
-        let guest = try await environment.open(key: "ports", image: "alpine:3.22.8")
-        async let a = say(["/bin/files", "greet", "7310", "a"], in: guest, backend) { try await self.ask($0, "one") }
-        async let b = say(["/bin/files", "greet", "7310", "b"], in: guest, backend) { try await self.ask($0, "two") }
+        let first = try await environment.open(key: "ports", image: "alpine:3.22.8"), second = try await environment.open(key: "ports2", image: "alpine:3.22.8")
+        async let a = say(["/bin/files", "greet", "7310", "a"], in: first, backend) { try await self.ask($0, "one") }
+        async let b = say(["/bin/files", "greet", "7310", "b"], in: second, backend) { try await self.ask($0, "two") }
         let said = try await [a, b]
         XCTAssertEqual(said, ["", ""])
-        let closed = await environment.close(root: guest)
-        XCTAssertTrue(closed)
+        for guest in [first, second] {
+            let closed = await environment.close(root: guest)
+            XCTAssertTrue(closed)
+        }
         XCTAssertNil(backend.connect(1, port: 7310), "nobody listens any more")
     }
 
@@ -362,7 +365,7 @@ final class LinuxRootTests: XCTestCase {
             throw CocoaError(.fileNoSuchFile)
         }()
         let answer = try await Task.detached { try talk(fd, word) }.value
-        XCTAssertEqual(String(answer.dropFirst()), " heard \(word); same cid true, port 7310, from 2, taken true, others 104 104 104 104 104 ")
+        XCTAssertEqual(String(answer.dropFirst()), " heard \(word); same cid true, port 7310, from 2, taken true, others 0 104 104 104 0 ")
     }
 
     func testWhatMayBeAVolume() throws {

@@ -158,20 +158,45 @@ ILX_API int ilx_umount(const char *root, const char *path);
 /// A program that reads the old one meanwhile gets all of it. -EINVAL: that cannot be a file's name.
 ILX_API int ilx_setting(const char *root, const char *name, const void *value, size_t size);
 
-/// Starts a container's first process: `argv[0]` is a path in `root`; `argv` and `envp` end
+/// Starts a container's first process (EBUSY while another one runs in this root): `argv[0]` is a path in `root`; `argv` and `envp` end
 /// with NULL. Its stdin is empty; its stdout and stderr go to the host fds given (duplicated).
 /// Returns the process's id.
 ILX_API int ilx_start(int container, unsigned flags, const char *root, const char *workdir,
               const char *const *argv, const char *const *envp, int stdout_fd, int stderr_fd);
 
-/// What /dev/video0 (decodes) and /dev/video1 (encodes) do: the V4L2 interface of Linux for such devices. The media library has
-/// one (indium_media_video). The functions are those of `struct video_host` in ../bridge/ilx_video.h, which describes them.
+/// The codecs behind /dev/video0 (decodes) and /dev/video1 (encodes), which are Linux's V4L2 devices for that. The media library
+/// has them (indium_media_video). These are the functions of `struct video_codecs` in the fork's fs/video.h, which describes them.
+struct ilx_video_layout {
+    uint32_t pixels;
+    int stride, lines;
+};
+struct ilx_video_picture {
+    int width, height, depth;
+    uint8_t colorspace, ycbcr_enc, quantization, xfer_func;
+};
+struct ilx_video_encoder {
+    uint32_t coded;
+    struct ilx_video_picture picture;
+    int rate, rate_base;
+    int64_t bitrate, peak;
+    bool constant;
+    int gop, b_frames, profile, level;
+};
 struct ilx_video {
-    void *(*open)(int device, void (*wake)(void *context), void *context, int *error);
-    void (*close)(void *session);
-    int (*ioctl)(void *session, uint32_t command, void *argument);
-    int (*ready)(void *session);
-    int (*map)(void *session, uint64_t offset, uint64_t size, void **memory, void (**release)(void *owner), void **owner);
+    const uint32_t *(*coded)(bool encoder);
+    void *(*open_decoder)(uint32_t coded);
+    void *(*open_encoder)(const struct ilx_video_encoder *setup);
+    void (*close)(void *codec);
+    void (*flush)(void *codec);
+    bool (*decode)(void *codec, const void *data, size_t size, uint64_t number);
+    bool (*encode)(void *codec, const void *memory, struct ilx_video_layout layout, uint64_t number, bool key);
+    void (*finish)(void *codec);
+    int (*next)(void *codec, uint64_t *number, uint32_t *kind);
+    bool (*is_busy)(void *codec);
+    bool (*stream)(void *codec, struct ilx_video_picture *picture);
+    struct ilx_video_picture (*picture)(void *codec);
+    void (*copy_picture)(void *codec, void *memory, struct ilx_video_layout layout);
+    const void *(*packet)(void *codec, size_t *size);
 };
 /// Once, before a container starts. The table stays. Without it there are no such devices.
 ILX_API void ilx_set_video(const struct ilx_video *video);

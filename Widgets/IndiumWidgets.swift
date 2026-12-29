@@ -37,7 +37,7 @@ struct DownloadsLiveActivity: Widget {
                 Image(systemName: symbol(context.state))
                     .foregroundStyle(.tint)
             } compactTrailing: {
-                Text(percent(context.state) ?? ActivityBytes.string(context.state.receivedBytes)).font(.caption.monospacedDigit())
+                Text(percent(context.state) ?? context.state.receivedBytes.map(ActivityBytes.string) ?? "").font(.caption.monospacedDigit())
             } minimal: {
                 ProgressRing(state: context.state)
             }
@@ -119,12 +119,10 @@ private func detail(_ state: DownloadsActivityAttributes.ContentState) -> String
     case .needsForeground: return String(localized: "Open Indium to continue")
     case nil: break
     }
-    var parts = [String(localized: "\(state.activeCount) downloading")]
+    var parts = [state.stage ?? String(localized: "\(state.activeCount) downloading")]
     if state.waitingCount > 0 { parts.append(String(localized: "\(state.waitingCount) queued")) }
-    if let expected = state.expectedBytes {
-        parts.append("\(ActivityBytes.string(state.receivedBytes)) / \(ActivityBytes.string(expected))")
-    } else {
-        parts.append(ActivityBytes.string(state.receivedBytes))
+    if let received = state.receivedBytes {
+        parts.append(ActivityBytes.string(received) + (state.expectedBytes.map { " / " + ActivityBytes.string($0) } ?? ""))
     }
     if state.needsUserCount > 0 { parts.append(String(localized: "\(state.needsUserCount) need you")) }
     if state.needsForegroundCount > 0 { parts.append(String(localized: "\(state.needsForegroundCount) need the app open")) }

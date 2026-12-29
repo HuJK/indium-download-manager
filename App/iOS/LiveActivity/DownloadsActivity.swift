@@ -15,7 +15,8 @@ struct DownloadsActivityAttributes: ActivityAttributes {
         var activeCount: Int
         /// Tasks waiting in the queue.
         var waitingCount: Int
-        var receivedBytes: Int64
+        /// Nil while nothing that runs goes by bytes.
+        var receivedBytes: Int64?
         /// Nil while any running task's size is unknown.
         var expectedBytes: Int64?
         /// The newest running task (or group); at the end, the one the outcome is about.
@@ -29,6 +30,8 @@ struct DownloadsActivityAttributes: ActivityAttributes {
 
         /// All of the work, with what comes after the download; nil while nobody knows.
         var fraction: Double?
+        /// What the only one that runs is at, where its engine has stages.
+        var stage: String?
     }
 }
 

@@ -273,7 +273,7 @@ make -C "$WORK/ffmpeg" -j"$jobs" > "$WORK/ffmpeg.log" 2>&1 || { grep -E '\berror
 
 # --- the library ---
 objects=()
-for source in videodevice videocodec videohardware videoonly ${sources[@]+"${sources[@]}"}; do
+for source in videotable videocodec videohardware videoonly ${sources[@]+"${sources[@]}"}; do
     "$CC" -std=gnu17 -O2 -fPIC -fvisibility=hidden -Wall -Wextra ${NO_HARDWARE:+-DINDIUM_NO_HARDWARE} -DINDIUM_MEDIA_BUILD -I"$linux_include" -I"$SRC/ffmpeg" -I"$WORK/ffmpeg" -I"$prefix/include" -c "$bridge/$source.c" -o "$WORK/$source.o"
     objects+=("$WORK/$source.o")
 done
