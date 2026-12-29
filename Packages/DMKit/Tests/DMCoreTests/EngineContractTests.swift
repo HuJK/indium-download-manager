@@ -309,6 +309,31 @@ final class EngineContractTests: XCTestCase {
         XCTAssertEqual(store.task(again.id)?.folderName, "clip (1)")
     }
 
+    /// The disk is full, or its folder cannot be made: the task is not done.
+    func testWhatCannotGetToItsPlaceHasFailed() throws {
+        let fm = FileManager.default, place = layout.downloadsRoot
+        for (kind, files) in [(TaskKind.file, ["a.mp4"]), (.folder, ["1.txt", "2.txt"]), (.unknown, ["3.txt", "4.txt"])] {
+            let t = add("a.mp4", kind)
+            try make(files, for: t)
+            try? fm.removeItem(at: place)
+            try Data().write(to: place)
+            coordinator.engine(t.id, state: .completed)
+            var now = try XCTUnwrap(store.task(t.id))
+            XCTAssertEqual(now.state, .failed, "\(kind)")
+            XCTAssertTrue(now.entries.allSatisfy { $0.state == .failed && $0.savedPath == nil && $0.error?.isEmpty == false }, "\(now.entries)")
+
+            // Another try, once there is a place.
+            try fm.removeItem(at: place)
+            coordinator.resume(t.id)
+            try make(files, for: t)
+            coordinator.engine(t.id, state: .completed)
+            now = try XCTUnwrap(store.task(t.id))
+            XCTAssertEqual(now.state, .completed, "\(kind)")
+            XCTAssertTrue(now.entries.allSatisfy { $0.savedPath != nil && $0.error == nil }, "\(now.entries)")
+            XCTAssertEqual(documents.count, files.count)
+        }
+    }
+
     func testTheUsersNameStaysWhateverTheEngineSays() throws {
         let one = add("watch", .unknown, chosen: "My film")
         _ = coordinator.engine(one.id, fileName: "engine.mp4")

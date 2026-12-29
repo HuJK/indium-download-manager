@@ -12,7 +12,7 @@ all="$(mktemp -d /dev/shm/indium-full.XXXXXX)"; trap 'rm -rf "$all"' EXIT
 export app="$INDIUM_ROOT/LinuxApp/scripts/app.sh" fuse INDIUM_HOME
 new="mousemove 1004 86 click 1" go="mousemove 846 672 click 1" pick="mousemove 500 157 click 1" resume="mousemove 967 87 click 1"
 # What the tasks say, and what is on the disk.
-look='run:echo "$1: $(grep -oE "\"state\" ?: ?\"[a-zA-Z]+\"" "$own/Support/tasks.json" | cut -d\" -f4 | sort -u | tr "\n" " ")$(grep -oE "\"error\" ?: ?\"[^\"]+" "$own/Support/tasks.json" | cut -d\" -f4 | sort -u | tr "\n" " ")$(cd "$disk"; find . -name "*.zip" -o -name "*.bin" | sort | xargs -r -d "\n" stat -c "%n %s" | tr "\n" " ")" >> "$folder/seen"'
+look='run:echo "$1: $(grep -oE "\"state\" ?: ?\"[a-zA-Z]+\"" "$own/Support/tasks.json" | cut -d\" -f4 | sort -u | tr "\n" " ")$(grep -oE "\"error\" ?: ?\"[^\"]+" "$own/Support/tasks.json" | cut -d\" -f4 | sort -u | tr "\n" " ")$(cd "$disk"; find . -name "*.zip" -o -name "*.bin" -o -name "*.m[pk][4v]" | sort | xargs -r -d "\n" stat -c "%n %s" | tr "\n" " ")" >> "$folder/seen"'
 run() { # NAME, what of the app's is on that disk ("Downloads" or "." for everything), its room, STEP...
     export name="$1" folder="$all/$1" disk="$all/$1/disk"; export own="$folder/own"; local part="$2" room="$3"; shift 3
     mkdir -p "$disk" "$own/$part"; echo "$room" > "$disk.quota"; export place="$own/$part"
@@ -25,6 +25,10 @@ more='run:echo 1000000000 > "$disk.quota"'
 lies http; run http Downloads 12000000 drawn:300 "$new" 1.2 "type http://HOST/film.zip" 2.5 "$go" 13 "$pick" 1 "$(step full)" shot:full-http-1 "$more" 1 "$resume" 16 "$(step after)" shot:full-http-2 &
 lies torrent; SEED=bag run torrent Downloads 12000000 drawn:300 "$new" 1.2 "type MAGNET" 3.5 "$go" 16 "$pick" 1 "$(step full)" shot:full-torrent-1 "$more" 1 "$resume" 32 "$(step after)" shot:full-torrent-2 &
 lies whole; run whole . 40000000 drawn:300 "$new" 1.2 "type http://HOST/film.zip" 2.5 "$go" 13 "$pick" 1 "$(step full)" shot:full-whole-1 "$more" 1 "$resume" 16 "$(step after)" shot:full-whole-2 &
+lies ed2k; ED2K=tracks.mkv run ed2k Downloads 5000000 drawn:300 "$new" 1.2 "type ED2KLINK" 3.5 "$go" 16 "$pick" 1 "$(step full)" shot:full-ed2k-1 "$more" 1 "$resume" 24 "$(step after)" shot:full-ed2k-2 &
+# A film that is put together: into a folder that is full, and where everything is on that disk.
+for one in stream:Downloads:12000000 streams:.:40000000 free:Downloads:1000000000; do IFS=: read -r name part room <<< "$one"
+    lies "$name"; run "$name" "$part" "$room" drawn:300 "$new" 1.2 "type http://HOST/live.m3u8" 4 "$go" 22 "$pick" 1 "$(step full)" "shot:full-$name-1" "$more" 1 "$resume" 14 "$(step after)" "shot:full-$name-2" & done
 # The system knows it, and what takes the room goes by itself.
 run room . 100000000 drawn:300 "$new" 1.2 "type http://HOST/film.zip" 2.5 "$go" 1.5 'run:head -c 70000000 /dev/zero > "$disk/other"' 6 "$pick" 1 "$(step full)" shot:full-room-1 'run:rm "$disk/other"' 22 "$(step after)" shot:full-room-2 &
 wait
