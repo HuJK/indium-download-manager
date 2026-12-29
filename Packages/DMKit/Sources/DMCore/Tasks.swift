@@ -268,6 +268,10 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     /// Waiting in the coordinator's queue (shown as "Queued"), not started yet.
     public var isWaitingInQueue: Bool { queuedAt != nil }
 
+    /// It was at work when the app ended, and tries again after a launch. All others stay as they are until the user or the queue
+    /// starts them: no engine begins anything by itself, or there would be more at once than the user wants.
+    public var goesOnAfterLaunch: Bool { !isWaitingInQueue && [.queued, .downloading, .needsForeground].contains(state) }
+
     public var receivedBytes: Int64 { entries.reduce(0) { $0 + $1.receivedBytes } }
 
     /// Nil while any entry's size is unknown.

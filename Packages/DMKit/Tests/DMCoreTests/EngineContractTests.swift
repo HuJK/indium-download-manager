@@ -423,6 +423,41 @@ final class EngineContractTests: XCTestCase {
     }
 }
 
+/// Stops with the app, and goes on with it: as the engines do that only run in the foreground.
+@MainActor
+private final class ComingAndGoingEngine: DownloadEngine, ForegroundOnlyEngine {
+    nonisolated let ref: EngineRef
+    let store: TaskStore
+    var running: Set<UUID> = []
+    init(_ ref: EngineRef, _ store: TaskStore) { (self.ref, self.store) = (ref, store) }
+
+    private func set(_ id: UUID, _ state: TaskState) { store.update(id) { for i in $0.entries.indices { $0.entries[i].state = state } } }
+    func start(_ taskID: UUID) {
+        running.insert(taskID)
+        set(taskID, .downloading)
+    }
+    func pause(_ taskID: UUID) {
+        running.remove(taskID)
+        set(taskID, .paused)
+    }
+    func cancel(_ taskID: UUID, deleteFiles: Bool) {
+        running.remove(taskID)
+        store.remove(taskID)
+    }
+    func enterBackground() {
+        running.forEach { set($0, .needsForeground) }
+        running = []
+    }
+    func enterForeground() { for task in store.tasks where task.engine.id == ref.id && task.state == .needsForeground { start(task.id) } }
+}
+
+private final class PageHandle: TaskHandle {
+    let kind = TaskHandleKind.response, engine = EngineRef.http, gone: String? = nil
+    let request = TaskRequest(url: URL(string: "https://a.test/begun")!)
+    func stringify() -> String { "a page's download" }
+    func release() {}
+}
+
 @MainActor
 final class TaskQueueTests: XCTestCase {
     private var store: TaskStore!
@@ -507,6 +542,102 @@ final class TaskQueueTests: XCTestCase {
         coordinator.appWillEnterForeground()
         await settle()
         XCTAssertTrue(fg.calls.contains("start"), "back in the foreground it starts")
+    }
+
+    /// Every state is what it was before the app ended; only what was at work tries again (user decision 2026-12-30).
+    func testALaunchBeginsOnlyWhatWasAtWork() async {
+        let states: [TaskState] = [.downloading, .queued, .needsForeground, .paused, .failed, .needsUser, .completed, .seeding]
+        var made: [DownloadTask] = []
+        for state in states {
+            var one = task(state.rawValue)
+            one.entries[0].state = state
+            made.append(one)
+            store.add(one)
+        }
+        var waits = task("waits")
+        (waits.queuedAt, waits.entries[0].state) = (Date(), .queued)
+        store.add(waits)
+        store.saveNow()
+        let again = TaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
+        let launched = TaskCoordinator(store: again, maxConcurrent: 3), engine2 = ContractEngine(.http, store: again)
+        launched.register(engine2)
+        launched.restartRunning(engine: EngineRef.http.id)
+        launched.pumpQueue()
+        await settle()
+        XCTAssertEqual(Set(engine2.starts.map(\.taskID)), Set(made.prefix(3).map(\.id)))
+        XCTAssertEqual(made.dropFirst(3).map { again.task($0.id)?.state }, states.dropFirst(3).map { $0 })
+        XCTAssertTrue(again.task(waits.id)!.isWaitingInQueue, "three are at work: that is the limit")
+    }
+
+    /// What stops while the app is away gives its slot to others. Back again, no more run than the user wants, and what has no room is next.
+    func testComingBackKeepsToTheLimit() async {
+        let swarm = ComingAndGoingEngine(.swarm, store)
+        coordinator.register(swarm)
+        let torrents = ["t1", "t2"].map { task($0, engine: .swarm) }, files = ["f1", "f2"].map { task($0) }
+        for one in torrents + files { coordinator.add(one) }
+        XCTAssertEqual(swarm.running, Set(torrents.map(\.id)))
+        coordinator.appDidEnterBackground()
+        await settle()
+        XCTAssertEqual(engine.starts.map(\.taskID), [files[0].id, files[1].id], "the system downloads these meanwhile")
+        coordinator.engine(files[0].id, state: .completed)
+        coordinator.appWillEnterForeground()
+        await settle()
+        XCTAssertEqual(coordinator.runningCount, 2)
+        XCTAssertEqual(swarm.running.count, 1)
+        let waiting = store.tasks.filter(\.isWaitingInQueue)
+        XCTAssertEqual(waiting.count, 1)
+        XCTAssertEqual(waiting.first?.engine, .swarm)
+        XCTAssertEqual(waiting.first?.state, .queued)
+        coordinator.add(task("late"))
+        coordinator.engine(files[1].id, state: .completed)
+        await settle()
+        XCTAssertEqual(swarm.running, Set(torrents.map(\.id)), "it is before those that came later")
+    }
+
+    /// The app ended while it was away: the same as when it comes back.
+    func testALaunchAfterTheBackgroundKeepsToTheLimit() async {
+        for (name, engine, state) in [("f1", EngineRef.http, TaskState.downloading), ("t1", .swarm, .needsForeground), ("t2", .swarm, .needsForeground), ("t3", .swarm, .needsForeground)] {
+            var one = task(name, engine: engine)
+            one.entries[0].state = state
+            store.add(one)
+        }
+        store.saveNow()
+        let again = TaskStore(fileURL: dir.appendingPathComponent("tasks.json"))
+        let launched = TaskCoordinator(store: again, maxConcurrent: 2), swarm = ComingAndGoingEngine(.swarm, again)
+        launched.register(ContractEngine(.http, store: again))
+        launched.register(swarm)
+        for engine in [EngineRef.http, .swarm] { launched.restartRunning(engine: engine.id) }
+        launched.pumpQueue()
+        await settle()
+        launched.appWillEnterForeground()
+        await settle()
+        XCTAssertEqual(launched.runningCount, 2)
+        XCTAssertEqual(swarm.running.count, 1)
+        XCTAssertEqual(again.tasks.filter(\.isWaitingInQueue).count, 2)
+    }
+
+    /// What a page has begun can't wait, and can't always stop: it goes on over the limit, and the app stops others for a film instead.
+    func testWhatAPageHasBegunGoesOnOverTheLimit() async {
+        let a = task("a"), b = task("b"), begun = task("begun"), film = task("film")
+        for one in [a, b] { coordinator.add(one) }
+        coordinator.add(begun, handle: PageHandle())
+        XCTAssertEqual(store.task(begun.id)?.state, .downloading)
+        XCTAssertEqual(coordinator.runningCount, 3)
+        coordinator.add(film)
+        XCTAssertTrue(store.task(film.id)!.isWaitingInQueue, "the next one waits as always")
+        coordinator.engine(a.id, state: .completed)
+        await settle()
+        XCTAssertTrue(store.task(film.id)!.isWaitingInQueue, "two are at work still")
+        coordinator.want([(film.id, film.entries[0].id)])
+        await settle()
+        XCTAssertEqual(store.task(begun.id)?.state, .downloading)
+        XCTAssertTrue(store.task(b.id)!.isWaitingInQueue)
+        XCTAssertEqual(store.task(film.id)?.state, .downloading)
+        // The user stopped it: it is one like any other then.
+        coordinator.pause(begun.id)
+        await settle()
+        coordinator.resume(begun.id)
+        XCTAssertTrue(store.task(begun.id)!.isWaitingInQueue)
     }
 
     func testWaitingTasksStayWaitingAcrossARelaunch() async {

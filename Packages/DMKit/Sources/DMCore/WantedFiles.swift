@@ -345,12 +345,8 @@ extension TaskCoordinator {
         let isRunning = !task.isWaitingInQueue && [.queued, .downloading, .seeding].contains(task.state)
         guard !isRunning, task.state != .needsUser || task.isWaitingInQueue else { return }
         if maxConcurrent > 0, runningCount >= maxConcurrent,
-           let other = store.tasks.first(where: { $0.id != id && !$0.isWaitingInQueue && [.queued, .downloading].contains($0.state) && wanted[$0.id] == nil }) {
-            pause(other.id)
-            store.update(other.id) { task in
-                task.queuedAt = Date(timeIntervalSince1970: 0)
-                for i in task.entries.indices where [.paused, .downloading].contains(task.entries[i].state) { task.entries[i].state = .queued }
-            }
+           let other = store.tasks.first(where: { $0.id != id && canGiveSlotUp($0) && wanted[$0.id] == nil }) {
+            giveSlotUp(other.id)
         }
         resume(id)
     }

@@ -366,8 +366,8 @@ public class HTTPDownloadEngine: DownloadEngine {
     /// Restarts entries that were downloading when the last process ended (they resume from their
     /// partial files).
     private func reconcile() {
-        for task in store.allTasks where task.engine.id == ref.id {
-            for entry in task.entries where entry.state == .downloading && !isActive(entry.id) {
+        for task in store.allTasks where task.engine.id == ref.id && task.runsOnEngine && task.goesOnAfterLaunch {
+            for entry in task.entries where [.downloading, .queued].contains(entry.state) && !isActive(entry.id) {
                 begin(task, entry)
             }
         }

@@ -73,7 +73,7 @@ public final class Ed2kEngine: ForegroundOnlyEngine {
 
     /// Tasks that were running when the app last ended go on.
     public func restore() {
-        for task in store.allTasks where task.engine.id == ref.id && task.runsOnEngine && [.downloading, .queued, .needsForeground].contains(task.state) && !task.isWaitingInQueue {
+        for task in store.allTasks where task.engine.id == ref.id && task.runsOnEngine && task.goesOnAfterLaunch {
             start(task.id)
         }
     }

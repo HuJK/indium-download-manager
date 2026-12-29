@@ -80,6 +80,9 @@ public final class TaskCoordinator: EngineHost {
     private var failedOutside: [UUID: Date] = [:]
     /// The app left the foreground, and nothing keeps it running: engines that need it have stopped.
     private var isAway = false
+    /// Tasks that began with something a page had begun (`TaskHandle`), and have not stopped since. They can't always stop and
+    /// go on, so the app never takes their slot away.
+    private var begunByHandle: Set<UUID> = []
     /// Called after a task changed or was removed.
     public var onTaskChange: ((UUID) -> Void)?
     /// A task that waits for an answer goes on with that, not by starting again; true: the user is being asked.
@@ -123,7 +126,10 @@ public final class TaskCoordinator: EngineHost {
         declarations.compactMap(\.links).forEach(LinkText.learn)
         self.fallbackID = fallback.id
         self.maxConcurrent = maxConcurrent
+        // The app may have ended while it was away, when others had the slots of those that stopped.
+        keepToTheLimit()
         store.onTaskChange = { [weak self] id in
+            self?.forgetHandle(id)
             self?.scheduleQueuePump()
             self?.diskMayBeGone(id)
             self?.subtaskChanged(id)
@@ -156,6 +162,7 @@ public final class TaskCoordinator: EngineHost {
     public func register(_ engine: DownloadEngine) {
         engines[engine.ref.id] = engine
         engine.limit(files: filesAtOnce(engine))
+        if isAway { (engine as? ForegroundOnlyEngine)?.enterBackground() }
     }
 
     /// The app has the engine, but it could not start. What it is for is refused with the reason, and not left to one that
@@ -190,8 +197,7 @@ public final class TaskCoordinator: EngineHost {
     ///   files yet, or it gets them with subtasks).
     public func restartRunning(engine id: String, ownOnly: Bool = false) {
         guard let engine = engines[id] else { return }
-        for task in store.allTasks where task.engine.id == id && !task.isWaitingInQueue
-            && task.entries.contains(where: { [.downloading, .queued].contains($0.state) }) {
+        for task in store.allTasks where task.engine.id == id && task.goesOnAfterLaunch {
             if let obstacle = obstacle(task) { stop(task.id, for: obstacle) } else if task.openOffer != nil || task.bySubtasks == true {
                 send(start: task.id)
             } else if !ownOnly { engine.start(startMessage(for: task)) }
@@ -291,6 +297,7 @@ public final class TaskCoordinator: EngineHost {
 
     public func pause(_ id: UUID) {
         guard let task = store.task(id) else { return }
+        begunByHandle.remove(id)
         if task.waitsForDisk == true { store.update(id) { $0.waitsForDisk = nil } }
         if task.isWaitingInQueue || task.openOffer != nil || task.bySubtasks == true {
             // Never started, or not by an engine: nothing for one to stop.
@@ -502,15 +509,51 @@ public final class TaskCoordinator: EngineHost {
     /// Tasks that hold a slot: started (not waiting) and not finished, paused or seeding.
     public var runningCount: Int { running(except: nil) }
 
+    /// Those that stopped when the app went away give their slot up until it is back.
     private func running(except id: UUID?) -> Int {
-        store.tasks.filter { $0.id != id && !$0.isWaitingInQueue && [.queued, .downloading].contains($0.state) }.count
+        store.tasks.filter { task in
+            guard task.id != id, !task.isWaitingInQueue else { return false }
+            return [.queued, .downloading].contains(task.state) || task.state == .needsForeground && !isAway && engine(for: task.engine) != nil
+        }.count
+    }
+
+    /// The app is back, or was started again: what stopped as it went away goes on as far as there is room, since others have
+    /// begun meanwhile. The rest is next in the queue.
+    private func keepToTheLimit() {
+        guard maxConcurrent > 0 else { return }
+        let stopped = store.tasks.filter { !$0.isWaitingInQueue && $0.state == .needsForeground && !begunByHandle.contains($0.id) }
+        guard !stopped.isEmpty else { return }
+        let others = store.tasks.filter { !$0.isWaitingInQueue && [.queued, .downloading].contains($0.state) || begunByHandle.contains($0.id) }.count
+        for (place, task) in stopped.dropFirst(max(0, maxConcurrent - others)).enumerated() { giveSlotUp(task.id, place: place) }
+    }
+
+    /// Stops a task and puts it before all that wait.
+    func giveSlotUp(_ id: UUID, place: Int = 0) {
+        pause(id)
+        store.update(id) { task in
+            task.queuedAt = Date(timeIntervalSince1970: TimeInterval(place))
+            for i in task.entries.indices where [.paused, .downloading, .needsForeground].contains(task.entries[i].state) { task.entries[i].state = .queued }
+        }
+    }
+
+    /// Whether the app may stop it for another one.
+    func canGiveSlotUp(_ task: DownloadTask) -> Bool { !task.isWaitingInQueue && [.queued, .downloading].contains(task.state) && !begunByHandle.contains(task.id) }
+
+    private func forgetHandle(_ id: UUID) {
+        guard begunByHandle.contains(id) else { return }
+        if let task = store.task(id), [.queued, .downloading, .needsForeground, .needsUser].contains(task.state) { return }
+        begunByHandle.remove(id)
     }
 
     /// Whether a task may start now; the task itself does not count against the limit.
     private func hasFreeSlot(for id: UUID?) -> Bool { maxConcurrent <= 0 || running(except: id) < maxConcurrent }
 
     func startOrQueue(_ id: UUID) {
-        if handles[id] != nil || entryHandles[id] != nil || hasFreeSlot(for: id) {
+        // What a page has begun is half here already and can't wait: it goes on, though there may be one more than the limit then
+        // (user decision 2026-12-30).
+        let isBegun = handles[id] != nil || entryHandles[id] != nil
+        if isBegun || hasFreeSlot(for: id) {
+            if isBegun { begunByHandle.insert(id) }
             store.update(id) { $0.queuedAt = nil }
             send(start: id)
         } else {
@@ -817,6 +860,7 @@ public final class TaskCoordinator: EngineHost {
     private func comeBack() {
         isAway = false
         limitFiles()
+        keepToTheLimit()
         transfers?.enterForeground()
         for engine in foregroundOnlyEngines { engine.enterForeground() }
     }

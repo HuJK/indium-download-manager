@@ -74,6 +74,7 @@ extension URLSessionEngine {
             self.adopted[entryID] = nil
             let paused = self.pausingAdopted.remove(entryID) != nil
             let ids = self.current((transfer.taskID, entryID))
+            defer { if paused { self.ended(ids.task, entryID) } }
             guard self.owns(ids.task), let task = self.store.task(ids.task),
                   let entry = task.entries.first(where: { $0.id == entryID }) else {
                 self.removePartial(of: entryID) // dropped meanwhile
@@ -86,7 +87,7 @@ extension URLSessionEngine {
                                              suggestedName: nil, layout: self.layout)
                 self.settled(ids.task)
             } else if paused {
-                self.store.updateEntry(task: ids.task, entry: entryID) { $0.state = .paused }
+                // Its state says so already.
             } else if let failure = transfer.writeFailure {
                 self.store.updateEntry(task: ids.task, entry: entryID) { ($0.state, $0.error) = (.failed, failure.localizedDescription) }
                 self.settled(ids.task)
