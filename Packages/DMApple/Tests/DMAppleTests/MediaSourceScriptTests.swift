@@ -309,10 +309,10 @@ final class MediaSourceScriptTests: XCTestCase {
         XCTAssertEqual((last["m"] as? [Any])?.count, 0)
         XCTAssertEqual(last["h"] as? Double ?? 0, 60, accuracy: 0.3)
         let first = Dictionary(came.enumerated().map { ($1, $0) }) { a, _ in a }
-        XCTAssertLessThan(first[20]!, first[12]!, "\(came)")
-        XCTAssertLessThan(first[10]!, first[29]!, "\(came)")
-        XCTAssertLessThan(first[19]!, first[29]!, "what follows comes before the end: \(came)")
-        XCTAssertLessThan(first[29]!, first[9]!, "what was left out comes last: \(came)")
+        XCTAssertLessThan(first[20] ?? .max, first[12] ?? 0, "\(came)")
+        XCTAssertLessThan(first[10] ?? .max, first[29] ?? 0, "\(came)")
+        XCTAssertLessThan(first[19] ?? .max, first[29] ?? 0, "what follows comes before the end: \(came)")
+        XCTAssertLessThan(first[29] ?? .max, first[9] ?? 0, "what was left out comes last: \(came)")
         XCTAssertLessThan(came.count, 45, "little comes twice: \(came)")
         let numbers = try await pictures(page)
         XCTAssertEqual(numbers.count, 1500, accuracy: 5)
@@ -366,7 +366,7 @@ final class MediaSourceScriptTests: XCTestCase {
         XCTAssertEqual((last["m"] as? [Any])?.count, 0, "\(last)")
         XCTAssertEqual(Set(came), Set(25..<50), "from where it was looked back to: \(came)")
         let first = Dictionary(came.enumerated().map { ($1, $0) }) { a, _ in a }
-        XCTAssertLessThan(first[25]!, first[49]!, "\(came)")
+        XCTAssertLessThan(first[25] ?? .max, first[49] ?? 0, "\(came)")
     }
 
     /// One that only gives itself a length (YouTube) can be looked back in all the same: from where the part begins.
