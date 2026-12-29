@@ -128,7 +128,7 @@ start() {
     env -u INDIUM_LIBRARIES INDIUM_HOME="$INDIUM_OWN" LD_LIBRARY_PATH="$([[ -n "${PACKAGED:-}" ]] || echo "$INDIUM_LIBRARIES")" "$program" "$@"
 }
 if [[ -n "${DROP:-}" ]]; then cc -o "$work/drag" "$INDIUM_ROOT/LinuxApp/test/drag.c" $(pkg-config --cflags --libs gtk+-3.0); "$work/drag" "$DROP" 2> /dev/null & fi
-start ${APP_OPENS:-} > "$INDIUM_HOME/logs/${APP_LOG:-app}.txt" 2>&1 & app=$!
+start ${APP_OPENS:-} > "$INDIUM_HOME/logs/${APP_LOG:-app}.txt" 2>&1 4>&- & app=$!
 for step in "$@"; do
     kill -0 "$app" 2>/dev/null || { echo "the app has ended"; break; }
     case "$step" in
