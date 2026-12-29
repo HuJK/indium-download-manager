@@ -43,12 +43,14 @@ struct FieldGroups {
     private func group(_ field: PluginField) -> Group {
         // Rows that show their own title (switches, menus, buttons, accounts) need no heading.
         let title = [.string, .number, .secret].contains(field.kind) ? field.required == true ? L("\(field.title) (required)") : field.title : nil
-        return Group(title, note: field.description) {
+        var group = Group(title, note: field.description) {
             row(field).with {
-                ($0.key, $0.symbol) = (field.name, field.icon ?? $0.symbol)
+                ($0.key, $0.symbol) = (field.name, title == nil ? field.icon ?? $0.symbol : nil)
                 if disabled.contains(field.name) { $0.isEnabled = false }
             }
         }
+        if title != nil { group.symbol = field.icon }
+        return group
     }
 
     private func row(_ field: PluginField) -> Row {

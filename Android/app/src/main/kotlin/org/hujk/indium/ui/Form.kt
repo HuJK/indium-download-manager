@@ -88,7 +88,7 @@ fun FormPage(id: String, back: (() -> Unit)?, isWindow: Boolean = false) {
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.groups(all: List<JSONObject>, deeds: Deeds) {
-    for (group in all) group(group.text("title"), group.text("note"), group.isOn("bad")) {
+    for (group in all) group(group.text("title"), group.text("note"), group.isOn("bad"), group.text("symbol")) {
         val movable = group.optInt("movable")
         group.list("rows").forEachIndexed { index, it -> form(it, deeds, if (index < movable) ({ by -> deeds.act(group.text("move"), JSONObject().put("from", index).put("to", (index + by).coerceIn(0, movable - 1))) }) else null) }
     }

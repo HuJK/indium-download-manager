@@ -20,7 +20,7 @@ struct TaskRow: View {
                     EngineBadge(engine: task.engine)
                 }
                 // No size, no bar: an empty one looks like 0%.
-                if task.state != .completed, let fraction = task.fractionCompleted {
+                if let fraction = AppModel.bar(of: task) {
                     ProgressView(value: fraction)
                 }
                 HStack(spacing: 6) {

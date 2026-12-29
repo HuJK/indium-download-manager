@@ -101,7 +101,7 @@ private struct SubtaskRow: View {
                 Spacer()
                 EngineBadge(engine: task.engine)
             }
-            if task.state != .completed, let done = task.fractionCompleted { ProgressView(value: done) }
+            if let done = AppModel.bar(of: task) { ProgressView(value: done) }
             HStack {
                 Text(model.stateText(of: task)).foregroundStyle(task.state.color)
                 Text(model.amountText(of: task))
@@ -155,7 +155,7 @@ private struct TaskProgressSection: View {
                         Button("Task Options", systemImage: "gearshape") { showsOptions = true }.labelStyle(.iconOnly).buttonStyle(.borderless)
                     }
                 }
-                if task.state != .completed, let done = task.fractionCompleted { ProgressView(value: done) }
+                if let done = AppModel.bar(of: task) { ProgressView(value: done) }
                 Text([model.amountText(of: task), model.rateText([task]) ?? ""].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }

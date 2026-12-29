@@ -33,7 +33,7 @@ struct TaskLine: Encodable {
         created = task.createdAt.shown(.abbreviated, .shortened)
         (engine, background) = (task.engine.displayName, task.engine.backgroundCapable)
         isFolder = task.kind == .folder
-        fraction = task.state == .completed ? nil : task.fractionCompleted
+        fraction = AppModel.bar(of: task)
         rate = task.state == .downloading ? model.rateText([task]) ?? fraction.map(AppModel.percent) : nil
         trouble = [.failed, .needsUser].contains(task.state) ? task.trouble : nil
         path = task.openURL(in: model.layout)?.nativePath

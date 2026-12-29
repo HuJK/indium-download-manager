@@ -224,8 +224,11 @@ fun Chooser(shown: String, modifier: Modifier = Modifier, isPlace: Boolean = fal
 // MARK: Rows in groups, as in the settings
 
 @Composable
-fun Group(title: String? = null, note: String? = null, noteColor: Color = Colors.second, rows: List<@Composable () -> Unit>) = Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
-    if (title != null) Text(title, Modifier.padding(start = 10.dp, bottom = 10.dp), Fonts.strong)
+fun Group(title: String? = null, note: String? = null, noteColor: Color = Colors.second, symbol: String? = null, rows: List<@Composable () -> Unit>) = Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+    if (title != null) Row(Modifier.padding(start = 10.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        symbol?.let { Symbol(it) }
+        Text(title, style = Fonts.strong)
+    }
     if (rows.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Colors.group)) {
         rows.forEachIndexed { i, row -> Box(Modifier.fillMaxWidth().lineBelow(10.dp, 10.dp, i < rows.lastIndex)) { row() } }
     }

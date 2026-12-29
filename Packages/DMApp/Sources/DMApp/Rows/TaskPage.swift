@@ -30,7 +30,7 @@ extension RowsProgram {
     func progress(of task: DownloadTask) -> Group {
         Group {
             Row.card(model.stateText(of: task), key: "progress", detail: [model.amountText(of: task), model.rateText([task])].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " \u{00B7} "),
-                     buttons: model.options(of: task).isEmpty ? [] : [Action(L("Task Options"), "gearshape") { self.openOptions(of: task.id) }]).with { $0.fraction = task.state == .completed ? nil : task.fractionCompleted }
+                     buttons: model.options(of: task).isEmpty ? [] : [Action(L("Task Options"), "gearshape") { self.openOptions(of: task.id) }]).with { $0.fraction = AppModel.bar(of: task) }
         }
     }
 

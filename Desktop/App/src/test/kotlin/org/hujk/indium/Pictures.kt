@@ -29,8 +29,10 @@ fun main(args: Array<String>) {
         HomeScreen.Filter("waiting", text("Needs You"), "exclamationmark.circle", 1), HomeScreen.Filter("done", text("Done"), "checkmark.circle", 1)), 0, tasks, listOf("b"), true,
         "2.1 MB/s", emptyList(), true, true, text("Download added: %@").replace("%@", "slow.bin"), false, running = 1, mainCalls = 0)
     val places = SavePlace(text("Downloads"), "", listOf(SavePlace.Known(null, text("Downloads"), true)))
-    val details = DetailsScreen("b", "slow.bin", "", null, listOf(FileLine("1", "slow.bin", "slow.bin", false, "doc.fill", "14.7 MB", text("Downloading"), "downloading", null, 0.35, null, true, false, true, emptyList())),
-        text("Downloading"), null, "2.1 MB/s", "HTTP", true, listOf(Fact(text("Type"), text("File")), Fact(text("From Address"), "http://127.0.0.1.nip.io:8791/slow.bin"), Fact(text("Created"), "Dec 26, 2026 at 2:06 PM")), places, null, emptyList())
+    // A task with stages, of an engine that has fields of its own.
+    val progress = FormGroup(rows = listOf(FormLine("card", "progress", text("Downloading"), detail = "14.7 MB / 41.9 MB \u00B7 \u2193 2.1 MB/s", fraction = 0.35, buttons = listOf(FormAction(text("Task Options"), "gearshape", act = "x")))))
+    val details = DetailsScreen("b", "slow.bin", "", null, listOf(FileLine("1", "slow.bin", "slow.bin", false, "doc.fill", "14.7 MB", text("Downloading"), "downloading", null, 0.35, null, canChange = true, canDelete = true, canFetchAgain = false, isFirst = false, canPlay = false, isAll = true, facts = emptyList())),
+        listOf(Fact(text("Upload Speed"), "120 KB/s")), "HTTP", true, listOf(Fact(text("Type"), text("File")), Fact(text("From Address"), "http://127.0.0.1.nip.io:8791/slow.bin"), Fact(text("Created"), "Dec 26, 2026 at 2:06 PM")), places, null, emptyList(), above = listOf(progress))
     // Pages as Swift would send them.
     fun fact(title: String, value: String) = FormLine("fact", title, title, value = value)
     fun field(title: String, value: String, hint: String = "", lines: Int = 1) = FormLine("field", title, title, act = "x", value = value, hint = hint, lines = lines)
@@ -47,6 +49,10 @@ fun main(args: Array<String>) {
             FormLine("card", "1", "ed2k", symbol = "puzzlepiece.extension", color = "blue", aside = "0.1.0", detail = "Download ed2k links", buttons = listOf(FormAction(text("Settings"), "slider.horizontal.3", act = "x"))),
             FormLine("card", "2", "Web Downloads", symbol = "safari", color = "blue", aside = "0.5.0", detail = "Download files from web pages", chips = listOf(FormLine.FormChip(text("Browser"), "blue"), FormLine.FormChip(text("Unsigned"), "orange")),
                 buttons = listOf(FormAction(text("Settings"), "slider.horizontal.3", act = "x"), FormAction(text("Run"), bold = true, act = "x"))))))),
+        "options" to FormScreen(text("Task Options"), FormAction(text("Close"), act = "x"), groups = listOf(
+            FormGroup("Download limit for this task (KB/s)", "0 or empty = only the overall limit applies.", "arrow.down.circle", rows = listOf(field("", ""))),
+            FormGroup(rows = listOf(toggle("Download in order (watch while downloading)", true).copy(symbol = "list.bullet.below.rectangle"))),
+            FormGroup(rows = listOf(pick("When done", "Follow settings").copy(symbol = "arrow.up.arrow.down"))))),
         "general" to FormScreen(text("General"), groups = listOf(FormGroup(text("Downloads"), rows = listOf(pick(text("Simultaneous Downloads"), "5"), pick(text("Simultaneous Files per Task"), "16"))),
             FormGroup(text("Plug-ins"), rows = listOf(toggle(text("Search Uninstalled Plug-ins"), true), toggle(text("Show Uninstalled Plug-ins"), false))))),
         "question" to FormScreen("Archive password", FormAction(text("Cancel"), act = "x"), listOf(FormAction(text("Send"), bold = true, act = "x")), groups = listOf(
@@ -67,6 +73,7 @@ fun main(args: Array<String>) {
         val settings = SettingsScreen(listOf(Triple("general", "General", "gearshape"), Triple("firewall", "Firewall", "flame"), Triple("sources", "Sources", "shippingbox"), Triple("log", "Log", "doc.text"), Triple("about", "About", "info.circle"))
             .map { SettingsScreen.Page(it.first, text(it.second), it.third) }, listOf(SettingsScreen.Page("plugin/1", "ed2k"), SettingsScreen.Page("plugin/2", "Web Downloads")), "general", 0)
         picture(folder, "settings$shade", 860, 580, dark) { SettingsWindow(settings) }
+        picture(folder, "options$shade", 520, 560, dark) { FormWindowContent(PlacesScreen.Sheet(listOf("options"), null, true), "options", pages.getValue("options")) }
         picture(folder, "question$shade", 520, 560, dark) { FormWindowContent(PlacesScreen.Sheet(listOf("question"), null, true), "question", pages.getValue("question")) }
     }
 }

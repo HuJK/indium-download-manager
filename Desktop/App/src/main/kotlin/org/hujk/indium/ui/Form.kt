@@ -176,7 +176,7 @@ fun FormContent(id: String, form: FormScreen, isSheet: Boolean = false) {
 
 @Composable
 fun FormGroups(groups: List<FormGroup>, deeds: Deeds, focus: Pair<String?, FocusRequester>? = null) = groups.forEach { group ->
-    Group(group.title, group.note?.ifEmpty { null }, if (group.bad) Colors.red else Colors.second, group.rows.mapIndexed { i, row -> {
+    Group(group.title, group.note?.ifEmpty { null }, if (group.bad) Colors.red else Colors.second, group.symbol, group.rows.mapIndexed { i, row -> {
         key(row.key) { FormLineRow(row, deeds, mover(group, i, deeds), focus?.second?.takeIf { row.key == focus.first }) }
     } })
 }
@@ -214,7 +214,7 @@ private fun FormLineRow(row: FormLine, deeds: Deeds, move: ((Int) -> Unit)?, foc
             row.value?.let { Text(it, color = Colors.second, lines = 1) }
             Symbol("chevron.forward", size = 12.dp, tint = Colors.third)
         }
-        "toggle" -> Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = edge, vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+        "toggle" -> Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = edge, vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             row.symbol?.let { Symbol(it, tint = Colors.accent) }
             Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
                 Text(row.title)
@@ -247,8 +247,7 @@ private fun FieldRow(row: FormLine, deeds: Deeds, focus: FocusRequester?) {
     val hint = row.hint.ifEmpty { row.says }
     Column(Modifier.fillMaxWidth().padding(10.dp), Arrangement.spacedBy(5.dp)) {
         row.detail?.let { Caption(it) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            row.symbol?.let { Symbol(it, tint = Colors.accent) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Field(row.value.orEmpty(), row.detail ?: row.title.ifEmpty { hint }, Modifier.weight(1f), hint, lines = lines, focus = focus, isSecret = row.secret, isCode = row.code, enabled = !row.disabled) { deeds.act(row.act, it) }
             for (button in row.buttons) ActionButton(button, deeds)
         }

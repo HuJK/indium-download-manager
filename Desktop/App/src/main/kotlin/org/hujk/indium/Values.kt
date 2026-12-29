@@ -77,7 +77,7 @@ data class FormScreen(
 
 /** `movable`: so many rows from the first can change their places. */
 @Serializable
-data class FormGroup(val title: String? = null, val note: String? = null, val bad: Boolean = false, val rows: List<FormLine>, val movable: Int = 0, val move: String? = null)
+data class FormGroup(val title: String? = null, val note: String? = null, val symbol: String? = null, val bad: Boolean = false, val rows: List<FormLine>, val movable: Int = 0, val move: String? = null)
 
 @Serializable
 data class FormLine(

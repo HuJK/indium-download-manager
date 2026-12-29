@@ -53,6 +53,8 @@ struct WebPart {
 @MainActor
 struct Group {
     var title, note: String?
+    /// Beside the title.
+    var symbol: String?
     /// The remark says that something is wrong.
     var isBad = false
     var rows: [Row]
@@ -274,7 +276,7 @@ struct FormWriter {
 
     mutating func write(_ groups: [Group]) -> JSONValue {
         .array(groups.filter { !$0.rows.isEmpty || $0.note != nil }.enumerated().map { index, group in
-            var out: [String: JSONValue] = ["title": text(group.title), "note": text(group.note), "bad": .bool(group.isBad), "rows": .array(group.rows.map { write($0, group.title ?? "\(index)") })]
+            var out: [String: JSONValue] = ["title": text(group.title), "note": text(group.note), "symbol": text(group.symbol), "bad": .bool(group.isBad), "rows": .array(group.rows.map { write($0, group.title ?? "\(index)") })]
             if let moves = group.moves, moves.count > 1 {
                 out["movable"] = .number(Double(moves.count))
                 out["move"] = name("\(index)/move") { if let from = $0["from"]?.intValue, let to = $0["to"]?.intValue { moves.run(from, to) } }

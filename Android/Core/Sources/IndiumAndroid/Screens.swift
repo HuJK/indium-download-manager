@@ -23,7 +23,7 @@ struct TaskLine: Encodable {
         state = task.state.rawValue
         stateText = model.stateText(of: task)
         isFolder = task.kind == .folder
-        fraction = task.state == .completed ? nil : task.fractionCompleted
+        fraction = AppModel.bar(of: task)
         var words = [model.amountText(of: task)].filter { !$0.isEmpty }
         if isFolder { words.append(L("\(count: task.entries.count) files")) }
         detail = words.joined(separator: " \u{00B7} ")

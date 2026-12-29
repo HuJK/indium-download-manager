@@ -23,8 +23,14 @@ extension AppModel {
         guard let received else { return phase(of: task) ?? task.fractionCompleted.map(Self.percent) ?? "" }
         if received == 0, expected == nil, let phase = phase(of: task) { return phase }
         guard let expected else { return Bytes.string(received) }
-        return task.state == .completed ? Bytes.string(expected) : "\(Bytes.string(received)) / \(Bytes.string(expected))"
+        return Self.isWhole(task) ? Bytes.string(expected) : "\(Bytes.string(received)) / \(Bytes.string(expected))"
     }
+
+    /// All of it is here.
+    private static func isWhole(_ task: DownloadTask) -> Bool { task.state == .completed || task.state == .seeding }
+
+    /// How long its bar is; nil: it has none.
+    static func bar(of task: DownloadTask) -> Double? { isWhole(task) ? nil : task.fractionCompleted }
 
     static func percent(_ part: Double) -> String { part.formatted(.percent.precision(.fractionLength(0))) }
 
