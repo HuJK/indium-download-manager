@@ -1,6 +1,7 @@
 package org.hujk.indium
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.InternalComposeUiApi
@@ -12,6 +13,9 @@ import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerButtons
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerKeyboardModifiers
+import androidx.compose.ui.platform.ClipboardManager
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
 import org.hujk.indium.ui.FormWindowContent
 import org.hujk.indium.ui.IndiumTheme
@@ -32,6 +36,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
  *     shot NAME                a picture, in INDIUM_SHOTS
  *     click 120 90             also: right, twice; ctrl or shift after it
  *     key Delete               also with ctrl or shift after it; held: it repeats; plugin: in the first plug-in's window; soon: the next step comes at once
+ *     copy TEXT                the clipboard has this
  *     type TEXT                letters, as fast as they come
  *     send pick tasks=all      a command, as the screens send them; "all" are the ids of all tasks
  *     say                      the tasks, in words
@@ -44,9 +49,14 @@ import java.util.concurrent.ConcurrentLinkedQueue
  *     quit
  *
  * Serve.kt runs beside it.
+ *
+ * All of it is on AWT's thread: Compose tidies there what it knows of the places of things, whichever thread draws them, and now and then that
+ * ended the program ("not found in RectList"). In windows the window library sees to it (its RectManagerEdtGuard).
  */
+fun main() = java.awt.EventQueue.invokeAndWait(::stage)
+
 @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
-fun main() {
+private fun stage() {
     val shots = File(System.getenv("INDIUM_SHOTS"))
     fun own() = Core.places?.sheets?.lastOrNull { it.window == null }
     val scenes = mapOf("main" to scene(1100, 680) { Core.home?.let { MainWindow(it) } }, "settings" to scene(860, 580) { Core.settings?.let { SettingsWindow(it) } },
@@ -54,7 +64,7 @@ fun main() {
     // What the user sees: the settings lie over the main window, and questions over both.
     fun frontName() = if (own() != null) "own" else if (Core.settings != null) "settings" else "main"
     fun front() = scenes.getValue(frontName())
-    fun hearsFirst(event: KeyEvent) = frontName() == "main" && mainPreviewKey(event, windowKeys) { null }
+    fun hearsFirst(event: KeyEvent) = frontName() == "main" && mainPreviewKey(event, windowKeys) { copied.getText()?.text }
     // What lies over a plug-in's window is answered first.
     fun page(): String = Core.places!!.let { all -> all.sheets.lastOrNull { sheet -> Core.windows.orEmpty().any { "plugin/${it.id}" == sheet.window } }?.pages?.last() ?: own()?.pages?.last() ?: frontName().let { name -> all.sheets.lastOrNull { it.window == name }?.pages?.last() ?: (if (name == "settings") all.settings else all.plugins).last() } }
     fun run(milliseconds: Long) {
@@ -66,7 +76,8 @@ fun main() {
         } while (System.nanoTime() < end)
     }
     Core.begin(waiting::add)
-    run(500)
+    val begun = System.nanoTime()
+    do run(500) while (Core.home == null && System.nanoTime() - begun < 20_000_000_000)
     for (line in File(System.getenv("INDIUM_SCRIPT")).readLines()) {
         val words = line.trim().split(Regex(" +"))
         val ctrl = "ctrl" in words
@@ -101,7 +112,7 @@ fun main() {
                 val plugin = if ("plugin" in words) Core.windows.orEmpty().first() else null
                 fun hear(event: KeyEvent) {
                     if (plugin != null) pluginKey(event, windowKeys, plugin)
-                    else if (!hearsFirst(event) && !front().sendKeyEvent(event)) { if (frontName() == "main") mainKey(event, windowKeys, Core.home!!) { null } else windowKeys.onKey(event) }
+                    else if (!hearsFirst(event) && !front().sendKeyEvent(event)) { if (frontName() == "main") mainKey(event, windowKeys, Core.home!!) { copied.getText()?.text } else windowKeys.onKey(event) }
                 }
                 repeat(if ("held" in words) 5 else 1) {
                     hear(KeyEvent(key, KeyEventType.KeyDown, isCtrlPressed = ctrl, isShiftPressed = shift))
@@ -113,9 +124,10 @@ fun main() {
                 // The text fields take it from an event of AWT's only.
                 val typed = java.awt.event.KeyEvent(object : java.awt.Component() {}, java.awt.event.KeyEvent.KEY_TYPED, 0, 0, java.awt.event.KeyEvent.VK_UNDEFINED, letter)
                 val event = KeyEvent(Key.Unknown, KeyEventType.Unknown, letter.code, nativeEvent = typed)
-                if (!hearsFirst(event) && !front().sendKeyEvent(event)) { if (frontName() == "main") mainKey(event, windowKeys, Core.home!!) { null } else windowKeys.onKey(event) }
+                if (!hearsFirst(event) && !front().sendKeyEvent(event)) { if (frontName() == "main") mainKey(event, windowKeys, Core.home!!) { copied.getText()?.text } else windowKeys.onKey(event) }
                 if (i % 3 == 2) run(0)
             }
+            "copy" -> copied.setText(AnnotatedString(line.trim().substringAfter(" ")))
             "send" -> Core.send(words[1], *words.drop(2).map { word ->
                 val (key, value) = word.split("=", limit = 2)
                 key to when { value == "all" -> Core.home?.tasks.orEmpty().map { it.id }; value == "true" || value == "false" -> value == "true"; else -> value }
@@ -170,6 +182,13 @@ fun main() {
 private val waiting = ConcurrentLinkedQueue<() -> Unit>()
 private val windowKeys = Keys()
 private val keys = mapOf("Delete" to Key.Delete, "Down" to Key.DirectionDown, "Up" to Key.DirectionUp, "A" to Key.A, "Enter" to Key.Enter, "Escape" to Key.Escape,
-    "Backspace" to Key.Backspace, "N" to Key.N, "T" to Key.T, "W" to Key.W)
+    "Backspace" to Key.Backspace, "N" to Key.N, "T" to Key.T, "V" to Key.V, "W" to Key.W)
 
-private fun scene(width: Int, height: Int, content: @Composable () -> Unit) = ImageComposeScene(width, height, Density(1f)) { IndiumTheme(windowKeys, false, content) }
+private fun scene(width: Int, height: Int, content: @Composable () -> Unit) =
+    ImageComposeScene(width, height, Density(1f)) { CompositionLocalProvider(LocalClipboardManager provides copied) { IndiumTheme(windowKeys, false, content) } }
+
+private val copied = object : ClipboardManager {
+    private var text: AnnotatedString? = null
+    override fun getText() = text
+    override fun setText(annotatedString: AnnotatedString) { text = annotatedString }
+}
