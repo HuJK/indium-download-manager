@@ -54,6 +54,8 @@ struct Java: Sendable {
             // Nobody else hears of that: then it ends all by itself.
             let givesUp = CrashRecorder.givesUp
             let listens: (@convention(c) () -> Void)? = { CrashRecorder.again() }
+            // (Not where the screens have it in a jar: only as they are developed.)
+            _ = indium_window_keys(natives.appendingPathComponent("nucleus_tao.dll").nativePath)
             #else
             let givesUp: (@convention(c) () -> Void)? = nil
             let listens: (@convention(c) () -> Void)? = nil

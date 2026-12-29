@@ -160,6 +160,52 @@ static jbyteArray JNICALL view_still(JNIEnv *env, jclass type, jbyteArray page) 
     return bytes;
 }
 
+#ifdef _WIN32
+/// Where a library calls a function of Windows, it calls this one instead. False: it does not call it.
+static bool replace(HMODULE library, const char *function, void *with) {
+    BYTE *base = (BYTE *) library;
+    const IMAGE_NT_HEADERS *head = (const IMAGE_NT_HEADERS *) (base + ((const IMAGE_DOS_HEADER *) base)->e_lfanew);
+    const IMAGE_IMPORT_DESCRIPTOR *from = (const IMAGE_IMPORT_DESCRIPTOR *) (base + head->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
+    for (; from->Name != 0; from++) {
+        const IMAGE_THUNK_DATA *name = (const IMAGE_THUNK_DATA *) (base + from->OriginalFirstThunk);
+        IMAGE_THUNK_DATA *place = (IMAGE_THUNK_DATA *) (base + from->FirstThunk);
+        for (; name->u1.AddressOfData != 0; name++, place++) {
+            if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal) || strcmp(((const IMAGE_IMPORT_BY_NAME *) (base + name->u1.AddressOfData))->Name, function) != 0)
+                continue;
+            DWORD before;
+            if (!VirtualProtect(place, sizeof *place, PAGE_READWRITE, &before))
+                return false;
+            place->u1.Function = (ULONG_PTR) with;
+            return VirtualProtect(place, sizeof *place, before, &before) != 0;
+        }
+    }
+    return false;
+}
+
+// With each key, the window library (Nucleus) asks whether Ctrl, Shift and Alt are down now. When the program has just been busy, the user has let go
+// of them: Ctrl+N was an N. As long as more keys wait, what counts is what was down when this one was pressed. Else it is now, as the library has it:
+// Windows keeps for itself that Ctrl was let go when that changed the keyboard's language, and what counts for a key would have it down for ever.
+static SHORT WINAPI is_down(int key) {
+    SHORT now = GetAsyncKeyState(key), then = GetKeyState(key);
+    if (key < VK_SHIFT || key > VK_MENU)
+        return now;
+    if (HIWORD(GetQueueStatus(QS_KEY)) & QS_KEY)
+        return then;
+    BYTE all[256];
+    if (now >= 0 && then < 0 && GetKeyboardState(all)) {
+        all[key] = all[VK_LSHIFT + 2 * (key - VK_SHIFT)] = all[VK_RSHIFT + 2 * (key - VK_SHIFT)] = 0;
+        SetKeyboardState(all);
+    }
+    return now;
+}
+
+bool indium_window_keys(const char *library) {
+    wchar_t path[32768];
+    HMODULE module = MultiByteToWideChar(CP_UTF8, 0, library, -1, path, 32768) != 0 ? LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH) : NULL;
+    return module != NULL && replace(module, "GetAsyncKeyState", (void *) is_down);
+}
+#endif
+
 #if defined(_WIN32) && defined(__aarch64__)
 // Java for arm64 listens for the faults of the whole process, before all others, and ends the program for each that is not its own. But others
 // cause them, too, and take care of them: Windows (FindClose does, of a handle that is none), the Linux environment, WebAssembly. So Java is asked
@@ -192,26 +238,6 @@ static PVOID WINAPI add_last(ULONG first, PVECTORED_EXCEPTION_HANDLER handler) {
     return added;
 }
 
-// It has no setting for that: jvm.dll's AddVectoredExceptionHandler is the one above.
-static bool let_listen_last(void) {
-    BYTE *base = (BYTE *) java.library;
-    const IMAGE_NT_HEADERS *head = (const IMAGE_NT_HEADERS *) (base + ((const IMAGE_DOS_HEADER *) base)->e_lfanew);
-    const IMAGE_IMPORT_DESCRIPTOR *from = (const IMAGE_IMPORT_DESCRIPTOR *) (base + head->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
-    for (; from->Name != 0; from++) {
-        const IMAGE_THUNK_DATA *name = (const IMAGE_THUNK_DATA *) (base + from->OriginalFirstThunk);
-        IMAGE_THUNK_DATA *place = (IMAGE_THUNK_DATA *) (base + from->FirstThunk);
-        for (; name->u1.AddressOfData != 0; name++, place++) {
-            if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal) || strcmp(((const IMAGE_IMPORT_BY_NAME *) (base + name->u1.AddressOfData))->Name, "AddVectoredExceptionHandler") != 0)
-                continue;
-            DWORD before;
-            if (!VirtualProtect(place, sizeof *place, PAGE_READWRITE, &before))
-                return false;
-            place->u1.Function = (ULONG_PTR) add_last;
-            return VirtualProtect(place, sizeof *place, before, &before) != 0;
-        }
-    }
-    return false;
-}
 #endif
 
 typedef jint(JNICALL *Create)(JavaVM **, void **, void *);
@@ -248,7 +274,8 @@ char *indium_java_run(const char *library, const char *const *options, int count
         return failure(NULL, "Java is missing");
 #if defined(_WIN32) && defined(__aarch64__)
     java.listens = listens;
-    if (!let_listen_last())
+    // It has no setting for that.
+    if (!replace(java.library, "AddVectoredExceptionHandler", (void *) add_last))
         return failure(NULL, "this Java is another");
 #else
     (void) listens;
