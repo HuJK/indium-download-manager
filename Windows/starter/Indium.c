@@ -603,8 +603,11 @@ static HRESULT CALLBACK heard(HWND window, UINT what, WPARAM a, LPARAM b, LONG_P
     TAKE(L"shell32.dll", ShellExecuteW);
     if (what == TDN_TIMER && waits) {
         SendMessageW(window, TDM_SET_PROGRESS_BAR_POS, (WPARAM) fetch.percent, 0);
-        if (fetch.is_over)
+        if (fetch.is_over) {
+            // Else the program's window opens behind the others: it comes a while after this one is gone.
+            AllowSetForegroundWindow(GetCurrentProcessId());
             SendMessageW(window, TDM_CLICK_BUTTON, IDCANCEL, 0);
+        }
     } else if (what == TDN_BUTTON_CLICKED && a == DOWNLOAD) {
         pShellExecuteW(window, NULL, L"https://" SITE PACKAGE_PATH, NULL, NULL, SW_SHOWNORMAL);
         return S_FALSE;
