@@ -65,7 +65,7 @@
 - 合併進來的修改動到 `Linux/`、`Packages/DMMedia/Bridge` 時要重跑 `build-runtime.sh`，不然影片裝置的測試會失敗。
 - 發佈版的 APK 沒有簽名；要裝到模擬器上試，用 `apksigner` 加除錯金鑰。
 
-## 測試（Android 那欄是 2026-12-29，`64796c5` 之後；其他是 2026-12-27）
+## 測試（Android 那欄是 2026-12-29，`25c6cf5`；其他是 2026-12-27）
 
 Swift 6.4.4，NDK r30。Android 的數字是 Android 16，Android 10 也一樣；失敗都是 0。
 
@@ -74,7 +74,7 @@ Swift 6.4.4，NDK r30。Android 的數字是 Android 16，Android 10 也一樣�
 | DMKit（含 WASM 插件） | 595 個，略過 17 | 541 個，略過 29（沒有 WASM） | 631 個，略過 23 |
 | DMCurl | 39 個，略過 1 | 38 個，略過 1 | 43 個，略過 1 |
 | DMMedia（FFmpeg、影片裝置） | 22 個（12-26） | 沒有函式庫 | 18 個 |
-| TorrentKit | 33 個，略過 1（12-26） | 沒有函式庫 | 31 個 |
+| TorrentKit | 41 個，略過 1（12-29） | 沒有函式庫 | 35 個 |
 | Ed2kKit | 8 個，略過 1（12-26） | 沒有函式庫 | 8 個，略過 1 |
 | DMSockets（本機代理） | 在 DMApple 裡 | 23 個，略過 1 | 23 個，略過 3 |
 | DMApple | 123 個，略過 8（12-26） | | |
