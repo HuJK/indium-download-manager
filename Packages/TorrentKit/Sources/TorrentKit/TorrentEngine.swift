@@ -885,14 +885,20 @@ public final class TorrentEngine: ForegroundOnlyEngine {
             progress = session.fileProgress(r.torrent, expectedCount: max(r.fileCount, 1))
             if let progress { r.lastDone = st.totalWantedDone; r.fileCount = progress.count }
         }
-        let finished = st.isFinished && st.hasMetadata && !st.isChecking
+        // With mapped files (Windows) the last blocks may still wait to be written when all is known to be right; the next tick looks again.
+        let isLate = options.session.diskIO == .mmap
+        func isWritten(_ e: TaskEntry) -> Bool {
+            guard isLate, e.savedPath == nil, let index = Self.fileIndex(e), let size = e.expectedBytes else { return true }
+            return session.readyBytes(r.torrent, index: index, from: 0) >= size
+        }
+        let finished = st.isFinished && st.hasMetadata && !st.isChecking && (r.finishHandled || task.entries.allSatisfy(isWritten))
 
         var entries = task.entries
         for i in entries.indices {
             var e = entries[i]
             if let index = Self.fileIndex(e), let progress, index < progress.count { e.receivedBytes = progress[index] }
             if finished, let size = e.expectedBytes { e.receivedBytes = size }
-            let complete = (e.expectedBytes.map { e.receivedBytes >= $0 } ?? false)
+            let complete = (e.expectedBytes.map { e.receivedBytes >= $0 } ?? false) && (finished || isWritten(e))
             if complete, e.savedPath == nil {
                 e.savedPath = Self.join(FileNames.sanitizePath(task.directory ?? ""), relativePath(of: e, in: task))
             }
