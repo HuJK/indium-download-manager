@@ -35,7 +35,12 @@ void qjs_forget_refusal(JSRuntime *rt);
 uint64_t qjs_now_ns(void);
 /// Running JS is interrupted once qjs_now_ns() passes this value. 0 disables the deadline.
 void qjs_set_deadline(JSRuntime *rt, uint64_t deadline_ns);
-bool qjs_deadline_passed(JSRuntime *rt);
+/// The same for one step (what runs until the next `await`) that takes longer than this. 0: as long as it likes.
+void qjs_set_step_limit(JSRuntime *rt, uint64_t ns);
+void qjs_begin_step(JSRuntime *rt);
+/// Whether the step was more than a moment, and whether it was interrupted for its limit.
+bool qjs_step_was_long(JSRuntime *rt);
+bool qjs_step_was_stopped(JSRuntime *rt);
 /// Thread-safe and sticky: every later interrupt check fails.
 void qjs_request_interrupt(JSRuntime *rt);
 
