@@ -391,10 +391,27 @@ static int interface_test(const char *archive, const char *folder) {
     wait_ms(200);
     check_number(ilx_root_close("/c/two"), 0, "close it");
 
+    // The output is at its end a little before the program is: what comes next does not find the root busy
+    int busy = 0;
+    for (int i = 0; i < 40 && busy == 0; i++) {
+        busy = open_root("/c/two", "store-two", "base.erofs", NULL);
+        for (int k = 0; k < 3 && busy == 0; k++) {
+            const char *last[] = {"/bin/sh", "-c", "sleep 100 & echo $$ > /last; echo x", NULL};
+            int pid = begin(1 + k, 0, "/c/two", last);
+            char byte;
+            while (pid > 0 && read(read_end, &byte, 1) == 1) {}
+            close(read_end);
+            busy = pid < 0 ? pid : 0;
+        }
+        if (busy == 0)
+            busy = ilx_root_close("/c/two");
+    }
+    check_number(busy, 0, "one after the other, without a pause");
+
     // It is root of what is its own, and of no more
     run(1, 0, "mknod /tmp/d c 1 3 2>&1 | grep -c 'not permitted'; mkdir -p /m; for t in real erofs dbfs; do mount -t $t / /m 2>&1 | grep -c 'permi'; done; mount -t tmpfs none /m && echo x > /m/x && umount /m && echo mounted; "
               "umount /indium/settings 2>/dev/null; ls -d /indium/settings; umount /proc 2>/dev/null; ls /proc/self >/dev/null && echo proc; chown 5:6 /m && stat -c %u:%g /m; cat /proc/self/cgroup; hostname");
-    check(strcmp(output, "1\n1\n1\n1\n1\nmounted\n/indium/settings\nproc\n5:6\n0::/\nlocalhost\n") == 0, "root of its own only", output);
+    check(strcmp(output, "1\n1\n1\n1\nmounted\n/indium/settings\nproc\n5:6\n0::/\nlocalhost\n") == 0, "root of its own only", output);
 
     // Signals
     const char *sleeper[] = {"/bin/sh", "-c", "sleep 100 & sleep 100", NULL};

@@ -1,14 +1,11 @@
 // The Linux environment interface (../include/indium_linux.h) on the ish-arm64 fork's kernel.
 // Compiled with the fork's own flags and headers, and linked with it into one library.
 //
-// The kernel is one per process, and a container is what Linux has for it, no more:
-// - a root is a mount namespace with a user namespace, made by ilx_root_open: what is mounted in it, and nothing else, is there
-//   for whoever is in it. Its uid 0 is root over that, not over the system, so it cannot mount a folder of the host's.
+// The kernel is one per process, and starts programs for the app (kernel/embed.h). A container is what Linux has for it, no more:
+// - a root is a place (struct embed_place) made by ilx_root_open: what is mounted in it, and nothing else, is there for whoever is
+//   in it. Its uid 0 is root over that, not over the system, so it cannot mount a folder of the host's.
 // - each start gives the first process namespaces of its own for processes, the network (which is let out to the host's), names,
 //   IPC and control groups, in the control group /indium/<number>. By that the bridge knows whose a process is.
-//
-// Process 1 runs no guest code: a reaper thread waits as it for those that end (each container's first process is its child).
-// Another one that runs none, `host`, is who the app's threads are while they work on files.
 
 #include <errno.h>
 #include <fcntl.h>
@@ -29,9 +26,9 @@
 #include "kernel/calls.h"
 #include "kernel/cgroup.h"
 #include "kernel/clone.h"
+#include "kernel/embed.h"
 #include "kernel/errno.h"
 #include "kernel/fs.h"
-#include "kernel/init.h"
 #include "kernel/ns.h"
 #include "kernel/signal.h"
 #include "kernel/task.h"
@@ -51,17 +48,10 @@
 
 #include "../include/indium_linux.h"
 
-// (In no header of the kernel's.)
-int do_wait(int idtype, pid_t_ id, struct siginfo_ *info, struct rusage_ *rusage, int options);
-#define ILX_WEXITED (1 << 2)
-#define ILX_WALL (1 << 30)
-#define ILX_P_ALL 0
-
 static pthread_mutex_t bridge_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t reap_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t reap_lock = PTHREAD_MUTEX_INITIALIZER; // after bridge_lock, and before the kernel's own
 static pthread_cond_t reap_cond = PTHREAD_COND_INITIALIZER; // a process was started
 static int booted;
-static struct task *first_task, *host;
 static ilx_exit_fn exit_fn;
 static void *exit_context;
 static ilx_firewall_fn firewall;
@@ -72,7 +62,6 @@ struct root;
 static struct container {
     unsigned net;           // its flags
     int pid;                // its first process, 0 when none is running. By reap_lock, as what follows
-    struct net_ns *network;
     struct root *root;
     struct cgroup *group;   // it stays for the next one with this number
 } containers[ILX_MAX_CONTAINERS + 1];
@@ -111,16 +100,6 @@ int ilx_name_client(int tcp, uint16_t port, uint32_t *mark) {
 }
 
 // MARK: Host side
-
-// Runs `body` with `host` as current, one caller at a time.
-#define AS_KERNEL(...) do { \
-        pthread_mutex_lock(&bridge_lock); \
-        struct task *saved_current_ = current; \
-        current = host; \
-        __VA_ARGS__; \
-        current = saved_current_; \
-        pthread_mutex_unlock(&bridge_lock); \
-    } while (0)
 
 // Asks the app, in its own system's terms: on Windows, inside the kernel here, sockets and addresses have
 // Linux's numbers.
@@ -204,28 +183,20 @@ static int decide(struct ish_netpolicy_query *query, void *unused) {
     return 0;
 }
 
-static void *reaper(void *unused) {
+// (The only children of process 1 are those that ilx_start made: what a container leaves behind stays in there.)
+static void ended(void *unused, dword_t pid, int status) {
     (void) unused;
-    current = first_task;
-    for (;;) {
-        // (`host` is a child, too, and never ends: there is always somebody to wait for.)
-        struct siginfo_ info = {};
-        int err = do_wait(ILX_P_ALL, 0, &info, NULL, ILX_WEXITED | ILX_WALL);
-        if (err < 0 || info.child.pid == 0)
-            continue;
-        int container = 0;
-        pthread_mutex_lock(&reap_lock);
-        for (int c = 1; c <= ILX_MAX_CONTAINERS; c++) {
-            if (containers[c].pid == info.child.pid) {
-                containers[c].pid = 0;
-                container = c;
-            }
+    int container = 0;
+    pthread_mutex_lock(&reap_lock);
+    for (int c = 1; c <= ILX_MAX_CONTAINERS; c++) {
+        if (containers[c].pid == (int) pid) {
+            containers[c].pid = 0;
+            container = c;
         }
-        pthread_mutex_unlock(&reap_lock);
-        if (container != 0 && exit_fn != NULL)
-            exit_fn(exit_context, container, info.child.pid, info.child.status);
     }
-    return NULL;
+    pthread_mutex_unlock(&reap_lock);
+    if (container != 0 && exit_fn != NULL)
+        exit_fn(exit_context, container, (int) pid, status);
 }
 
 // What is written to small files stays in memory while they are open (fs/dbfs.h); this is how long at most.
@@ -247,7 +218,10 @@ static void *saver(void *unused) {
     return NULL;
 }
 
-#define HOST_PAGE 0x10000
+static int make_groups(void *unused) {
+    (void) unused;
+    return cgroup_make(&cgroup_root, "indium", &all_groups);
+}
 
 int ilx_boot(const char *tmp_dir, ilx_exit_fn on_exit, void *context) {
     pthread_mutex_lock(&bridge_lock);
@@ -255,28 +229,14 @@ int ilx_boot(const char *tmp_dir, ilx_exit_fn on_exit, void *context) {
         pthread_mutex_unlock(&bridge_lock);
         return 0;
     }
+    exit_fn = on_exit;
+    exit_context = context;
     // The root of all: in memory, and nothing is in it.
-    struct task *saved = current;
     int err = do_mount(&dbfs, "none", "", "", 0);
-    if (err < 0)
-        goto out;
-    err = become_first_process();
-    if (err < 0)
-        goto out;
-    first_task = current;
-    first_task->thread = pthread_self();
-    err = become_new_init_child();
-    if (err >= 0) {
-        host = current;
-        host->thread = pthread_self();
-        // For what it gives to the kernel's own calls (pivot).
-        write_wrlock(&host->mem->lock);
-        err = pt_map_nothing(host->mem, PAGE(HOST_PAGE), 1, P_READ | P_WRITE);
-        write_wrunlock(&host->mem->lock);
-    }
     if (err >= 0)
-        err = cgroup_make(&cgroup_root, "indium", &all_groups);
-    current = saved;
+        err = embed_boot(ended, NULL);
+    if (err >= 0)
+        err = embed_do(NULL, make_groups, NULL);
     if (err < 0)
         goto out;
 
@@ -286,13 +246,9 @@ int ilx_boot(const char *tmp_dir, ilx_exit_fn on_exit, void *context) {
         snprintf(sockets, sizeof(sockets), "%s/ilxsock", tmp_dir);
         sock_tmp_prefix = strdup(sockets);
     }
-    exit_fn = on_exit;
-    exit_context = context;
     ish_netpolicy_set_decider(decide, NULL);
     ish_netpolicy_set_enabled(true);
     pthread_t thread;
-    pthread_create(&thread, NULL, reaper, NULL);
-    pthread_detach(thread);
     pthread_create(&thread, NULL, saver, NULL);
     pthread_detach(thread);
     booted = 1;
@@ -320,9 +276,7 @@ void ilx_set_name_server(uint16_t udp4, uint16_t udp6, uint16_t tcp4, uint16_t t
 
 struct root {
     char *name;             // as the app calls it
-    struct nsproxy *inside; // its user and mount namespaces, and the first ones of the others: what a container's are made of
-    struct nsproxy *outside; // its mount namespace, for who is root of all
-    struct fs_info *fs;
+    struct embed_place *place;
     // Kept for the app, whatever the container does with their places.
     struct mount *sys, *settings, *stores[16];
     unsigned idle;          // files that are open in "/" while no process runs
@@ -337,35 +291,24 @@ static struct root *root_named(const char *name) {
     return root;
 }
 
-// `host` is in the root from here on, until `leave`. Under bridge_lock.
-struct outside { struct nsproxy *set; struct fs_info *fs; };
-static struct outside enter(struct root *root) {
-    lock(&host->general_lock);
-    struct outside was = {host->nsproxy, host->fs};
-    host->nsproxy = root->outside;
-    host->fs = root->fs;
-    unlock(&host->general_lock);
-    return was;
+// Runs `body` as a process of the app's own in the root: its links lead nowhere else. Under bridge_lock.
+typedef int (*root_fn)(struct root *root, void *arg);
+struct visit { struct root *root; root_fn body; void *arg; };
+static int visit(void *arg) {
+    const struct visit *it = arg;
+    return it->body(it->root, it->arg);
 }
-static void leave(struct outside was) {
-    lock(&host->general_lock);
-    host->nsproxy = was.set;
-    host->fs = was.fs;
-    unlock(&host->general_lock);
-}
+static int in_root(struct root *root, root_fn body, void *arg) { return embed_do(root->place, visit, &(struct visit) {root, body, arg}); }
 
-// Runs `body` as AS_KERNEL does, in a container's root, which is `root_` there: its links lead nowhere else. `err` is set when
-// there is no such root.
-#define IN_ROOT(name, err, ...) AS_KERNEL({ \
-        struct root *root_ = root_named(name); \
-        if (root_ == NULL) { \
-            err = _ENOENT; \
-        } else { \
-            struct outside was_ = enter(root_); \
-            __VA_ARGS__; \
-            leave(was_); \
-        } \
-    })
+static int in_root_named(const char *name, root_fn body, void *arg) {
+    if (!booted)
+        return _ENODEV;
+    pthread_mutex_lock(&bridge_lock);
+    struct root *root = root_named(name);
+    int err = root != NULL ? in_root(root, body, arg) : _ENOENT;
+    pthread_mutex_unlock(&bridge_lock);
+    return err;
+}
 
 static int make_folders(const char *path) {
     char buf[MAX_PATH];
@@ -422,20 +365,13 @@ static int mount_made(struct mount *mount, const char *info, struct mount **kept
         mount->info = strdup(info);
     }
     mount->user_ns = ns_current(NS_USER)->number;
-    char *point = strdup(mount->point);
     lock(&mounts_lock);
-    int err = mount_add(mount);
-    if (err == 0) {
-        struct vfsmount *place = place_of(point);
-        place->locked = true;
-        place->locked_flags = place->flags;
-        if (kept != NULL) {
-            mount->refcount++;
-            *kept = mount;
-        }
+    int err = mount_add_locked(mount);
+    if (err == 0 && kept != NULL) {
+        mount->refcount++;
+        *kept = mount;
     }
     unlock(&mounts_lock);
-    free(point);
     return err;
 }
 static bool is_taken(const char *point) {
@@ -713,38 +649,41 @@ static int open_folder(const char *path) {
     return folder < 0 ? errno_map() : folder;
 }
 
+struct folder_mount { const char *path; int fd; dev_t dev; struct rules *rules; const struct ilx_folder *folder; };
+
+static int mount_folder(struct root *root, void *arg) {
+    struct folder_mount *it = arg;
+    char point[MAX_PATH];
+    int err = real_folder(it->path, point);
+    if (err == 0 && is_taken(point))
+        err = _EBUSY;
+    if (err < 0)
+        return err;
+    struct mount *mount = mount_make_of(app_folder(), it->fd, "indium", point, "", it->folder->read_only ? MS_READONLY_ : 0);
+    it->fd = -1;
+    if (!IS_ERR(mount)) {
+        mount->data = it->rules;
+        it->rules = NULL;
+    }
+    err = mount_made(mount, "direct", NULL);
+    return err < 0 ? err : describe(root->sys, dev_fake_from_real(it->dev), "direct", it->folder);
+}
+
 int ilx_mount(const char *root, const char *path, const char *host_dir, const struct ilx_folder *folder) {
     if (!booted)
         return _ENODEV;
     struct stat about;
-    int err, fd = open_folder(host_dir);
-    if (fd < 0)
-        return fd;
-    struct rules *rules = fstat(fd, &about) == 0 ? rules_of(folder) : NULL;
-    if (rules == NULL) {
-        close(fd);
-        return _ENOMEM;
+    struct folder_mount it = {.path = path, .fd = open_folder(host_dir), .folder = folder};
+    if (it.fd < 0)
+        return it.fd;
+    int err = _ENOMEM;
+    if (fstat(it.fd, &about) == 0 && (it.rules = rules_of(folder)) != NULL) {
+        it.dev = about.st_dev;
+        err = in_root_named(root, mount_folder, &it);
     }
-    IN_ROOT(root, err, {
-        char point[MAX_PATH];
-        err = real_folder(path, point);
-        if (err == 0 && is_taken(point))
-            err = _EBUSY;
-        if (err == 0) {
-            struct mount *mount = mount_make_of(app_folder(), fd, "indium", point, "", folder->read_only ? MS_READONLY_ : 0);
-            fd = -1;
-            if (!IS_ERR(mount)) {
-                mount->data = rules;
-                rules = NULL;
-            }
-            err = mount_made(mount, "direct", NULL);
-        }
-        if (err == 0)
-            err = describe(root_->sys, dev_fake_from_real(about.st_dev), "direct", folder);
-    });
-    if (fd >= 0)
-        close(fd);
-    free(rules);
+    if (it.fd >= 0)
+        close(it.fd);
+    free(it.rules);
     return err;
 }
 
@@ -792,12 +731,12 @@ static int make_handle(struct mount *mount, const char *host_dir, const struct i
     lock(&mounts_lock);
     list_add(&handles, &rules->handles);
     unlock(&mounts_lock);
-    // Without it a program only knows less of the disk.
-    AS_KERNEL({
-        struct root *root = containers[rules->container].root;
-        if (root != NULL)
-            describe(root->sys, dev_fake_from_real(about.st_dev), "direct", folder);
-    });
+    // Without it a program only knows less of the disk. (Its root stays: the caller runs in it.)
+    pthread_mutex_lock(&reap_lock);
+    struct root *root = containers[rules->container].root;
+    pthread_mutex_unlock(&reap_lock);
+    if (root != NULL)
+        describe(root->sys, dev_fake_from_real(about.st_dev), "direct", folder);
     return 0;
 }
 
@@ -833,6 +772,27 @@ void ilx_set_handles(ilx_handle_fn find) {
     fs_register(&ops);
 }
 
+// Where a file is open in it, it stays, and nothing can be reached. So it does in a mount namespace the container made.
+static int take_gone(struct root *root, void *unused) {
+    (void) root, (void) unused;
+    lock(&mounts_lock);
+    struct vfsmount *place;
+    bool again = true;
+    while (again) {
+        again = false;
+        list_for_each_entry(&mounts_here()->mounts, place, mounts) {
+            if (place->mount->fs->mount == handle_mount && is_gone(place->mount) && place->refcount == 0) {
+                char point[MAX_PATH];
+                snprintf(point, sizeof(point), "%s", place->point);
+                again = do_umount(point) == 0;
+                break;
+            }
+        }
+    }
+    unlock(&mounts_lock);
+    return 0;
+}
+
 void ilx_unmount_handle(int container, const char *id) {
     if (!booted || container <= 0 || container > ILX_MAX_CONTAINERS)
         return;
@@ -845,64 +805,48 @@ void ilx_unmount_handle(int container, const char *id) {
     }
     unlock(&mounts_lock);
     pthread_mutex_unlock(&handles_lock);
-    // Where a file is open in it, it stays, and nothing can be reached. So it does in a mount namespace the container made.
-    AS_KERNEL({
-        struct root *root = containers[container].root;
-        if (root != NULL) {
-            struct outside was = enter(root);
-            lock(&mounts_lock);
-            struct vfsmount *place;
-            bool again = true;
-            while (again) {
-                again = false;
-                list_for_each_entry(&mounts_here()->mounts, place, mounts) {
-                    if (place->mount->fs->mount == handle_mount && is_gone(place->mount) && place->refcount == 0) {
-                        char point[MAX_PATH];
-                        snprintf(point, sizeof(point), "%s", place->point);
-                        again = do_umount(point) == 0;
-                        break;
-                    }
-                }
-            }
-            unlock(&mounts_lock);
-            leave(was);
-        }
-    });
+    pthread_mutex_lock(&bridge_lock);
+    pthread_mutex_lock(&reap_lock);
+    struct root *root = containers[container].root;
+    pthread_mutex_unlock(&reap_lock);
+    if (root != NULL)
+        in_root(root, take_gone, NULL);
+    pthread_mutex_unlock(&bridge_lock);
+}
+
+static int find_folder(struct root *root, void *path) {
+    (void) root;
+    char point[MAX_PATH];
+    int err = path_normalize(AT_PWD, path, point, N_SYMLINK_FOLLOW);
+    if (err < 0)
+        return err;
+    lock(&mounts_lock);
+    struct vfsmount *place = place_of(point);
+    if (place == NULL || place->mount->fs != app_folder())
+        err = _ENOENT;
+    unlock(&mounts_lock);
+    return err;
 }
 
 int ilx_mount_moved(const char *root, const char *path, const char *host_dir) {
-    if (!booted)
-        return _ENODEV;
     (void) host_dir; // it is known by its descriptor
-    int err;
-    IN_ROOT(root, err, {
-        char point[MAX_PATH];
-        err = path_normalize(AT_PWD, path, point, N_SYMLINK_FOLLOW);
-        lock(&mounts_lock);
-        struct vfsmount *place = err == 0 ? place_of(point) : NULL;
-        if (err == 0 && (place == NULL || place->mount->fs != app_folder()))
-            err = _ENOENT;
-        unlock(&mounts_lock);
-    });
+    return in_root_named(root, find_folder, (void *) path);
+}
+
+static int unmount_folder(struct root *root, void *path) {
+    (void) root;
+    char point[MAX_PATH];
+    int err = path_normalize(AT_PWD, path, point, N_SYMLINK_FOLLOW);
+    if (err == 0 && (point[0] == '\0' || strcmp(point, "/") == 0))
+        err = _EINVAL;
+    if (err == 0)
+        err = unmount_under(point);
+    if (err == 0)
+        generic_rmdirat(AT_PWD, point);
     return err;
 }
 
-int ilx_umount(const char *root, const char *path) {
-    if (!booted)
-        return _ENODEV;
-    int err;
-    IN_ROOT(root, err, {
-        char point[MAX_PATH];
-        err = path_normalize(AT_PWD, path, point, N_SYMLINK_FOLLOW);
-        if (err == 0 && (point[0] == '\0' || strcmp(point, "/") == 0))
-            err = _EINVAL;
-        if (err == 0)
-            err = unmount_under(point);
-        if (err == 0)
-            generic_rmdirat(AT_PWD, point);
-    });
-    return err;
-}
+int ilx_umount(const char *root, const char *path) { return in_root_named(root, unmount_folder, (void *) path); }
 
 // MARK: Roots
 
@@ -1006,7 +950,7 @@ static void furnish_video(bool on) {
 // ==== A root: overlay[ dbfs, erofs(the first image), erofs(the next one) ] ====
 
 // All of it is put together in the root's own mount namespace, on top of the empty root of all: the layers at "/~1" and so on, the
-// overlay over them at "/~". Then that becomes the root, and the rest is taken out of sight: the overlay has it still.
+// overlay over them at "/~". Then that becomes the root.
 #define NEW_ROOT "/~"
 
 static int mount_layer(const struct fs_ops *fs, const char *source, char point[16], struct mount **kept) {
@@ -1017,24 +961,6 @@ static int mount_layer(const struct fs_ops *fs, const char *source, char point[1
     return err < 0 ? err : mount_on(fs, source, point, "", "", 0, kept);
 }
 
-static int become_root(const char *path) {
-    if (user_write_string(HOST_PAGE, path))
-        return _EFAULT;
-    int err = (int) sys_chdir(HOST_PAGE);
-    if (err >= 0 && user_write_string(HOST_PAGE, "."))
-        err = _EFAULT;
-    lock(&mounts_lock);
-    struct vfsmount *place;
-    list_for_each_entry(&mounts_here()->mounts, place, mounts)
-        place->locked = false;
-    unlock(&mounts_lock);
-    if (err >= 0)
-        err = (int) sys_pivot_root(HOST_PAGE, HOST_PAGE);
-    if (err >= 0)
-        err = (int) sys_umount2(HOST_PAGE, 2); // MNT_DETACH: with all that is in it
-    return err;
-}
-
 static void drop(struct mount **kept) {
     if (*kept != NULL)
         mount_release(*kept);
@@ -1043,12 +969,7 @@ static void drop(struct mount **kept) {
 
 // With it go its mounts, and what was written is saved.
 static void root_free(struct root *root) {
-    if (root->fs != NULL)
-        fs_info_release(root->fs);
-    if (root->outside != NULL)
-        nsproxy_release(root->outside);
-    if (root->inside != NULL)
-        nsproxy_release(root->inside);
+    embed_place_release(root->place);
     drop(&root->sys);
     drop(&root->settings);
     for (size_t i = 0; i < sizeof(root->stores) / sizeof(root->stores[0]); i++)
@@ -1057,77 +978,59 @@ static void root_free(struct root *root) {
     free(root);
 }
 
-// Of what `host` is in, with others in place of those in `flags`; NULL as `error` says.
-static struct nsproxy *new_namespaces(struct nsproxy *from, dword_t flags, int *error) {
-    struct task *task = calloc(1, sizeof(*task)); // a place for the answer
-    if (task == NULL) {
-        *error = _ENOMEM;
-        return NULL;
-    }
-    task->nsproxy = from;
-    *error = nsproxy_fork(task, flags);
-    struct nsproxy *set = *error < 0 ? NULL : task->nsproxy;
-    free(task);
-    return set;
+struct telling { int signal, told; };
+static void count_running(struct task *task, void *arg) {
+    // (`exiting` is only set when its files are closed already.)
+    lock(&task->group->lock);
+    const bool ends = task->group->doing_group_exit || atomic_load(&task->exit_started);
+    unlock(&task->group->lock);
+    ((struct telling *) arg)->told += !ends;
 }
 
-// The folders of `host`, in another mount namespace that was made of the one they are in.
-static struct fs_info *folders_in(struct nsproxy *set) {
-    struct fs_info *fs = fs_info_copy(host->fs);
-    if (fs != NULL)
-        fs_info_follow(fs, (struct mnt_ns *) set->ns[NS_MNT]);
-    return fs;
+// A process that ends keeps the root a little longer than its output: who reads that to its end starts the next one or closes the root
+// before. Waits for those; EBUSY while one goes on.
+static int wait_for_ends(struct root *root) {
+    for (int tries = 0; tries < 500; tries++) {
+        int left = 0;
+        struct telling running = {0};
+        pthread_mutex_lock(&reap_lock);
+        for (int c = 1; c <= ILX_MAX_CONTAINERS; c++) {
+            if (containers[c].root != root)
+                continue;
+            left += containers[c].pid != 0;
+            if (containers[c].group != NULL)
+                left += embed_each(containers[c].group, count_running, &running);
+        }
+        pthread_mutex_unlock(&reap_lock);
+        if (left == 0)
+            return 0;
+        if (running.told > 0)
+            break;
+        usleep(10000);
+    }
+    return _EBUSY;
 }
 
-// Two namespaces with nothing in them yet.
-static struct root *root_new(const char *name, int *error) {
-    struct root *root = calloc(1, sizeof(*root));
-    *error = _ENOMEM;
-    if (root == NULL || (root->name = strdup(name)) == NULL)
-        goto fail;
-    if ((root->inside = new_namespaces(host->nsproxy, CLONE_NEWUSER_ | CLONE_NEWNS_, error)) == NULL)
-        goto fail;
-    *error = 0;
-    for (int groups = 0; groups < 2 && *error == 0; groups++) {
-        char everybody[] = "0 0 4294967295";
-        *error = user_ns_write_map(root->inside->ns[NS_USER], groups, everybody);
-    }
-    if (*error < 0)
-        goto fail;
-    *error = _ENOMEM;
-    if ((root->outside = calloc(1, sizeof(*root->outside))) == NULL)
-        goto fail;
-    root->outside->refcount = 1;
-    for (int i = 0; i < NS_COUNT; i++)
-        root->outside->ns[i] = ns_retain(i == NS_MNT ? root->inside->ns[i] : host->nsproxy->ns[i]);
-    if ((root->fs = folders_in(root->inside)) == NULL)
-        goto fail;
-    *error = 0;
-    return root;
-fail:
-    if (root != NULL)
-        root_free(root);
-    return NULL;
+static int find_open_files(struct root *root, void *unused) {
+    (void) unused;
+    bool busy = false;
+    lock(&mounts_lock);
+    struct vfsmount *place;
+    list_for_each_entry(&mounts_here()->mounts, place, mounts)
+        busy |= place->refcount > (place->point[0] == '\0' ? root->idle : 0);
+    unlock(&mounts_lock);
+    return busy ? _EBUSY : 0;
 }
 
 // EBUSY while a file is open in it.
 static int root_close(struct root *root) {
-    struct outside was = enter(root);
-    bool busy = false;
-    for (int again = 0; again < 2; again++) {
-        busy = false;
-        lock(&mounts_lock);
-        struct vfsmount *place;
-        list_for_each_entry(&mounts_here()->mounts, place, mounts)
-            busy |= place->refcount > (place->point[0] == '\0' ? root->idle : 0);
-        unlock(&mounts_lock);
-        if (!busy)
-            break;
-        mm_wait_destroyed(); // a process that is gone may have had files of it mapped
-    }
-    leave(was);
-    if (busy)
+    if (wait_for_ends(root) < 0)
         return _EBUSY;
+    if (in_root(root, find_open_files, NULL) < 0) {
+        mm_wait_destroyed(); // a process that is gone may have had files of it mapped
+        if (in_root(root, find_open_files, NULL) < 0)
+            return _EBUSY;
+    }
     pthread_mutex_lock(&reap_lock);
     for (int c = 1; c <= ILX_MAX_CONTAINERS; c++) {
         if (containers[c].root == root)
@@ -1194,88 +1097,95 @@ static int mount_root_of(struct root *root, const char *store, const char *const
     size_t used = strlen(options);
     snprintf(options + used, sizeof(options) - used, ",upperdir=%s/upper,workdir=%s/work", point, point);
     err = mount_on(&overlay, "overlay", NEW_ROOT, options, "escape", 0, NULL);
-    return err < 0 ? err : become_root(NEW_ROOT);
+    return err < 0 ? err : embed_pivot(NEW_ROOT); // the layers go out of sight, the overlay has them still
+}
+
+struct root_parts { const char *store; const char *const *images; };
+
+static int make_root(struct root *root, void *arg) {
+    static const struct ilx_folder own = {
+        .type = "indium", .case_sensitive = 1, .any_bytes = 1, .forbidden = "", .max_name = 255, .sparse = 1, .permissions = 1,
+    };
+    const struct root_parts *parts = arg;
+    struct statbuf st;
+    char point[MAX_PATH];
+    int err = mount_root_of(root, parts->store, parts->images);
+    if (err == 0)
+        err = generic_statat(AT_PWD, "/", &st, true);
+    if (err == 0)
+        err = make_folders("/proc");
+    if (err == 0)
+        err = make_folders("/sys");
+    if (err == 0)
+        err = real_folder("/indium/settings", point);
+    if (err == 0)
+        err = furnish();
+    if (err == 0)
+        err = mount_on(&dbfs, "none", "/sys", "", "", MS_READONLY_, &root->sys);
+    // The terminals of its own programs: another container's are not in it.
+    if (err == 0)
+        err = mount_on(&devptsfs, "devpts", "/dev/pts", "", "", 0, NULL);
+    if (err == 0)
+        err = describe(root->sys, st.dev, "escape", &own);
+    if (err == 0)
+        err = mount_on(&dbfs, "none", point, "", "", MS_READONLY_, &root->settings);
+    if (err == 0) {
+        lock(&mounts_lock);
+        root->idle = place_of("/")->refcount;
+        unlock(&mounts_lock);
+    }
+    return err;
 }
 
 int ilx_root_open(const char *name, const char *store, const char *const *images) {
     if (!booted)
         return _ENODEV;
-    static const struct ilx_folder own = {
-        .type = "indium", .case_sensitive = 1, .any_bytes = 1, .forbidden = "", .max_name = 255, .sparse = 1, .permissions = 1,
-    };
-    int err = 0;
-    AS_KERNEL({
-        // Left by one that could not be closed.
-        struct root *root = root_named(name);
-        if (root != NULL)
-            err = root_close(root);
-        root = err == 0 ? root_new(name, &err) : NULL;
-        if (root != NULL) {
-            struct outside was = enter(root);
-            struct statbuf st;
-            err = mount_root_of(root, store, images);
-            if (err == 0)
-                err = generic_statat(AT_PWD, "/", &st, true);
-            if (err == 0)
-                err = make_folders("/proc");
-            if (err == 0)
-                err = make_folders("/sys");
-            if (err == 0)
-                err = make_folders("/indium/settings");
-            if (err == 0)
-                err = furnish();
-            if (err == 0)
-                err = mount_on(&dbfs, "none", "/sys", "", "", MS_READONLY_, &root->sys);
-            // The terminals of its own programs: another container's are not in it.
-            if (err == 0)
-                err = mount_on(&devptsfs, "devpts", "/dev/pts", "", "", 0, NULL);
-            if (err == 0)
-                err = describe(root->sys, st.dev, "escape", &own);
-            if (err == 0) {
-                char point[MAX_PATH];
-                err = real_folder("/indium/settings", point);
-                if (err == 0)
-                    err = mount_on(&dbfs, "none", point, "", "", MS_READONLY_, &root->settings);
-            }
-            if (err == 0) {
-                lock(&mounts_lock);
-                root->idle = place_of("/")->refcount;
-                unlock(&mounts_lock);
-            }
-            leave(was);
-            if (err == 0) {
-                root->next = roots;
-                roots = root;
-            } else {
-                root_free(root);
-            }
-        }
-    });
+    pthread_mutex_lock(&bridge_lock);
+    // Left by one that could not be closed.
+    struct root *root = root_named(name);
+    int err = root != NULL ? root_close(root) : 0;
+    root = err == 0 ? calloc(1, sizeof(*root)) : NULL;
+    if (err == 0 && (root == NULL || (root->name = strdup(name)) == NULL))
+        err = _ENOMEM;
+    if (err == 0 && IS_ERR(root->place = embed_place_new())) {
+        err = PTR_ERR(root->place);
+        root->place = NULL;
+    }
+    if (err == 0)
+        err = in_root(root, make_root, &(struct root_parts) {store, images});
+    if (err == 0) {
+        root->next = roots;
+        roots = root;
+    } else if (root != NULL) {
+        root_free(root);
+    }
+    pthread_mutex_unlock(&bridge_lock);
     return err;
 }
 
+struct setting { char path[NAME_MAX + 2]; const void *value; size_t size; };
+static int put_setting(struct root *root, void *arg) {
+    const struct setting *it = arg;
+    return dbfs_put(root->settings, it->path, it->value, it->size, 0444);
+}
+
 int ilx_setting(const char *name, const char *setting, const void *value, size_t size) {
-    if (!booted)
-        return _ENODEV;
+    struct setting it = {.value = value, .size = size};
     size_t length = strlen(setting);
-    char path[NAME_MAX + 2];
     if (length == 0 || length > NAME_MAX || strchr(setting, '/') != NULL || strcmp(setting, ".") == 0 || strcmp(setting, "..") == 0)
         return _EINVAL;
-    snprintf(path, sizeof(path), "/%s", setting);
-    int err;
-    IN_ROOT(name, err, err = dbfs_put(root_->settings, path, value, size, 0444));
+    snprintf(it.path, sizeof(it.path), "/%s", setting);
+    int err = in_root_named(name, put_setting, &it);
     return value == NULL && err == _ENOENT && size == 0 ? 0 : err;
 }
 
 int ilx_root_close(const char *name) {
     if (!booted)
         return _ENODEV;
-    int err = 0;
-    AS_KERNEL({
-        struct root *root = root_named(name);
-        if (root != NULL)
-            err = root_close(root);
-    });
+    pthread_mutex_lock(&bridge_lock);
+    struct root *root = root_named(name);
+    int err = root != NULL ? root_close(root) : 0;
+    pthread_mutex_unlock(&bridge_lock);
     if (err < 0)
         ilx_sync();
     return err;
@@ -1348,54 +1258,38 @@ static int copy_tree(const char *from, const char *to, int depth) {
     return 0;
 }
 
-int ilx_volume_fill(const char *root, const char *path, const char *store) {
-    if (!booted)
-        return _ENODEV;
-    int err;
-    IN_ROOT(root, err, {
-        char point[MAX_PATH];
-        err = real_folder(path, point);
-        // In a copy of the namespace, over a folder that every root has: nobody else sees it.
-        struct nsproxy *set = err == 0 ? new_namespaces(host->nsproxy, CLONE_NEWNS_, &err) : NULL;
-        struct root copy = {.outside = set, .fs = set != NULL ? folders_in(set) : NULL};
-        if (set != NULL && copy.fs == NULL)
-            err = _ENOMEM;
-        if (err == 0) {
-            struct outside was = enter(&copy);
-            err = mount_made(mount_make(&dbfs, store, "/sys", "", 0), "", NULL);
-            if (err == 0) {
-                err = copy_tree(point, "/sys", 0);
-                lock(&mounts_lock);
-                int closed = do_umount("/sys");
-                unlock(&mounts_lock);
-                if (err == 0)
-                    err = closed;
-            }
-            leave(was);
-        }
-        if (copy.fs != NULL)
-            fs_info_release(copy.fs);
-        if (set != NULL)
-            nsproxy_release(set);
-    });
+struct volume { const char *path, *store; };
+
+// (No program runs in the root yet: nobody sees what is over /sys meanwhile.)
+static int fill_volume(struct root *root, void *arg) {
+    (void) root;
+    const struct volume *volume = arg;
+    char point[MAX_PATH];
+    int err = real_folder(volume->path, point);
+    if (err == 0)
+        err = mount_made(mount_make(&dbfs, volume->store, "/sys", "", 0), "", NULL);
+    if (err < 0)
+        return err;
+    err = copy_tree(point, "/sys", 0);
+    int closed = embed_umount("/sys");
+    return err < 0 ? err : closed;
+}
+
+int ilx_volume_fill(const char *root, const char *path, const char *store) { return in_root_named(root, fill_volume, &(struct volume) {path, store}); }
+
+static int open_volume(struct root *root, void *arg) {
+    const struct volume *volume = arg;
+    char point[MAX_PATH];
+    struct mount *kept = NULL;
+    int err = real_folder(volume->path, point);
+    if (err == 0)
+        err = point[0] == '\0' || strcmp(point, "/") == 0 ? _EINVAL : mount_on(&dbfs, volume->store, point, "", "escape", 0, &kept);
+    if (kept != NULL)
+        keep_store(root, kept);
     return err;
 }
 
-int ilx_volume_open(const char *root, const char *path, const char *store) {
-    if (!booted)
-        return _ENODEV;
-    int err;
-    IN_ROOT(root, err, {
-        char point[MAX_PATH];
-        struct mount *kept = NULL;
-        err = real_folder(path, point);
-        if (err == 0)
-            err = point[0] == '\0' || strcmp(point, "/") == 0 ? _EINVAL : mount_on(&dbfs, store, point, "", "escape", 0, &kept);
-        if (kept != NULL)
-            keep_store(root_, kept);
-    });
-    return err;
-}
+int ilx_volume_open(const char *root, const char *path, const char *store) { return in_root_named(root, open_volume, &(struct volume) {path, store}); }
 
 struct lister { bool is_root; bool (*each)(void *context, const char *path); void *context; };
 
@@ -1414,79 +1308,28 @@ int ilx_store_list(const char *store, bool is_root, bool (*each)(void *context, 
 
 // MARK: Containers
 
-static size_t pack(const char *const *strings, char *out, size_t size, size_t *count) {
-    size_t n = 0;
-    *count = 0;
-    for (; strings != NULL && *strings != NULL; strings++) {
-        size_t len = strlen(*strings) + 1;
-        if (n + len + 1 > size)
-            return 0;
-        memcpy(out + n, *strings, len);
-        n += len;
-        (*count)++;
-    }
-    out[n++] = '\0';
-    return n;
+struct start { int container; unsigned flags; };
+
+static int before_start(struct root *root, void *arg) {
+    (void) root;
+    const struct start *start = arg;
+    struct container *own = &containers[start->container];
+    furnish_video(video_has_codecs() && start->flags & ILX_VIDEO);
+    if (own->group != NULL)
+        return 0;
+    char number[16];
+    snprintf(number, sizeof(number), "%d", start->container);
+    return cgroup_make(all_groups, number, &own->group);
 }
 
-static struct fd *host_fd(int fd) {
-    struct fd *guest = adhoc_fd_create(&realfs_fdops);
-    if (guest != NULL)
-        guest->real_fd = fd;
-    return guest;
-}
-
-static void *give_up(void *task) {
-    current = task;
-    current->thread = pthread_self();
-    do_exit(127 << 8);
-}
-
-// The caller, a new process, becomes the first one of a container: in the control group, in the namespaces of the root and in new
-// ones for the rest. (This is what any app needs that links the kernel: it may go there.)
-static int enter_container(struct cgroup *group, struct root *root) {
-    struct task *task = current;
-    struct mm *memory = NULL;
-    lock(&pids_lock);
-    int err = cgroup_attach(task->group, group, &memory);
-    unlock(&pids_lock);
-    if (memory != NULL)
-        cgroup_mem_move(memory, group);
-    if (err < 0)
-        return err;
-
-    struct nsproxy *old = task->nsproxy;
-    task->nsproxy = root->inside;
-    err = nsproxy_fork(task, CLONE_NEWPID_ | CLONE_NEWNET_ | CLONE_NEWUTS_ | CLONE_NEWIPC_ | CLONE_NEWCGROUP_);
-    if (err < 0) {
-        task->nsproxy = old;
-        return err;
-    }
-    nsproxy_release(old);
-    user_ns_entered(task);
-    net_ns_let_out((struct net_ns *) task->nsproxy->ns[NS_NET]);
-    // (Not the device's, which may be its owner's name.)
-    strcpy(((struct uts_ns *) task->nsproxy->ns[NS_UTS])->hostname, "localhost");
-    lock(&pids_lock);
-    err = pid_ns_join(task, (struct pid_ns *) task->nsproxy->ns[NS_PID]);
-    unlock(&pids_lock);
-    if (err < 0)
-        return err;
-
-    struct fs_info *fs = fs_info_copy(root->fs);
-    if (fs == NULL)
-        return _ENOMEM;
-    lock(&task->general_lock);
-    struct fs_info *was = task->fs;
-    task->fs = fs;
-    unlock(&task->general_lock);
-    fs_info_release(was);
+// The new process, in its namespaces.
+static int prepare(void *unused) {
+    (void) unused;
+    // As anywhere on Linux. It is also what glibc gives each thread, and all of that counts as memory in use.
+    current->group->limits[RLIMIT_STACK_].cur = 8 << 20;
     // The processes that are seen there are those of who mounts it.
-    lock(&mounts_lock);
-    if (place_of("/proc") != NULL)
-        do_umount("/proc");
-    unlock(&mounts_lock);
-    return mount_made(mount_make(&procfs, "proc", "/proc", "", 0), "", NULL);
+    embed_umount("/proc");
+    return embed_mount(&procfs, "proc", "/proc", "", 0);
 }
 
 int ilx_start(int container, unsigned flags, const char *root, const char *workdir,
@@ -1495,74 +1338,32 @@ int ilx_start(int container, unsigned flags, const char *root, const char *workd
         return _ENODEV;
     if (container <= 0 || container > ILX_MAX_CONTAINERS || argv == NULL || argv[0] == NULL)
         return _EINVAL;
-    static char argv_buf[ARGV_MAX], envp_buf[ARGV_MAX];
     struct container *own = &containers[container];
-    int result;
-    IN_ROOT(root, result, {
-        size_t argc, envc;
-        struct statbuf st;
-        result = 0;
-        // Its /proc shows the processes of one.
+    pthread_mutex_lock(&bridge_lock);
+    struct root *its = root_named(root);
+    // (One at a time: its /proc shows the processes of one.)
+    int result = its != NULL ? wait_for_ends(its) : _ENOENT;
+    if (result == 0)
+        result = in_root(its, before_start, &(struct start) {container, flags});
+    if (result == 0) {
+        __atomic_store_n(&own->net, flags, __ATOMIC_RELAXED);
+        // Kept until its number is known: it may end before (`ended`).
         pthread_mutex_lock(&reap_lock);
-        for (int c = 1; c <= ILX_MAX_CONTAINERS; c++) {
-            if (containers[c].root == root_ && containers[c].pid != 0)
-                result = _EBUSY;
+        own->root = its;
+        result = embed_start(&(struct embed_program) {
+            .file = argv[0], .argv = argv, .envp = envp, .workdir = workdir, .fds = {-1, stdout_fd, stderr_fd},
+            .place = its->place, .group = own->group,
+            .namespaces = CLONE_NEWPID_ | CLONE_NEWNET_ | CLONE_NEWUTS_ | CLONE_NEWIPC_ | CLONE_NEWCGROUP_, .let_out = true,
+            .hostname = "localhost", // (not the device's, which may be its owner's name)
+            .prepare = prepare,
+        });
+        if (result > 0) {
+            own->pid = result;
+            pthread_cond_broadcast(&reap_cond);
         }
         pthread_mutex_unlock(&reap_lock);
-        if (result < 0)
-            ;
-        else if (pack(argv, argv_buf, sizeof(argv_buf), &argc) == 0 || pack(envp, envp_buf, sizeof(envp_buf), &envc) == 0)
-            result = _E2BIG;
-        else if ((result = generic_statat(AT_PWD, argv[0], &st, true)) == 0 && S_ISDIR(st.mode))
-            result = _EACCES;
-        if (result == 0 && own->group == NULL) {
-            char number[16];
-            snprintf(number, sizeof(number), "%d", container);
-            result = cgroup_make(all_groups, number, &own->group);
-        }
-        if (result == 0) {
-            __atomic_store_n(&own->net, flags, __ATOMIC_RELAXED);
-            furnish_video(video_has_codecs() && flags & ILX_VIDEO);
-            result = become_new_init_child();
-        }
-        if (result == 0) {
-            struct task *task = current;
-            // As anywhere on Linux. It is also what glibc gives each thread, and all of that counts as memory in use.
-            task->group->limits[RLIMIT_STACK_].cur = 8 << 20;
-            task->files->files[0] = host_fd(open("/dev/null", O_RDONLY | O_CLOEXEC));
-            task->files->files[1] = host_fd(platform_dup_host_fd(stdout_fd));
-            task->files->files[2] = host_fd(platform_dup_host_fd(stderr_fd));
-            result = enter_container(own->group, root_);
-            if (result == 0) {
-                struct fd *pwd = generic_open(workdir != NULL ? workdir : "/", O_RDONLY_ | O_DIRECTORY_, 0);
-                if (!IS_ERR(pwd))
-                    fs_chdir(task->fs, pwd);
-                pthread_mutex_lock(&reap_lock);
-                struct net_ns *before = own->network;
-                own->network = (struct net_ns *) ns_retain(task->nsproxy->ns[NS_NET]);
-                own->root = root_;
-                pthread_mutex_unlock(&reap_lock);
-                if (before != NULL)
-                    ns_release(&before->ns);
-                // The path is resolved in the new root.
-                result = do_execve(argv[0], argc, argv_buf, envp_buf);
-            }
-            if (result == 0) {
-                pthread_mutex_lock(&reap_lock);
-                own->pid = task->pid;
-                pthread_cond_broadcast(&reap_cond);
-                pthread_mutex_unlock(&reap_lock);
-                result = task->pid;
-                (void) !task_start(task);
-            } else {
-                // It never ran. Whatever it holds goes the way of all that ended.
-                pthread_t thread;
-                pthread_create(&thread, NULL, give_up, task);
-                pthread_detach(thread);
-            }
-        }
-        current = host;
-    });
+    }
+    pthread_mutex_unlock(&bridge_lock);
     return result;
 }
 
@@ -1570,42 +1371,25 @@ int ilx_connect(int container, uint32_t port) {
     if (!booted || container <= 0 || container > ILX_MAX_CONTAINERS)
         return _ENODEV;
     pthread_mutex_lock(&reap_lock);
-    struct net_ns *network = containers[container].network;
-    if (network != NULL)
-        ns_retain(&network->ns);
+    const int pid = containers[container].pid;
+    struct ns *network = pid != 0 ? embed_namespace((dword_t) pid, NS_NET) : NULL;
     pthread_mutex_unlock(&reap_lock);
     if (network == NULL)
         return _ECONNREFUSED;
-    int fd = vsock_connect(network, port);
-    ns_release(&network->ns);
+    int fd = vsock_connect((struct net_ns *) network, port);
+    ns_release(network);
     return fd;
 }
 
-// Calls `each` with every process of the container, with pids_lock. Returns how many there are.
-static int each_process(int container, bool with_ending, void (*each)(struct task *leader, int signal), int signal) {
-    int count = 0;
-    lock(&pids_lock);
-    for (int i = 2; i < MAX_PID; i++) {
-        struct task *task = pid_get_task(i);
-        if (task == NULL || task->group == NULL || task->group->leader != task || task->zombie || (task->exiting && !with_ending))
-            continue;
-        struct cgroup *group = cgroup_of(task);
-        bool is_its = group != NULL && container_of_group(group) == container;
-        if (group != NULL)
-            cgroup_release(group);
-        if (!is_its)
-            continue;
-        if (each != NULL)
-            each(task, signal);
-        count++;
-    }
-    unlock(&pids_lock);
-    return count;
+static struct cgroup *group_of(int container) {
+    return booted && container > 0 && container <= ILX_MAX_CONTAINERS ? __atomic_load_n(&containers[container].group, __ATOMIC_ACQUIRE) : NULL;
 }
 
 // The first process of a namespace does not get a signal that it has no handler for, as on Linux. Nobody but the app is above it,
 // and what would have ended any other process ends it, too.
-static void end_or_tell(struct task *task, int signal) {
+static void end_or_tell(struct task *task, void *arg) {
+    struct telling *telling = arg;
+    int signal = telling->signal;
     if (pid_ns_is_init(task) && (signal == SIGTERM_ || signal == SIGINT_ || signal == SIGHUP_ || signal == SIGQUIT_)) {
         lock(&task->sighand->lock);
         bool has_none = task->sighand->action[signal].handler == SIG_DFL_;
@@ -1614,10 +1398,20 @@ static void end_or_tell(struct task *task, int signal) {
             signal = SIGKILL_;
     }
     deliver_signal(task, signal, SIGINFO_NIL);
+    telling->told++;
 }
 
-int ilx_signal(int container, int signal) { return booted ? each_process(container, false, end_or_tell, signal) : 0; }
-int ilx_count(int container) { return booted ? each_process(container, true, NULL, 0) : 0; }
+int ilx_signal(int container, int signal) {
+    struct cgroup *group = group_of(container);
+    struct telling telling = {.signal = signal};
+    if (group != NULL)
+        embed_each(group, end_or_tell, &telling);
+    return telling.told;
+}
+int ilx_count(int container) {
+    struct cgroup *group = group_of(container);
+    return group != NULL ? embed_each(group, NULL, NULL) : 0;
+}
 
 int ilx_sockets_resume(int *failed) {
     if (failed != NULL)
