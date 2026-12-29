@@ -464,23 +464,27 @@
     const listeners = new Map();
     let listening = null;
     let ended = false;
+    let closed = null; // what was said with 'closed'
+
+    const tell = (handler, data) => {
+      try {
+        const result = handler(data);
+        if (result && typeof result.then === 'function') {
+          result.then(undefined, (e) => console.error('webview event handler failed:', e));
+        }
+      } catch (e) {
+        console.error('webview event handler failed:', e);
+      }
+    };
 
     async function pump() {
       for (;;) {
         let event = null;
         try { event = await call('nextEvent'); } catch (_) { /* runtime closing */ }
         if (!event) break;
-        for (const handler of (listeners.get(event.event) || []).slice()) {
-          try {
-            const result = handler(event.data);
-            if (result && typeof result.then === 'function') {
-              result.then(undefined, (e) => console.error('webview event handler failed:', e));
-            }
-          } catch (e) {
-            console.error('webview event handler failed:', e);
-          }
-        }
-        if (event.event === 'closed') break;
+        if (event.event === 'closed') closed = event;
+        for (const handler of (listeners.get(event.event) || []).slice()) tell(handler, event.data);
+        if (closed) break;
       }
       ended = true;
       listeners.clear();
@@ -494,7 +498,10 @@
         const name = String(event);
         if (!PAGE_EVENTS.includes(name)) throw new TypeError(`unknown webview event: ${name}`);
         if (typeof handler !== 'function') throw new TypeError('handler must be a function');
-        if (ended) return () => {};
+        if (ended) {
+          if (name === 'closed' && closed) tell(handler, closed.data);
+          return () => {};
+        }
         if (!listeners.has(name)) listeners.set(name, []);
         listeners.get(name).push(handler);
         if (!listening) listening = call('listen').then(() => { pump(); });

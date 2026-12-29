@@ -77,14 +77,16 @@ public struct FolderAbilities: Hashable, Sendable {
         self = Self(type: volume?.type ?? "unknown", caseSensitive: false, normalized: false, forbidden: Self.foreign, reserved: true,
                     maxName: volume?.maxName ?? 255, maxFile: volume?.type.hasPrefix("fat") == true ? 1 << 32 - 1 : nil, sparse: volume?.sparse ?? false, permissions: false)
         #elseif os(Android)
-        // What the user's other apps see too is under /storage, and goes by rules of its own (the kernel only says "fuse").
-        guard let shared = ["/storage/", "/sdcard", "/mnt/media_rw/"].first(where: { place.path.hasPrefix($0) }) else {
+        // What the user's other apps see too is under /storage, and goes by rules of its own (the kernel only says "fuse"). So does
+        // a folder the user picked, whose path is one the app gave it (Content.kt).
+        let picked = place.path.range(of: "/files/Folders/").map { place.path[$0.upperBound...] }
+        guard let shared = ["/storage/", "/sdcard", "/mnt/media_rw/"].first(where: { place.path.hasPrefix($0) }) ?? (picked != nil ? "" : nil) else {
             self = Self(type: "private", caseSensitive: true, normalized: false, forbidden: "", reserved: false, countsBytes: true, sparse: true, permissions: true)
             return
         }
         // A card or a stick goes to other systems. In the app's own folder on the phone any name can be. Elsewhere there a file
         // whose name ends with a dot could be made, but not deleted.
-        let isCard = shared == "/mnt/media_rw/" || (shared == "/storage/" && !["/storage/emulated", "/storage/self"].contains { place.path.hasPrefix($0) })
+        let isCard = picked?.hasPrefix("card-") == true || shared == "/mnt/media_rw/" || (shared == "/storage/" && !["/storage/emulated", "/storage/self"].contains { place.path.hasPrefix($0) })
         let isOwn = !isCard && place.path.contains("/Android/data/")
         self = Self(type: isCard ? "card" : "shared", caseSensitive: false, normalized: true, forbidden: isOwn ? "" : Self.foreign, reserved: !isOwn, countsBytes: true,
                     sparse: !isCard, permissions: false)

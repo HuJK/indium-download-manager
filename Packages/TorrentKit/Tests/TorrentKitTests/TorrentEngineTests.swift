@@ -695,7 +695,7 @@ final class TorrentEngineTests: XCTestCase {
         try await waitUntil("some progress") { received() > 500_000 }
         try await forbid()
         try await waitUntil("a write failed") { hasStopped() }
-        XCTAssertEqual(client.store.task(taskID)?.state, .downloading)
+        XCTAssertEqual(client.store.task(taskID)?.state, .downloading, client.store.task(taskID)?.entries.first?.error ?? "")
         try allow()
         let before = received()
         try await waitUntil("it goes on by itself", timeout: 20) { received() > before + 500_000 }
@@ -707,6 +707,28 @@ final class TorrentEngineTests: XCTestCase {
         client.engine.start(taskID)
         try await waitUntil("it is complete") { client.store.task(taskID)?.state == .seeding }
         XCTAssertTrue(try Data(contentsOf: file) == Data(contentsOf: content.appendingPathComponent("film.bin")))
+    }
+
+    /// The write that fails can be the last of its piece, which is then checked at once, with nothing there to read.
+    func testAWholePieceThatCannotBeWritten() async throws {
+        #if os(Windows)
+        throw XCTSkip("a folder cannot be closed like that")
+        #else
+        try XCTSkipIf(getuid() == 0, "root writes everywhere")
+        let content = try makeContent(name: "Shut", files: ["one.bin": 10_000])
+        let seeder = try await startSeeder(content: content, uploadLimit: 0)
+        let client = try makeClient(), folder = client.layout.downloadsRoot.appendingPathComponent("Shut")
+        let taskID = try await client.add(torrent: seeder.torrentData)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func allow(_ writes: Bool) throws { try FileManager.default.setAttributes([.posixPermissions: writes ? 0o755 : 0o555], ofItemAtPath: folder.path) }
+        try allow(false)
+        defer { try? allow(true) }
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        try await waitUntil("a write failed") { client.engine.torrentStatus(for: taskID)?.hasStoppedWriting == true }
+        XCTAssertEqual(client.store.task(taskID)?.state, .downloading, client.store.task(taskID)?.entries.first?.error ?? "")
+        try allow(true)
+        try await waitUntil("it goes on by itself", timeout: 20) { client.store.task(taskID)?.state == .seeding }
+        #endif
     }
 
     func testCancelWithDeleteFiles() async throws {

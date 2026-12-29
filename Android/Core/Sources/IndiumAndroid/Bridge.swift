@@ -136,8 +136,8 @@ func receive(_ name: UnsafePointer<CChar>, _ json: UnsafePointer<CChar>) -> Unsa
             Bridge.shared?.testWeb(values["only"]?.stringValue)
             return nil
         }
-        if name == "testFiles", let folder = values["folder"]?.stringValue {
-            Bridge.shared?.testFiles(folder, only: values["only"]?.stringValue)
+        if name == "testFiles" {
+            Bridge.shared?.testFiles(only: values["only"]?.stringValue)
             return nil
         }
         #endif

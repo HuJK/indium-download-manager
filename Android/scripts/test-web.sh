@@ -14,5 +14,5 @@ for _ in $(seq 60); do
     device logcat -d -s Indium:V | grep -q 'web case: end' && break
     device shell pidof "$APP" > /dev/null || { echo "the app ended"; break; }
 done
-device logcat -d -v brief -s Indium:V AndroidRuntime:E libc:F DEBUG:F | grep -v beginning | tee "$INDIUM_SCRATCH/logs/android-web.txt"
+device logcat -d -v brief -s Indium:V AndroidRuntime:E libc:F DEBUG:F | grep -v '^-* beginning of' | tee "$INDIUM_SCRATCH/logs/android-web.txt"
 ! grep -qiE 'web case: .*fail|the app ended' "$INDIUM_SCRATCH/logs/android-web.txt"

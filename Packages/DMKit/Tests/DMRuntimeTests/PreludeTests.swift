@@ -194,7 +194,7 @@ final class PreludeTests: XCTestCase {
           const sent = await new Response(file.slice(97, 100)).text(), length = (await new Request('https://a.test/', { method: 'POST', body: form }).text()).includes('x.bin');
           return { facts, quiet, part: Array.from(part), few, text, end, none, chunks: parts.length, whole: same(joined, all), buffer: same(new Uint8Array(await file.arrayBuffer()), all), mixed, sent, length };
         })()
-        """)
+        """, timeout: 60) // a lot to compute
         XCTAssertEqual(value["facts"], [true, true, "a.bin", 3_000_000, "text/plain"])
         XCTAssertEqual(value["quiet"], 0)
         XCTAssertEqual(value["part"], [.number(Double(1002 % 251)), .number(Double(1003 % 251)), .number(Double(1004 % 251)), .number(Double(1005 % 251)), .number(Double(1006 % 251))])

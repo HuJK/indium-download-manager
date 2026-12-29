@@ -27,7 +27,7 @@ fun TaskPage(page: JSONObject) {
             "pause" -> BarButton("pause", t("Pause")) { Core.send(action, "task" to id) }
             "resume" -> BarButton("play", t("Resume")) { Core.send(action, "task" to id) }
         }
-        if (path != null && !path.isDirectory) BarButton("square.and.arrow.up", t("Share")) { AndroidSystem.share(path) }
+        if (path != null && !path.isFolder) BarButton("square.and.arrow.up", t("Share")) { AndroidSystem.share(path) }
         BarMenu("ellipsis", t("Options")) { close ->
             Entry(t("Rename"), "pencil", close) { isRenaming = true }
             path?.let { Entry(t("Show in Files"), "folder", close) { AndroidSystem.show(it) } }

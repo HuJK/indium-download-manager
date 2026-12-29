@@ -11,8 +11,13 @@ import Foundation
 /// container (DMKit's Tests/ProgramTests/Probe). Each says in the log how it went.
 extension Bridge {
     /// - Parameter only: one of the engine's cases, and nothing else.
-    func testFiles(_ folder: String, only: String? = nil) {
+    func testFiles(only: String? = nil) {
+        guard let folder = model.coordinator.layout?.places.paths.first else { return Kotlin.log("file case: FAILED no folder was picked\nfile case: end", error: true) }
+        Kotlin.log("file case: in \(URL(fileURLWithPath: folder).lastPathComponent)")
         Task {
+            // (Somebody else made them, or the test is not where it should be.)
+            guard ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).contains("theirs.txt") else { return Kotlin.log("file case: FAILED theirs.txt is not there\nfile case: end", error: true) }
+            let before = Result { try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0 != ".indium" }.sorted() }
             if only == nil {
                 await report("the system's calls") { try await compareCalls(in: folder) }
                 await report("Foundation") { try await Task.detached { try useFoundation(in: folder) }.value }
@@ -22,9 +27,9 @@ extension Bridge {
                 }
             }
             // The cases make their folders where temporary files go.
-            let before = ProcessInfo.processInfo.environment["TMPDIR"]
+            let temporary = ProcessInfo.processInfo.environment["TMPDIR"]
             setenv("TMPDIR", folder, 1)
-            defer { if let before { setenv("TMPDIR", before, 1) } }
+            defer { if let temporary { setenv("TMPDIR", temporary, 1) } }
             let cases = EngineCases(transport: CurlTransport())
             let all: [(String, () async throws -> Void)] = [
                 ("downloads", cases.downloadsFilesAndReportsHTTPErrors), ("more files", cases.addsFilesToAFolderTask), ("the server's name", cases.followsRedirectsAndUsesTheSuggestedName),
@@ -34,34 +39,40 @@ extension Bridge {
             ]
             guard FileManager.default.temporaryDirectory.path.hasPrefix(folder) else { return Kotlin.log("file case: FAILED the cases are not in \(folder)", error: true) }
             for (name, run) in all where only == nil || only == name { await report(name, run) }
-            let left = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
-            Kotlin.log("file case: left there: \(left.sorted().joined(separator: ", "))")
+            let after = Result { try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0 != ".indium" }.sorted() }
+            if case (.success(let one), .success(let two)) = (before, after), one == two { Kotlin.log("file case: ok \(two.count) there as before") } else { Kotlin.log("file case: FAILED there before: \(before), now: \(after)", error: true) }
             Kotlin.log("file case: end")
         }
     }
 
     private func report(_ name: String, _ run: () async throws -> Void) async {
         let start = Date()
-        do {
-            try await run()
-            Kotlin.log("file case: ok \(name) (\(Int(Date().timeIntervalSince(start) * 1000)) ms)")
-        } catch { Kotlin.log("file case: FAILED \(name): \(error)", error: true) }
+        var wrong: Error?
+        do { try await run() } catch { wrong = error }
+        let time = Int(Date().timeIntervalSince(start) * 1000)
+        // Android 10 writes a line for each file it opened, and its log loses what comes right after hundreds of them.
+        try? await Task.sleep(for: .milliseconds(500))
+        if let wrong { Kotlin.log("file case: FAILED \(name): \(wrong)", error: true) } else { Kotlin.log("file case: ok \(name) (\(time) ms)") }
     }
 
     private func compareCalls(in folder: String) async throws {
-        let plain = "/storage/emulated/0/Download/.indium-test", picked = folder + "/.indium-test"
+        let plain = model.coordinator.layout!.downloadsRoot.path + "/.indium-test", picked = folder + "/.indium-test"
         let (one, two) = try await Task.detached {
             func lines(_ place: String) throws -> [String] {
                 try FileManager.default.createDirectory(atPath: place, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(atPath: place) }
-                // Which names can be is another matter, and "." and ".." are left out of the plain one.
-                return String(cString: indium_files_test(place)).split(separator: "\n").map(String.init).filter { line in !["name ", "  there", "fdopendir:", "list:", "seekdir", "left:"].contains { line.hasPrefix($0) } }
+                // Which names can be is another matter, "." and ".." are left out of the plain one, and the system has no flock() where the
+                // user's folders are.
+                return String(cString: indium_files_test(place)).split(separator: "\n").map(String.init).filter { line in !["name ", "  there", "fdopendir:", "list:", "seekdir", "left:", "flock:", "symlink:", "link:"].contains { line.hasPrefix($0) } }
             }
             return (try lines(plain), try lines(picked))
         }.value
         guard two.contains("append, said later: onetwothreefour") else { throw CaseFailure("what is added to a file goes over its beginning") }
         let other = zip(one, two).filter { $0 != $1 }.map { "\($0) / \($1)" }
-        guard one.count > 100, one.count == two.count, other.isEmpty else { throw CaseFailure("\(one.count) and \(two.count) lines; \(other.joined(separator: "; "))") }
+        // (One line for each: the system leaves out what is too long.)
+        if !other.isEmpty { try? await Task.sleep(for: .milliseconds(500)) }
+        for line in other.prefix(20) { Kotlin.log("file case: differs: \(line.prefix(300))", error: true) }
+        guard one.count > 100, one.count == two.count, other.isEmpty else { throw CaseFailure("\(one.count) and \(two.count) lines, \(other.count) differ") }
     }
 }
 
