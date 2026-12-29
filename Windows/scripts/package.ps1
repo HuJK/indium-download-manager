@@ -52,6 +52,10 @@ while ($todo.Count) {
     }
 }
 
+# (Where one is not there when the program is built, it is built without what it is for.)
+$missing = 'indiumtorrent', 'indiumed2k', 'indiumtls', 'indiumffmpeg', 'indium_media', 'indium_linux', 'indium_wasm' | Where-Object { -not (Test-Path "$app\$_.dll") }
+if ($missing) { "it was built without $($missing -join ', ')"; exit 1 }
+
 # It asks for this one by itself.
 Copy-Item "$root\src\Packages\DMWebView2\Binaries\windows-$cpu\WebView2Loader.dll" $app
 
