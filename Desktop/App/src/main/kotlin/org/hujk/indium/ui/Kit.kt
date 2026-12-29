@@ -103,7 +103,7 @@ private val own = mapOf("play" to "M7 4.5v15l12-7.5z", "pause" to "M9 5v14M15 5v
 internal val isLinux = System.getProperty("os.name") == "Linux"
 
 /** What the system's own program for files is called; on Linux every desktop has another. */
-val showInFolder get() = t(if (isLinux) "Show in Folder" else "Show in File Explorer")
+val showInFolder get() = if (isLinux) t("Show in Folder") else t("Show in File Explorer")
 
 /** There is a picture for it. Plug-ins may name any of Apple's: a row goes without one that is not known here. */
 fun isDrawn(symbol: String) = symbol in own || symbol in symbols
