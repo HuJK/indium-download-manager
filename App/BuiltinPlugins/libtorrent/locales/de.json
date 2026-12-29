@@ -19,7 +19,7 @@
     },
     "activeDownloads": {
       "title": "Gleichzeitige Torrent-Downloads",
-      "description": "0 = Standard von libtorrent (3), -1 = unbegrenzt."
+      "description": "0 = unbegrenzt."
     },
     "activeSeeds": {
       "title": "Gleichzeitig geseedete Torrents",
@@ -65,6 +65,23 @@
     "trackers": {
       "title": "Tracker hinzufügen",
       "description": "http-, https- oder udp-Adressen, getrennt durch Leerzeichen, Kommas oder Zeilenumbrüche."
+    }
+  },
+  "taskInfo": {
+    "error": {
+      "title": "Fehler"
+    },
+    "peers": {
+      "title": "Verbindungen"
+    },
+    "uploaded": {
+      "title": "Hochgeladen"
+    },
+    "ratio": {
+      "title": "Share-Ratio"
+    },
+    "magnet": {
+      "title": "Magnet-Link"
     }
   }
 }

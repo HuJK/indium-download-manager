@@ -20,5 +20,10 @@
       "title": "Kad",
       "description": "Findet Quellen ohne Server. Eine Änderung gilt ab dem nächsten Start der Engine."
     }
+  },
+  "taskInfo": {
+    "connection": {
+      "title": "Verbindungen"
+    }
   }
 }

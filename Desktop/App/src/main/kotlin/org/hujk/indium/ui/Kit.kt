@@ -224,8 +224,11 @@ fun Chooser(shown: String, modifier: Modifier = Modifier, isPlace: Boolean = fal
 // MARK: Rows in groups, as in the settings
 
 @Composable
-fun Group(title: String? = null, note: String? = null, noteColor: Color = Colors.second, rows: List<@Composable () -> Unit>) = Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
-    if (title != null) Text(title, Modifier.padding(start = 10.dp, bottom = 10.dp), Fonts.strong)
+fun Group(title: String? = null, note: String? = null, noteColor: Color = Colors.second, symbol: String? = null, rows: List<@Composable () -> Unit>) = Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+    if (title != null) Row(Modifier.padding(start = 10.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        symbol?.let { Symbol(it) }
+        Text(title, style = Fonts.strong)
+    }
     if (rows.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Colors.group)) {
         rows.forEachIndexed { i, row -> Box(Modifier.fillMaxWidth().lineBelow(10.dp, 10.dp, i < rows.lastIndex)) { row() } }
     }
@@ -234,8 +237,11 @@ fun Group(title: String? = null, note: String? = null, noteColor: Color = Colors
 
 /** "name: something". */
 @Composable
-fun FormRow(title: String, content: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-    Text(title)
+fun FormRow(title: String, symbol: String? = null, content: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+    if (symbol == null) Text(title) else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Symbol(symbol, tint = Colors.accent)
+        Text(title)
+    }
     Row(Modifier.weight(1f), Arrangement.End, Alignment.CenterVertically, content)
 }
 

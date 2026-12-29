@@ -91,7 +91,7 @@ final class UnpackSampleTests: XCTestCase {
             count += more
             try run(["tar", "-czf", root.appendingPathComponent("served/big.tar.gz").path, "."], in: big)
             id = try await coordinator.make("\(server.baseURL)/big.tar.gz")
-            try await wait("it unpacks", 60) { self.store.liveProgress[id]?.phase == "Unpacking" || [.completed, .failed].contains(self.store.task(id)?.state) }
+            try await wait("it unpacks", 60) { self.store.task(id)?.stage?.id == "unpack" || [.completed, .failed].contains(self.store.task(id)?.state) }
             if store.task(id)?.state != .completed { break }
             coordinator.delete(id, deleteFiles: true)
         }

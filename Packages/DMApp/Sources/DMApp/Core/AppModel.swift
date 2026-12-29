@@ -37,6 +37,10 @@ final class AppModel {
     let curlEngine: ForegroundHTTPEngine
     /// Web pages that moved into tasks and are recorded while they play (MSE recording).
     let recordings: RecordingEngine
+    /// A page an engine shows; who draws the app may show it another way (`showEnginePage`).
+    var enginePage: EnginePage?
+    @ObservationIgnored var onEnginePage: ((EnginePage) -> Void)?
+    private func showEnginePage(_ page: EnginePage) { if let onEnginePage { onEnginePage(page) } else { enginePage = page } }
     /// The web area's local proxy (plan section 10): sniffing and taking downloads over.
     let webProxy = WebProxyService()
     /// Certificates the user accepted in the plugins' browsers.
@@ -237,6 +241,7 @@ final class AppModel {
         coordinator.restartRunning(engine: EngineRef.ed2k.id, ownOnly: true)
         #endif
         coordinator.register(recordings)
+        recordings.show = { [weak self] page in self?.showEnginePage(page) }
         // Streams that were downloading: their segments may have gone on while the app was away.
         coordinator.restartRunning(engine: EngineRef.hls.id)
         webProxy.model = self
@@ -332,8 +337,31 @@ final class AppModel {
 
     func engine(for ref: EngineRef) -> DownloadEngine? { coordinator.engine(for: ref) }
 
-    /// How the engine of a task that is going on is connected, if it has networks of its own.
-    func connection(of task: DownloadTask) -> String? { task.isActive ? (engine(for: task.engine) as? ConnectedEngine)?.connectionText : nil }
+    /// What an engine declares for the user, a plug-in in its manifest and any other in its declaration.
+    func fields(_ place: PluginFieldPlace, of engine: EngineRef) -> [PluginField] {
+        if let plugin = plugins.plugin(engine.id) { return plugin.manifest.fields(place) }
+        let declared = coordinator.selector.declaration(for: engine.id)
+        switch place {
+        case .taskOptions: return declared?.taskOptions ?? []
+        case .taskInfo: return declared?.taskInfo ?? []
+        case .settings, .newTask: return []
+        }
+    }
+
+    /// The fields of a task the user can use now, and what its engine says of it.
+    func options(of task: DownloadTask) -> [(field: PluginField, isEnabled: Bool)] { task.usable(fields(.taskOptions, of: task.engine)) }
+    func info(of task: DownloadTask) -> [(field: PluginField, value: JSONValue)] { task.info(fields(.taskInfo, of: task.engine), live: store.liveProgress[task.id]) }
+
+    /// The user uses one of them.
+    func use(_ field: PluginField, _ value: JSONValue, of task: UUID) {
+        var value = value
+        if field.kind == .number, let number = value.numberValue {
+            // The user is still writing.
+            if let min = field.min, number < min { return }
+            value = .number(field.fitting(number))
+        }
+        coordinator.update(task, field.kind == .action ? .action(field.name) : .options([field.name: value]))
+    }
 
     /// The user sees the app: at its start, and again whenever they come back to it.
     /// - Parameter afterSuspension: the system had stopped the app meanwhile.

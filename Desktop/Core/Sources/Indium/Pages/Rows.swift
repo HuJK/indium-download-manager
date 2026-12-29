@@ -51,7 +51,7 @@ extension Bridge: RowsProgram {
             }])
     }
 
-    func magnetRow(_ magnet: String) -> Row { .button(L("Copy Magnet Link"), "link") { self.platform.copy(magnet, html: false) } }
+    func linkRow(_ title: String, _ link: String) -> Row { .button(L("Copy \(title)"), "link") { self.platform.copy(link, html: false) } }
     func text(of date: Date) -> String { date.shown(.abbreviated, .shortened) }
 
     /// The newest first.

@@ -17,3 +17,12 @@ replace "${LT_AT}src/torrent.cpp" 1 'now, not with the next tick' 's/(\t\t\t\tif
 # A piece whose write failed is not finished, and what its check says is of no interest: libtorrent looks at that only after it has given up for
 # what the check could not read, so that no write was tried again.
 replace "${LT_AT}src/torrent.cpp" 1 'cannot be read either' 's/\t\tif \(disk_error\) (handle_disk_error\("piece_verified", error\);\n)/\t\t\/\/ What could not be written cannot be read either: the write has told of it.\n\t\tif (disk_error && (!has_picker() || m_picker->is_piece_finished(piece))) $1/'
+# uTP. What came while the computer was busy for a moment is lost when the socket has no more room: Windows gives it 64 KB, some 44 packets, Linux not
+# much more. (Not for TCP, whose room the systems see to themselves as long as nobody sets it.)
+replace "${LT_AT}src/session_impl.cpp" 1 'udp::socket::receive_buffer_size(1 << 20)' \
+    's/(\t\tset_socket_buffer_size\(ret->udp_sock->sock, m_settings, err\);\n)/$1\t\terror_code indium_room;\n\t\tret->udp_sock->sock.set_option(udp::socket::receive_buffer_size(1 << 20), indium_room);\n/'
+# Who has sent the same packet three times in vain takes the connection for dead, and did not say so. Who downloads has nothing to send and noticed it only
+# with the next keep-alive, a minute later: the download stood still. Now they are told, and who hears nothing asks after 5 seconds.
+replace "${LT_AT}src/utp_stream.cpp" 2 'send_reset(m_ack_nr)' \
+    's/(\t+)(m_error = boost::asio::error::timed_out;\n)/$1if (state() == state_t::connected) send_reset(m_ack_nr);\n$1$2/g'
+replace "${LT_AT}src/peer_connection.cpp" 1 '(m_snubbed ? 5 :' 's/(\t\tif \(total_seconds\(d\) < )(timeout\(\) \/ 2)\) return;\n/$1(m_snubbed ? 5 : $2)) return;\n/'

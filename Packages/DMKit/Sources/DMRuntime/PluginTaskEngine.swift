@@ -27,6 +27,9 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
         var program: (any Program)!
         var seat: ProgramSeat?
         init(_ calls: ProgramCalls) { self.calls = calls }
+        /// Started for a task that does not run, to hear what the user did.
+        var isWoken = false
+
         @MainActor func end(after grace: TimeInterval = 0) {
             seat?.end()
             calls.end()
@@ -86,14 +89,15 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
     public func start(_ message: EngineStart) {
         guard store.task(message.taskID) != nil else { return }
         desk?.receive(message)
-        guard isForeground else { return EngineOps.set(message.taskID, .needsForeground, store) }
-        host?.engine(message.taskID, state: .running)
+        guard isForeground else { return message.idle ? () : EngineOps.set(message.taskID, .needsForeground, store) }
+        if !message.idle { host?.engine(message.taskID, state: .running) }
         let id = message.taskID
         let run = runs[id] ?? makeRun(id, folder: message.folder)
+        run.isWoken = message.idle
         run.seat?.folder = { [weak self] in self?.store.task(id).flatMap { self?.coordinator?.folder(for: $0) } }
         places.set(id, rules: message.descriptor.firewall)
         run.program.call("engine.starts", [:], patience: timeout) { [weak self] result in
-            guard let self, self.runs[id] === run, case .success(.bool(false)) = result else { return }
+            guard let self, self.runs[id] === run, !run.isWoken, case .success(.bool(false)) = result else { return }
             // The engine only lists files, and the task was made without asking it.
             self.endRun(id)
             self.coordinator?.fetchWithoutProgram(id)
@@ -115,7 +119,8 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
     }
 
     public func update(_ taskID: UUID, _ message: EngineUpdate) {
-        // One that is not running reads it in its next `start`.
+        // One that is not running reads it in its next `start`, unless there is none any more.
+        if runs[taskID] == nil, let start = EngineOps.wake(taskID, for: message, store, coordinator) { self.start(start) }
         guard let run = runs[taskID] else { return }
         if case .descriptor(let descriptor) = message { places.set(taskID, rules: descriptor.firewall) }
         dispatch(run, taskID, "engine.update", EngineOps.update(taskID, message, store.task(taskID)))
@@ -125,6 +130,10 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
         guard let run = runs[taskID] else { return }
         dispatch(run, taskID, "engine.priority", EngineOps.priority(taskID, files))
     }
+
+    public var handles: Set<EngineAbility> { Set(area.handles ?? []) }
+    public func rename(_ taskID: UUID, _ entryID: UUID, to path: String) -> FileChange { EngineOps.rename(taskID, entryID, to: path, self, store) }
+    public func leaveOut(_ taskID: UUID, _ entryIDs: Set<UUID>) -> FileChange { EngineOps.leaveOut(taskID, entryIDs, self, store) }
 
     public func settingsChanged(_ change: SettingsChange) {
         for run in runs.values {
@@ -136,12 +145,18 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
     }
 
     public func stop(_ taskID: UUID, reason: EngineStopReason, deadline: Date) {
+        var goes = false
+        if case .cancel = reason, handles.contains(.remove), isForeground, let coordinator, let task = store.task(taskID) {
+            goes = true
+            if runs[taskID] == nil { _ = makeRun(taskID, folder: coordinator.folder(for: task)) }
+        }
         if let run = runs.removeValue(forKey: taskID) {
-            // The plugin gets until the deadline to tidy up; then the program ends either way.
-            let wait = max(0.1, deadline.timeIntervalSinceNow)
+            // The plugin gets until the deadline to tidy up; then the program ends either way. What it left elsewhere may take longer.
+            let wait = goes ? 30 : max(0.1, deadline.timeIntervalSinceNow)
             run.seat?.end()
             run.calls.end()
-            run.program.call("engine.stop", ["task": .string(taskID.uuidString), "reason": EngineOps.reason(reason)], patience: wait) { _ in
+            run.program.call("engine.stop", EngineOps.stop(taskID, reason, store.task(taskID)), patience: wait) { [context] result in
+                if goes, case .failure(let error) = result { context().logger(.error, "onStop failed: \(error.localizedDescription)") }
                 run.program.end(after: 0)
             }
             Task {
@@ -189,7 +204,12 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
     /// Calls the program about its task; when that fails, the task does.
     private func dispatch(_ run: Run, _ taskID: UUID, _ method: String, _ params: [String: JSHostValue], patience: TimeInterval? = 60) {
         run.program.call(method, params, patience: patience.map { _ in timeout }) { [weak self] result in
-            guard let self, self.runs[taskID] === run, case .failure(let error) = result else { return }
+            guard let self, self.runs[taskID] === run else { return }
+            guard case .failure(let error) = result else {
+                // It heard what it was started for, and nothing came of it that goes on.
+                if run.isWoken, method == "engine.update", self.store.task(taskID)?.isIdle == true { self.endRun(taskID) }
+                return
+            }
             self.context().logger(.error, "\(method) failed: \(error.localizedDescription)")
             self.endRun(taskID)
             self.host?.engine(taskID, state: .failed(error.localizedDescription))
@@ -229,6 +249,7 @@ public final class PluginTaskEngine: ForegroundOnlyEngine {
         if let run = runs.removeValue(forKey: taskID) {
             run.end()
             leaves(taskID, run.program)
+            if run.isWoken { EngineOps.sleeps(taskID, store, coordinator) }
         }
         places.remove(taskID)
     }

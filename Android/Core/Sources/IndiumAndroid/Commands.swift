@@ -45,11 +45,14 @@ extension Bridge {
         // MARK: Tasks
         case "pause": if let id { model.pause(id) }
         case "resume": if let id { model.resume(id) }
+        case "stopSeeding": if let id { model.coordinator.stopSeeding(id) }
         case "delete": if let id { model.delete(id, deleteFiles: isOn("files")) }
         case "renameTask":
             if let id, let task = model.store.task(id) { try? model.coordinator.edit(id, TaskPlacement(title: text("name"), directory: task.directory, outside: task.outside)) }
         case "renameFile": if let id, let item { model.rename(item, to: text("name"), in: id) }
         case "deleteFile": if let id, let item { model.delete(item, in: id) }
+        case "fileFirst": if let id, let item { model.setFirst(item, isOn("on"), in: id) }
+        case "fetchAgain": if let id, let item { model.fetchAgain(item, in: id) }
         case "play": if let id, let item { model.player.play(item, of: id) }
 
         case "player": (model.player as? FilePlayer)?.hear(values)

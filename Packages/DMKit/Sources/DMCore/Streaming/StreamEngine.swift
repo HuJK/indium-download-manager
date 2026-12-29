@@ -154,7 +154,7 @@ public final class StreamEngine: DownloadEngine {
         }
         let request = message.descriptor.plainRequests.first ?? task.entries.first?.request
         var plan: Plan
-        if let saved = message.savedState.flatMap({ try? Self.decode($0) }) {
+        if message.again.isEmpty, let saved = message.savedState.flatMap({ try? Self.decode($0) }) {
             plan = saved
         } else if let request {
             plan = Plan(output: Self.outputName(task: task, descriptor: message.descriptor))
@@ -736,6 +736,7 @@ public final class StreamEngine: DownloadEngine {
     // MARK: Played on the way
 
     public var playsUnfinished: Bool { true }
+    public var handles: Set<EngineAbility> { [.again] }
 
     private func show(_ taskID: UUID, _ job: Job) {
         guard let film = job.film, job.plan.seconds > 0 else { return }

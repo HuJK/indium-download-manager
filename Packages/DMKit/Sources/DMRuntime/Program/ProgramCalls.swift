@@ -18,7 +18,7 @@ package protocol ProgramOwner: EngineReportOwner {
 /// `now` is answered at once, on the program's own thread; `ask` when it is done.
 package final class ProgramCalls: @unchecked Sendable {
     package static let atOnce = ["log.write", "context.apiVersion", "context.settings", "context.languages", "context.language", "context.texts",
-                                 "report.progress", "report.files", "report.state", "report.save", "report.setFileName",
+                                 "report.stages", "report.progress", "report.fields", "report.files", "report.state", "report.save", "report.setFileName",
                                  "storage.get", "storage.set", "storage.remove", "storage.keys", "files.info",
                                  "crypto.digest", "crypto.hmac", "crypto.encrypt", "crypto.decrypt"]
     package static let later = HandleKind.methods + ["files.mount", "files.unmount",

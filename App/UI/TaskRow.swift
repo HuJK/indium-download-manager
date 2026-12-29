@@ -20,13 +20,16 @@ struct TaskRow: View {
                     EngineBadge(engine: task.engine)
                 }
                 // No size, no bar: an empty one looks like 0%.
-                if task.state != .completed, let fraction = task.fractionCompleted {
+                if let fraction = AppModel.bar(of: task) {
                     ProgressView(value: fraction)
                 }
                 HStack(spacing: 6) {
-                    Text(task.state.label).foregroundStyle(task.state.color)
-                    Text("\u{00B7}").foregroundStyle(.tertiary)
-                    Text(phase ?? sizeText)
+                    Text(model.stateText(of: task)).foregroundStyle(task.state.color)
+                    let amount = model.amountText(of: task)
+                    if !amount.isEmpty {
+                        Text("\u{00B7}").foregroundStyle(.tertiary)
+                        Text(amount)
+                    }
                     if task.kind == .folder {
                         Text("\u{00B7}").foregroundStyle(.tertiary)
                         Text("\(task.entries.count) files")
@@ -34,7 +37,7 @@ struct TaskRow: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                if phase == nil, let rate = model.rateText([task]) {
+                if let rate = model.rateText([task]) {
                     Text(rate).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 if let trouble = task.trouble, [.failed, .needsUser].contains(task.state) {
@@ -43,19 +46,6 @@ struct TaskRow: View {
             }
         }
         .padding(.vertical, 4)
-    }
-
-    /// What the engine is at before there is a size, such as getting the list of files.
-    private var phase: String? {
-        guard task.state == .downloading, task.receivedBytes == 0, task.expectedBytes == nil else { return nil }
-        return model.store.liveProgress[task.id]?.phase.flatMap { $0.isEmpty ? nil : $0 }
-    }
-
-    private var sizeText: String {
-        let received = Bytes.string(task.receivedBytes)
-        guard let total = task.expectedBytes else { return received }
-        if task.state == .completed { return Bytes.string(total) }
-        return "\(received) / \(Bytes.string(total))"
     }
 }
 
@@ -88,19 +78,6 @@ extension TaskKind {
 }
 
 extension TaskState {
-    var label: String {
-        switch self {
-        case .queued: return L("Queued")
-        case .downloading: return L("Downloading")
-        case .paused: return L("Paused")
-        case .needsForeground: return L("Paused - Needs the App Open")
-        case .seeding: return L("Seeding")
-        case .completed: return L("Done")
-        case .failed: return L("Failed")
-        case .needsUser: return L("Needs You")
-        }
-    }
-
     var color: Color {
         switch self {
         case .downloading, .seeding: return .blue

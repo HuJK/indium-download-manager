@@ -323,6 +323,7 @@ final class MediaSourceHandle: TaskHandle {
     }
     static func file(_ title: String) -> String { FileNames.sanitize(title, fallback: "video") + ".mp4" }
 
+    var fields: [PluginField] { RecordingRange.fields(self) }
     var gone: String? { recorder != nil && page.mayMove ? nil : L("The page is gone, so it can't be recorded") }
     func pageLeft() { end() }
 

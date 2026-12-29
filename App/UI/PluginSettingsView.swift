@@ -260,6 +260,10 @@ struct PluginFieldsSection: View {
     var signedIn: (PluginField) -> Bool? = { _ in nil }
     var onAccount: ((PluginField) -> Void)?
     var onSignOut: ((PluginField) -> Void)?
+    /// Those that can't be used now, by their names.
+    var disabled: Set<String> = []
+    /// The values may change by themselves: what is not typed shows them as they are.
+    var isLive = false
     let onChange: (PluginField, JSONValue) -> Void
     @State private var edited: [String: JSONValue] = [:]
     @State private var showsDetails = false
@@ -287,10 +291,12 @@ struct PluginFieldsSection: View {
 
     private func section(_ field: PluginField) -> some View {
         Section {
-            row(field)
+            row(field).disabled(disabled.contains(field.name))
         } header: {
             // Rows that show their own title (switches, menus, buttons, accounts) need no header.
-            if [.string, .number, .secret].contains(field.kind) { Text(field.required == true ? L("\(field.title) (required)") : field.title) }
+            if [.string, .number, .secret].contains(field.kind) {
+                if field.required == true { Text(L("\(field.title) (required)")) } else { title(field) }
+            }
         } footer: {
             if let d = field.description { Text(d) }
         }
@@ -299,7 +305,15 @@ struct PluginFieldsSection: View {
     /// The title is above the field already.
     private var noPrompt: Text { Text(verbatim: "") }
 
-    private func value(_ field: PluginField) -> JSONValue? { edited[field.name] ?? values[field.name] ?? field.value }
+    private func value(_ field: PluginField) -> JSONValue? {
+        (isLive && ![.string, .number, .secret].contains(field.kind) ? nil : edited[field.name]) ?? values[field.name] ?? field.value
+    }
+
+    /// Its name, with a symbol where it has one.
+    @ViewBuilder
+    private func title(_ field: PluginField) -> some View {
+        if let icon = field.icon { Label(field.title, systemImage: icon) } else { Text(field.title) }
+    }
 
     private func set(_ field: PluginField, _ value: JSONValue) {
         edited[field.name] = value
@@ -310,13 +324,13 @@ struct PluginFieldsSection: View {
     private func row(_ field: PluginField) -> some View {
         switch field.kind {
         case .select:
-            Picker(field.title, selection: Binding(get: { value(field) ?? .null }, set: { set(field, $0) })) {
+            Picker(selection: Binding(get: { value(field) ?? .null }, set: { set(field, $0) })) {
                 ForEach(field.options ?? [], id: \.value) { Text($0.label).tag($0.value) }
-            }
+            } label: { title(field) }
         case .boolean:
-            Toggle(field.title, isOn: Binding(
+            Toggle(isOn: Binding(
                 get: { if case .bool(let b) = value(field) { return b } else { return false } },
-                set: { set(field, .bool($0)) }))
+                set: { set(field, .bool($0)) })) { title(field) }
         case .secret:
             SecureField(field.title, text: Binding(
                 get: { value(field)?.displayString ?? "" },
@@ -350,7 +364,9 @@ struct PluginFieldsSection: View {
                 }
             }
         case .action:
-            Button(field.title) { set(field, .bool(true)) }
+            Button { onChange(field, .bool(true)) } label: { title(field) }
+        case .link:
+            LabeledContent(field.title, value: value(field)?.displayString ?? "")
         case .number:
             TextField(field.title, text: Binding(
                 get: { value(field)?.displayString ?? "" },
@@ -467,7 +483,7 @@ extension AreaPermissions {
         if !p.sockets.isEmpty { lines.append(L("Sockets: \(p.sockets.joinedAsList())")) }
         if p.tasks { lines.append(L("Add download tasks")) }
         // The built-in ones are anybody's.
-        let others = p.engines.filter { !$0.hasPrefix("builtin/") }
+        let others = p.engines.filter { !EngineRef.isOwn($0) }
         if !others.isEmpty { lines.append(L("Hand tasks over to other plug-ins' engines: \(others.joinedAsList())")) }
         if p.storage { lines.append(L("Store data")) }
         return lines.isEmpty ? L("None") : lines.joined(separator: "\n")

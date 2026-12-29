@@ -226,8 +226,8 @@ Task 可以建立子任務，呼叫約定和 UI 邏輯「創建任務」相同�
 - 一個任務是一個 `DownloadTask`、一個引擎，裡面有一個或好幾個檔案。相簿是一個，一次貼上、合併的一堆網址是一個。
 - 下載列表一個任務一列：進度、大小、速度、剩餘時間，失敗或等使用者時寫原因（`DownloadTask.trouble`）。
 - **有些檔案失敗**：其他的照常下載，最後任務算失敗，寫出幾個失敗；重試只抓失敗的。
-- 速度和剩餘時間（`TransferMeter`，DMCore；`AppModel.rateText`）：App 在畫面上時每秒看一次任務收到的位元組，取最近 5 秒的平均，所以不管哪個引擎都有。
-  引擎自己回報速度的（`EngineProgress.downloadRate`、BT）用它的。大小不知道時不顯示剩餘時間。
+- 速度和剩餘時間（`TransferMeter`，DMCore；`AppModel.rateText`）：App 在畫面上時每秒看一次現在這一段收到的位元組（`shownBytes`），取最近 5 秒的平均，所以不管哪個引擎都有。
+  引擎自己回報速度的（`EngineProgress.downloadRate`）用它的。大小不知道、或這一段不是用位元組算時，不顯示剩餘時間。
 - 任務狀態：排隊、下載中、已暫停、已暫停・需要前景、做種中、完成、失敗。
   - 「做種中」代表檔案已經下載完，但引擎還在提供上傳，App 不能回收這個引擎。
 - 檔案的存放位置：
@@ -297,6 +297,9 @@ libtorrent、ed2k、libcurl 和插件的引擎在 App 進背景時會停下來�
 - **排隊**：同時下載的任務數有上限（設定 → 下載 → 同時下載數，預設 5，可以選「不限」；Indium SE 還要看解鎖到哪裡，見「兩種版本」）。超過的任務記下排隊的時間
   （`DownloadTask.queuedAt`），顯示「排隊中」，不交給引擎。前面的任務完成、暫停、失敗、變成做種中或被移除時，
   照排隊的先後開始下一個。佔名額的是已經開始、還在「排隊中」或「下載中」的任務；做種中、需要前景、需要處理的都不算。
+  - 上限只有協調器知道（使用者 2026-12-29 定）：滿了就不再開始新的任務，引擎收不到 `start`，也不知道有這個上限。引擎自己預設不限制同時下載幾個；
+    `builtin/libtorrent` 的「同時下載的種子數」是引擎自己的，0（預設）是不限。
+  - 所以引擎不能自己開始或恢復下載：失敗的任務不佔名額，要等 `start`，重開 app 後也一樣。
   - 暫停排隊中的任務不用經過引擎：直接變成「已暫停」。繼續一個任務也要排隊。
   - App 在背景時，只能前景執行的引擎（libtorrent、插件的引擎）的任務繼續排隊，回前景才開始；有背景許可或子母畫面開著時照常開始。
   - 排隊的狀態存在任務檔裡，App 重開後照樣排隊。
@@ -309,19 +312,42 @@ libtorrent、ed2k、libcurl 和插件的引擎在 App 進背景時會停下來�
 - 0.4 以前存的任務沒有描述檔，用到時由檔案的請求組出一份（`effectiveDescriptor`）。
 - 插件寫的描述檔可以只寫網址，其餘欄位有預設值。`JSONValue` 多了陣列和物件，給 `options`、`payload`、引擎存的狀態用。
 
+### 任務和引擎的接口
+
+內建引擎和插件帶來的引擎用同一套，畫面分不出來（使用者 2026-12-29 定）。引擎自己才有的東西由它宣告和回報，畫面照宣告畫。
+
+| | 宣告或回報 | 在哪裡看到 |
+|---|---|---|
+| 一段一段的進度 | `stages`（名稱、份量）、`progress`（哪一段、位元組或 0 到 1） | 任務頁和列表是現在這一段；即時動態、Dock 是整體（`DownloadTask.overallFraction`） |
+| 引擎自己的事件 | `taskOptions`（開關、選單、數字、文字、按鈕，有圖示），`fields` 隨時改 | 進度旁的設定按鈕 |
+| 引擎自己的狀態 | `taskInfo`（大小、速度、比例、文字、連結），`progress` 的 `info` 填 | 任務頁的詳細資訊；連結可以拷貝和分享 |
+| 共同的事件 | 暫停、繼續、刪除、停止做種；`handles` 說能不能不要檔案、改名、重抓、聽到刪除 | 每個任務都一樣的按鈕 |
+| 檔案 | `files`，加上還沒到的部分從哪裡讀（`origin`） | 檔案清單、播放器 |
+| 在別處繼續 | `state('elsewhere')` | App 不在前面時不算停住 |
+
+- 整體進度：前面各段的份量，加上這一段的份量乘它的進度，除以全部的份量。
+- 任務頁的文字（`stateText`、`amountText`、`facts`、`links`，`TaskWords.swift`，DMApp）五個平台共用。
+- `always` 的欄位在任務完成後也在。任務沒在跑時改了，協調器用 `start(idle)` 叫醒引擎再送 `update`；引擎回報別的狀態，任務才算在跑。
+- 沒人回報時，`info` 最後的值留在任務裡（`DownloadTask.info`），完成的任務還看得到。
+- 做種的檔案已經在下載位置（同一份檔案的另一個名字）；不能這樣做的磁碟，等引擎結束才搬過去。
+- 引擎要給使用者看網頁（`EnginePage`，錄製用的）：iOS 是從下面上來的一頁，Mac 是一個視窗。
+- 兩道檢查：`scripts/check-interface.py` 不准畫面提到任何引擎；`InterfaceTests` 裝一個宣告和 `builtin/libtorrent` 一樣的插件，比對兩邊畫出來的東西，再從下載做到刪除。
+
 ### 引擎契約（`EngineContract.swift`，DMCore）
 
 協調器用規劃文件第 5 節的訊息和引擎溝通：
 
 | 方向 | 訊息 | 程式 |
 |---|---|---|
-| app → 引擎 | `start` | `start(EngineStart)`：描述檔、引擎上次存的狀態、子任務的現況、任務資料夾 |
-| | `update` | `update(_:_:)`：改過的任務選項，或換過的描述檔（協調器都存進描述檔，引擎沒在跑時下次 `start` 一起給） |
-| | `stop` | `stop(_:reason:deadline:)`：原因是暫停、進背景或移除（帶要不要刪檔），期限預設 5 秒 |
+| app → 引擎 | `start` | `start(EngineStart)`：描述檔、引擎上次存的狀態、子任務的現況、任務資料夾、要重抓的檔案（`again`）、是不是只為了一個 `update`（`idle`） |
+| | `update` | `update(_:_:)`：改過的任務選項、按了的按鈕、換過的描述檔（協調器都存進描述檔，引擎沒在跑時下次 `start` 一起給）、不要的檔案、改名、要重抓的檔案 |
+| | `stop` | `stop(_:reason:deadline:)`：原因是暫停、進背景或移除（帶要不要刪檔），期限預設 5 秒。停止做種也是暫停（`endSeeding`） |
 | | 子任務事件 | `subtaskEvent(_:_:)` |
-| 引擎 → app | `progress`、`files`、`state`、`save`、建立和操作子任務 | `EngineHost`，由協調器實作 |
+| 引擎 → app | `stages`、`progress`、`fields`、`files`、`state`、`save`、建立和操作子任務 | `EngineHost`，由協調器實作 |
 
-- 內建引擎（URLSession、WebKit、libtorrent）還是原本的 `start`、`pause`、`cancel`，由 `DownloadEngine` 的預設實作把訊息轉過去，行為不變。
+- 內建引擎可以只寫 `start`、`pause`、`cancel`，由 `DownloadEngine` 的預設實作把訊息轉過去。
+- `handles`（`EngineAbility`）是引擎做得到的事。沒有的不會收到，畫面上也沒有那個按鈕；已經完成的檔案不必問引擎，協調器自己刪、自己改名。
+- 沒在跑的任務被移除時，宣告了 `remove` 的插件引擎也會被叫起來聽 `stop`，有 30 秒。
 - **任務資料夾**：引擎只能寫這裡。資料夾任務是它自己的資料夾；檔案、未知型和還沒取名的資料夾任務是
   `Staging/tasks/<任務 id>/` 這個工作資料夾，引擎回報完成時，協調器把回報過的檔案照一般規則（重名加編號）
   搬到下載資料夾，再刪掉工作資料夾。
@@ -466,7 +492,7 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
 ### 背景許可和即時動態（iOS 26 起；`BackgroundPermitService`、`LiveActivityService`）
 
 - **背景許可**：iOS 26 的 `BGContinuedProcessingTask`。使用者開始只能前景執行的任務（BT、插件的引擎跑 JS 時）時，協調器向 `BackgroundPermitProvider` 要一個；
-  BT 是 libtorrent 自己加入的，加入後由 `TaskCoordinator.adopt` 接手（同時套用排隊）。App 回到前景、還有這類任務在下載時也會要。
+  App 回到前景、還有這類任務在下載時也會要。
   - 有許可時，App 進背景不通知 `ForegroundOnlyEngine`，引擎照常跑；系統顯示全部下載的進度（`TaskCoordinator.permitWork`，每秒更新，標題是任務名稱或任務數和已下載量），使用者可以從那裡取消。
   - 沒有任務在下載（完成、暫停或只剩做種）時，許可結束。許可結束時 App 若在背景，引擎照沒有許可時的做法停下（「已暫停・需要前景」）。
   - 識別碼是編譯時的 `<bundle id>.continued`，寫在 Info.plist 的 `BGTaskSchedulerPermittedIdentifiers`，App 啟動時從那裡讀出來註冊。
@@ -484,7 +510,7 @@ iOS 可能收回被暫停的 app 的 socket（TN2277）：號碼還在，上面�
 ### 檔案清單和媒體播放器（使用者 2026-12-24 定；`App/UI/FileList.swift`、`App/iOS/PlayerScreen.swift`、`App/Mac/PlayerScreen.swift`）
 
 - **詳細頁**的順序是名稱（標題）、檔案、詳細資訊；分享在右上角。用同一個清單（`FileListSection`，內容由 DMCore 的 `TaskFiles` 算）。
-  - 點資料夾進去，點檔案分享，長按有分享、在「檔案」中顯示、重新命名、詳細資訊、刪除；右滑和左滑也有（`FileActions`）。刪除先問（`Deletion`、`asks`）。排序鈕打開後可以拖動。
+  - 點資料夾進去，點檔案分享，長按有分享、在「檔案」中顯示、優先下載、重新下載、重新命名、詳細資訊、刪除；右滑和左滑也有（`FileActions`）。刪除先問（`Deletion`、`asks`）。排序鈕打開後可以拖動。
   - 使用者排的順序存在 `DownloadTask.fileOrder`，引擎看不到。
   - 重新命名、刪除（`TaskCoordinator.renameFile`、`renameFolder`、`deleteFiles`）：下載完的直接動磁碟；引擎手上的先問引擎（`rename`、`leaveOut`）。
     BT 做種中也可以：libtorrent 自己改名，刪掉的檔案設成不下載（`DownloadTask.leftOut`），重新檢查以後其他的繼續做種。
@@ -650,15 +676,17 @@ URLSession 引擎的細節：
   所以拖動後常要先等那些到完。建置時改了幾處（`Bridge/indium_hurry.sh`、`indium_hurry.hpp`）：收回不要的請求後馬上重新要；任何一個 peer 有空位，都照期限的順序先要這些塊；
   已經收回、peer 還沒回覆的請求不佔位置。量到的（2026-12-29，每秒 4 MB 的一個 peer，拖動後讀到第一個 1 MB）：中位數 1.06 秒變 0.62 秒，九成在 2.01 秒內變 1.04 秒內；
   剛加入就播放從 4.1 秒變 1.7 秒。五個快慢不同的 peer：1.67 秒變 1.04 秒。
-- **做種**：下載完自動做種（任務狀態「做種中」），可以「停止做種」或之後「繼續做種」。
+- **做種**：下載完自動做種（任務狀態「做種中」），可以「停止做種」；之後要再做種，在任務選項的「下載完」選「繼續做種」。
 - **前景限定**：進背景時存好 resume data、暫停整個 session；回前景時繼續，並馬上重新向 tracker、DHT、LSD 要 peer。
   - libtorrent 預設斷線的 peer 要 60 秒後才重試，這裡改成 3 秒，因為 iOS 每次進背景都會斷線。
 - **沒有人可以問時**：連不上的 peer，libtorrent 只試三次；只由一個 peer 送來的一塊驗證不對，libtorrent 馬上封鎖它。兩種都不會再試，封鎖還會寫進 resume data，重開 app 也一樣。
   只有它有完整檔案時，下載就永遠停住。libtorrent 的規則沒有改，但引擎發現連著的人都沒有完整檔案、也沒有可以再試的、又沒有資料進來時，15 秒後全部重試一次，被封鎖的也算（`ltb_torrent_try_peers_again`）。
   - 還是沒有就等 30、60 秒……最多 5 分鐘；有一塊驗證正確才從 15 秒重新算起。
-  - 每次來的都是錯的，試過 4 次（大約 4 分鐘）就停：一塊可能有 16 MB。任務變成「失敗」並說明原因，使用者按繼續會重來；有別人出現也會自己繼續。
+  - 每次來的都是錯的，試過 4 次（大約 4 分鐘）就停：一塊可能有 16 MB。任務變成「失敗」並說明原因，種子也停下來；使用者按繼續會重來。
   - 磁力連結在取得檔案清單時也一樣。
-- **寫不進檔案時**：libtorrent 只會停止要資料（upload mode），不算錯誤。引擎每 2 秒重試一次，連續 5 次都不行，任務就變成「失敗」並顯示系統給的原因；使用者按繼續會重來。
+- **uTP 連線斷了卻沒人發現時**：同一個封包連掉三次，libtorrent 的傳送端就放棄整條連線，而且不說；下載的一方沒有東西要送，要到一分鐘後的 keep-alive 才發現，只有一個來源時下載就停那麼久。
+  掉包率 1% 時，算起來大約每下載 1 GB 會遇到一次。建置時改了三處（`Bridge/indium_hurry.sh`）：放棄時送 RESET；要了資料卻等不到的，5 秒沒送東西就先送 keep-alive；UDP 的接收緩衝區要 1 MB（Linux 給不到那麼多，要系統的 `rmem_max` 允許）。
+- **寫不進檔案時**：libtorrent 只會停止要資料（upload mode），不算錯誤。引擎每 2 秒重試一次，連續 5 次都不行，任務就變成「失敗」並顯示系統給的原因，種子也停下來；使用者按繼續會重來。
 - **加密**：OpenSSL 3.5 一起編進去，libtorrent 自己開 socket、自己做 TLS，所以支援 HTTPS tracker 和 HTTPS web seed。
   - 憑證鏈和主機名稱都會檢查。信任的 CA 是內附的 Mozilla 根憑證清單（iOS 沒有給 OpenSSL 用的系統憑證檔），透過 `SSL_CERT_FILE` 交給 OpenSSL。
   - 協定加密（MSE/PE）用 libtorrent 內建的實作。
@@ -680,8 +708,8 @@ URLSession 引擎的細節：
   - `taskOptions`：這個任務的上下傳上限、依序下載、下載完（跟隨設定／繼續做種／停止做種）、追加 tracker。
     在任務詳細頁改，存在任務的描述檔；`TaskCoordinator.update(.options)` 會替沒有描述檔的 BT 任務建一個。
     引擎在加入 session 時和 `update(.options)` 時套用（`TorrentTaskOptions`）。tracker 只會加，不會移除。
-  - 做種：任務選了就照任務的，否則照設定。全域關掉做種時，做種中的任務停止做種。使用者按「開始做種」的任務
-    不受設定和分享率上限影響，直到再停止。停止做種後馬上再開始，也會把還沒離開 session 的種子留下來。
+  - 做種：任務選了就照任務的，否則照設定。全域關掉做種時，做種中的任務停止做種。選了「繼續做種」的任務
+    不受設定和分享率上限影響，直到再停止。「停止做種」就是把這個選項改成停止。停止做種後馬上再開始，也會把還沒離開 session 的種子留下來。
   - Indium SE 不列出這個插件（`PluginRegistry(excludedBuiltins:)`）。內建插件沒有「啟用」開關。
   - LSD、UPnP 不列出：iOS 上要多播的 entitlement，app 沒有。
 
@@ -858,7 +886,7 @@ URLSession 引擎的細節：
 | `operation` | 操作區：操作邏輯（`entry`）和介面網頁（`pages`） | ✅ |
 | `engine` | 引擎區：`env: "js"`、`env: "wasm"`，或 `modules: ["gopeed"]`（轉換的 Gopeed 擴充）。`accepts` 認得哪些輸入（網址規則、副檔名、scheme）、`parameters` 一個任務收什麼、`newTask` 新建任務視窗的欄位；守護進程的在 `runtime` | ✅ |
 | `runtime` | 守護進程型的執行環境：`env`、`entry`、`pages`、`permissions`；`linux` 另有 `image`、`overlay`、`init`、`args`、`port`、`ui` | `js` ✅；`linux` ✅ |
-| `settings`、`taskOptions`、`taskInfo` | 宣告的欄位（見下面「宣告的欄位」） | settings、taskOptions ✅ |
+| `settings`、`taskOptions`、`taskInfo` | 宣告的欄位（見下面「宣告的欄位」） | ✅ |
 | `accounts` | 登入的網站（登入頁、判斷登入完成的 cookie），見下面「登入」 | ✅ |
 | `operation.browser` | App 畫的瀏覽器（分頁、網址列、插件的工具列按鈕），見下面「插件的瀏覽器」 | ✅ |
 | `operation.scripts` | 注入瀏覽器網頁的 JS（match pattern、`includes`／`excludes`／`excludeMatches`、`requires`、`runAt`、`frames`） | ✅ |
@@ -887,13 +915,13 @@ URLSession 引擎的細節：
 
 ### 宣告的欄位與標準設定頁
 
-- 欄位類型：`string`、`number`、`boolean`、`select`（`string` 有 `options` 也算）、`secret`、`account`、`action`。
+- 欄位類型：`string`、`number`、`boolean`、`select`（`string` 有 `options` 也算）、`secret`、`account`、`action`，`taskInfo` 另外有 `link`。
 - 插件清單的設定按鈕打開 app 的標準設定頁（`PluginSettingsView`）：啟用開關、`settings` 的欄位、
   不支援的功能（轉換時記下的）、各區的權限、版本和作者、插件的紀錄。
 - `secret` 的值存在 Keychain（`KeychainSecrets`，`AfterFirstUnlockThisDeviceOnly`），不寫進設定檔；移除插件時一起刪掉。
 - `required` 的欄位沒填，插件清單顯示「需要設定」（缺的是 `account` 時顯示「需要登入」）。
-- 任務詳細頁顯示正在跑這個任務的引擎宣告的 `taskOptions`。改了就以 `update` 送給引擎，也存進描述檔的 `options`，
-  引擎沒在跑時下次 `start` 一起給。`action` 欄位是按鈕，送出 `true`。
+- 任務詳細頁進度旁的設定按鈕打開引擎宣告的 `taskOptions`。改了就以 `update` 送給引擎，也存進描述檔的 `options`，
+  引擎沒在跑時下次 `start` 一起給。`action` 欄位是按鈕，送出它的名稱，不存起來。
 - `account` 欄位是「登入」一列，登入後變成「已登入」和選單（重新登入、登出）。插件宣告了帳號但沒有 `account` 欄位時，設定頁另外列一區「登入」。
 - 插件的紀錄：擴充的 `gopeed.logger`、`indium.log` 和引擎錯誤，每個插件留最近 300 行（`PluginState/<插件>/log.txt`）。
 

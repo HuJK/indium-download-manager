@@ -16,24 +16,30 @@ struct FileListSection: View {
         let items = model.files(of: owner)?.items(in: folder) ?? []
         Section {
             ForEach(items) { item in
-                let url = model.place(of: item, in: owner), changes = model.canChange(item, in: owner)
+                let url = model.place(of: item, in: owner), changes = model.canChange(item, in: owner), goes = model.canDelete(item, in: owner)
                 row(item)
                     .swipeActions(edge: .leading) { if let url { FileActions(url: url).labelStyle(.iconOnly) } }
                     // Not `role: .destructive`: the row would go before the user confirmed.
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        if changes {
-                            Group {
-                                deleteButton(item).tint(.red)
-                                renameButton(item).tint(.orange)
-                            }
-                            .labelStyle(.iconOnly)
+                        Group {
+                            if goes { deleteButton(item).tint(.red) }
+                            if changes { renameButton(item).tint(.orange) }
                         }
+                        .labelStyle(.iconOnly)
                     }
                     .contextMenu {
                         if let url { FileActions(url: url) }
+                        if let first = model.isFirst(item, in: owner) {
+                            Button { model.setFirst(item, !first, in: owner) } label: { Label(first ? "Don't Download First" : "Download First", systemImage: first ? "minus.circle" : "arrow.up") }
+                        }
+                        if model.canFetchAgain(item, in: owner) {
+                            Button {
+                                deletion = Deletion(title: L("Delete \"\(item.name)\" and download it again?"), button: L("Download Again")) { model.fetchAgain(item, in: owner) }
+                            } label: { Label("Download Again", systemImage: "arrow.clockwise") }
+                        }
                         renameButton(item).disabled(!changes)
                         Button { details = item } label: { Label("Details", systemImage: "info.circle") }
-                        deleteButton(item, role: .destructive).disabled(!changes)
+                        deleteButton(item, role: .destructive).disabled(!goes)
                     }
             }
             .onMove { model.move($0, to: $1, in: folder, of: owner) }

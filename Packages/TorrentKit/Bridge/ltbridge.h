@@ -76,8 +76,9 @@ typedef struct {
     bool rate_limit_local_peers;
     /// 0 keeps libtorrent's default.
     int connections_limit;
-    /// Auto-managed queue sizes; 0 keeps libtorrent's default, -1 = unlimited.
+    /// How many of the auto-managed torrents download at once; 0 = unlimited. The others wait in libtorrent's queue.
     int active_downloads;
+    /// The same for those that seed; 0 keeps libtorrent's default, -1 = unlimited.
     int active_seeds;
     ltb_disk_io disk_io;
     /// HTTP user agent / peer fingerprint; NULL keeps libtorrent's defaults.

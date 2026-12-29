@@ -88,7 +88,7 @@ fun FormPage(id: String, back: (() -> Unit)?, isWindow: Boolean = false) {
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.groups(all: List<JSONObject>, deeds: Deeds) {
-    for (group in all) group(group.text("title"), group.text("note"), group.isOn("bad")) {
+    for (group in all) group(group.text("title"), group.text("note"), group.isOn("bad"), group.text("symbol")) {
         val movable = group.optInt("movable")
         group.list("rows").forEachIndexed { index, it -> form(it, deeds, if (index < movable) ({ by -> deeds.act(group.text("move"), JSONObject().put("from", index).put("to", (index + by).coerceIn(0, movable - 1))) }) else null) }
     }
@@ -124,8 +124,8 @@ private fun LazySectionScope.form(it: JSONObject, deeds: Deeds, move: ((Int) -> 
             if (it.isOn("code")) Code(title, Modifier.weight(1f), color = it.text("color")) else Text(title, Modifier.weight(1f).padding(vertical = 6.dp), color = tint(it.text("color")))
         }
         "link" -> link(title, it.text("value"), it.text("symbol"), it.text("detail"), isEnabled) { deeds.act(act) }
-        "toggle" -> toggle(title, it.isOn("on"), it.text("detail"), isEnabled) { on -> deeds.act(act, on) }
-        "pick" -> pick(title, it.list("choices").map { choice -> choice.text("id") to choice.getString("title") }, it.text("value"), isEnabled) { id -> deeds.act(act, id) }
+        "toggle" -> toggle(title, it.isOn("on"), it.text("detail"), isEnabled, it.text("symbol")) { on -> deeds.act(act, on) }
+        "pick" -> pick(title, it.list("choices").map { choice -> choice.text("id") to choice.getString("title") }, it.text("value"), isEnabled, it.text("symbol")) { id -> deeds.act(act, id) }
         "button" -> button(title, it.text("symbol"), it.isOn("dangerous"), isEnabled) { deeds.press(it) }
         "action" -> it.list("buttons").first().let { action -> button(title, action.text("symbol"), action.isOn("dangerous"), !action.isOn("disabled")) { deeds.press(action) } }
         "field" -> field(title.ifEmpty { null }, it.optString("value"), it.optString("hint"), key, it.optInt("lines", 1), when (it.optString("keyboard")) { "number" -> KeyboardType.Decimal; "url" -> KeyboardType.Uri; else -> KeyboardType.Text },
