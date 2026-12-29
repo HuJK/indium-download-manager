@@ -67,6 +67,11 @@ replace "$lt/src/peer_list.cpp" 1 'indium_blocks(filter' "$filter"' s/\(filter\.
 replace "$lt/src/http_tracker_connection.cpp" 1 'indium_blocks(*tracker_req' "$filter"' s/tracker_req\(\)\.filter->access\(i->address\(\)\) == ip_filter::blocked/indium_blocks(*tracker_req().filter, *i)/'
 replace "$lt/src/udp_tracker_connection.cpp" 1 'indium_blocks(*tracker_req' "$filter"' s/tracker_req\(\)\.filter->access\(k->address\(\)\) == ip_filter::blocked/indium_blocks(*tracker_req().filter, *k)/'
 LT_AT="$lt/"; . "$bridge/indium_hurry.sh"
+# With files that are mapped (TorrentSettings.DiskIO.usual, only here) a piece is known to be right before its blocks are written, and what is read
+# from the file meanwhile is zeros. The app is told of those that are written (ltb_torrent_file_ready), and the list is kept until all are.
+replace "$lt/src/torrent.cpp" 1 'is_piece_flushed(i)) st->pieces' 's/(if \(m_picker->)have_piece(\(i\)\) st->pieces\.set_bit\(i\);)/$1is_piece_flushed$2/'
+replace "$lt/src/torrent.cpp" 1 'is_seeding() && m_picker->get_download_queue_size() == 0' \
+    's/(void torrent::maybe_done_flushing\(\)\n\t\{\n\t\tif \(!has_picker\(\)\) return;\n\n\t\tif \(m_picker->is_seeding\(\))\)/$1 && m_picker->get_download_queue_size() == 0)/'
 
 # OpenSSL: the options of the Mac's.
 if [ ! -f "$work/openssl/openssl/lib/libssl.a" ]; then

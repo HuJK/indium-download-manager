@@ -347,6 +347,41 @@ final class TorrentEngineTests: XCTestCase {
         XCTAssertLessThan(late.max() ?? 0, 10 << 20, "megabytes of the old place came first: \(late.map { $0 >> 20 })")
     }
 
+    /// What is said to be there is in the file at that moment: a part a player may read, and a whole file that is called finished.
+    func testNothingIsReadBeforeItIsWritten() async throws {
+        let sizes = ["a.bin": 4_000_000, "b.bin": 4_000_000, "c.bin": 4_000_000]
+        let content = try makeContent(name: "Written", files: sizes)
+        let seeder = try await startSeeder(content: content)
+        let client = try makeClient()
+        let taskID = try await client.add(torrent: seeder.torrentData)
+        let entries = try XCTUnwrap(client.store.task(taskID)?.entries), folder = client.layout.downloadsRoot.appendingPathComponent("Written")
+        let right = try Dictionary(uniqueKeysWithValues: entries.map { ($0.id, try Data(contentsOf: content.appendingPathComponent($0.name))) })
+        var read: [UUID: Int] = [:], finished: Set<UUID> = [], early: [String] = []
+        client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
+        let deadline = Date().addingTimeInterval(60)
+        while finished.count < entries.count, Date() < deadline {
+            for entry in entries where !finished.contains(entry.id) {
+                let from = read[entry.id] ?? 0, original = try XCTUnwrap(right[entry.id])
+                if let part = client.engine.readable(taskID, entry.id, from: Int64(from)) {
+                    let handle = try FileHandle(forReadingFrom: part.file)
+                    defer { try? handle.close() }
+                    try handle.seek(toOffset: UInt64(from))
+                    let to = from + Int(part.bytes)
+                    if try handle.read(upToCount: Int(part.bytes)) != original[from..<to] { early.append("\(entry.name) \(from)..<\(to)") }
+                    read[entry.id] = to
+                }
+                if client.store.task(taskID)?.entries.first(where: { $0.id == entry.id })?.savedPath != nil {
+                    finished.insert(entry.id)
+                    if try Data(contentsOf: folder.appendingPathComponent(entry.name)) != original { early.append("\(entry.name), finished") }
+                }
+            }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(finished.count, entries.count, "all are finished")
+        XCTAssertEqual(early, [], "read before it was written")
+        try await waitUntil("it is shared") { client.store.task(taskID)?.state == .seeding }
+    }
+
     /// Renamed and deleted by the user while it is shared: libtorrent goes along, also after a relaunch.
     func testFilesAreRenamedAndTakenOutWhileItSeeds() async throws {
         let content = try makeContent(name: "Change", files: ["a.bin": 300_000, "sub/b.bin": 300_000, "c.bin": 300_000])
