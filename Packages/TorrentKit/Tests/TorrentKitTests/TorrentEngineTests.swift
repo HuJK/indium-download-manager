@@ -660,7 +660,13 @@ final class TorrentEngineTests: XCTestCase {
     func testNothingButWrongPieces() async throws {
         let content = try makeContent(name: "Rubbish", files: ["film.bin": 3 << 20]), file = content.appendingPathComponent("film.bin")
         let seeder = try await startSeeder(content: content), right = try Data(contentsOf: file)
-        try Data(count: right.count).write(to: file)
+        // (Not made anew: Windows does not cut a file that somebody has mapped.)
+        func write(_ data: Data) throws {
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: data)
+        }
+        try write(Data(count: right.count))
         var options = TorrentEngine.Options.localOnly()
         options.askAgainAfter = 0.5
         let client = try makeClient(options: options), taskID = try await client.add(torrent: seeder.torrentData)
@@ -668,7 +674,7 @@ final class TorrentEngineTests: XCTestCase {
         try await waitUntil("the task has failed") { client.store.task(taskID)?.state == .failed }
         XCTAssertEqual(client.store.task(taskID)?.entries.first?.error, L("The remaining sources only send damaged data"))
         // Its place may be another's now: it does not go on by itself when somebody comes who has what is right.
-        try right.write(to: file)
+        try write(right)
         client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
         try await sleep(3)
         XCTAssertEqual(client.store.task(taskID)?.state, .failed)
