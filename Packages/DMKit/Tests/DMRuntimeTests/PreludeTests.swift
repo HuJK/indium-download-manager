@@ -345,6 +345,36 @@ final class PreludeTests: XCTestCase {
         XCTAssertEqual(value, "still alive")
     }
 
+    /// The limit is for one step. Many short ones may take longer together, and leave timers and others their turn.
+    func testManyShortStepsAreNotOneLongOne() async throws {
+        let quick = JSRuntimeHost(configuration: JSRuntimeConfiguration(defaultTimeout: 0.3, logger: logs.logger))
+        defer { quick.close() }
+        let busy = "const busy = (ms) => { for (const end = Date.now() + ms; Date.now() < end;); };"
+        let value = try await quick.evaluate("""
+        (async () => {
+          \(busy)
+          let turns = 0, steps = 0;
+          const timer = setInterval(() => turns++, 10);
+          for (; steps < 200; steps++) { await null; busy(5); }
+          clearInterval(timer);
+          return { steps, turns };
+        })()
+        """, timeout: 60)
+        XCTAssertEqual(value["steps"], 200)
+        XCTAssertGreaterThan(value["turns"]?.intValue ?? 0, 0, "a timer has its turn in between")
+        XCTAssertFalse(logs.entries.contains { $0.1.contains("Stopped") }, "\(logs.entries)")
+        // Steps without an end, which nobody waits for, leave the others alone.
+        _ = try await quick.evaluate("globalThis.endless = true; (async () => { while (endless) await null; })(); 1")
+        let other = try await quick.evaluate("endless = false; 'still there'", timeout: 30)
+        XCTAssertEqual(other, "still there")
+        // One step without an end is stopped, and said.
+        do {
+            _ = try await quick.evaluate("(async () => { await null; for (;;); })()", timeout: 2)
+            XCTFail("it came to an end")
+        } catch JSRuntimeError.timeout {}
+        XCTAssertTrue(logs.entries.contains { $0.1.contains("Stopped: one step took longer than 0.3 seconds") }, "\(logs.entries)")
+    }
+
     func testStackOverflowIsARangeError() async throws {
         do {
             _ = try await host.evaluate("(function f() { return f() + 1; })()")

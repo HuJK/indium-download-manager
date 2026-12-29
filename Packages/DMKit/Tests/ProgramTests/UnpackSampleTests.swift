@@ -82,12 +82,19 @@ final class UnpackSampleTests: XCTestCase {
         let big = root.appendingPathComponent("big")
         try FileManager.default.createDirectory(at: big, withIntermediateDirectories: true)
         var noise = (0..<(1 << 20)).map { _ in UInt64.random(in: 0...(.max)) }.withUnsafeBytes { Data($0) }
-        // Compiled code is through with what cannot be packed before anybody sees it at work.
+        // Compiled code is through with what cannot be packed before anybody sees it at work, and with the rest too on a quick
+        // computer: then there is more of it.
         if Engines.translate { noise = noise.base64EncodedData().prefix(8 << 20) }
-        for i in 0..<10 { try noise.write(to: big.appendingPathComponent("\(i).bin")) }
-        try run(["tar", "-czf", root.appendingPathComponent("served/big.tar.gz").path, "."], in: big)
-        let id = try await coordinator.make("\(server.baseURL)/big.tar.gz")
-        try await wait("it unpacks", 60) { self.store.liveProgress[id]?.phase == "Unpacking" }
+        var count = 0, id = UUID()
+        for more in [10, 10, 20] {
+            for i in count..<(count + more) { try noise.write(to: big.appendingPathComponent("\(i).bin")) }
+            count += more
+            try run(["tar", "-czf", root.appendingPathComponent("served/big.tar.gz").path, "."], in: big)
+            id = try await coordinator.make("\(server.baseURL)/big.tar.gz")
+            try await wait("it unpacks", 60) { self.store.liveProgress[id]?.phase == "Unpacking" || [.completed, .failed].contains(self.store.task(id)?.state) }
+            if store.task(id)?.state != .completed { break }
+            coordinator.delete(id, deleteFiles: true)
+        }
         coordinator.pause(id)
         XCTAssertEqual(store.task(id)?.state, .paused)
         coordinator.resume(id)

@@ -41,7 +41,7 @@ final class JSEngine: @unchecked Sendable {
     /// Pending async ops; the value is the op's cancel handler.
     private var pendingAsync: [Int32: (() -> Void)?] = [:]
     private var nextAsyncID: Int32 = 0
-    private var evaluations: [Int32: Evaluation] = [:]
+    private var evaluations: [Int32: Evaluation] = [:] { didSet { if !isClosed { qjs_set_deadline(rt, evaluations.values.lazy.compactMap(\.deadline).min() ?? 0) } } }
     private var nextEvaluationID: Int32 = 0
     /// How many ops wait for the user.
     private var holds = 0
@@ -61,6 +61,7 @@ final class JSEngine: @unchecked Sendable {
         self.sliceLimit = sliceLimit
         self.executor = executor
         self.logger = logger
+        qjs_set_step_limit(rt, UInt64(max(0, min(sliceLimit, 1e9)) * 1e9))
         JS_SetContextOpaque(ctx, Unmanaged.passUnretained(self).toOpaque())
         installNatives()
         syncOps["__done"] = { [unowned self] args in
@@ -151,27 +152,36 @@ final class JSEngine: @unchecked Sendable {
         guard !isClosed else { return }
         JS_UpdateStackTop(rt)
         qjs_forget_refusal(rt)
-        let slice = JSExecutor.deadline(after: sliceLimit)
-        let earliest = evaluations.values.compactMap(\.deadline).min() ?? slice
-        qjs_set_deadline(rt, min(earliest, slice))
+        qjs_begin_step(rt)
         body()
         drainJobs()
         reportUnhandledRejections()
     }
 
+    /// `sliceLimit` is for one step, what runs until the next `await`: one that never ends is stopped, many short ones are not.
     private func drainJobs() {
         var jobContext: OpaquePointer?
         var count = 0
+        let turn = JSExecutor.deadline(after: sliceLimit)
         while !isClosed {
+            qjs_begin_step(rt)
             let status = JS_ExecutePendingJob(rt, &jobContext)
             if status == 0 { break }
             if status < 0 {
                 let error = takeRuntimeError()
-                if error != .timeout { logger(.error, "Uncaught error in promise job: \(describe(error))") }
+                if error != .timeout {
+                    logger(.error, "Uncaught error in promise job: \(describe(error))")
+                } else if qjs_step_was_stopped(rt) {
+                    // Nobody else hears of it: what waited for this step waits on.
+                    logger(.error, "Stopped: one step took longer than \(sliceLimit.formatted()) seconds")
+                }
             }
             count += 1
-            // A job chain that never ends would otherwise hold the thread past its deadline.
-            if count % 1024 == 0, qjs_deadline_passed(rt) { break }
+            // Steps without an end: timers and answers have their turn, then the rest goes on.
+            if count % 256 == 0 || qjs_step_was_long(rt), qjs_now_ns() >= turn {
+                _ = executor.schedule(at: qjs_now_ns()) { [weak self] in self?.enterJS {} }
+                break
+            }
         }
     }
 
