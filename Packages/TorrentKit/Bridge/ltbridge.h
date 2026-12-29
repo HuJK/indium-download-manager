@@ -136,6 +136,7 @@ typedef enum {
     LTB_ALERT_FILES_PRIORITIZED,    // ltb_torrent_prioritize_files is done
     LTB_ALERT_TORRENT_ERROR,        // path: file involved (may be empty), error
     LTB_ALERT_FILE_ERROR,           // path, error
+    LTB_ALERT_PIECE_FAILED,         // it came whole, but is not right
     LTB_ALERT_REMOVED,
     LTB_ALERT_DELETED,
     LTB_ALERT_DELETE_FAILED,        // error
@@ -221,7 +222,7 @@ LTB_API void ltb_torrent_write_again(ltb_session *s, ltb_torrent_id t);
 /// RESUME_DATA_FAILED alert. Returns false if the torrent is unknown.
 LTB_API bool ltb_torrent_save_resume_data(ltb_session *s, ltb_torrent_id t, bool only_if_modified);
 LTB_API bool ltb_torrent_connect_peer(ltb_session *s, ltb_torrent_id t, const char *ip, int port);
-/// Peers that did not answer three times are given up for good (`connect_candidates` leaves them out): they are tried again.
+/// Peers that did not answer three times, or sent a wrong piece, are given up for good (`connect_candidates` leaves them out): they are tried again.
 LTB_API void ltb_torrent_try_peers_again(ltb_session *s, ltb_torrent_id t);
 LTB_API void ltb_torrent_set_limits(ltb_session *s, ltb_torrent_id t, int download_limit, int upload_limit);
 /// Downloads pieces in order (for playing while downloading) instead of rarest first.
@@ -282,6 +283,7 @@ typedef struct {
     float progress;       // 0...1
     int64_t total_wanted;
     int64_t total_wanted_done;
+    int num_pieces;       // that came whole and right
     int64_t all_time_download;
     int64_t all_time_upload;
     int download_rate;    // payload bytes per second

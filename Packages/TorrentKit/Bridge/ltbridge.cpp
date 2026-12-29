@@ -156,6 +156,7 @@ void fill_status(ltb_status *out, lt::torrent_status const &st, ltb_torrent_id i
     out->progress = st.progress;
     out->total_wanted = st.total_wanted;
     out->total_wanted_done = st.total_wanted_done;
+    out->num_pieces = st.num_pieces;
     out->all_time_download = st.all_time_download;
     out->all_time_upload = st.all_time_upload;
     out->download_rate = st.download_payload_rate;
@@ -493,6 +494,8 @@ void ltb_session_pop_alerts(ltb_session *s, ltb_alert_fn fn, void *ctx) {
                 out.error_code = x->error.value();
                 error = x->error.message();
                 path = ours(x->filename());
+            } else if (lt::alert_cast<lt::hash_failed_alert>(a)) {
+                out.type = LTB_ALERT_PIECE_FAILED;
             } else if (auto const *x = lt::alert_cast<lt::torrent_removed_alert>(a)) {
                 out.type = LTB_ALERT_REMOVED;
                 if (out.torrent != 0) {
@@ -761,7 +764,7 @@ void ltb_torrent_try_peers_again(ltb_session *s, ltb_torrent_id t) {
     try {
         boost::asio::post(s->ses->get_context(), [torrent = h.native_handle()] {
             try {
-                torrent->indium_try_peers_again();
+                torrent->indium_forgive_all();
             } catch (...) {}
         });
     } catch (...) {
