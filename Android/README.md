@@ -23,7 +23,7 @@
 | `test-android.sh` | Mac | 從開發機抓測試程式，放進模擬器跑 |
 | `test-tools.sh` | Mac | 把 Go、tar、zip 和一個小的 openssl 放進模擬器：測試會當場編小程式、開 TLS 伺服器。每個模擬器一次 |
 | `test-web.sh` | Mac | 在 app 裡跑共用的網頁引擎測試 |
-| `test-files.sh` | Mac | 在 app 裡測使用者選的資料夾 |
+| `test-files.sh` | Mac | 在 app 裡測使用者選的資料夾；加 `card` 測記憶卡上的 |
 | `setup-linux.sh` | 開發機 | 裝工具鏈，每個下載都核對簽章或雜湊 |
 | `build-core.sh` | 開發機 | 編一個套件的 Android 版和測試 |
 | `build-libraries.sh` | 開發機 | 依序編下面全部的函式庫，沒變的不重編 |
@@ -57,7 +57,7 @@
    | `downloads/media` | FFmpeg、LAME、libvpx、Opus、dav1d、OpenH264、Kvazaar | `scripts/build-ffmpeg.sh`、`Packages/DMMedia/build-platform.sh` |
    | `downloads/torrent` | libtorrent、Boost、OpenSSL | `scripts/libtorrent-source.sh` |
    | `downloads/sqlite` | `sqlite3.c`、`sqlite3.h` | SQLite 的 amalgamation，用的是 3.50.6 |
-   | `ish-arm64` | Linux 環境的核心（自己的 fork） | 和 Apple 版的函式庫同一個 commit，現在是 `7a803265` |
+   | `ish-arm64` | Linux 環境的核心（自己的 fork） | 和 Apple 版的函式庫同一個 commit，現在是 `053cd0bb` |
 
 4. `build-libraries.sh`，再 `build-app.sh arm64 debug` 或 `release`。
 
@@ -65,16 +65,16 @@
 - 合併進來的修改動到 `Linux/`、`Packages/DMMedia/Bridge` 時要重跑 `build-runtime.sh`，不然影片裝置的測試會失敗。
 - 發佈版的 APK 沒有簽名；要裝到模擬器上試，用 `apksigner` 加除錯金鑰。
 
-## 測試（Android 那欄是 2026-12-29，`25c6cf5`；其他是 2026-12-27）
+## 測試（Android 那欄是 2026-12-30，`2fd3ae6`；其他是 2026-12-27）
 
 Swift 6.4.4，NDK r30。Android 的數字是 Android 16，Android 10 也一樣；失敗都是 0。
 
 | | macOS | Linux x86_64 | Android arm64 |
 |---|---|---|---|
-| DMKit（含 WASM 插件） | 595 個，略過 17 | 541 個，略過 29（沒有 WASM） | 631 個，略過 23 |
+| DMKit（含 WASM 插件） | 595 個，略過 17 | 541 個，略過 29（沒有 WASM） | 651 個，略過 23 |
 | DMCurl | 39 個，略過 1 | 38 個，略過 1 | 43 個，略過 1 |
-| DMMedia（FFmpeg、影片裝置） | 22 個（12-26） | 沒有函式庫 | 18 個 |
-| TorrentKit | 41 個，略過 1（12-29） | 沒有函式庫 | 35 個 |
+| DMMedia（FFmpeg、影片裝置） | 22 個（12-26） | 沒有函式庫 | 19 個 |
+| TorrentKit | 52 個，略過 1（12-29） | 沒有函式庫 | 47 個 |
 | Ed2kKit | 8 個，略過 1（12-26） | 沒有函式庫 | 8 個，略過 1 |
 | DMSockets（本機代理） | 在 DMApple 裡 | 23 個，略過 1 | 23 個，略過 3 |
 | DMApple | 123 個，略過 8（12-26） | | |
@@ -116,6 +116,7 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 - **背景下載**：Android 14 起用使用者發起的資料傳輸工作，更舊的用 dataSync 前景服務。app 在畫面上而且有東西在下載時才申請。
 - **檔案存在 app 自己的空間**，系統的「檔案」app 裡有一個 Indium（`DownloadsProvider`），和 iOS 一樣。目前唯讀。
 - **選 app 外面的資料夾不用任何權限**：系統只授權選到的那一個。引擎照舊用路徑，`Core/Sources/CIndiumAndroid/files.c` 把它接到 `content://`（`docs/architecture.md`「Android 上使用者選的資料夾」）。
+  記憶卡只在 Android 16 的模擬器試過：Android 10 的模擬器掛不上虛擬卡，真的記憶卡和 USB 碟也還沒試。
 - **換語言會重開 app**，和 iPhone 一樣；下載接著跑。
 - **平板照 iPad**：側欄、清單旁邊開任務頁、設定左右兩欄。寬 600 dp、高 480 dp 以上才用。
 - **播放器用 Media3 ExoPlayer**，排版照 iPhone 的播放器。它有自己的視窗和工作，所以子母畫面可以和 app 並排用。
@@ -157,7 +158,7 @@ WebView 夠用，不需要 Cefrium。接口是 `DMWeb` 的 `WebEngine`、`WebPag
 - **用編號直接叫核心的呼叫也要過門**（`syscall`）。Rust 在 Android 上這樣接受連線，會繞過防火牆；現在導回來，其他只放行鎖、亂數等五種。
 - **Rust 的憑證檢查**：Android 的在 Java 裡。WASM 環境改讀系統的憑證資料夾；njMule 用它自己帶的 Mozilla 清單。
 - WASM 插件編成機器碼跑，和 Mac 一樣。
-- **編碼器用 `h264`、`hevc` 這兩個名稱**，每個平台會對到自己的（VideoToolbox、MediaCodec）。FFmpeg 為 MediaCodec 多改了三處，見 `Packages/DMMedia/Bridge/change.py`。
+- **編碼器用 `h264`、`hevc` 這兩個名稱**，每個平台會對到自己的（VideoToolbox、MediaCodec）。FFmpeg 為 MediaCodec 多改了四處，見 `Packages/DMMedia/Bridge/change.py`。
 - AV1 由系統解；其他格式用 FFmpeg 自己的。
 - Linux 環境的網域名稱問系統（`android_res_nquery`），VPN 和私人 DNS 都有效。
 

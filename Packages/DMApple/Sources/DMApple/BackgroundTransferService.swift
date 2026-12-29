@@ -13,10 +13,16 @@ public final class BackgroundTransferService: NSObject, TransferService, @unchec
     @MainActor public var backgroundCompletionHandler: (() -> Void)?
     @MainActor public let ledger: TransferLedger
 
-    private var session: URLSession!
+    var session: URLSession!
     private let stagingDir: URL
     private let lock = NSLock()
     private var cancelling = Set<UUID>()
+    /// Tasks that were started since the app began.
+    @MainActor private var started = Set<UUID>()
+    /// Transfers the system went on with while there was no app; nil until it has said so.
+    @MainActor private var live: Set<UUID>?
+    /// Transfers that were made before that.
+    @MainActor private var fresh = Set<UUID>()
 
     /// - Parameters:
     ///   - background: false gives a default session (tests).
@@ -40,7 +46,7 @@ public final class BackgroundTransferService: NSObject, TransferService, @unchec
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
-        reconcile()
+        join()
     }
 
     // MARK: TransferService
@@ -48,6 +54,8 @@ public final class BackgroundTransferService: NSObject, TransferService, @unchec
     @MainActor
     public func start(_ job: TransferJob) {
         ledger.add(job)
+        // (Not known to the session yet, and none of those from before.)
+        if live == nil { fresh.insert(job.id) }
         launch(job)
     }
 
@@ -105,21 +113,38 @@ public final class BackgroundTransferService: NSObject, TransferService, @unchec
         task.resume()
     }
 
-    /// Transfers the ledger says are running but the session no longer has (the app was ended, or
-    /// the system dropped them) start again, from their resume data when there is some.
-    /// Only the records that were running when the service was made: transfers started after that
-    /// are not in the session's task list yet and must not be launched twice.
     @MainActor
-    private func reconcile() {
-        let unfinished = ledger.records.values.filter { $0.status.phase == .running }.map(\.job)
-        guard !unfinished.isEmpty else { return }
+    public func resume(taskID: UUID) {
+        guard started.insert(taskID).inserted, live != nil else { return }
+        goOn(taskID)
+    }
+
+    /// What the ledger says is under way, and the session no longer has (the app was ended, or the system dropped it), begins again, from its
+    /// resume data when there is some.
+    @MainActor
+    private func goOn(_ taskID: UUID) {
+        for job in ledger.jobs(taskID: taskID) where ledger.records[job.id]?.status.phase == .running && live?.remove(job.id) == nil && !fresh.contains(job.id) { launch(job) }
+    }
+
+    /// What the system went on with while there was no app goes on if its task has been started again by now. All else stops, and what there is
+    /// of it is kept for when the task starts (`resume`).
+    @MainActor
+    func join() {
         session.getAllTasks { [weak self] tasks in
-            let alive = Set(tasks.compactMap { $0.taskDescription.flatMap(UUID.init(uuidString:)) })
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                for job in unfinished where !alive.contains(job.id) && self.ledger.records[job.id]?.status.phase == .running {
-                    self.launch(job)
+                self.live = []
+                for case let download as URLSessionDownloadTask in tasks {
+                    guard let id = self.id(of: download), !self.fresh.contains(id) else { continue }
+                    guard self.ledger.records[id].map({ !self.started.contains($0.job.taskID) }) ?? true else { self.live?.insert(id); continue }
+                    _ = self.lock.withLock { self.cancelling.insert(id) }
+                    let file = self.resumeFile(id)
+                    download.cancel(byProducingResumeData: {
+                        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try? $0?.write(to: file)
+                    })
                 }
+                self.started.forEach(self.goOn)
             }
         }
     }

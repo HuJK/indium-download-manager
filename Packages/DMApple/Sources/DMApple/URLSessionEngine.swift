@@ -23,8 +23,10 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
     @MainActor var pausingAdopted = Set<UUID>()
     /// Entries that are paused, while their download still ends, and those of them that are to go on right after.
     @MainActor private var ending = Set<UUID>(), startWhenEnded = Set<UUID>()
-    /// Entries that were begun since the launch.
-    @MainActor private var begun = Set<UUID>()
+    /// The entries the system went on with while there was no app, and which nobody has started since; nil until it has said so.
+    @MainActor private var live: Set<UUID>?
+    /// What was started before that.
+    @MainActor private var early: [(task: UUID, entry: UUID)] = []
     /// Downloads started before there was a task for them (`provisional`, plan section 10 background route).
     @MainActor var provisionals: [UUID: ProvisionalDownload] = [:]
     /// Which entry a provisional download became (`attach`), kept on disk for a relaunch.
@@ -54,7 +56,7 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
-        reconcile()
+        join()
     }
 
     // MARK: Control
@@ -200,7 +202,7 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
     @MainActor
     public func start(_ taskID: UUID) {
         guard let task = store.task(taskID) else { return }
-        let entries = task.entries.filter { [.queued, .failed, .paused, .needsForeground, .needsUser].contains($0.state) }
+        let entries = task.entries.filter { $0.state != .downloading && $0.state.isToDo }
         let still = Set(entries.map(\.id)).intersection(ending)
         startWhenEnded.formUnion(still)
         store.update(taskID) { task in
@@ -320,7 +322,13 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
     func startEntry(task: DownloadTask, entry: TaskEntry) {
         // Its body is coming already: taken over from the proxy, or a provisional download it became.
         guard adopted[entry.id] == nil, !attachments.holds(entry: entry.id) else { return }
-        begun.insert(entry.id)
+        guard live != nil else {
+            if !early.contains(where: { $0.entry == entry.id }) { early.append((task.id, entry.id)) }
+            return
+        }
+        if live?.remove(entry.id) != nil {
+            return store.updateEntry(task: task.id, entry: entry.id) { ($0.state, $0.error) = (.downloading, nil) }
+        }
         if let partial = partialInfo(of: entry.id) {
             return continuePartial(task: task, entry: entry, partial)
         }
@@ -343,34 +351,34 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
         download.resume()
     }
 
-    /// After a relaunch, entries that were running (or waited for others of their task) when the app last stopped but
-    /// have no live URLSession task are restarted (from resume data when there is some). Only entries that were
-    /// at it already at launch are considered, so a download the user starts meanwhile is safe. The other way round, the system
-    /// stops what is not at work in the app: the app ended just as it was paused, put back into the queue, or removed.
+    /// What the system went on with while there was no app. What the app has started again by now (`TaskCoordinator`) goes on as it is; all
+    /// else stops, and what there is of it is kept: it waits for a slot, was paused as the app ended, or is gone.
     @MainActor
-    private func reconcile() {
-        func wasRunning(_ entry: TaskEntry) -> Bool { [.downloading, .queued].contains(entry.state) }
-        var candidates = Set<UUID>()
-        for task in store.allTasks where task.engine.id == ref.id && task.runsOnEngine && task.goesOnAfterLaunch {
-            candidates.formUnion(task.entries.filter(wasRunning).map(\.id))
-        }
+    func join() {
         session.getAllTasks { [weak self] tasks in
-            let live = Set(tasks.compactMap { self?.ids($0)?.entry })
             self?.onMain {
                 guard let self else { return }
+                var live = Set<UUID>()
                 for case let download as URLSessionDownloadTask in tasks {
-                    guard let ids = self.ids(download), !self.isAtWork(ids.entry) else { continue }
+                    guard let ids = self.ids(download) else { continue }
+                    guard !self.isAtWork(ids.entry) else { live.insert(ids.entry); continue }
                     self.lock.withLock { _ = self.pausing.insert(ids.entry) }
+                    self.ending.insert(ids.entry)
                     download.cancel(byProducingResumeData: { [weak self] data in
                         self?.onMain {
-                            guard let self, let data, self.store.taskID(holding: ids.entry) != nil, !self.begun.contains(ids.entry) else { return }
-                            try? self.writeResumeData(data, for: ids.entry)
+                            guard let self else { return }
+                            let ids = self.current(ids)
+                            if let data, self.owns(ids.task) { try? self.writeResumeData(data, for: ids.entry) }
+                            self.ended(ids.task, ids.entry)
                         }
                     })
                 }
-                for task in self.store.allTasks where task.engine.id == self.ref.id {
-                    self.enqueue(task.id, task.entries.filter { wasRunning($0) && candidates.contains($0.id) && !live.contains($0.id) && !self.begun.contains($0.id) })
+                self.live = live
+                for (taskID, entryID) in self.early {
+                    guard self.isAtWork(entryID), let task = self.store.task(taskID), let entry = task.entries.first(where: { $0.id == entryID }) else { continue }
+                    self.startEntry(task: task, entry: entry)
                 }
+                self.early = []
             }
         }
     }
@@ -382,17 +390,18 @@ public final class URLSessionEngine: NSObject, WebFileEngine, @unchecked Sendabl
     }
 
     /// The user closed the app, and the system ended its downloads with it. One that was at work tries again, from where it was;
-    /// `reconcile` may have begun it from the start by now.
+    /// it may have begun from the start by now.
     @MainActor
     private func wentWithTheApp(_ ids: (task: UUID, entry: UUID)) {
-        guard owns(ids.task), store.task(ids.task)?.goesOnAfterLaunch == true else { return }
+        guard isAtWork(ids.entry) else { return }
+        live?.remove(ids.entry)
         let hasMore = FileManager.default.fileExists(atPath: layout.resumeDataFile(for: ids.entry).path)
         session.getAllTasks { [weak self] tasks in
             let anew = tasks.filter { self?.ids($0)?.entry == ids.entry && $0.state == .running }
             guard hasMore || anew.isEmpty else { return }
             anew.forEach { $0.cancel() }
             self?.onMain {
-                guard let self, let task = self.store.task(ids.task), task.goesOnAfterLaunch else { return }
+                guard let self, self.isAtWork(ids.entry), let task = self.store.task(ids.task) else { return }
                 self.enqueue(ids.task, task.entries.filter { $0.id == ids.entry && [.downloading, .queued].contains($0.state) })
             }
         }
@@ -446,10 +455,12 @@ extension URLSessionEngine: URLSessionDownloadDelegate {
             guard let self else { return }
             let ids = self.current(described)
             guard self.owns(ids.task) else { return }
+            // (The last word of a download that was stopped, while the next one of the file waits for its end.)
+            let isWaiting = store.task(ids.task)?.isWaitingInQueue == true || self.ending.contains(ids.entry)
             store.updateEntry(task: ids.task, entry: ids.entry) {
                 $0.receivedBytes = offset + totalBytesWritten
                 if totalBytesExpectedToWrite > 0 { $0.expectedBytes = offset + totalBytesExpectedToWrite }
-                if $0.state == .queued { $0.state = .downloading }
+                if $0.state == .queued, !isWaiting { $0.state = .downloading }
             }
         }
     }

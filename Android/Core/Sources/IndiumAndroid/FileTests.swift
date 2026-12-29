@@ -61,6 +61,8 @@ extension Bridge {
         let plain = model.coordinator.layout!.downloadsRoot.path + "/.indium-test", picked = folder + "/.indium-test"
         let (one, two) = try await Task.detached {
             func lines(_ place: String) throws -> [String] {
+                // A run that was ended leaves it.
+                try? FileManager.default.removeItem(atPath: place)
                 try FileManager.default.createDirectory(atPath: place, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(atPath: place) }
                 // Which names can be is another matter, "." and ".." are left out of the plain one, and the system has no flock() where the

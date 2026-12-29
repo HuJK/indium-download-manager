@@ -254,6 +254,8 @@ struct Page {
     bool isClosed = false;
     /// The system's keyboard focus is in it; it gets it back.
     bool hasKeys = false, isOwedKeys = false;
+    /// The mouse buttons (MK_...) that were pressed on it, and not let go yet.
+    WPARAM held = 0;
     std::vector<Task> waiting;
 
     void tell(char const *what, std::string const &a = "", std::string const &b = "", int64_t number = 0, int64_t wait = 0) const {
@@ -621,6 +623,10 @@ void move_in(Page &page) {
     lay_out(page);
 }
 
+struct Button { UINT down, up; int key, other; WPARAM mask; };
+/// `other`: the key it is for the hardware when the user has exchanged left and right.
+Button const buttons[] = {{WM_LBUTTONDOWN, WM_LBUTTONUP, VK_LBUTTON, VK_RBUTTON, MK_LBUTTON}, {WM_RBUTTONDOWN, WM_RBUTTONUP, VK_RBUTTON, VK_LBUTTON, MK_RBUTTON}, {WM_MBUTTONDOWN, WM_MBUTTONUP, VK_MBUTTON, VK_MBUTTON, MK_MBUTTON}};
+
 LRESULT CALLBACK shows(HWND window, UINT message, WPARAM a, LPARAM b) {
     auto const found = pages.find(GetWindowLongPtrW(window, GWLP_USERDATA));
     Page *const page = found != pages.end() ? found->second.get() : nullptr;
@@ -631,6 +637,15 @@ LRESULT CALLBACK shows(HWND window, UINT message, WPARAM a, LPARAM b) {
     case WM_WINDOWPOSCHANGED: page->controller->NotifyParentWindowPositionChanged(); break;
     case WM_SETFOCUS: page->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); return 0;
     case WM_ERASEBKGND: return 1;
+    case WM_TIMER:
+        // The system says nothing of a button that is let go while the page, in another process, takes the keyboard. The page would go on dragging.
+        for (Button const &button : buttons) if (page->held & button.mask && GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? button.other : button.key) >= 0) {
+            POINT at;
+            GetCursorPos(&at);
+            ScreenToClient(window, &at);
+            SendMessageW(window, button.up, page->held & ~button.mask, MAKELPARAM(at.x, at.y));
+        }
+        return 0;
     case WM_SETCURSOR:
         if (HCURSOR cursor = nullptr; page->composition && LOWORD(b) == HTCLIENT && SUCCEEDED(page->composition->get_Cursor(&cursor))) return SetCursor(cursor), TRUE;
         break;
@@ -643,7 +658,22 @@ LRESULT CALLBACK shows(HWND window, UINT message, WPARAM a, LPARAM b) {
             data = static_cast<UINT32>(GET_WHEEL_DELTA_WPARAM(a));
         } else if (message == WM_XBUTTONDOWN || message == WM_XBUTTONUP || message == WM_XBUTTONDBLCLK) data = GET_XBUTTON_WPARAM(a);
         if (message == WM_MOUSELEAVE) at = {0, 0};
-        if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN) page->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        for (Button const &button : buttons) {
+            if (message == button.down) {
+                page->held |= button.mask;
+                SetTimer(window, 1, 50, nullptr);
+                // It may be let go beside the page. (What the screens' library hands on comes from its thread, which hears of that itself.)
+                if (!InSendMessage()) SetCapture(window);
+                page->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            } else if (message == button.up) {
+                // The page knows it already.
+                if (!(page->held & button.mask)) return 0;
+                page->held &= ~button.mask;
+                if (page->held) continue;
+                KillTimer(window, 1);
+                if (GetCapture() == window) ReleaseCapture();
+            }
+        }
         page->composition->SendMouseInput(static_cast<COREWEBVIEW2_MOUSE_EVENT_KIND>(message), static_cast<COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS>(message == WM_MOUSELEAVE ? 0 : GET_KEYSTATE_WPARAM(a)), data, at);
         return 0;
     }

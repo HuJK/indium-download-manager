@@ -101,9 +101,7 @@ final class WebObjectEngine: ForegroundOnlyEngine {
     /// A program's work stops with the app and starts over; a page's downloads are left to the web engine.
     func enterBackground() { contents.running.forEach { contents.pause($0, as: .needsForeground) } }
 
-    func enterForeground() {
-        for task in store.allTasks where task.engine.id == ref.id && task.state == .needsForeground { start(task.id) }
-    }
+    func enterForeground() {}
 
     func start(_ taskID: UUID) {
         if contents.resume(taskID) { return }

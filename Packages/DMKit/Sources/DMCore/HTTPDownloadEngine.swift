@@ -66,8 +66,6 @@ public class HTTPDownloadEngine: DownloadEngine {
         self.transport = transport
         self.maxPerHost = max(1, maxConnectionsPerHost)
         self.timeout = timeout
-        // After the caller finished setting up, restart what the last process left running.
-        Task { @MainActor [weak self] in self?.reconcile() }
     }
 
     // MARK: Control
@@ -80,8 +78,7 @@ public class HTTPDownloadEngine: DownloadEngine {
 
     public func start(_ taskID: UUID) {
         guard let task = store.task(taskID) else { return }
-        for entry in task.entries where [.queued, .failed, .paused, .needsForeground, .needsUser].contains(entry.state)
-            && !isActive(entry.id) {
+        for entry in task.entries where entry.state.isToDo && !isActive(entry.id) {
             begin(task, entry)
         }
     }
@@ -196,12 +193,6 @@ public class HTTPDownloadEngine: DownloadEngine {
             store.update(task.id) { task in
                 for i in task.entries.indices where stopped.contains(task.entries[i].id) { task.entries[i].state = .needsForeground }
             }
-        }
-    }
-
-    fileprivate func comeBack() {
-        for task in store.allTasks where task.engine.id == ref.id {
-            for entry in task.entries where entry.state == .needsForeground && !isActive(entry.id) { begin(task, entry) }
         }
     }
 
@@ -360,16 +351,6 @@ public class HTTPDownloadEngine: DownloadEngine {
             store.recordHTTPFailure(task: taskID, entry: entryID, status: status)
         case .cancelled:
             store.updateEntry(task: taskID, entry: entryID) { $0.state = .paused }
-        }
-    }
-
-    /// Restarts entries that were downloading when the last process ended (they resume from their
-    /// partial files).
-    private func reconcile() {
-        for task in store.allTasks where task.engine.id == ref.id && task.runsOnEngine && task.goesOnAfterLaunch {
-            for entry in task.entries where [.downloading, .queued].contains(entry.state) && !isActive(entry.id) {
-                begin(task, entry)
-            }
         }
     }
 
@@ -911,5 +892,5 @@ struct Job: Sendable {
 /// Where the process does not go on in the background: its downloads stop with the app and go on where they were.
 public final class ForegroundHTTPEngine: HTTPDownloadEngine, ForegroundOnlyEngine {
     public func enterBackground() { leave() }
-    public func enterForeground() { comeBack() }
+    public func enterForeground() {}
 }

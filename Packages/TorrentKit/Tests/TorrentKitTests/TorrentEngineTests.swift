@@ -486,7 +486,6 @@ final class TorrentEngineTests: XCTestCase {
             asked = files.map(\.name)
             return files.indices.filter { files[$0].name == "one.bin" }
         }
-        client.coordinator.restartRunning(engine: EngineRef.libtorrent.id)
         for _ in 0..<60 where asked.isEmpty {
             client.engine.connectLookups(host: "127.0.0.1", port: seeder.port)
             try await sleep(0.5)
@@ -660,7 +659,13 @@ final class TorrentEngineTests: XCTestCase {
     func testNothingButWrongPieces() async throws {
         let content = try makeContent(name: "Rubbish", files: ["film.bin": 3 << 20]), file = content.appendingPathComponent("film.bin")
         let seeder = try await startSeeder(content: content), right = try Data(contentsOf: file)
-        try Data(count: right.count).write(to: file)
+        // (Not made anew: Windows does not cut a file that somebody has mapped.)
+        func write(_ data: Data) throws {
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: data)
+        }
+        try write(Data(count: right.count))
         var options = TorrentEngine.Options.localOnly()
         options.askAgainAfter = 0.5
         let client = try makeClient(options: options), taskID = try await client.add(torrent: seeder.torrentData)
@@ -668,7 +673,7 @@ final class TorrentEngineTests: XCTestCase {
         try await waitUntil("the task has failed") { client.store.task(taskID)?.state == .failed }
         XCTAssertEqual(client.store.task(taskID)?.entries.first?.error, L("The remaining sources only send damaged data"))
         // Its place may be another's now: it does not go on by itself when somebody comes who has what is right.
-        try right.write(to: file)
+        try write(right)
         client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
         try await sleep(3)
         XCTAssertEqual(client.store.task(taskID)?.state, .failed)
@@ -823,6 +828,31 @@ final class TorrentEngineTests: XCTestCase {
         XCTAssertEqual(client.store.task(ids[2])?.state, .paused)
     }
 
+    /// What seeds holds no slot: not when the app went away, not when it ended there and is started again.
+    func testWhatSeedsTakesNoSlotAfterARelaunch() async throws {
+        let done = try await startSeeder(content: try makeContent(name: "Done", files: ["film.bin": 100_000])), slow = try await startSeeder(content: try makeContent(name: "Slow", files: ["film.bin": 400_000]), uploadLimit: 20_000)
+        var client = try makeClient()
+        let seeds = try await client.add(torrent: done.torrentData)
+        client.engine.connectPeer(seeds, host: "127.0.0.1", port: done.port)
+        try await waitUntil("it seeds") { client.store.task(seeds)?.state == .seeding }
+        let loads = try await client.add(torrent: slow.torrentData)
+        client.engine.connectPeer(loads, host: "127.0.0.1", port: slow.port)
+        try await waitUntil("the other loads") { (client.store.task(loads)?.receivedBytes ?? 0) > 0 }
+        client.coordinator.appDidEnterBackground()
+        XCTAssertEqual(client.store.task(seeds)?.state, .seeding)
+        XCTAssertEqual(client.store.task(loads)?.state, .needsForeground)
+        client.engine.shutdown()
+        client.store.saveNow()
+
+        client = try makeClient(layout: client.layout)
+        client.coordinator.maxConcurrent = 1
+        XCTAssertEqual(client.store.task(seeds)?.isWaitingInQueue, false)
+        client.engine.restore()
+        try await waitUntil("both are at it") { client.store.task(loads)?.state == .downloading && client.engine.isInSession(seeds) }
+        XCTAssertEqual(client.store.task(seeds)?.state, .seeding)
+        XCTAssertEqual(client.coordinator.runningCount, 1)
+    }
+
     /// What has failed is not begun again because the app was opened again.
     func testWhatHasFailedWaitsForTheUserAfterARelaunch() async throws {
         let seeder = try await startSeeder(content: try makeContent(name: "Given up", files: ["film.bin": 400_000]), uploadLimit: 20_000)
@@ -896,6 +926,28 @@ final class TorrentEngineTests: XCTestCase {
         try await waitUntil("download finishes") { client.store.task(taskID)?.state == .seeding }
         try assertSameFiles(files, source: content,
                             copy: client.layout.downloadsRoot.appendingPathComponent("Trip", isDirectory: true))
+    }
+
+    /// Back in the foreground, torrents go on as far as there is room; the others wait, and hold no connection meanwhile.
+    func testComingBackKeepsToTheLimit() async throws {
+        let client = try makeClient(), coordinator = client.coordinator
+        var ids: [UUID] = []
+        for i in 0..<3 {
+            let seeder = try await startSeeder(content: try makeContent(name: "Pack \(i)", files: ["film.bin": 400_000 + i]), uploadLimit: 20_000)
+            ids.append(try await client.add(torrent: seeder.torrentData))
+            client.engine.connectPeer(ids[i], host: "127.0.0.1", port: seeder.port)
+        }
+        try await waitUntil("all go") { ids.allSatisfy { client.store.task($0)?.state == .downloading } }
+        coordinator.appDidEnterBackground()
+        XCTAssertEqual(Set(ids.map { client.store.task($0)?.state }), [.needsForeground])
+        coordinator.maxConcurrent = 1
+        coordinator.appWillEnterForeground()
+        try await sleep(1)
+        XCTAssertEqual(coordinator.runningCount, 1)
+        XCTAssertEqual(ids.filter { client.store.task($0)?.isWaitingInQueue == true }.count, 2)
+        XCTAssertEqual(ids.filter { client.engine.torrentStatus(for: $0)?.isPaused == false }.count, 1)
+        coordinator.maxConcurrent = 0
+        try await waitUntil("and then all") { ids.allSatisfy { client.store.task($0)?.state == .downloading && client.engine.torrentStatus(for: $0)?.isPaused == false } }
     }
 
     // Only iOS takes sockets back.
@@ -1070,7 +1122,7 @@ final class TorrentEngineTests: XCTestCase {
         client = try makeClient(layout: client.layout)
         client.engine.restore()
         XCTAssertFalse(client.engine.isInSession(taskID))
-        XCTAssertEqual(client.store.task(taskID)?.state, .downloading)
+        try await waitUntil("it is started") { client.store.task(taskID)?.state == .downloading }
         for _ in 0..<60 where !client.engine.isInSession(taskID) {
             client.engine.connectLookups(host: "127.0.0.1", port: seeder.port)
             try await sleep(0.5)

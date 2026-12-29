@@ -5,7 +5,7 @@ import Foundation
 /// made of it, or when nobody wants it; after a restart of the app the engine is given another one for the same copy.
 @MainActor
 public final class PickedFile: TaskHandle {
-    public let kind = TaskHandleKind.file
+    public let kind = TaskHandleKind.file, canWait = true
     public let engine: EngineRef
     public nonisolated let name: String
     public nonisolated let size: Int64

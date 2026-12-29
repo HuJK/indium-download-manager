@@ -130,7 +130,7 @@ public final class GopeedEngine: ForegroundOnlyEngine {
         guard !task.entries.allSatisfy({ $0.state == .completed }) else { return complete(id) }
         let ranks = Dictionary(message.wanted.map { ($0.entry, $0.rank) }) { $1 }
         running[id, default: Running()].ranks = ranks
-        begin(id, task.entries.filter { $0.state != .completed })
+        begin(id, task.entries.filter(\.state.isToDo))
     }
 
     public func start(_ taskID: UUID) {
@@ -224,13 +224,7 @@ public final class GopeedEngine: ForegroundOnlyEngine {
         }
     }
 
-    public func enterForeground() {
-        isForeground = true
-        for task in store.tasks where task.engine.id == ref.id && !task.isWaitingInQueue && task.bySubtasks != true {
-            let entries = task.entries.filter { $0.state == .needsForeground && running[task.id]?.files[$0.id] == nil }
-            if !entries.isEmpty { begin(task.id, entries) }
-        }
-    }
+    public func enterForeground() { isForeground = true }
 
     public func needsForeground(_ taskID: UUID) -> Bool {
         running[taskID].map { !$0.waiting.isEmpty || $0.files.values.contains { $0.child == nil } } ?? true

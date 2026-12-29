@@ -84,6 +84,8 @@ public protocol TransferService: AnyObject {
     func cancel(_ id: UUID)
     /// Cancels every transfer of a task (it was removed).
     func cancelAll(taskID: UUID)
+    /// The task starts: its transfers that were under way when the app ended go on. Until then nothing of it does.
+    func resume(taskID: UUID)
     /// The task's transfers, including finished and failed ones, until the task is removed.
     func statuses(taskID: UUID) -> [TransferStatus]
     /// Forgets the task's finished, failed and cancelled transfers.
@@ -187,12 +189,19 @@ public final class HTTPTransferService: TransferService {
         self.timeout = timeout
     }
 
-    /// Restarts transfers that were running when the last process ended.
-    public func resumeUnfinished() {
-        for record in ledger.records.values where record.status.phase == .running && running[record.job.id] == nil {
+    public func resume(taskID: UUID) {
+        for record in ledger.records.values where record.job.taskID == taskID && record.status.phase == .running && running[record.job.id] == nil {
             launch(record.job)
         }
     }
+
+    /// Those that were stopped with the app, or by the network.
+    private func goOn(_ ids: Set<UUID>) {
+        for id in ids where running[id] == nil {
+            if let record = ledger.records[id], record.status.phase == .running { launch(record.job) }
+        }
+    }
+    private var left: Set<UUID> = []
 
     public func start(_ job: TransferJob) {
         ledger.add(job)
@@ -288,14 +297,19 @@ public final class HTTPTransferService: TransferService {
 
     /// What is here stays, and goes on from there.
     public func enterBackground() {
+        left.formUnion(running.keys)
         Array(running.keys).forEach(stop)
     }
 
-    public func enterForeground() { resumeUnfinished() }
+    public func enterForeground() {
+        goOn(left)
+        left = []
+    }
 
     public func reconnect() {
-        running.filter { $0.value.parts.isQuiet }.keys.forEach(stop)
-        resumeUnfinished()
+        let quiet = Set(running.filter { $0.value.parts.isQuiet }.keys)
+        quiet.forEach(stop)
+        goOn(quiet)
     }
 }
 
@@ -317,6 +331,7 @@ public final class TransfersByPlace: TransferService {
     public func start(_ job: TransferJob) { (isOutside(job.taskID) ? outside : own).start(job) }
     public func cancel(_ id: UUID) { both.forEach { $0.cancel(id) } }
     public func cancelAll(taskID: UUID) { both.forEach { $0.cancelAll(taskID: taskID) } }
+    public func resume(taskID: UUID) { both.forEach { $0.resume(taskID: taskID) } }
     public func statuses(taskID: UUID) -> [TransferStatus] { both.flatMap { $0.statuses(taskID: taskID) } }
     public func forget(taskID: UUID) { both.forEach { $0.forget(taskID: taskID) } }
     public func needsForeground(taskID: UUID) -> Bool { both.contains { $0.needsForeground(taskID: taskID) } }

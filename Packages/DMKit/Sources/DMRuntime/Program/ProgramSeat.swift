@@ -61,8 +61,10 @@ public final class ProgramSeat {
     }
 
     /// For `start`: the pages the task already has. The website of a question is not one of them: it comes back
-    /// from `prompt.web`.
-    package var pages: JSHostValue { .array((desk?.pages(of: owner) ?? []).filter { desk?.isAsked($0) != true }.map(value)) }
+    /// from `prompt.web`. One that was given and is gone is there, too, and says why.
+    package var pages: JSHostValue {
+        .array((desk?.pages(of: owner) ?? []).filter { desk?.isAsked($0) != true }.map(value) + [desk?.lostPage(of: owner)?.value].compactMap { $0 })
+    }
 
     package func call(_ method: String, _ args: JSHostValue) async throws -> JSHostValue {
         guard !isOver else { throw Self.over }
@@ -73,7 +75,10 @@ public final class ProgramSeat {
     /// An operation of a page it has.
     package func use(_ id: String, _ operation: String, _ args: JSHostValue) async throws -> JSHostValue {
         guard !isOver, let desk else { throw Self.over }
-        guard let page = desk.pages(of: owner).first(where: { $0.id == id }) else { throw HandleKind.page.gone("the page is closed") }
+        guard let page = desk.pages(of: owner).first(where: { $0.id == id }) else {
+            let lost = desk.lostPage(of: owner)
+            throw HandleKind.page.gone(lost?.id == id ? lost!.why : "the page is closed")
+        }
         return try await use(page, operation, args)
     }
 
@@ -85,7 +90,13 @@ public final class ProgramSeat {
         files[code] = file
         let own = file.file.deletingLastPathComponent()
         handles.give(code, .init(kind: .file, name: file.name) { own })
-        return HandleKind.file.handle(code, ["name": .string(file.name), "size": .number(Double(file.size)), "type": file.type.map { .string($0) } ?? .null])
+        return HandleKind.file.handle(code, ["name": .string(file.name), "size": .number(Double(file.size)), "type": file.type.map { .string($0) } ?? .null, "gone": .null])
+    }
+
+    /// The app's copy is no more.
+    package static func lostFile(_ name: String) -> JSHostValue {
+        HandleKind.file.handle("f_" + UUID().uuidString.prefix(8).lowercased(),
+                               ["name": .string(name), "size": .number(0), "type": .null, "gone": .string(L("The file is no longer there. Pick it again"))])
     }
 
     /// The answer it was for is given.
@@ -107,7 +118,7 @@ public final class ProgramSeat {
     func lose(_ folder: String) { if folders.remove(folder) != nil { handles.take(folder) } }
 
     package func holds(_ kind: HandleKind, _ id: String) -> Bool {
-        kind == .file ? files[id] != nil : desk?.pages(of: owner).contains { $0.id == id } == true
+        kind == .file ? files[id] != nil : desk?.pages(of: owner).contains { $0.id == id } == true || desk?.lostPage(of: owner)?.id == id
     }
 
     /// `file.save`.
@@ -175,7 +186,8 @@ public final class ProgramSeat {
 
     private func value(_ page: any ProgramPage) -> JSHostValue {
         HandleKind.page.handle(page.id, ["url": page.url.map { .string($0.absoluteString) } ?? .null, "title": .string(page.title),
-                                         "loading": .bool(page.isLoading), "given": .bool(page.isGiven), "moved": .bool(page.isMoved)])
+                                         "loading": .bool(page.isLoading), "given": .bool(page.isGiven), "moved": .bool(page.isMoved),
+                                         "gone": .null])
     }
 
     func happened(_ event: ProgramPageEvent, on page: any ProgramPage) {

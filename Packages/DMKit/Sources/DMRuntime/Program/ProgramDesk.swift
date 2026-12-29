@@ -73,6 +73,8 @@ public final class ProgramDesk {
     private struct Seat { weak var seat: ProgramSeat? }
     private var seats: [ProgramSeat.Owner: Seat] = [:]
     private var pages: [ProgramSeat.Owner: [any ProgramPage]] = [:]
+    /// The pages tasks were given, once they are gone.
+    private var lost: [ProgramSeat.Owner: LostPage] = [:]
     private var questions: [ProgramQuestion] = []
     private var answers: [UUID: [String: Answer]] = [:]
     private var touched: [UUID: Date] = [:]
@@ -107,11 +109,15 @@ public final class ProgramDesk {
         return seat
     }
 
-    /// The user moves a page into a task that is starting.
+    /// The user moves a page into a task that is starting. It may be gone by now: then its program hears of that.
     package func receive(_ message: EngineStart) {
-        guard let handle = message.handle as? any WebPageHandle, let page = handle.take(rules(.task(message.taskID))) else { return }
-        keep(page, for: .task(message.taskID))
+        guard let handle = message.handle, handle.kind == .webview else { return }
+        let owner = ProgramSeat.Owner.task(message.taskID)
+        guard let page = (handle as? any WebPageHandle)?.take(rules(owner)) else { return lost[owner] = LostPage(handle) }
+        keep(page, for: owner)
     }
+
+    func lostPage(of owner: ProgramSeat.Owner) -> LostPage? { lost[owner] }
 
     func ended(_ seat: ProgramSeat) {
         guard seats[seat.owner]?.seat === seat else { return }
@@ -131,7 +137,7 @@ public final class ProgramDesk {
     /// After a task changed (`TaskCoordinator.onTaskChange`): what was for it goes with it.
     public func taskChanged(_ id: UUID) {
         let owner = ProgramSeat.Owner.task(id)
-        guard touched[id] != nil || pages[owner] != nil || answers[id] != nil || questions.contains(where: { $0.task == id }) else { return }
+        guard touched[id] != nil || pages[owner] != nil || lost[owner] != nil || answers[id] != nil || questions.contains(where: { $0.task == id }) else { return }
         switch store?.task(id)?.state {
         case nil, .completed?, .failed?:
             // A failed one the user goes on with is still "failed" for a moment: that they did stays known.
@@ -141,6 +147,8 @@ public final class ProgramDesk {
             for page in pages.removeValue(forKey: owner) ?? [] where !page.isMoved {
                 page.end()
             }
+            // The user may start a failed one again.
+            if store?.task(id)?.state != .failed { lost[owner] = nil }
         case .paused?:
             dropQuestions(of: id)
         default: break
@@ -162,6 +170,7 @@ public final class ProgramDesk {
         page.onEvent = { [weak self, weak page] event in
             guard let self, let page else { return }
             if case .closed = event {
+                if page.isGiven { self.lost[owner] = LostPage(page) }
                 self.pages[owner]?.removeAll { $0 === page }
                 if self.pages[owner]?.isEmpty == true { self.pages[owner] = nil }
                 if let question = self.questions.first(where: { $0.page === page }) { self.answered(question, nil) }
