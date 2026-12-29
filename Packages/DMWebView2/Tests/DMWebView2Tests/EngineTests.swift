@@ -68,6 +68,8 @@ final class EngineTests: XCTestCase {
     private func wait(_ what: String, seconds: Double = 60, _ done: @MainActor () -> Bool) async throws {
         for _ in 0..<Int(seconds * 50) {
             if done() { return }
+            // It could not even begin.
+            if ear.asked.isEmpty, let failure = ear.failures.first { throw JSHostError("Error", "\(what): \(failure.message)") }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         throw JSHostError("Error", "waited in vain for \(what); asked: \(ear.asked)")
