@@ -44,6 +44,7 @@ import org.hujk.indium.ui.PlayerWindow
 import org.hujk.indium.ui.PluginWindow
 import org.hujk.indium.ui.SettingsWindow
 import org.hujk.indium.ui.StaysDrawn
+import org.hujk.indium.ui.newTask
 
 /** Swift starts this, on a thread of its own (../Core/Sources/Indium/Java.swift), and ends it: the library's own way out would not let
  *  Swift write down where the downloads are. */
@@ -139,11 +140,11 @@ fun mainKey(event: KeyEvent, keys: Keys, home: HomeScreen, pasted: () -> String?
     if (keys.onKey(event)) return true
     if (event.type != KeyEventType.KeyDown || !event.isCtrlPressed || keys.isCovered) return false
     val act: () -> Unit = when (event.key) {
-        Key.N -> { -> Core.send("newTask") }
+        Key.N -> { -> newTask(keys) }
         Key.O -> { -> if (home.fileEndings.isNotEmpty()) Core.send("pickFiles") }
         Key.Comma -> { -> Core.send("showSettings") }
         // Not in a field, which takes it before.
-        Key.V -> pasted()?.takeIf { "://" in it || ":?" in it }?.let { { Core.send("newTaskWith", "links" to it.trim()) } } ?: return false
+        Key.V -> pasted()?.takeIf { keys.isOpening || "://" in it || ":?" in it }?.let { { if (!keys.keep(it)) Core.send("newTaskWith", "links" to it.trim()) } } ?: return false
         else -> return false
     }
     if (!keys.isRepeat) act()

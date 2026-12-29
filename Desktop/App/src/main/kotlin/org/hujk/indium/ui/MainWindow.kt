@@ -150,6 +150,11 @@ fun SideRow(title: String, symbol: String?, count: Int, isOn: Boolean, onClick: 
         if (count > 0) Caption("$count")
     }
 
+fun newTask(keys: Keys) {
+    keys.opensField()
+    Core.send("newTask")
+}
+
 /** What can be done with the picked tasks, and a new one. */
 @Composable
 private fun Tools(home: HomeScreen) {
@@ -159,7 +164,8 @@ private fun Tools(home: HomeScreen) {
     TitleBarButtonGroup {
         if (running.isEmpty()) Tool("play", t("Resume"), stopped.isNotEmpty()) { Core.send("resume", "tasks" to stopped.map { it.id }) }
         else Tool("pause", t("Pause")) { Core.send("pause", "tasks" to running.map { it.id }) }
-        Tool("plus", t("New Download")) { Core.send("newTask") }
+        val keys = LocalKeys.current
+        Tool("plus", t("New Download")) { newTask(keys) }
         MenuOpener({ appMenu(home) }) { open -> Tool("ellipsis", t("More"), onClick = open) }
     }
 }
