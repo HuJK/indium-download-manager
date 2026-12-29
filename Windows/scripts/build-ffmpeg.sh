@@ -62,7 +62,7 @@ step lame "$work/lame" "CFLAGS='-O2 $flags' '$src/lame/configure' --host=$tool '
 vpx='x86_64-win64-gcc --as=nasm'; [ "$cpu" = x64 ] || vpx=arm64-win64-gcc
 step vpx "$work/vpx" "CROSS=$tool- '$src/vpx/configure' --target=$vpx '--prefix=$prefix' '--extra-cflags=$flags' '--extra-cxxflags=$flags' \
     --enable-runtime-cpu-detect --disable-examples --disable-tools --disable-docs --disable-unit-tests --disable-shared --enable-static --enable-pic --disable-webm-io --disable-libyuv \
-    --enable-vp8 --enable-vp9 --enable-vp9-highbitdepth && python3 -I '$bridge/unpath.py' vpx_config.c '$work/' '$scratch/' && make -j$jobs && make install"
+    --enable-vp8 --enable-vp9 --enable-vp9-highbitdepth && python3 -I '$bridge/unpath.py' vpx_config.c '$work/' '$shared/' && make -j$jobs && make install"
 # -mcmodel=small: otherwise a variable of another file is reached through a pointer the linker keeps once for all copies of a tool.
 step configure "$work/ffmpeg" "PKG_CONFIG_LIBDIR='$prefix/lib/pkgconfig:$codecs/prefix/lib/pkgconfig' '$src/ffmpeg/configure' --prefix='$prefix' --enable-cross-compile --cross-prefix=$tool- --target-os=mingw32 --arch=$arch --strip=true --host-cc=cc --pkg-config=pkg-config \
     --extra-cflags='$flags -mcmodel=small -I$prefix/include -I$bridge' --extra-ldflags='-L$prefix/lib' --extra-libs='-lm $cxx_library' --pkg-config-flags=--static \
@@ -76,6 +76,7 @@ for kind in DEMUXER MUXER DECODER ENCODER FILTER; do
     for item in ${!names//,/ }; do grep -q "^#define CONFIG_$(tr a-z A-Z <<< "$item")_$kind 1" "$work/ffmpeg/config_components.h" || echo "    not in it: $item ($kind)"; done
 done
 python3 -I "$bridge/unpath.py" "$work/ffmpeg/config.h" "$scratch/" "$top/"
+[ "$scratch" = "$shared" ] || python3 -I "$bridge/unpath.py" "$work/ffmpeg/config.h" "$shared/" "$top/"
 # A tool would read the app's command line instead of the one it is given, and take what the app's console says to end.
 console='^(#define HAVE_(COMMANDLINETOARGVW|SETCONSOLECTRLHANDLER|KBHIT|PEEKNAMEDPIPE)) 1'
 ! grep -qE "$console" "$work/ffmpeg/config.h" || sed -i '' -E "s/$console/\1 0/" "$work/ffmpeg/config.h"

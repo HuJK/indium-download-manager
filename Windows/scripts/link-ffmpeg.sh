@@ -11,8 +11,8 @@ for library in "$work"/ffmpeg/libav{device,filter,format,codec}/*.a "$work"/ffmp
 done
 wait
 
-shared=() own=() copies=()
-while IFS= read -r object; do shared+=("$object"); done < <(find "$work/ffmpeg/fftools" -name '*.o' ! -name 'ff*.o' ! -path '*/graph/*' ! -path '*/resources/*' ! -name '*queue.o' ! -name '*res.o')
+common=() own=() copies=()
+while IFS= read -r object; do common+=("$object"); done < <(find "$work/ffmpeg/fftools" -name '*.o' ! -name 'ff*.o' ! -path '*/graph/*' ! -path '*/resources/*' ! -name '*queue.o' ! -name '*res.o')
 while IFS= read -r object; do own+=("$object"); done < <(find "$work/ffmpeg/fftools" -name '*.o' ! -name 'ffprobe.o' \( -name 'ff*.o' -o -path '*/graph/*' -o -path '*/resources/*' -o -name '*queue.o' \))
 number=0
 # Two of ffmpeg, so that a quick job need not wait for a long one.
@@ -22,7 +22,7 @@ for copy in ffmpeg1 ffmpeg2 ffprobe; do
     [ "$copy" != ffprobe ] || objects=("$work/ffmpeg/fftools/ffprobe.o")
     # Its names become its own, and its variables get memory of their own (runs.cpp).
     if [ "$cpu" = x64 ]; then
-        $tool-ld -r -o "$work/link/$copy.o" "${objects[@]}" "${shared[@]}"
+        $tool-ld -r -o "$work/link/$copy.o" "${objects[@]}" "${common[@]}"
         $tool-objcopy --redefine-syms="$work/replaces.txt" "$work/link/$copy.o"
         $tool-objcopy --keep-global-symbol=nobodys --rename-section ".data=.tool$number,alloc,load,data,contents" --rename-section ".bss=.tool$number,alloc,load,data,contents" "$work/link/$copy.o"
         # Whatever else can be written would stay as the run before left it.
@@ -33,8 +33,8 @@ for copy in ffmpeg1 ffmpeg2 ffprobe; do
         # LLVM's linker does not make one object of many: each object by itself, with the copy's name before each of its names. (The second
         # is clang's pointer to a variable of another file, one for all who ask for it by that name.)
         mkdir -p "$work/link/$copy"
-        $tool-nm -g --defined-only "${objects[@]}" "${shared[@]}" 2> /dev/null | awk -v copy="$copy" 'NF == 3 && $3 !~ /^\.refptr\./ { print $3, copy "_" $3; print ".refptr." $3, ".refptr." copy "_" $3 }' | sort -u > "$work/link/$copy.txt"
-        for object in "${objects[@]}" "${shared[@]}"; do
+        $tool-nm -g --defined-only "${objects[@]}" "${common[@]}" 2> /dev/null | awk -v copy="$copy" 'NF == 3 && $3 !~ /^\.refptr\./ { print $3, copy "_" $3; print ".refptr." $3, ".refptr." copy "_" $3 }' | sort -u > "$work/link/$copy.txt"
+        for object in "${objects[@]}" "${common[@]}"; do
             mine="$work/link/$copy/$(echo "${object#"$work/ffmpeg/fftools/"}" | tr / _)"
             $tool-objcopy --redefine-syms="$work/link/$copy.txt" "$object" "$mine"
             $tool-objcopy --redefine-syms="$work/replaces.txt" "$mine"
