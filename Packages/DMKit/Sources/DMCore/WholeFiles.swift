@@ -75,6 +75,25 @@ public extension FileManager {
     }
 }
 
+#if !os(Windows)
+/// (In a `FileHandle`, `close` is its own.)
+private func closes(_ descriptor: Int32) -> Bool { close(descriptor) == 0 }
+#endif
+
+public extension FileHandle {
+    /// Throws when there was no room for what was written. Some disks say it only when a file is closed, and until then every write
+    /// goes well: a card in Android, a folder on a server. It does not wait for the disk itself.
+    func settle() throws {
+        #if !os(Windows)
+        // Closed is a second descriptor of the same file: a `FileHandle` that could not be closed would try it again later.
+        let second = dup(fileDescriptor)
+        guard second < 0 || !closes(second) else { return }
+        let why = POSIXErrorCode(rawValue: errno) ?? .EIO
+        throw why == .ENOSPC ? CocoaError(.fileWriteOutOfSpace) : POSIXError(why)
+        #endif
+    }
+}
+
 #if os(Linux) || os(Android)
 /// Files that were written, on their way to the disk: only the newest of each.
 private final class Settling: @unchecked Sendable {

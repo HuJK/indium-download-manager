@@ -1190,12 +1190,31 @@ static void folders(JNIEnv *env, jclass type, jobjectArray all, jlongArray keys)
     atomic_store_explicit(&grants, list, memory_order_release);
 }
 
+// A card is taken out: what is still open on it is shut, whoever has it, and gives EBADF from now on. The system waits a few seconds,
+// and then ends every app that has a file open there. (There is nothing that shuts them for all threads at once: whoever closes such a
+// descriptor and opens another in this very moment loses that one.)
+static void shut(JNIEnv *env, jclass type, jlong key) {
+    (void) env, (void) type;
+    int const nothing = REAL(openat)(AT_FDCWD, home[0].path, O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+    int const list = REAL(openat)(AT_FDCWD, "/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    DIR *all = list >= 0 ? REAL(fdopendir)(list) : NULL;
+    for (struct dirent *one; nothing >= 0 && all != NULL && (one = REAL(readdir)(all)) != NULL;) {
+        char *end;
+        int const fd = (int) strtol(one->d_name, &end, 10);
+        struct stat status;
+        Known file;
+        if (end != one->d_name && REAL(fstat)(fd, &status) == 0 && is_ours(fd, &status, &file) && file.folder == (long) key) dup3(nothing, fd, O_CLOEXEC);
+    }
+    if (all != NULL) REAL(closedir)(all); else if (list >= 0) close(list);
+    if (nothing >= 0) close(nothing);
+}
+
 bool indium_files_begin(JavaVM *machine, JNIEnv *env, const char *name) {
     vm = machine;
     jclass found = (*env)->FindClass(env, name);
     if (found == NULL) return false;
     content = (*env)->NewGlobalRef(env, found);
     method = (*env)->GetStaticMethodID(env, content, "ask", "(IJ[B[BJ[J)[B");
-    const JNINativeMethod natives[] = {{"folders", "([[B[J)V", (void *) folders}};
-    return method != NULL && (*env)->RegisterNatives(env, content, natives, 1) == JNI_OK;
+    const JNINativeMethod natives[] = {{"folders", "([[B[J)V", (void *) folders}, {"shut", "(J)V", (void *) shut}};
+    return method != NULL && (*env)->RegisterNatives(env, content, natives, 2) == JNI_OK;
 }

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Runs the cases for folders the user picked (FileTests.swift) in the app, in the emulator on this Mac. The app has to be a debug
 # build made with INDIUM_TESTS=1 (build-app.sh), installed, and the folder Films picked in it once (Save In, Other Places).
-# Usage: test-files.sh
+# Usage: test-files.sh [card]      card: the folder Films on a card or a stick, which has to be picked, too. The emulator gets one with
+#   adb shell sm set-virtual-disk true; adb shell sm partition "$(adb shell sm list-disks | grep disk:7)" public
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-SERIAL="${ANDROID_SERIAL:-emulator-5580}" APP=org.hujk.indium
+SERIAL="${ANDROID_SERIAL:-emulator-5580}" APP=org.hujk.indium KIND="${1:-shared}"
 device() { adb -s "$SERIAL" "$@"; }
 
 # One plug-in, three times (DMKit's Tests/ProgramTests/Probe), where the app finds them.
@@ -30,10 +31,12 @@ device push "$made"/js "$made"/wasm "$made"/linux "$there/" > /dev/null
 device shell "chmod -R a+rX $there; run-as $APP sh -c 'rm -rf files/probe; cp -r $there files/probe; rm -r files/probe/linux/opt'; rm -r $there"
 
 # A file of another program's: only `content://` shows it.
-device shell 'echo theirs > /sdcard/Films/theirs.txt'
+films=/sdcard/Films
+[[ "$KIND" != card ]] || films="$(device shell 'ls -d /storage/*-*' | tr -d '\r' | head -1)/Films"
+device shell "echo theirs > $films/theirs.txt"
 device shell am force-stop "$APP"
 device logcat -c
-device shell am start -W -n "$APP/.MainActivity" --es testFiles all > /dev/null
+device shell am start -W -n "$APP/.MainActivity" --es testFiles "$KIND" > /dev/null
 for _ in $(seq 90); do
     sleep 1
     device logcat -d -s Indium:V | grep -q 'file case: end' && break

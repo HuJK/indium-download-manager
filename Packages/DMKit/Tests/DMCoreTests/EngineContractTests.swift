@@ -699,6 +699,9 @@ final class BackgroundPermitTests: XCTestCase {
         coordinator.add(task("t", engine: .swarm))
         XCTAssertEqual(permits.requests, 1)
         XCTAssertEqual(coordinator.foregroundOnlyWork.map(\.title), ["t"])
+        // It goes on without the app.
+        coordinator.engine(store.tasks.first { $0.title == "t" }!.id, state: .elsewhere)
+        XCTAssertTrue(coordinator.foregroundOnlyWork.isEmpty)
     }
 
     /// The system's progress is the only one shown while a permit is held: it is about every download, until the last.

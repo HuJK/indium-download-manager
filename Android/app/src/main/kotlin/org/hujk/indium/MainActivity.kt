@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
     /** A link from another app. */
     private fun take(intent: Intent) {
         if (BuildConfig.DEBUG && intent.hasExtra("testWeb")) Core.send("testWeb", "only" to intent.getStringExtra("testWeb")?.ifEmpty { null })
-        if (BuildConfig.DEBUG) intent.getStringExtra("testFiles")?.let { Core.send("testFiles", "only" to intent.getStringExtra("only")) }
+        if (BuildConfig.DEBUG) intent.getStringExtra("testFiles")?.let { Core.send("testFiles", "kind" to it, "only" to intent.getStringExtra("only")) }
         intent.getStringExtra("remind")?.let { Core.send("remind", "task" to it) }
         // A file of another app: opened, or shared.
         val file = if (intent.action == Intent.ACTION_VIEW) intent.data?.takeIf { it.scheme == "content" } else intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri

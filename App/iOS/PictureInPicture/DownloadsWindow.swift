@@ -191,12 +191,10 @@ final class DownloadsWindow: NSObject {
         content.fraction = TaskTotals(running.tasks).fractionCompleted
         if !rates.isEmpty { content.rate = "\u{2193} " + Bytes.rate(Int(rates.reduce(0, +))) }
         content.rows = running.tasks.prefix(DownloadsWindowContent.maxRows).map { task in
-            let totals = TaskTotals([task])
-            let received = Bytes.string(totals.receivedBytes)
-            return .init(id: task.id, title: task.title,
-                         size: totals.expectedBytes.map { "\(received) / \(Bytes.string($0))" } ?? received,
-                         fraction: totals.fractionCompleted,
-                         rate: running.tasks.count == 1 ? model.rateText([task]) : nil)
+            .init(id: task.id, title: task.title,
+                  size: [task.stage?.title ?? "", model.amountText(of: task)].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "),
+                  fraction: AppModel.bar(of: task),
+                  rate: running.tasks.count == 1 ? model.rateText([task]) : nil)
         }
         return content
     }
