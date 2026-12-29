@@ -169,6 +169,20 @@ final class EngineTests: XCTestCase {
         page.close()
     }
 
+    /// The answer to a question may come just when somebody begins to wait for it.
+    func testAnAnswerThatComesAtOnce() async throws {
+        let all = 20_000
+        var heard = 0
+        for _ in 0..<all {
+            let answer = Web.Answer()
+            Task { if try await answer.value() == true { heard += 1 } }
+            Task { answer.end(.success(true)) }
+            await Task.yield()
+        }
+        for _ in 0..<100 where heard < all { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(heard, all)
+    }
+
     /// What was asked of a frame that goes away comes to an end, and so does what was asked of a dead process.
     func testGoneFramesAndProcesses() async throws {
         let page = engine.makePage(engine.profile(UUID()), BrowserPageOptions()), world = WebWorld.named("frames")
