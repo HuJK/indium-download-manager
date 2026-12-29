@@ -908,20 +908,27 @@ public final class TorrentEngine: ForegroundOnlyEngine {
         }
         let error = st.error ?? writeFailure(r, st)
         if error == nil { askAgain(st, &r.alone, isWanted: !r.userPaused) }
-        // With mapped files (Windows) the last blocks may still wait to be written when all is known to be right; the next tick looks again.
-        let isLate = options.session.diskIO == .mmap
-        func isWritten(_ e: TaskEntry) -> Bool {
-            guard isLate, e.savedPath == nil, let index = Self.fileIndex(e), let size = e.expectedBytes else { return true }
-            return session.readyBytes(r.torrent, index: index, from: 0) >= size
+        func came(_ e: TaskEntry) -> Int64 {
+            guard let index = Self.fileIndex(e), let progress, index < progress.count else { return e.receivedBytes }
+            return progress[index]
         }
-        let finished = st.isFinished && st.hasMetadata && !st.isChecking && (r.finishHandled || task.entries.allSatisfy(isWritten))
+        // What came may still have to be looked at, and with mapped files (Windows) to be written when it is known to be right; the next tick looks again.
+        // (Asked once of each: it may become true in between.)
+        let isLate = options.session.diskIO == .mmap
+        let isRight = task.entries.map { e in
+            guard isLate || !st.isFinished, e.savedPath == nil, let index = Self.fileIndex(e), let size = e.expectedBytes else { return true }
+            return (st.isFinished || came(e) >= size) && session.readyBytes(r.torrent, index: index, from: 0) >= size
+        }
+        let finished = st.isFinished && st.hasMetadata && !st.isChecking && (r.finishHandled || !isRight.contains(false))
 
         var entries = task.entries
+        for i in entries.indices { entries[i].receivedBytes = finished ? entries[i].expectedBytes ?? came(entries[i]) : came(entries[i]) }
+        let isDone = zip(entries, isRight).map { e, isRight in (e.expectedBytes.map { e.receivedBytes >= $0 } ?? false) && (finished || isRight) }
+        // With its last file the task is done, which it is when the torrent is: `st` may be a little older than what came.
+        let isEarly = !finished && !isDone.contains(false)
         for i in entries.indices {
             var e = entries[i]
-            if let index = Self.fileIndex(e), let progress, index < progress.count { e.receivedBytes = progress[index] }
-            if finished, let size = e.expectedBytes { e.receivedBytes = size }
-            let complete = (e.expectedBytes.map { e.receivedBytes >= $0 } ?? false) && (finished || isWritten(e))
+            let complete = isDone[i] && (!isEarly || [.completed, .seeding].contains(e.state))
             if complete, e.savedPath == nil {
                 e.savedPath = Self.join(FileNames.sanitizePath(task.directory ?? ""), relativePath(of: e, in: task))
             }

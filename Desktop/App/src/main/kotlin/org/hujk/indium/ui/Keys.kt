@@ -15,6 +15,7 @@ import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
@@ -42,6 +43,47 @@ class Held {
     }
 }
 
+/** The key Enter among letters. A new line is one that was pasted. */
+const val ENTER = '\r'
+
+val KeyEvent.isPaste get() = isCtrlPressed && !isAltPressed && key == Key.V || isShiftPressed && !isCtrlPressed && key == Key.Insert
+
+/** What the user writes while a field does not hear every key yet: it is about to open, or what stands in it was changed and is not drawn.
+ *  @param isThere it is open: what is no letter goes on to it. */
+class Early(var isThere: Boolean = false) {
+    val until = System.nanoTime() + 30_000_000_000
+    /** So many letters less of what the field has already, and then this. */
+    private var cut = 0
+    private val text = StringBuilder()
+    val isEmpty get() = cut == 0 && text.isEmpty()
+
+    fun paste(what: String) { text.append(what.replace("\r\n", "\n").replace('\r', '\n')) }
+
+    /** @return whether the field has nothing more to do with this key. */
+    fun hears(event: KeyEvent, pasted: () -> String?): Boolean {
+        if (event.type == KeyEventType.KeyUp) return false
+        if (event.type != KeyEventType.KeyDown) event.utf16CodePoint.takeIf { it >= 32 && it != 127 }?.let { text.appendCodePoint(it) }
+        else if (event.isPaste) pasted()?.let(::paste)
+        else if (event.isCtrlPressed || event.isAltPressed) return false
+        else if (event.key == Key.Enter) text.append(ENTER)
+        else if (event.key != Key.Backspace) return !isThere
+        else if (text.isNotEmpty()) text.setLength(text.offsetByCodePoints(text.length, -1))
+        else if (isThere) cut++
+        return true
+    }
+
+    /** Once this returns, all that came is drawn: a field goes on from there with the next key. */
+    suspend fun writeTo(field: (Int, String) -> Unit) {
+        while (!isEmpty) {
+            val (cut, text) = cut to text.toString()
+            this.cut = 0
+            this.text.clear()
+            field(cut, text)
+            repeat(2) { withFrameNanos {} }
+        }
+    }
+}
+
 /** The keys of a window that nothing in it took: a field that is written in comes first. One for each window. */
 class Keys {
     private val held = Held()
@@ -62,15 +104,7 @@ class Keys {
     val isCovered get() = covers > 0 || Core.question != null || Core.home?.let { it.deletion != null || it.notice != null } == true
     /** What the list under them does with a key. */
     private var list: ((KeyEvent) -> Boolean)? = null
-    /** What the user writes while a field is about to open, or has just opened and does not hear every key yet. */
-    private class Early {
-        val until = System.nanoTime() + 30_000_000_000
-        /** So many letters less of what the field has already, and then this. */
-        var cut = 0
-        val text = StringBuilder()
-        /** What opens is there. */
-        var isThere = false
-    }
+    /** What the user writes while a field is about to open, or has just opened. */
     private var early: Early? = null
         // (What is asked for may never come. Once it is there, nothing of this is lost, however slow all is.)
         get() = field?.takeIf { it.isThere || System.nanoTime() < it.until }
@@ -102,19 +136,10 @@ class Keys {
      *  @param unwanted the user takes back what is about to open. */
     fun onPreviewKey(event: KeyEvent, pasted: () -> String?, unwanted: () -> Unit): Boolean {
         val early = early ?: return false
-        val text = early.text
-        if (event.type == KeyEventType.KeyUp) return false
-        if (event.type != KeyEventType.KeyDown) event.utf16CodePoint.takeIf { it >= 32 && it != 127 }?.let { text.appendCodePoint(it) }
-        else if (event.key == Key.Escape) {
-            this.early = null
-            if (early.isThere) return false
-            unwanted()
-        } else if (event.isCtrlPressed && event.key == Key.V) pasted()?.let { text.append(it) }
-        else if (event.isCtrlPressed || event.isAltPressed) return false
-        else if (event.key == Key.Enter) text.append('\n')
-        else if (event.key != Key.Backspace) return !early.isThere
-        else if (text.isNotEmpty()) text.setLength(text.offsetByCodePoints(text.length, -1))
-        else if (early.isThere) early.cut++
+        if (event.type != KeyEventType.KeyDown || event.key != Key.Escape) return early.hears(event, pasted)
+        this.early = null
+        if (early.isThere) return false
+        unwanted()
         return true
     }
 
@@ -127,18 +152,16 @@ class Keys {
             while (field != null && early != null && early === this.early) {
                 // (It says how only when all of what has opened is there.)
                 val write = fields[field]
-                if (write != null && (early.cut > 0 || early.text.isNotEmpty())) {
-                    val (cut, text) = early.cut to early.text.toString()
-                    early.cut = 0
-                    early.text.clear()
-                    write(cut, text)
+                if (write != null && !early.isEmpty) {
+                    early.writeTo(write)
+                    continue
                 } else if (asked != 0L && (focused === field || System.nanoTime() - asked > 5_000_000_000)) {
                     break // All that came since is written, and from now on it hears the keys itself.
                 } else if (write != null && asked == 0L) {
                     field.requestFocus()
                     asked = System.nanoTime()
                 }
-                // A field goes on from what it has drawn, and has the focus a while after it was asked for.
+                // It has the focus a while after it was asked for.
                 repeat(2) { withFrameNanos {} }
             }
         } finally {

@@ -4,6 +4,11 @@ import CFirewall
 import Android
 #endif
 import XCTest
+#if os(Windows)
+import func WinSDK.CloseHandle
+import func WinSDK.CreateFileW
+import func WinSDK.Sleep
+#endif
 @testable import TorrentKit
 #if os(Windows)
 // (All of it has names that the app has, too.)
@@ -631,35 +636,56 @@ final class TorrentEngineTests: XCTestCase {
 
     /// A write that fails stops nothing for good: for a moment nobody hears of it, later the task says so, and the user can go on.
     func testAWriteThatFails() async throws {
-        #if os(Windows)
-        throw XCTSkip("the file stays open")
-        #else
+        #if !os(Windows)
         try XCTSkipIf(getuid() == 0, "root writes everywhere")
-        let content = try makeContent(name: "Held", files: ["film.bin": 6 << 20])
+        #endif
+        let content = try makeContent(name: "Held", files: ["film.bin": 12 << 20])
         let seeder = try await startSeeder(content: content, uploadLimit: 1 << 20)
-        let client = try makeClient(), file = client.layout.downloadsRoot.appendingPathComponent("Held/film.bin")
+        var options = TorrentEngine.Options.localOnly()
+        options.resumeSaveInterval = 1 // (On Windows the file stays open but for a moment each time.)
+        let client = try makeClient(options: options), file = client.layout.downloadsRoot.appendingPathComponent("Held/film.bin")
         let taskID = try await client.add(torrent: seeder.torrentData)
         client.engine.connectPeer(taskID, host: "127.0.0.1", port: seeder.port)
         func received() -> Int64 { client.store.task(taskID)?.receivedBytes ?? 0 }
-        func allow(_ writes: Bool) throws { try FileManager.default.setAttributes([.posixPermissions: writes ? 0o644 : 0o444], ofItemAtPath: file.path) }
         func hasStopped() -> Bool { client.engine.torrentStatus(for: taskID)?.hasStoppedWriting == true }
+        #if os(Windows)
+        // Another program has it open, and nobody else may write in it.
+        var held: UnsafeMutableRawPointer?
+        func forbid() async throws {
+            let path = file.withUnsafeFileSystemRepresentation { String(cString: $0!) }
+            held = UnsafeMutableRawPointer(bitPattern: await Task.detached { () -> UInt in
+                for _ in 0..<20_000 {
+                    // GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING; INVALID_HANDLE_VALUE is -1
+                    let handle = path.withCString(encodedAs: UTF16.self) { CreateFileW($0, 0x8000_0000, 1, nil, 3, 0, nil) }
+                    if let handle, Int(bitPattern: handle) != -1 { return UInt(bitPattern: handle) }
+                    Sleep(1)
+                }
+                return 0
+            }.value)
+            XCTAssertNotNil(held, "the file was never free")
+        }
+        func allow() throws { if let held { CloseHandle(held) }; held = nil }
+        #else
+        func set(_ mode: Int) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path) }
+        func forbid() async throws { try set(0o444) }
+        func allow() throws { try set(0o644) }
+        #endif
 
         try await waitUntil("some progress") { received() > 500_000 }
-        try allow(false)
+        try await forbid()
         try await waitUntil("a write failed") { hasStopped() }
         XCTAssertEqual(client.store.task(taskID)?.state, .downloading)
-        try allow(true)
+        try allow()
         let before = received()
         try await waitUntil("it goes on by itself", timeout: 20) { received() > before + 500_000 }
 
-        try allow(false)
+        try await forbid()
         try await waitUntil("the task has failed", timeout: 40) { client.store.task(taskID)?.state == .failed }
         XCTAssertNotNil(client.store.task(taskID)?.entries.first?.error)
-        try allow(true)
+        try allow()
         client.engine.start(taskID)
         try await waitUntil("it is complete") { client.store.task(taskID)?.state == .seeding }
         XCTAssertTrue(try Data(contentsOf: file) == Data(contentsOf: content.appendingPathComponent("film.bin")))
-        #endif
     }
 
     func testCancelWithDeleteFiles() async throws {
@@ -1027,6 +1053,31 @@ final class TorrentEngineTests: XCTestCase {
         options.session.listenInterfaces = "127.0.0.1:\(free)"
         client.engine.apply(options)
         try await waitUntil("listening on the new port") { client.engine.listenPort == free }
+    }
+
+    /// A task does not say that it is done before libtorrent has looked at all of it. (Asked of each a moment later than how much came.)
+    func testNothingIsCompletedBeforeItIsRight() async throws {
+        let client = try makeClient()
+        var options = client.engine.options
+        options.seedingEnabled = false
+        client.engine.apply(options)
+        var early: [String] = [], ids: Set<UUID> = []
+        let heard = client.store.onTaskChange
+        client.store.onTaskChange = { id in
+            // (Once the engine is through with what it does now.)
+            if ids.contains(id) { Task { if client.store.task(id)?.state == .completed, client.engine.isInSession(id) { early.append(client.store.task(id)?.entries.first?.name ?? "") } } }
+            heard?(id)
+        }
+        var seeders: [Seeder] = []
+        for i in 0..<20 { seeders.append(try await startSeeder(content: try makeContent(name: "\(i).bin", files: ["": 3_000_000]))) }
+        var added: [(UUID, Int)] = []
+        for seeder in seeders { added.append((try await client.add(torrent: seeder.torrentData), seeder.port)) }
+        ids = Set(added.map(\.0))
+        for (id, port) in added { client.engine.connectPeer(id, host: "127.0.0.1", port: port) }
+        func left() -> [String] { ids.filter { client.store.task($0)?.state != .completed }.map { "\(String(describing: client.store.task($0)?.state)) \(String(describing: client.engine.torrentStatus(for: $0)))" } }
+        do { try await waitUntil("all complete") { left().isEmpty } } catch { return XCTFail("\(left())") }
+        XCTAssertEqual(early, [])
+        XCTAssertTrue(ids.allSatisfy { !client.engine.isInSession($0) })
     }
 
     // MARK: Helpers
