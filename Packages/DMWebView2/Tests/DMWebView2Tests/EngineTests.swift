@@ -333,6 +333,32 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(heard, ["newTab"])
     }
 
+    /// A button is pressed on the page, and nobody says that it is let go: so it happens while the page takes the keyboard.
+    func testAButtonIsLetGoThoughNobodySaysSo() async throws {
+        let page = try await open("/one")
+        defer { page.close() }
+        try XCTSkipIf(Self.windowsBelow().contains { $0.name == "Chrome_RenderWidgetHostHWND" }, "no desktop: the page is a window of the engine's here, which gets the mouse by itself")
+        _ = try await page.call("window.heard = []; for (const name of ['pointerdown', 'pointerup']) addEventListener(name, (event) => heard.push(name))", [:], in: .page, frame: nil)
+        let id = try XCTUnwrap(page as? WebView2Page).id, window = try XCTUnwrap(WebView2Page.view(of: id)?.assumingMemoryBound(to: HWND__.self))
+        defer { WebView2Page.leave(id) }
+        SetWindowPos(window, nil, 50, 50, 400, 300, UINT(SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW))
+        PostMessageW(window, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), 60 << 16 | 40)
+        var heard = JSHostValue.null
+        for _ in 0..<100 where heard != "pointerdown, pointerup" {
+            try await Task.sleep(for: .milliseconds(50))
+            heard = try await page.call("return heard.join(', ')", [:], in: .page, frame: nil)
+        }
+        XCTAssertEqual(heard, "pointerdown, pointerup")
+        // It comes after all.
+        PostMessageW(window, UINT(WM_LBUTTONUP), 0, 60 << 16 | 40)
+        try await Task.sleep(for: .milliseconds(200))
+        heard = try await page.call("return heard.join(', ')", [:], in: .page, frame: nil)
+        XCTAssertEqual(heard, "pointerdown, pointerup")
+        var info = GUITHREADINFO()
+        info.cbSize = DWORD(MemoryLayout<GUITHREADINFO>.size)
+        XCTAssertTrue(GetGUIThreadInfo(GetWindowThreadProcessId(window, nil), &info) && info.hwndCapture == nil, "it holds the mouse")
+    }
+
     /// The engine's windows are in another process, below one of ours. (Not those of a browser that somebody uses here.)
     private static func windowsBelow() -> [(handle: HWND, name: String)] {
         final class Found { var all: [HWND] = [] }
