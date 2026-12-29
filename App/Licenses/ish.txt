@@ -1,5 +1,5 @@
 iSH (ish-arm64 branch)
-The Linux environment uses the arm64 branch of iSH: a user-mode ARM64 emulator and the Linux system call layer. Upstream: https://github.com/ish-app/ish . The source code of this branch (with the containers, firewall and chroot fixes Indium added): https://github.com/iemu-app/ish-arm64 , branch master, commit 053cd0bb908a8f7e6899c3499fb19fa6603aa749.
+The Linux environment uses the arm64 branch of iSH: a user-mode ARM64 emulator and the Linux system call layer. Upstream: https://github.com/ish-app/ish . The source code of this branch (with the containers, firewall and chroot fixes Indium added): https://github.com/iemu-app/ish-arm64 , branch master, commit 5c90c97059c6a152fbec40f9f2f55094b9093c81.
 
 == LICENSE.md ==
 iSH is licensed under the [GPLv3][]. The additional terms in LICENSE.IOS also apply.

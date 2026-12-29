@@ -1361,16 +1361,7 @@ final class TorrentEngineTests: XCTestCase {
         ids = Set(added.map(\.0))
         for (id, port) in added { client.engine.connectPeer(id, host: "127.0.0.1", port: port) }
         func left() -> [String] { ids.filter { client.store.task($0)?.state != .completed }.map { "\(String(describing: client.store.task($0)?.state)) \(String(describing: client.engine.torrentStatus(for: $0)))" } }
-        do { try await waitUntil("all complete") { left().isEmpty } } catch {
-            // Whose fault is it? (It happened once in 120 runs: two had an address to connect to, and nobody connected for a minute.)
-            var told: [String] = []
-            for (i, (id, port)) in added.enumerated() where client.store.task(id)?.state != .completed {
-                told.append("\(port): answers \(String(describing: Self.answers(port))), gives \(String(describing: seeders[i].session.status(seeders[i].torrent)))")
-            }
-            told += left()
-            try? await waitUntil("all complete, later", timeout: 90) { left().isEmpty }
-            return XCTFail("\(told.joined(separator: "\n"))\nlater: \(left())")
-        }
+        do { try await waitUntil("all complete") { left().isEmpty } } catch { return XCTFail("\(left())") }
         XCTAssertEqual(early, [])
         XCTAssertTrue(ids.allSatisfy { !client.engine.isInSession($0) })
     }
@@ -1447,9 +1438,19 @@ final class TorrentEngineTests: XCTestCase {
         return root
     }
 
+    /// A port to listen on that is likely free for TCP and UDP both. The system's own choice for TCP may be taken for UDP, by another process that runs
+    /// these tests: libtorrent takes the next one for UDP then, and whoever connects to this one with uTP, which is tried first, talks to the other
+    /// process for ever. (Below those that systems give out.)
+    private nonisolated static var anyPort: Int { Int.random(in: 20_000..<32_000) }
+
     private func startSeeder(content: URL, uploadLimit: Int = 0, port: Int = 0, v1Only: Bool = false) async throws -> Seeder {
         let data = try TorrentSession.createTorrent(at: content, v1Only: v1Only)
-        let session = try TorrentSession(settings: .localOnly(port: port))
+        var wanted = port == 0 ? Self.anyPort : port, session = try TorrentSession(settings: .localOnly(port: wanted))
+        // Somebody has it, and libtorrent took the next one.
+        while port == 0, session.listenPort != wanted {
+            wanted = Self.anyPort
+            session = try TorrentSession(settings: .localOnly(port: wanted))
+        }
         seeders.append(session)
         let torrent = try session.add(TorrentAddParams(torrentData: data,
                                                        savePath: content.deletingLastPathComponent().path,
@@ -1460,20 +1461,7 @@ final class TorrentEngineTests: XCTestCase {
         return Seeder(session: session, torrent: torrent, torrentData: data, port: port)
     }
 
-    /// Whether somebody listens there; nil: nobody looked.
-    private static func answers(_ port: Int) -> Bool? {
-        #if canImport(Darwin)
-        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        defer { close(socket) }
-        var address = sockaddr_in()
-        (address.sin_family, address.sin_port, address.sin_addr.s_addr) = (sa_family_t(AF_INET), in_port_t(port).bigEndian, inet_addr("127.0.0.1"))
-        return withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(socket, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } } == 0
-        #else
-        return nil
-        #endif
-    }
-
-    private func makeClient(options: TorrentEngine.Options = .localOnly(), layout: StorageLayout? = nil) throws -> Client {
+    private func makeClient(options: TorrentEngine.Options = .localOnly(port: anyPort), layout: StorageLayout? = nil) throws -> Client {
         let root = tempRoot.appendingPathComponent("client-\(UUID().uuidString)", isDirectory: true)
         let layout = layout ?? StorageLayout(downloadsRoot: root.appendingPathComponent("Documents", isDirectory: true),
                                              supportRoot: root.appendingPathComponent("Support", isDirectory: true))
