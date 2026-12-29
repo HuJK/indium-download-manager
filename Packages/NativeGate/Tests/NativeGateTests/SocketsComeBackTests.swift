@@ -39,7 +39,7 @@ final class SocketsComeBackTests: XCTestCase {
         var one: Int32 = 1
         _ = indium_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
         _ = fcntl(fd, F_SETFL, O_NONBLOCK)
-        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        XCTAssertEqual(fcntl(fd, F_GETFD) & FD_CLOEXEC, FD_CLOEXEC, "not for the programs that the app starts")
         var here = address()
         XCTAssertEqual(withUnsafePointer(to: &here) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { indium_bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }, 0)
         if listening { XCTAssertEqual(indium_listen(fd, 8), 0) }
@@ -99,8 +99,9 @@ final class SocketsComeBackTests: XCTestCase {
 
         XCTAssertEqual(dial(port), 0)
         XCTAssertEqual(ready(), [7], "the kqueue tells the library, with the library's own tag")
-        let client = accept(listener, nil, nil)
+        let client = indium_accept(listener, nil, nil)
         XCTAssertGreaterThanOrEqual(client, 0)
+        XCTAssertEqual(fcntl(client, F_GETFD) & FD_CLOEXEC, FD_CLOEXEC)
         close(client)
     }
 

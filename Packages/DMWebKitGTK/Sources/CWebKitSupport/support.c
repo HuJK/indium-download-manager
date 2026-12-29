@@ -31,9 +31,9 @@ static void keep_what_is_the_apps(void) {
             struct sockaddr_storage address = {0};
             socklen_t size = sizeof address;
             is_ours = getsockname(fd, (struct sockaddr *) &address, &size) == 0 && (address.ss_family == AF_INET || address.ss_family == AF_INET6);
-        } else if (S_ISREG(what.st_mode)) {
+        } else if (S_ISREG(what.st_mode) || S_ISDIR(what.st_mode)) {
             char path[16] = "";
-            is_ours = readlinkat(dirfd(all), one->d_name, path, sizeof path - 1) < 0 || strncmp(path, "/memfd:", 7) != 0;
+            is_ours = readlinkat(dirfd(all), one->d_name, path, sizeof path - 1) < 0 || (strncmp(path, "/memfd:", 7) != 0 && strncmp(path, "/dmabuf:", 8) != 0);
         }
         if (is_ours)
             fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
