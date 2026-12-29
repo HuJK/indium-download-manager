@@ -30,11 +30,8 @@ class MainActivity : ComponentActivity() {
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(::open) }
     // For the core (`Picking`).
-    private val files = registerForActivityResult(ActivityResultContracts.OpenDocument()) { Picking.picked(it, null) }
-    private val folders = registerForActivityResult(PickFolder()) { Picking.picked(it, if (mayReachFiles()) null else ::askForFiles) }
-    private val access = registerForActivityResult(ActivityResultContracts.RequestPermission()) { Picking.accessAnswered() }
-    private fun mayReachFiles() = Build.VERSION.SDK_INT >= 30 || checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    private fun askForFiles() = access.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+    private val files = registerForActivityResult(ActivityResultContracts.OpenDocument()) { Picking.picked(it) }
+    private val folders = registerForActivityResult(PickFolder(), Picking::picked)
     /** Files for a page (`<input type=file>`). */
     private var chosen: ((Array<Uri>?) -> Unit)? = null
     private val chooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -111,7 +108,7 @@ class MainActivity : ComponentActivity() {
     /** A link from another app. */
     private fun take(intent: Intent) {
         if (BuildConfig.DEBUG && intent.hasExtra("testWeb")) Core.send("testWeb", "only" to intent.getStringExtra("testWeb")?.ifEmpty { null })
-        if (BuildConfig.DEBUG) intent.getStringExtra("testFiles")?.let { Core.send("testFiles", "folder" to it, "only" to intent.getStringExtra("only")) }
+        if (BuildConfig.DEBUG) intent.getStringExtra("testFiles")?.let { Core.send("testFiles", "only" to intent.getStringExtra("only")) }
         intent.getStringExtra("remind")?.let { Core.send("remind", "task" to it) }
         // A file of another app: opened, or shared.
         val file = if (intent.action == Intent.ACTION_VIEW) intent.data?.takeIf { it.scheme == "content" } else intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri

@@ -116,7 +116,6 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 - **背景下載**：Android 14 起用使用者發起的資料傳輸工作，更舊的用 dataSync 前景服務。app 在畫面上而且有東西在下載時才申請。
 - **檔案存在 app 自己的空間**，系統的「檔案」app 裡有一個 Indium（`DownloadsProvider`），和 iOS 一樣。目前唯讀。
 - **選 app 外面的資料夾不用任何權限**：系統只授權選到的那一個。引擎照舊用路徑，`Core/Sources/CIndiumAndroid/files.c` 把它接到 `content://`（`docs/architecture.md`「Android 上使用者選的資料夾」）。
-  只有 Android 10 照舊要儲存空間的權限。
 - **換語言會重開 app**，和 iPhone 一樣；下載接著跑。
 - **平板照 iPad**：側欄、清單旁邊開任務頁、設定左右兩欄。寬 600 dp、高 480 dp 以上才用。
 - **播放器用 Media3 ExoPlayer**，排版照 iPhone 的播放器。它有自己的視窗和工作，所以子母畫面可以和 app 並排用。

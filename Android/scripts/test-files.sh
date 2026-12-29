@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the cases for folders the user picked (FileTests.swift) in the app, in the emulator on this Mac. The app has to be a debug
-# build made with INDIUM_TESTS=1 (build-app.sh), installed, and the folder picked in it once (Settings, Save To, Another Folder).
-# Usage: test-files.sh [folder]      default: /storage/emulated/0/Films
+# build made with INDIUM_TESTS=1 (build-app.sh), installed, and the folder Films picked in it once (Save In, Other Places).
+# Usage: test-files.sh
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 SERIAL="${ANDROID_SERIAL:-emulator-5580}" APP=org.hujk.indium
@@ -29,14 +29,16 @@ device shell "rm -rf $there; mkdir -p $there"
 device push "$made"/js "$made"/wasm "$made"/linux "$there/" > /dev/null
 device shell "chmod -R a+rX $there; run-as $APP sh -c 'rm -rf files/probe; cp -r $there files/probe; rm -r files/probe/linux/opt'; rm -r $there"
 
+# A file of another program's: only `content://` shows it.
+device shell 'echo theirs > /sdcard/Films/theirs.txt'
 device shell am force-stop "$APP"
 device logcat -c
-device shell am start -W -n "$APP/.MainActivity" --es testFiles "'${1:-/storage/emulated/0/Films}'" > /dev/null
+device shell am start -W -n "$APP/.MainActivity" --es testFiles all > /dev/null
 for _ in $(seq 90); do
     sleep 1
     device logcat -d -s Indium:V | grep -q 'file case: end' && break
     device shell pidof "$APP" > /dev/null || { echo "the app ended"; break; }
 done
-device logcat -d -v brief -s Indium:V AndroidRuntime:E libc:F DEBUG:F | grep -v beginning | tee "$INDIUM_SCRATCH/logs/android-files.txt"
-grep -q 'file case: end' "$INDIUM_SCRATCH/logs/android-files.txt"
-! grep -qE 'file case: FAILED' "$INDIUM_SCRATCH/logs/android-files.txt"
+device logcat -d -v brief -s Indium:V AndroidRuntime:E libc:F DEBUG:F | grep -v '^-* beginning of' | tee "$INDIUM_SCRATCH/logs/android-files-$SERIAL.txt"
+grep -q 'file case: end' "$INDIUM_SCRATCH/logs/android-files-$SERIAL.txt"
+! grep -qE 'file case: FAILED' "$INDIUM_SCRATCH/logs/android-files-$SERIAL.txt"
