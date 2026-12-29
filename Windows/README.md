@@ -66,7 +66,8 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 1. 開發機：`on-windows.sh setup.ps1 -Arm64 -AcceptVisualStudioLicense`。Swift 的 arm64 函式庫是 x64 安裝檔附的，由 `unmerge.ps1` 取出。
 2. `machines` 多寫兩行：`WINDOWS_ARM64=使用者@位址`、`WINDOWS_ARM64_PORT=連接埠`。那台只負責跑，不用裝工具。
 3. `build-libraries.sh`、`check.sh 套件`、`screens.sh`、`on-windows.sh package.ps1`。
-4. 要跑測試：`guests.sh`、`to-arm64.sh 套件`，再來是 `test.sh 套件`、`stage.sh`。`DMWebView2` 的要在那台的桌面上跑（`test.ps1`）：經由 SSH 進去的沒有桌面，那裡等不到網頁。
+4. 要跑測試：`guests.sh`、`to-arm64.sh 套件`，再來是 `test.sh 套件`、`stage.sh`。`DMWebView2` 的要在那台的桌面上跑（`test.ps1`）：
+   有人登入桌面時，經由 SSH 跑的引擎會把瀏覽器開在桌面那邊，找不到測試的視窗（0x80070578）。沒有人登入的開發機不會這樣。
 
 2026-12-29 在那台跑過的測試，都沒有失敗：DMKit（含容器和 WebAssembly）635 個、DMCurl 43 個、TorrentKit 35 個、DMSockets 23 個、DMMedia 18 個、DMWebView2 10 個、Ed2kKit 8 個。
 （DMMedia 和別的一起跑時，有兩個因為太慢而失敗，單獨跑兩次都過。）
@@ -207,6 +208,9 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
 - **換掉系統呼叫**：`gate_replaces_windows.cpp` 裡每一行 `REPLACES` 都由 `objcopy` 換掉，連結後再檢查一次，有漏的就停。
 - 做好的 DLL 會檢查有沒有這台電腦的路徑。
 
+- **磁碟滿了**：Windows 在寫入的當下就說（112），不必像別的平台再問一次（`FileHandle.settle`）。用 88 MB 和 100 MB 的小磁碟試過：NTFS 和 exFAT、
+  直接寫和經過網路資料夾（同一台電腦自己的）、別的程式同時把它寫滿；拿走的都在，也都對。沒試過 NAS。exFAT 沒有硬連結，NTFS 有（`placeSeeded`）。
+
 ## 網頁（`Packages/DMWebView2`）
 
 用 WebView2 是使用者定的（2026-12-26）。以下是這份文件補的，還沒確認：
@@ -220,6 +224,8 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
 - 不准自動播放的頁面改成靜音：引擎只能整組設定，不能一頁一頁設。
 - **畫面**：視窗庫在網頁上面有一層自己的視窗，滑鼠先到它那裡再轉給我們，所以用 WebView2 的「合成」模式，由我們的視窗顯示並轉送滑鼠。
   沒有人登入的電腦不能用這個模式，那裡用一般視窗。
+- **滑鼠放開**：網頁在另一個程序裡，剛點它、它正在接手鍵盤時，系統有時不說按鍵放開了（冷啟動後第一次點播放器的進度條，14 次裡 4 次；只抓住滑鼠時 13 次裡還有 2 次）。網頁就以為還在拖曳。
+  所以按著的時候每 50 毫秒問一次系統，放開了就由我們告訴網頁；按下時也抓住滑鼠，在網頁外面放開也聽得到（`webview.cpp` 的 `shows`）。
 - 網頁自己開的同網站視窗，第一份文件的起始腳本會晚一點點才跑（引擎沿用原本的 `window`，不會重跑）。
 
 ## 還沒做

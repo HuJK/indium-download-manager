@@ -80,7 +80,7 @@ public final class WebView2Page: BrowserPage {
                 if let frame = tree["frameTree"]?["frame"] { frames[mainFrame] = Frame(frame, session: "") }
                 isReady = true
                 mayPickFiles()
-            } catch { trouble = (error as? JSHostError)?.message ?? "\(error)" }
+            } catch { trouble = trouble ?? (error as? JSHostError)?.message ?? "\(error)" }
         }
     }
 
