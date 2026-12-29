@@ -436,6 +436,46 @@ final class ProgramTests: XCTestCase {
         value = try await ending(id)
         XCTAssertEqual(value.engineState, .object(["options": .object(["depth": .number(3)])]))
 
+        // The parts of the work, what its fields are like, and what the user does.
+        id = add("work")
+        for (i, change) in [EngineUpdate.action("save"), .leftOut(["a.txt"]), .renamed(from: "a", to: "b"), .again(["a.txt"])].enumerated() {
+            try await wait("it heard \(i)") { self.store.liveProgress[id]?.phase == "heard \(i)" }
+            if i == 0 {
+                let task = try XCTUnwrap(store.task(id)), fields = task.usable(plugin.manifest.fields(.taskOptions))
+                XCTAssertEqual(task.stages, [TaskStage(id: "get", title: "Getting", weight: 80), TaskStage(id: "make", title: "Making", weight: 20)])
+                XCTAssertEqual(task.stage?.title, "Making")
+                XCTAssertEqual(task.fractionCompleted, 0.5)
+                XCTAssertEqual(task.overallFraction, 0.9)
+                XCTAssertEqual(store.liveProgress[id]?.uploadRate, 5)
+                XCTAssertEqual(task.goesOnElsewhere, true)
+                XCTAssertEqual(task.descriptor?.options["depth"], .number(4))
+                XCTAssertEqual(fields.map(\.field.title), ["Deep", "Save"])
+                XCTAssertEqual(fields.map(\.isEnabled), [false, true])
+                guard case .from(let origin) = coordinator.bytes(of: task.entries[0].id, in: id, at: 50) else { return XCTFail("nobody says where the rest is") }
+                XCTAssertEqual(origin.request.url.path, "/film.mkv")
+                XCTAssertEqual(origin.request.headers.map(\.name), ["X-Probe"])
+            }
+            coordinator.update(id, change)
+        }
+        value = try await ending(id)
+        XCTAssertEqual(value.engineState, .object(["heard": .array(["action save", "leftOut a.txt", "renamed a b", "again a.txt"].map { .string($0) }),
+                                                   "done": .bool(false), "again": .array([])]))
+        XCTAssertNil(value.stageProgress)
+        XCTAssertNil(value.goesOnElsewhere)
+
+        // A button of a task that is done: a program is started to hear it, and the task stays what it is.
+        let storage = registry.storage(for: plugin.id)
+        XCTAssertEqual(storage.get("action"), "save")
+        try storage.set("action", "")
+        XCTAssertEqual(value.usable(plugin.manifest.fields(.taskOptions)).map(\.field.name), ["save"])
+        coordinator.update(id, .action("save"))
+        try await wait("it was started for the button") { storage.get("action") == "save" }
+        XCTAssertEqual(store.task(id)?.state, .completed)
+        // It goes, and nothing of it runs: the program hears that, too.
+        coordinator.delete(id, deleteFiles: true)
+        XCTAssertNil(store.task(id))
+        try await wait("it heard that the task is gone") { storage.get("stopped")?.hasPrefix("cancel true probe://work/x {") == true }
+
         // Told to stop.
         id = add("stop")
         try await wait("listening") { self.store.liveProgress[id]?.phase == "listening" }
@@ -607,6 +647,7 @@ final class ProgramTests: XCTestCase {
         store = TaskStore(fileURL: layout.tasksFile)
         coordinator = TaskCoordinator(store: store, layout: layout)
         coordinator.register(HTTPDownloadEngine(store: store, layout: layout, transport: URLSessionTransport.shared))
+        coordinator.originTransport = URLSessionTransport.shared
         registry = PluginRegistry(layout: layout, builtinDirectory: nil)
         desk = ProgramDesk(coordinator: coordinator)
         desk.prompter = user
@@ -626,12 +667,13 @@ final class ProgramTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let environment = try place(kind, in: folder)
         let area = """
-        "accepts": { "schemes": ["probe"] }, "parameters": ["url", "firewall", "headers", { "file": ["list"] }],
+        "accepts": { "schemes": ["probe"] }, "parameters": ["url", "firewall", "headers", { "file": ["list"] }], "handles": ["remove", "leaveOut", "rename", "again"],
         "permissions": { "network": ["127.0.0.1", "localhost", "a.test"\(Self.isOnline ? #", "example.com""# : "")], "cookies": "managed", "sockets": ["tcp"], "storage": true, "tasks": true, "web": { "navigate": ["a.test"] } }
         """
         try Data("""
         { "id": "probe", "name": "Probe", "version": "1", "type": "\(kind.isDaemon ? "daemon" : "task")", "language": "zh-Hant",
           "settings": [{ "name": "server", "title": "Server", "type": "string" }, { "name": "word", "title": "Word", "type": "string", "value": "one" }, { "name": "key", "title": "Key", "type": "secret" }],
+          "taskOptions": [{ "name": "depth", "title": "Depth", "type": "number", "step": 1 }, { "name": "save", "title": "Save", "type": "action", "whenDone": true }],
           "\(kind.isDaemon ? "runtime" : "engine")": { \(environment.fields), \(area)\(kind.isDaemon ? #", "browser": { "toolbar": [{ "id": "go" }] }"# : "") } }
         """.utf8).write(to: folder.appendingPathComponent("plugin.json"))
         plugin = try registry.install(from: folder, namespace: "local")

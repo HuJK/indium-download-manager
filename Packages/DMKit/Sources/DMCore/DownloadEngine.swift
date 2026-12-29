@@ -39,8 +39,8 @@ public protocol DownloadEngine: AnyObject {
     @MainActor func film(_ taskID: UUID, _ entryID: UUID) -> FilmTimes?
     /// The user renames a file, or takes files out of the task (TaskFiles.swift). Asked about every file the engine
     /// may still have to do with, finished ones too. `path`: inside the task's folder.
-    /// `changesUnfinished`: also while the file downloads.
-    @MainActor var changesUnfinished: Bool { get }
+    /// `handles`: also while the file downloads.
+    @MainActor var handles: Set<EngineAbility> { get }
     @MainActor func rename(_ taskID: UUID, _ entryID: UUID, to path: String) -> FileChange
     @MainActor func leaveOut(_ taskID: UUID, _ entryIDs: Set<UUID>) -> FileChange
 }

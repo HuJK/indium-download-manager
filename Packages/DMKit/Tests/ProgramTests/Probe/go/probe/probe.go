@@ -212,9 +212,30 @@ func Scenario(begin indium_plugin_engine.Begin) any {
 		indium_plugin_report.SetFileName(task, "film.mkv")
 		indium_plugin_report.Files(task, []indium_plugin_report.File{{Path: "film.mkv", Size: Some[uint64](100), Received: Some[uint64](40),
 			Ready: Some([]Tuple2[uint64, uint64]{{F0: 0, F1: 40}})}})
-		indium_plugin_report.Progress(task, indium_plugin_report.Amounts{Received: 40, Expected: Some[uint64](100), Rate: Some[uint64](7), Phase: Some("half"),
+		indium_plugin_report.Progress(task, indium_plugin_report.Amounts{Received: Some[uint64](40), Expected: Some[uint64](100), Rate: Some[uint64](7), Phase: Some("half"),
 			Info: []Tuple2[string, Any]{{F0: "peers", F1: AnyOf("3")}}})
 		when(task, "priority", func(event any) { done(task, event) })
+	case "work":
+		indium_plugin_report.Stages(task, []indium_plugin_report.Stage{{Id: "get", Title: "Getting", Weight: 80}, {Id: "make", Title: "Making", Weight: 20}})
+		indium_plugin_report.Fields(task, []Tuple2[string, indium_plugin_report.Field]{{F0: "depth", F1: indium_plugin_report.Field{Value: Some(AnyOf(4)), Enabled: Some(false), Title: Some("Deep")}}})
+		from := Request{Url: setting("server") + "/film.mkv", Headers: []Tuple2[string, string]{{F0: "X-Probe", F1: "1"}}}
+		indium_plugin_report.Files(task, []indium_plugin_report.File{{Path: "film.mkv", Size: Some[uint64](100), Origin: Some(from)}})
+		indium_plugin_report.State(task, indium_plugin_report.MakeTaskStatusElsewhere())
+		heard := List{}
+		var hear func()
+		hear = func() {
+			if len(heard) == 4 {
+				done(task, Object{"heard": heard, "done": begin.Done, "again": begin.Again})
+				return
+			}
+			expect(task, "update")
+			indium_plugin_report.Progress(task, indium_plugin_report.Amounts{Stage: Some("make"), Fraction: Some(0.5), UploadRate: Some[uint64](5), Phase: Some(fmt.Sprint("heard ", len(heard)))})
+			when(task, "update", func(event any) {
+				heard = append(heard, event)
+				hear()
+			})
+		}
+		hear()
 	case "folder":
 		at := func(name string) string { return filepath.Join(begin.Folder, name) }
 		check(os.MkdirAll(at("sub"), 0o755))

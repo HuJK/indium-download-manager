@@ -73,33 +73,44 @@
 //     A plugin without onStart: the app fetches the files itself, each with a subtask on the engine that fits.
 //     indium.engine.onStart(async (start) => ...)      start: { task, descriptor, saved, children, pages,
 //                                                              files: [{ name, path, size }] (where each goes),
-//                                                              kind: "file" | "folder" | "unknown", name, choose, file }
+//                                                              kind: "file" | "folder" | "unknown", name, choose, file, done, again }
+//       done: the task is done, and the user used one of its fields that are there then (`whenDone`): onUpdate says which, next. Only
+//       a report of another state makes the task run again. again: paths of files the user wants once more, whatever saved says.
 //       descriptor.requests: what the task is made of, in the order of files. file: the file the user picked, or null.
 //       choose: the user wants to choose from the files and has not seen a list: indium.prompt.files(files) asks them.
 //       kind: a file task keeps one of the files it reports; an unknown one becomes a file task when there is one in
 //       the end, else a folder task. Only reported files are kept. A folder task keeps all in its folder.
 //       name: what the user called it; null: indium.setFileName(name) may name it (a folder once), until the end.
-//     indium.engine.onUpdate(async (update) => ...)    update: { options } or { descriptor }
+//     indium.engine.onUpdate(async (update) => ...)    update: { options }, { descriptor }, { action: name } (a button of taskOptions),
+//       and what the user did to files, where the engine's `handles` says that it can: { leftOut: [path] }, { renamed: { from, to } },
+//       { again: [path] } (to be fetched once more).
 //     indium.engine.onPriority(async (event) => ...)   event: { files: [{ path, rank, ranges, times }] }: what somebody plays. rank 1
-//       plays now, 2 comes next, the others as usual. ranges: [[start, end], ...], the bytes that are needed soon, the most
+//       plays now, 2 comes next, 3 the user wants before the others, the others as usual. ranges: [[start, end], ...], the bytes that are needed soon, the most
 //       urgent first. times: the same in seconds, on the film's own clock, where it is played by time (the size is not known);
 //       one of the two is empty, or both. They only say what comes first: all of the file is still to be fetched, in the end
 //       also what was left out. Each event is all there is: what an earlier one had and this one has not is not urgent any more; an
 //       empty list: nothing plays. start.priority has it, too. An engine without it still works: the file only plays once it
 //       is finished, or when it gets there.
-//     indium.engine.onStop(async (stop) => ...)        stop: { reason: "pause" | "background" | "cancel" }
+//     indium.engine.onStop(async (stop) => ...)        stop: { reason: "pause" | "background" }, or { reason: "cancel", deleteFiles,
+//       descriptor, saved }: the task goes. With `handles: ["remove"]` that is said of tasks that do not run, too, in a program
+//       started for it.
 //     indium.engine.onChild(async (event) => ...)      event: { type: "progress" | "finished" | "failed" | "state", child }
 //     indium.engine.onPage(async (event) => ...)       event: { type, page, ... }, of the task's web pages (below):
 //       navigation { state: "committed" | "finished" | "failed", error }, message { data, url, mainFrame } (host.post),
 //       download { ref, url, method, name, size, mime, content: "http" | "blob" | "data" | "other" }, mediaSource { ref, title, url },
 //       closed { by }. indium.create({ files: [{ ref }] }) gives what was found to a subtask, on the engine it needs;
 //       once, and before the handler is done. Nobody took it: the download is cancelled, the video just plays.
-//     Reports: indium.progress({ received, expected, phase, info }), indium.files([{ path, size, received, ready, film }]),
+//     Reports: indium.stages([{ id, title, weight }]): the parts of the work, and how much of it each is; the app shows the one it is
+//              at, and all of it where there is one bar for everything. May come again, changed. None: one part.
+//              indium.progress({ stage, fraction, received, expected, rate, uploadRate, phase, info }): of that stage (left out: the
+//                present one). fraction: 0...1, where bytes do not tell.
+//              indium.fields({ name: { value, enabled, shown, title } }): what the task's own fields (taskOptions) are like now.
+//              indium.files([{ path, size, received, ready, film, origin }]),
 //                ready: what of an unfinished file can be read already, so many bytes from its start or [[from, to], ...]:
 //                then it plays while it downloads. Left out: once it is finished. film: { from, to, live, lost }, seconds on
 //                its own clock: what can be had of a film that is played by time (live: how far one can look back), and
-//                [[from, to], ...] that does not come any more.
-//              indium.state("running" | "seeding" | "completed" | { failed: msg } | { needsUser: msg }
+//                [[from, to], ...] that does not come any more. origin: an address or a request where what is not here can be read.
+//              indium.state("running" | "elsewhere" (it runs, and goes on without the app) | "seeding" | "completed" | { failed: msg } | { needsUser: msg }
 //                           | { needsLogin: account | true, message? }),  (the sign-in expired: resumed after login)
 //              indium.save(value), indium.setFileName(name)
 //     Subtasks: await indium.create({ files: [as in indium.tasks.create], engine?, options?, firewall? }) -> child
@@ -144,7 +155,7 @@
 //       its `task` id.
 //       Return quickly: work started there keeps running in the runtime.
 //     indium.operation.onRequest: its pages' /api/... requests (the pages are runtime.pages).
-//     indium.task(id): { id, progress, files, state, save, setFileName, create, web, prompt, fetch, ffmpeg, ffprobe, fs } of one task. Use its fetch for
+//     indium.task(id): { id, stages, progress, fields, files, state, save, setFileName, create, web, prompt, fetch, ffmpeg, ffprobe, fs } of one task. Use its fetch for
 //       whatever is downloaded for the task: the app holds it to the task's own firewall (start.descriptor.firewall)
 //       besides the plugin's.
 //     indium.fs: the plugin's own data folder, shared by its tasks.
@@ -579,7 +590,9 @@
   };
   // What a program says of a task and has done for it.
   const makeTask = (task) => Object.assign({
+    stages: (list) => { now('report.stages', of(task, { stages: Array.isArray(list) ? list : [] })); },
     progress: (p) => { now('report.progress', of(task, { progress: p || {} })); },
+    fields: (changes) => { now('report.fields', of(task, { fields: changes || {} })); },
     files: (list) => { now('report.files', of(task, { files: Array.isArray(list) ? list.map(ready) : [] })); },
     state: (s) => { now('report.state', of(task, { state: status(s) })); },
     save: (value) => { now('report.save', of(task, { value: value === undefined ? null : value })); },
@@ -686,7 +699,8 @@
       return task == null && handlers['event:page'] ? handle('event:page', event) : handle('page', Object.assign({ task }, event));
     },
     'engine.priority': (event) => handle('priority', event),
-    'engine.stop': (event) => handle('stop', event),
+    // { cancel: { deleteFiles, ... } } is { reason: 'cancel', deleteFiles, ... }.
+    'engine.stop': ({ task, reason }) => handle('stop', typeof reason === 'string' ? { task, reason } : Object.assign({ task, reason: 'cancel' }, reason.cancel)),
     // The user saved the settings: new values first, then whoever asked (`indium.on('settings')`).
     'engine.settings': ({ settings, changed }) => {
       for (const key of Object.keys(indium.settings)) if (!(key in settings)) delete indium.settings[key];

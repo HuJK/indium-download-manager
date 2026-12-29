@@ -9,7 +9,7 @@ public struct WantedFile: Hashable, Sendable {
     public var entry: UUID
     /// Inside the task's folder, as `files` reports have it.
     public var path: String
-    /// 1: it plays now. 2: it plays after that one.
+    /// 1: it plays now. 2: it plays after that one. 3: the user wants it before the others.
     public var rank: Int
     /// The bytes that are needed soon, the most urgent first; none of them twice. Always all of them: what is not
     /// here is not urgent any more. Where the size is unknown, they may go past the end.
@@ -268,10 +268,19 @@ extension TaskCoordinator {
         tellWanted(file.task)
     }
 
+    /// What somebody plays, and then what the user wants first.
+    func wantedFiles(of task: DownloadTask) -> [WantedFile] {
+        let played = wanted[task.id] ?? []
+        return played + (task.filesFirst ?? []).compactMap { id in
+            guard !played.contains(where: { $0.entry == id }), let entry = task.entries.first(where: { $0.id == id }), entry.savedPath == nil else { return nil }
+            return WantedFile(entry: id, path: entry.innerPath, rank: 3)
+        }
+    }
+
     /// Tells a task's engine, and those of the subtasks that fetch the files for it.
     func tellWanted(_ taskID: UUID) {
         guard let task = store.task(taskID) else { return }
-        let files = wanted[taskID] ?? []
+        let files = wantedFiles(of: task)
         engine(for: task.engine)?.priority(taskID, files)
         for child in store.subtasks(of: taskID) {
             engine(for: child.engine)?.priority(child.id, files.compactMap { file in
@@ -310,6 +319,9 @@ extension TaskCoordinator {
         if let ready = readyParts[taskID]?[entry.innerPath]?.first(where: { $0.contains(offset) }) {
             return .here(folder(for: task).appendingPathComponent(entry.innerPath), ready.upperBound - offset)
         }
+        if let request = origins[taskID]?[entry.innerPath], let originTransport, let origin = FileOrigin.of(request, cookie: nil, policy: task.policy, transport: originTransport) {
+            return .from(origin)
+        }
         return going ? .notYet : .stopped
     }
 
@@ -323,7 +335,7 @@ extension TaskCoordinator {
     /// Whether a file can be played before it is finished, as far as the app knows.
     public func playsUnfinished(_ entryID: UUID, in taskID: UUID) -> Bool {
         guard let task = store.task(taskID), let entry = task.entries.first(where: { $0.id == entryID }), entry.savedPath == nil else { return false }
-        if readyParts[taskID]?[entry.innerPath] != nil { return true }
+        if readyParts[taskID]?[entry.innerPath] != nil || origins[taskID]?[entry.innerPath] != nil && originTransport != nil { return true }
         return fetchers(of: entry, in: task).contains { engine(for: $0.0.engine)?.playsUnfinished == true }
     }
 

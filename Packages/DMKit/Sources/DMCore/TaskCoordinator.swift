@@ -113,6 +113,9 @@ public final class TaskCoordinator: EngineHost {
     var reading: [ReadingPlace] = []
     /// What of their unfinished files engines said can be read (`EngineFileInfo.ready`), by task and path.
     var readyParts: [UUID: [String: [Range<Int64>]]] = [:]
+    /// Where engines say the rest of their unfinished files can be read (`EngineFileInfo.origin`), and what reads it there.
+    var origins: [UUID: [String: TaskRequest]] = [:]
+    public var originTransport: (any HTTPTransport)?
     /// The same of what they are in seconds (`EngineFileInfo.film`).
     var films: [UUID: [String: FilmTimes]] = [:]
     /// The file that plays, when it is played by time, and what engines heard of it last.
@@ -367,15 +370,54 @@ public final class TaskCoordinator: EngineHost {
         case .descriptor(let descriptor):
             store.update(id) { $0.descriptor = descriptor }
         case .options(let options):
-            // An engine that is not running gets them with its next start. Tasks made before
+            // An engine that is not running gets them with its next start, or is started for them once the task is done
+            // (`EngineStart.done`). Tasks made before
             // descriptors existed (and the torrent engine's own) get one here to keep them in.
             store.update(id) { task in
                 var descriptor = task.effectiveDescriptor
                 descriptor.options.merge(options) { _, new in new }
                 task.descriptor = descriptor
             }
+        case .action, .leftOut, .renamed, .again: break
         }
         engine(for: task.engine)?.update(id, message)
+    }
+
+    /// Fetches files of a task once more, finished ones and those that failed: what there is of them goes away first.
+    public func fetchAgain(_ entryIDs: Set<UUID>, of taskID: UUID) {
+        guard canFetchAgain(entryIDs, of: taskID), let task = store.task(taskID) else { return }
+        let files = task.entries.filter { entryIDs.contains($0.id) }
+        if let layout {
+            for case let saved? in files.map(\.savedPath) { try? FileManager.default.removeItem(at: layout.root(for: task).appendingPathComponent(saved)) }
+        }
+        store.update(taskID) { task in
+            for i in task.entries.indices where entryIDs.contains(task.entries[i].id) {
+                (task.entries[i].state, task.entries[i].receivedBytes, task.entries[i].savedPath, task.entries[i].error) = (.queued, 0, nil, nil)
+            }
+            (task.completedAt, task.stageProgress) = (nil, nil)
+            task.filesAgain = (task.filesAgain ?? []) + files.map(\.innerPath)
+        }
+        // One that runs hears it now, the others with their `start`.
+        if task.isActive, task.bySubtasks != true { engine(for: task.engine)?.update(taskID, .again(files.map(\.innerPath))) } else { startOrQueue(taskID) }
+    }
+
+    /// Whether the user may ask for that: of a whole task when it is over, or where its engine can do it file by file.
+    public func canFetchAgain(_ entryIDs: Set<UUID>, of taskID: UUID) -> Bool {
+        guard let task = store.task(taskID), task.openOffer == nil, !entryIDs.isEmpty else { return false }
+        let files = task.entries.filter { entryIDs.contains($0.id) }
+        guard files.count == entryIDs.count, files.allSatisfy({ [.completed, .seeding, .failed].contains($0.state) }) else { return false }
+        return task.bySubtasks == true || engine(for: task.engine)?.handles.contains(.again) == true
+    }
+
+    /// Files the user wants before the others, or not any more.
+    public func setFirst(_ entryIDs: Set<UUID>, _ isFirst: Bool, of taskID: UUID) {
+        store.update(taskID) { task in
+            let others = (task.filesFirst ?? []).filter { !entryIDs.contains($0) }
+            let now = isFirst ? others + task.entries.map(\.id).filter(entryIDs.contains) : others
+            task.filesFirst = now.isEmpty ? nil : now
+        }
+        pumpSubtasks(of: taskID)
+        tellWanted(taskID)
     }
 
     private var deadline: Date { Date().addingTimeInterval(stopGracePeriod) }
@@ -522,7 +564,7 @@ public final class TaskCoordinator: EngineHost {
     func pumpSubtasks(of parentID: UUID) {
         guard let parent = store.task(parentID) else { return }
         let children = store.subtasks(of: parentID)
-        let files = wanted[parentID] ?? []
+        let files = wantedFiles(of: parent)
         func rank(_ child: DownloadTask) -> Int { files.filter { Self.fetched($0.entry, of: parent, by: child) != nil }.map(\.rank).min() ?? .max }
         var busy = children.filter { !$0.isWaitingInQueue && [.queued, .downloading].contains($0.state) }.count
         let waiting = children.enumerated().filter { $0.element.isWaitingInQueue && $0.element.state == .queued }
@@ -537,7 +579,7 @@ public final class TaskCoordinator: EngineHost {
             busy += 1
             send(start: child.id)
         }
-        if wanted[parentID] != nil { tellWanted(parentID) }
+        if !files.isEmpty { tellWanted(parentID) }
     }
 
     private func send(start id: UUID) {
@@ -612,9 +654,10 @@ public final class TaskCoordinator: EngineHost {
         var message = EngineStart(taskID: task.id, descriptor: task.effectiveDescriptor, savedState: task.engineState,
                                   transfers: transfers?.statuses(taskID: task.id) ?? [], folder: folder(for: task))
         if task.subtask == nil { message.subtasks = statuses(of: task) }
-        message.wanted = wanted[task.id] ?? []
+        message.wanted = wantedFiles(of: task)
         message.file = file(of: task)
         message.choose = task.choose == true
+        message.again = task.filesAgain ?? []
         return message
     }
 
@@ -636,7 +679,7 @@ public final class TaskCoordinator: EngineHost {
         answers.removeValue(forKey: id)?.cancel()
         handles.removeValue(forKey: id)?.release()
         entryHandles.removeValue(forKey: id)?.values.forEach { $0.release() }
-        (readyParts[id], films[id]) = (nil, nil)
+        (readyParts[id], films[id], origins[id]) = (nil, nil, nil)
         removeSubtasks(of: id)
         transfers?.cancelAll(taskID: id)
         if let engine = engine(for: task.engine) {
@@ -815,13 +858,19 @@ public final class TaskCoordinator: EngineHost {
 // MARK: - Engine reports (EngineHost)
 
 extension TaskCoordinator {
+    public func engine(_ taskID: UUID, stages: [TaskStage]) { store.update(taskID) { $0.plan(stages) } }
+
+    public func engine(_ taskID: UUID, fields: [String: FieldChange]) { store.update(taskID) { $0.change(fields) } }
+
     public func engine(_ taskID: UUID, progress: EngineProgress) {
         guard let task = store.task(taskID) else { return }
         store.setLiveProgress(taskID, progress)
-        // A task with one file: the bytes are that file's. Several files report through `files`.
-        if task.entries.count == 1, let entry = task.entries.first {
+        if progress.fraction != nil || task.stages != nil || task.stageProgress != nil { store.update(taskID) { $0.report(progress) } }
+        if !progress.info.isEmpty, progress.info != task.info { store.update(taskID) { $0.info = progress.info } }
+        // A task with one file: the bytes are that file's. Several files report through `files`, and so does a task with stages.
+        if task.entries.count == 1, let entry = task.entries.first, let received = progress.receivedBytes, store.task(taskID)?.stageProgress == nil {
             store.updateEntry(task: taskID, entry: entry.id) {
-                $0.receivedBytes = progress.receivedBytes
+                $0.receivedBytes = received
                 if let expected = progress.expectedBytes { ($0.expectedBytes, $0.isEstimate) = (expected, progress.isEstimate ? true : nil) }
             }
         }
@@ -891,6 +940,8 @@ extension TaskCoordinator {
         readyParts[taskID] = ready.isEmpty ? nil : ready
         let known = Dictionary(files.compactMap { file in file.film.map { (FileNames.kept(file.path), $0) } }) { $1 }
         films[taskID] = known.isEmpty ? nil : known
+        let elsewhere = Dictionary(files.compactMap { file in file.origin.map { (FileNames.kept(file.path), $0) } }) { $1 }
+        origins[taskID] = elsewhere.isEmpty ? nil : elsewhere
         let request = task.effectiveDescriptor.plainRequests.first ?? task.entries.first?.request
         var reported = files.compactMap { file -> (file: EngineFileInfo, name: String, dir: String)? in
             let parts = FileNames.kept(file.path).split(separator: "/").map(String.init)
@@ -934,9 +985,12 @@ extension TaskCoordinator {
     public func engine(_ taskID: UUID, state: EngineReportedState) {
         guard let task = store.task(taskID) else { return }
         switch state {
-        case .running:
-            store.update(taskID) { $0.needsLogin = nil }
-            setEntries(taskID, where: { $0 != .completed }) { $0.state = .downloading; $0.error = nil }
+        case .running, .elsewhere:
+            store.update(taskID) { ($0.needsLogin, $0.goesOnElsewhere) = (nil, state == .elsewhere ? true : nil) }
+            // Work on a task that was done (`EngineStart.done`) is work on all of it.
+            let wasDone = task.state == .completed
+            setEntries(taskID, where: { wasDone || $0 != .completed }) { $0.state = .downloading; $0.error = nil }
+            if wasDone { store.update(taskID) { $0.completedAt = nil } }
         case .seeding:
             setEntries(taskID, where: { _ in true }) { $0.state = .seeding }
         case .needsUser(let message):
@@ -953,12 +1007,13 @@ extension TaskCoordinator {
             let reported = Set(task.entries.filter { $0.receivedBytes > 0 || $0.savedPath != nil }.map(\.id))
             let late = (addedWhileRunning.removeValue(forKey: taskID) ?? []).subtracting(reported)
             store.update(taskID) { task in
+                (task.stageProgress, task.goesOnElsewhere, task.filesAgain) = (nil, nil, nil)
                 for i in task.entries.indices where !late.contains(task.entries[i].id) {
                     task.entries[i].state = .completed
                     if let size = task.entries[i].expectedBytes { task.entries[i].receivedBytes = size }
                 }
             }
-            (readyParts[taskID], films[taskID]) = (nil, nil)
+            (readyParts[taskID], films[taskID], origins[taskID]) = (nil, nil, nil)
             transfers?.forget(taskID: taskID)
             removeSubtasks(of: taskID)
             if !late.isEmpty { startOrQueue(taskID) }

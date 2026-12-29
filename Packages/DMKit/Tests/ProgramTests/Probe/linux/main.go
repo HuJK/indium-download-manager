@@ -169,6 +169,9 @@ func called(id any, method string, p object) {
 	case "engine.start":
 		begin := obj(p["begin"])
 		go answer(func() any {
+			if begin["done"] == true {
+				return nil
+			}
 			value := scenario(host(obj(items(obj(begin["descriptor"])["requests"])[0])["url"]), begin)
 			if value != nil {
 				tell("report.save", object{"task": begin["task"], "value": value})
@@ -177,6 +180,9 @@ func called(id any, method string, p object) {
 			return nil
 		})
 	case "engine.update":
+		if name := obj(p["change"])["action"]; name != nil {
+			tell("storage.set", object{"key": "action", "value": name})
+		}
 		came(task, "update", obj(p["change"]))
 	case "engine.child":
 		came(task, str(p["news"]), obj(p["child"]))
@@ -187,7 +193,12 @@ func called(id any, method string, p object) {
 	case "engine.priority":
 		came(task, "priority", p)
 	case "engine.stop":
-		tell("storage.set", object{"key": "stopped", "value": p["reason"]})
+		why := p["reason"]
+		if gone := obj(obj(why)["cancel"]); gone != nil {
+			saved, _ := json.Marshal(gone["saved"])
+			why = fmt.Sprint("cancel ", gone["deleteFiles"], " ", obj(items(obj(gone["descriptor"])["requests"])[0])["url"], " ", string(saved))
+		}
+		tell("storage.set", object{"key": "stopped", "value": why})
 	case "engine.settings":
 		came("", "settings", p)
 	case "daemon.tasks":
@@ -267,6 +278,28 @@ func scenario(name string, begin object) any {
 		tell("report.files", with(object{"files": list{object{"path": "film.mkv", "size": 100, "received": 40, "ready": list{list{0, 40}}}}}))
 		tell("report.progress", with(object{"progress": object{"received": 40, "expected": 100, "rate": 7, "phase": "half", "info": object{"peers": "3"}}}))
 		return (<-event)["files"]
+	case "work":
+		tell("report.stages", with(object{"stages": list{object{"id": "get", "title": "Getting", "weight": 80}, object{"id": "make", "title": "Making", "weight": 20}}}))
+		tell("report.fields", with(object{"fields": object{"depth": object{"value": 4, "enabled": false, "title": "Deep"}}}))
+		tell("report.files", with(object{"files": list{object{"path": "film.mkv", "size": 100, "origin": object{"url": setting("server") + "/film.mkv", "headers": object{"X-Probe": "1"}}}}}))
+		tell("report.state", with(object{"state": "elsewhere"}))
+		heard := list{}
+		for i := 0; i < 4; i++ {
+			event := next(task, "update")
+			tell("report.progress", with(object{"progress": object{"stage": "make", "fraction": 0.5, "uploadRate": 5, "phase": fmt.Sprint("heard ", i)}}))
+			change, text := <-event, "options"
+			if name := change["action"]; name != nil {
+				text = "action " + str(name)
+			} else if files := change["leftOut"]; files != nil {
+				text = "leftOut " + str(items(files)[0])
+			} else if files := obj(change["renamed"]); files != nil {
+				text = "renamed " + str(files["from"]) + " " + str(files["to"])
+			} else if files := change["again"]; files != nil {
+				text = "again " + str(items(files)[0])
+			}
+			heard = append(heard, text)
+		}
+		return object{"heard": heard, "done": begin["done"], "again": begin["again"]}
 	case "folder":
 		at := func(path string) string { return filepath.Join(str(begin["folder"]), path) }
 		check(os.MkdirAll(at("sub"), 0o755))

@@ -193,6 +193,19 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     public var fileOrder: [String]?
     /// Files the user took out of the task, by their paths: an engine that goes on may still report them.
     public var leftOut: [String]?
+    /// Files the user wants before the others (`WantedFile`, rank 3).
+    public var filesFirst: [UUID]?
+    /// Files the user wants once more, by their paths, until they are here (`EngineStart.again`).
+    public var filesAgain: [String]?
+
+    /// The parts its work has, and how far the present one is (TaskStages.swift). Nil: one part, by its bytes.
+    public var stages: [TaskStage]?
+    public var stageProgress: StageProgress?
+    /// What its engine says of its fields (`taskOptions`), and the last values of `taskInfo`.
+    public var fieldStates: [String: FieldState]?
+    public var info: [String: JSONValue]?
+    /// Its work goes on elsewhere while the app is not in front (`state("elsewhere")`).
+    public var goesOnElsewhere: Bool?
 
     /// Its engine has not listed its files yet: that comes first (`TaskCoordinator.list`).
     public var openOffer: OpenOffer?
@@ -264,11 +277,18 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
         return total
     }
 
-    /// 0...1, or nil when the total size is unknown.
+    /// How far it is, or the stage it is at: 0...1, or nil when the total size is unknown.
     public var fractionCompleted: Double? {
         if state == .completed || state == .seeding { return 1 }
-        guard let total = expectedBytes, total > 0 else { return nil }
+        if let stageProgress { return stageProgress.done }
+        guard stages == nil, let total = expectedBytes, total > 0 else { return nil }
         return min(1, Double(receivedBytes) / Double(total))
+    }
+
+    /// What the bar counts: the stage's bytes, else the files'. The first is nil for a stage that does not go by bytes.
+    public var shownBytes: (received: Int64?, expected: Int64?) {
+        guard state != .completed, state != .seeding, stages != nil || stageProgress != nil else { return (receivedBytes, expectedBytes) }
+        return (stageProgress?.receivedBytes, stageProgress?.expectedBytes)
     }
 
     /// Aggregate state of all entries.
@@ -284,29 +304,38 @@ public struct DownloadTask: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+extension DownloadTask {
+    /// What is done of its size: of a task with stages as much of it as of its work.
+    fileprivate var workDone: Int64 {
+        guard stages != nil || stageProgress != nil, let size = expectedBytes, let part = overallFraction else { return receivedBytes }
+        return Int64(part * Double(size))
+    }
+}
+
 /// Totals over several tasks, for what is shown of all of them together.
 public struct TaskTotals: Hashable, Sendable {
     public var state: TaskState
     public var receivedBytes: Int64
     /// Nil while any task's size is unknown.
     public var expectedBytes: Int64?
+    /// All of the work, 0...1: by the tasks' sizes, or each as much as the others where one has none. Nil when nobody knows.
+    public var fractionCompleted: Double?
 
     public init(_ tasks: [DownloadTask]) {
         state = .combined(tasks.map(\.state))
-        receivedBytes = tasks.reduce(0) { $0 + $1.receivedBytes }
+        receivedBytes = tasks.reduce(0) { $0 + $1.workDone }
         var total: Int64? = 0
         for task in tasks {
             guard let size = task.expectedBytes, let sum = total else { total = nil; break }
             total = sum + size
         }
         expectedBytes = total
-    }
-
-    /// 0...1, or nil when the total size is unknown.
-    public var fractionCompleted: Double? {
-        if state == .completed || state == .seeding { return 1 }
-        guard let total = expectedBytes, total > 0 else { return nil }
-        return min(1, Double(receivedBytes) / Double(total))
+        if state == .completed || state == .seeding { fractionCompleted = 1 } else if let total, total > 0 {
+            fractionCompleted = min(1, Double(receivedBytes) / Double(total))
+        } else if tasks.contains(where: { $0.stageProgress != nil }) {
+            let parts = tasks.compactMap(\.overallFraction)
+            fractionCompleted = parts.count == tasks.count ? parts.reduce(0, +) / Double(parts.count) : nil
+        }
     }
 
     public var isActive: Bool { state.isActive }
@@ -317,8 +346,10 @@ public struct TaskTotals: Hashable, Sendable {
     public static func systemProgress(_ tasks: [DownloadTask]) -> (completed: Int64, total: Int64) {
         var done: Int64 = 0, left: Int64 = 0, unknown = false
         for task in tasks {
-            done += task.receivedBytes
-            if let size = task.expectedBytes, size > 0 { left += max(0, size - task.receivedBytes) } else { unknown = true }
+            if let size = task.expectedBytes, size > 0 { (done, left) = (done + task.workDone, left + max(0, size - task.workDone)) }
+            // Stages without a size: as if it had a gigabyte.
+            else if task.stageProgress != nil, let part = task.overallFraction { (done, left) = (done + Int64(part * 0x1p30), left + Int64((1 - part) * 0x1p30)) }
+            else { (done, unknown) = (done + task.receivedBytes, true) }
         }
         return (done, max(1, done + left + (unknown ? 1 << 30 : 0)))
     }

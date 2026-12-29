@@ -202,6 +202,8 @@ public struct PluginArea: Codable, Hashable, Sendable {
     public var parameters: [PluginParameter]?
     /// Engine area (a daemon's runtime): more fields for the new-task window; their values are the task's options.
     public var newTask: [PluginField]?
+    /// Engine area (a daemon's runtime): what it can do for the user besides fetching.
+    public var handles: [EngineAbility]?
     /// Operation area (a daemon's runtime): the plugin's browser, drawn by the app (RichWebview, plan section 10 point 8).
     public var browser: PluginBrowser?
     /// Operation area (a daemon's runtime): scripts put into every external page of the plugin (its browser tabs, pages
@@ -244,6 +246,7 @@ public struct PluginArea: Codable, Hashable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .parameters, in: c, debugDescription: "either \"url\" (one address per task) or \"url[]\" (several)")
         }
         newTask = try c.decodeIfPresent([PluginField].self, forKey: .newTask)
+        handles = try c.decodeIfPresent([EngineAbility].self, forKey: .handles)
         browser = try c.decodeIfPresent(PluginBrowser.self, forKey: .browser)
         scripts = try c.decodeIfPresent([PluginPageScript].self, forKey: .scripts)
         image = try c.decodeIfPresent(String.self, forKey: .image)
@@ -602,6 +605,16 @@ public struct PluginField: Codable, Hashable, Sendable, Identifiable {
     public var account: String?
     /// Folded under "Show Details" until the user opens it (a required field left empty never is).
     public var advanced: Bool?
+    /// The name of an SF Symbol, as for the browser's buttons.
+    public var icon: String?
+    /// Numbers: what it may be; `step` 1 takes whole ones only.
+    public var min: Double?
+    public var max: Double?
+    public var step: Double?
+    /// `taskInfo`: what the number counts, "bytes", "rate" (bytes a second) or "ratio".
+    public var format: String?
+    /// `taskOptions` and `taskInfo`: also there once the task is done.
+    public var whenDone: Bool?
 
     public var id: String { name }
 
@@ -645,6 +658,12 @@ public struct PluginField: Codable, Hashable, Sendable, Identifiable {
         options = try c.decodeIfPresent([Option].self, forKey: .options)
         account = try c.decodeIfPresent(String.self, forKey: .account)
         advanced = try c.decodeIfPresent(Bool.self, forKey: .advanced)
+        icon = try c.decodeIfPresent(String.self, forKey: .icon)
+        min = try c.decodeIfPresent(Double.self, forKey: .min)
+        max = try c.decodeIfPresent(Double.self, forKey: .max)
+        step = try c.decodeIfPresent(Double.self, forKey: .step)
+        format = try c.decodeIfPresent(String.self, forKey: .format)
+        whenDone = try c.decodeIfPresent(Bool.self, forKey: .whenDone)
     }
 
     /// How the app draws it.
@@ -656,12 +675,15 @@ public struct PluginField: Codable, Hashable, Sendable, Identifiable {
         case "account": return .account
         case "action": return .action
         case "select": return .select
+        case "link": return .link
         default: return (options ?? []).isEmpty ? .string : .select
         }
     }
 
     public enum Kind: Sendable {
         case string, number, boolean, select, secret, account, action
+        /// `taskInfo`: something to copy and to share.
+        case link
     }
 }
 

@@ -41,6 +41,11 @@ public struct EngineStart: Sendable {
     public var file: PickedFile?
     /// The user wants to choose from the files, and has not seen the list: the engine asks once it has it.
     public var choose = false
+    /// The task is done already: the user used one of its fields (`whenDone`), and the `update` that says so comes next. Its state
+    /// stays what it is until the engine reports another.
+    public var done = false
+    /// Files that are to be fetched once more, by their paths: they are gone, whatever `savedState` says.
+    public var again: [String] = []
 
     public init(taskID: UUID, descriptor: TaskDescriptor, savedState: JSONValue? = nil, transfers: [TransferStatus] = [],
                 folder: URL) {
@@ -58,6 +63,24 @@ public enum EngineUpdate: Hashable, Sendable {
     case options([String: JSONValue])
     /// A new descriptor, e.g. made after the user signed in again.
     case descriptor(TaskDescriptor)
+    /// A button among the `taskOptions`.
+    case action(String)
+    /// What the user did to files that are not finished, by their paths in the task's folder: only what the engine says
+    /// it can (`EngineAbility`).
+    case leftOut([String])
+    case renamed(from: String, to: String)
+    /// To be fetched once more: what there was is gone (`EngineStart.again` for a task that does not run).
+    case again([String])
+}
+
+/// What an engine can do for the user besides fetching (`handles` in a plug-in's `engine` or `runtime`).
+public enum EngineAbility: String, Codable, Hashable, Sendable, CaseIterable {
+    /// It hears that a task was removed also when that did not run: something is left elsewhere.
+    case remove
+    /// Files that are not finished: one may be taken out, or get another name.
+    case leaveOut, rename
+    /// A file can be fetched once more.
+    case again
 }
 
 /// The third of a plugin's worlds: values its interface and its engine both read. A side that is running
@@ -73,9 +96,13 @@ public struct SettingsChange: Hashable, Sendable {
     }
 }
 
-/// `progress`.
+/// `progress`: of the task, or of the stage it is at.
 public struct EngineProgress: Hashable, Sendable {
-    public var receivedBytes: Int64
+    /// One of the task's `stages`; nil: the one it is at.
+    public var stage: String?
+    /// 0...1, where bytes do not tell.
+    public var fraction: Double?
+    public var receivedBytes: Int64?
     public var expectedBytes: Int64?
     /// `expectedBytes` is a guess (pieces times their average): whoever plays the file does not go by it.
     public var isEstimate: Bool
@@ -87,8 +114,10 @@ public struct EngineProgress: Hashable, Sendable {
     /// Values for the plugin's `taskInfo` fields.
     public var info: [String: JSONValue]
 
-    public init(receivedBytes: Int64, expectedBytes: Int64? = nil, isEstimate: Bool = false, downloadRate: Int64? = nil, uploadRate: Int64? = nil,
-                phase: String? = nil, info: [String: JSONValue] = [:]) {
+    public init(stage: String? = nil, fraction: Double? = nil, receivedBytes: Int64?, expectedBytes: Int64? = nil, isEstimate: Bool = false,
+                downloadRate: Int64? = nil, uploadRate: Int64? = nil, phase: String? = nil, info: [String: JSONValue] = [:]) {
+        self.stage = stage
+        self.fraction = fraction
         self.receivedBytes = receivedBytes
         self.expectedBytes = expectedBytes
         self.isEstimate = isEstimate
@@ -111,8 +140,11 @@ public struct EngineFileInfo: Hashable, Sendable, Codable {
     public var ready: [Range<Int64>]?
     /// What it is in seconds, where the engine knows: a film that is played before it is whole.
     public var film: FilmTimes?
+    /// Where the bytes that are not there yet can be read meanwhile.
+    public var origin: TaskRequest?
 
-    public init(path: String, size: Int64? = nil, receivedBytes: Int64 = 0, ready: [Range<Int64>]? = nil, film: FilmTimes? = nil) {
+    public init(path: String, size: Int64? = nil, receivedBytes: Int64 = 0, ready: [Range<Int64>]? = nil, film: FilmTimes? = nil, origin: TaskRequest? = nil) {
+        self.origin = origin
         self.path = path
         self.size = size
         self.receivedBytes = receivedBytes
@@ -134,6 +166,8 @@ public struct EngineFileInfo: Hashable, Sendable, Codable {
 /// `state`.
 public enum EngineReportedState: Hashable, Sendable {
     case running
+    /// It runs, and goes on without the app: on a server, for one.
+    case elsewhere
     case seeding
     /// The user has to do something first (sign in again, answer a prompt); the text says what.
     case needsUser(String)
@@ -148,7 +182,9 @@ public enum EngineReportedState: Hashable, Sendable {
 /// list, Live Activities and background work read (plan section 5, rule 3).
 @MainActor
 public protocol EngineHost: AnyObject {
+    func engine(_ taskID: UUID, stages: [TaskStage])
     func engine(_ taskID: UUID, progress: EngineProgress)
+    func engine(_ taskID: UUID, fields: [String: FieldChange])
     func engine(_ taskID: UUID, files: [EngineFileInfo])
     /// `setFileName`: what the file, or the task's folder, is to be called. The user's own name stays;
     /// a folder is named once. Returns where the task's folder is now, when this moved it.
@@ -240,7 +276,7 @@ extension DownloadEngine {
 
     @MainActor public func film(_ taskID: UUID, _ entryID: UUID) -> FilmTimes? { nil }
 
-    @MainActor public var changesUnfinished: Bool { false }
+    @MainActor public var handles: Set<EngineAbility> { [] }
 
     @MainActor public func rename(_ taskID: UUID, _ entryID: UUID, to path: String) -> FileChange { .refused }
 

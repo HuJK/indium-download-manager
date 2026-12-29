@@ -14,6 +14,9 @@ const refusal = async (work) => { try { await work(); return null; } catch (e) {
 const server = () => indium.settings.server;
 const text = (bytes) => new TextDecoder().decode(bytes);
 
+const change = (event) => (event.action ? `action ${event.action}` : event.leftOut ? `leftOut ${event.leftOut}`
+  : event.renamed ? `renamed ${event.renamed.from} ${event.renamed.to}` : event.again ? `again ${event.again}` : 'options');
+
 const scenarios = {
   context: async () => ({ api: indium.apiVersion, word: indium.settings.word, languages: indium.languages, language: indium.language, texts: indium.texts }),
 
@@ -28,6 +31,21 @@ const scenarios = {
     t.files([{ path: 'film.mkv', size: 100, received: 40, ready: [[0, 40]] }]);
     t.progress({ received: 40, expected: 100, rate: 7, phase: 'half', info: { peers: '3' } });
     return (await event).files;
+  },
+
+  // All a task says of its work, and all the user does to it.
+  work: async (t, start) => {
+    t.stages([{ id: 'get', title: 'Getting', weight: 80 }, { id: 'make', title: 'Making', weight: 20 }]);
+    t.fields({ depth: { value: 4, enabled: false, title: 'Deep' } });
+    t.files([{ path: 'film.mkv', size: 100, origin: { url: `${server()}/film.mkv`, headers: { 'X-Probe': '1' } } }]);
+    t.state('elsewhere');
+    const heard = [];
+    for (let i = 0; i < 4; i += 1) {
+      const event = next(start.task, 'update');
+      t.progress({ stage: 'make', fraction: 0.5, uploadRate: 5, phase: `heard ${i}` });
+      heard.push(change(await event));
+    }
+    return { heard, done: start.done, again: start.again };
   },
 
   folder: async (t) => {
@@ -236,12 +254,15 @@ indium.engine.onAdd(async (offer, options) => {
     default: return true;
   }
 });
-indium.engine.onStart((start) => { run(start); });
-indium.engine.onUpdate((event) => came(event.task, 'update', event));
+indium.engine.onStart((start) => { if (!start.done) run(start); });
+indium.engine.onUpdate((event) => {
+  if (event.action) indium.storage.set('action', event.action);
+  came(event.task, 'update', event);
+});
 indium.engine.onPriority((event) => came(event.task, 'priority', event));
 indium.engine.onChild((event) => came(event.task, event.type, event.child));
 indium.engine.onPage((event) => came(event.task, event.type, event));
-indium.engine.onStop((event) => indium.storage.set('stopped', event.reason));
+indium.engine.onStop((event) => indium.storage.set('stopped', event.reason === 'cancel' ? `cancel ${event.deleteFiles} ${event.descriptor.requests[0].url} ${JSON.stringify(event.saved)}` : event.reason));
 indium.on('settings', (event) => came('', 'settings', event));
 
 if (isDaemon) {
