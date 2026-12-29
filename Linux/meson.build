@@ -1,6 +1,6 @@
 # The Linux environment for the app: the fork's kernel (subprojects/ish, a link that build.sh makes) and ./bridge, in one
 # library that shows the functions of include/indium_linux.h. The kernel is a library to whoever embeds it, as for its own
-# command line and iSH's app; the bridge gives it what is the app's (fs_register, char_devs, sock_policy_hook).
+# command line and iSH's app; the bridge gives it what is the app's (fs_register, ish_netpolicy_set_decider, video_set_codecs).
 project('indium-linux', 'c',
     default_options: ['c_std=gnu11', 'warning_level=2', 'buildtype=release', 'b_ndebug=false', 'default_library=static'])
 cc = meson.get_compiler('c')
@@ -10,7 +10,6 @@ ish = subproject('ish', default_options: ['guest_arch=arm64']).get_variable('ish
 bridge = files(
     'bridge/ilx_bridge.c',
     'bridge/ilx_image.c',
-    'bridge/ilx_video.c',
 )
 args = ['-Wno-switch', '-Wno-unused-parameter']
 

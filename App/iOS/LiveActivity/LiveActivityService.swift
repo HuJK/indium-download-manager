@@ -47,10 +47,11 @@ final class LiveActivityService {
         covered.formUnion(running.covered)
         let totals = TaskTotals(running.tasks)
         let needsUser = covered.compactMap(store.task).filter { $0.state == .needsUser }
-        return .init(activeCount: running.tasks.count, waitingCount: running.waiting, receivedBytes: totals.receivedBytes,
-                     expectedBytes: totals.expectedBytes, title: running.tasks.first?.title ?? L("Queued"),
+        return .init(activeCount: running.tasks.count, waitingCount: running.waiting, receivedBytes: totals.shownReceived,
+                     expectedBytes: totals.shownExpected, title: running.tasks.first?.title ?? L("Queued"),
                      needsForegroundCount: coordinator.foregroundOnlyWork.count,
-                     needsUserCount: needsUser.count, outcome: nil, fraction: totals.fractionCompleted)
+                     needsUserCount: needsUser.count, outcome: nil, fraction: totals.fractionCompleted,
+                     stage: running.tasks.count == 1 ? running.tasks[0].stage?.title : nil)
     }
 
     func refresh() {

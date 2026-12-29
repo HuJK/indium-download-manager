@@ -1,12 +1,16 @@
-// What a video device (videodevice.c) asks of a codec (videocodec.c). One thread at a time uses a codec.
+// What a video device (the emulator's, by videotable.c) asks of a codec (videocodec.c). One thread at a time uses a codec.
 #ifndef INDIUM_VIDEO_H
 #define INDIUM_VIDEO_H
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "v4l2.h"
 
+// V4L2's numbers: formats, and the flags of a buffer.
+#define FOURCC(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
+#define BUF_KEYFRAME 0x8
+#define BUF_PFRAME 0x10
+#define BUF_BFRAME 0x20
 #define PIX_H264 FOURCC('H', '2', '6', '4')
 #define PIX_HEVC FOURCC('H', 'E', 'V', 'C')
 #define PIX_VP8 FOURCC('V', 'P', '8', '0')

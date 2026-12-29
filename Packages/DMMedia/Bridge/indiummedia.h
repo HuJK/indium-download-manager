@@ -69,7 +69,7 @@ int indium_media_run(const char *tool, int argc, const char *const *argv, const 
 void indium_media_stop(void *context);
 // The app was suspended: FFmpeg's listening and UDP sockets are put back the next time it waits for them.
 void indium_media_resume(void);
-// The devices that decode and encode video for the Linux environment, by the same libraries: a `struct ilx_video`
+// What decodes and encodes video for the Linux environment's devices, by the same libraries: a `struct ilx_video`
 // (Linux/include/indium_linux.h).
 INDIUM_MEDIA_API const void *indium_media_video(void);
 // On Windows and Linux only, where the drivers of graphics cards work inside of the app: before `indium_media_video`, once.

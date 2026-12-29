@@ -1,4 +1,4 @@
-// The codecs of the video devices (videodevice.c), by FFmpeg's libavcodec: it takes streams apart, puts pictures in order,
+// The codecs of the video devices (videotable.c), by FFmpeg's libavcodec: it takes streams apart, puts pictures in order,
 // and has the platform's hardware do the work where it can (videohardware.h). What that cannot, or where there is none, it
 // does itself; also in the middle of a stream, when the system takes the hardware away (an app that goes to the background).
 #include "video.h"

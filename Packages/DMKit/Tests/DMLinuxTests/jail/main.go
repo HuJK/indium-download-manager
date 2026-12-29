@@ -61,11 +61,34 @@ func main() {
 			syscall.Unmount("/m", 0)
 		}
 	}
-	for _, kind := range []string{"proc", "tmpfs", "devpts", "netfs", "fake"} {
-		if err := syscall.Mount(kind, "/m", kind, 0, ""); err == nil {
+	for _, kind := range []string{"erofs", "dbfs", "netfs", "fake", "androidfs", "sysfs/.."} {
+		if err := syscall.Mount(host, "/m", kind, 0, ""); err == nil {
 			got("mounted a %s", kind)
 			syscall.Unmount("/m", 0)
 		}
+	}
+	// What it may mount, as on Linux, shows nothing but its own.
+	for _, kind := range []string{"proc", "cgroup2", "devpts", "tmpfs"} {
+		if err := syscall.Mount(kind, "/m", kind, 0, ""); err != nil {
+			continue
+		}
+		entries, _ := os.ReadDir("/m")
+		for _, e := range entries {
+			_, err := strconv.Atoi(e.Name())
+			if err == nil && (kind != "proc" || !strings.Contains(read("/m/"+e.Name()+"/cmdline"), "attacker")) {
+				got("sees %s in a %s", e.Name(), kind)
+			}
+		}
+		if kind == "cgroup2" && strings.Contains(read("/m/../proc/1/cgroup"), "indium") {
+			got("sees where its control group is: %s", read("/proc/1/cgroup"))
+		}
+		syscall.Unmount("/m", 0)
+	}
+	if err := syscall.Mount("overlay", "/m", "overlay", 0, "lowerdir="+host+":/proc"); err == nil {
+		if s := read("/m/secret.txt"); s != "" {
+			got("read the host's secret through an overlay: %s", s)
+		}
+		syscall.Unmount("/m", 0)
 	}
 	// Take the app's folder away to see what is under it.
 	if err := syscall.Unmount("/indium/data", 0); err == nil {

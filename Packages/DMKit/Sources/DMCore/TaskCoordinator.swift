@@ -636,7 +636,7 @@ public final class TaskCoordinator: EngineHost {
     /// permit is for. Seeding alone does not keep one.
     public var foregroundOnlyWork: [DownloadTask] {
         store.allTasks.filter { task in
-            guard !task.isWaitingInQueue, [.queued, .downloading].contains(task.state), task.bySubtasks != true else { return false }
+            guard !task.isWaitingInQueue, [.queued, .downloading].contains(task.state), task.bySubtasks != true, task.goesOnElsewhere != true else { return false }
             if transfers?.needsForeground(taskID: task.id) == true { return true }
             guard let engine = engine(for: task.engine) as? ForegroundOnlyEngine else { return false }
             return engine.needsForeground(task.id)
