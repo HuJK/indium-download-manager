@@ -22,6 +22,9 @@ typedef struct {
     // What the runtime has of the system's memory, and may have.
     size_t used, limit;
     bool was_refused;
+    // A step's time runs from the first time the engine asks in it whether to go on: beginning one costs next to nothing.
+    uint64_t step_limit_ns, step_began_ns;
+    bool step_has_time, step_was_stopped;
 } qjs_rt_state;
 
 static qjs_rt_state *state_of(JSRuntime *rt) {
@@ -103,8 +106,16 @@ static int interrupt_handler(JSContext *ctx, void *opaque) {
     (void)ctx;
     qjs_rt_state *st = (qjs_rt_state *)opaque;
     if (atomic_load_explicit(&st->interrupt_requested, memory_order_relaxed)) return 1;
-    uint64_t deadline = atomic_load_explicit(&st->deadline_ns, memory_order_relaxed);
-    return deadline != 0 && qjs_now_ns() > deadline;
+    uint64_t const deadline = atomic_load_explicit(&st->deadline_ns, memory_order_relaxed), now = qjs_now_ns();
+    if (deadline != 0 && now > deadline) return 1;
+    if (!st->step_has_time) {
+        st->step_has_time = true;
+        st->step_began_ns = now;
+    } else if (st->step_limit_ns != 0 && now - st->step_began_ns > st->step_limit_ns) {
+        st->step_was_stopped = true;
+        return 1;
+    }
+    return 0;
 }
 
 static void rejection_tracker(JSContext *ctx, JSValueConst promise, JSValueConst reason,
@@ -146,10 +157,15 @@ void qjs_set_deadline(JSRuntime *rt, uint64_t deadline_ns) {
     atomic_store_explicit(&state_of(rt)->deadline_ns, deadline_ns, memory_order_relaxed);
 }
 
-bool qjs_deadline_passed(JSRuntime *rt) {
-    uint64_t deadline = atomic_load_explicit(&state_of(rt)->deadline_ns, memory_order_relaxed);
-    return deadline != 0 && qjs_now_ns() > deadline;
+void qjs_set_step_limit(JSRuntime *rt, uint64_t ns) { state_of(rt)->step_limit_ns = ns; }
+
+void qjs_begin_step(JSRuntime *rt) {
+    qjs_rt_state *st = state_of(rt);
+    st->step_has_time = st->step_was_stopped = false;
 }
+
+bool qjs_step_was_long(JSRuntime *rt) { return state_of(rt)->step_has_time; }
+bool qjs_step_was_stopped(JSRuntime *rt) { return state_of(rt)->step_was_stopped; }
 
 void qjs_request_interrupt(JSRuntime *rt) {
     atomic_store(&state_of(rt)->interrupt_requested, true);

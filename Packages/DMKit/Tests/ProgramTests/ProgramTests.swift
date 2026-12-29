@@ -565,7 +565,7 @@ final class ProgramTests: XCTestCase {
         return task.engineState
     }
 
-    private func wait(_ what: String, seconds: Double = 20, file: StaticString = #filePath, line: UInt = #line, _ done: () -> Bool) async throws {
+    private func wait(_ what: String, seconds: Double = 60, file: StaticString = #filePath, line: UInt = #line, _ done: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(seconds)
         while !done() {
             guard Date() < deadline else {

@@ -65,16 +65,16 @@
 - 合併進來的修改動到 `Linux/`、`Packages/DMMedia/Bridge` 時要重跑 `build-runtime.sh`，不然影片裝置的測試會失敗。
 - 發佈版的 APK 沒有簽名；要裝到模擬器上試，用 `apksigner` 加除錯金鑰。
 
-## 測試（2026-12-27；Android 那欄是併入 `fixes` 之後）
+## 測試（Android 那欄是 2026-12-29，`64796c5` 之後；其他是 2026-12-27）
 
 Swift 6.4.4，NDK r30。Android 的數字是 Android 16，Android 10 也一樣；失敗都是 0。
 
 | | macOS | Linux x86_64 | Android arm64 |
 |---|---|---|---|
-| DMKit（含 WASM 插件） | 595 個，略過 17 | 541 個，略過 29（沒有 WASM） | 607 個，略過 22 |
+| DMKit（含 WASM 插件） | 595 個，略過 17 | 541 個，略過 29（沒有 WASM） | 631 個，略過 23 |
 | DMCurl | 39 個，略過 1 | 38 個，略過 1 | 43 個，略過 1 |
-| DMMedia（FFmpeg、影片裝置） | 22 個（12-26） | 沒有函式庫 | 19 個 |
-| TorrentKit | 33 個，略過 1（12-26） | 沒有函式庫 | 27 個 |
+| DMMedia（FFmpeg、影片裝置） | 22 個（12-26） | 沒有函式庫 | 18 個 |
+| TorrentKit | 33 個，略過 1（12-26） | 沒有函式庫 | 31 個 |
 | Ed2kKit | 8 個，略過 1（12-26） | 沒有函式庫 | 8 個，略過 1 |
 | DMSockets（本機代理） | 在 DMApple 裡 | 23 個，略過 1 | 23 個，略過 3 |
 | DMApple | 123 個，略過 8（12-26） | | |
@@ -96,6 +96,7 @@ iPhone 完整版、iPhone 精簡版、Mac 完整版都編得過。Linux arm64 �
 - iOS 版是 Android 的藍本；接口以 iOS 為主。兩邊要長得一樣或很像。
 - 畫面用 Compose 加 Compose-HIG。
 - 網頁先用系統 WebView，不行才內嵌 Cefrium。
+- 套件名稱是 `org.hujk.indium`（2026-12-29）。第一次公開之後就不能再改。iOS 完整版用的是 `org.hujk.indium.full`。
 
 ```
 app/（Kotlin）      畫面（Compose）、WebView、背景工作、檔案 app、密鑰
@@ -119,7 +120,6 @@ Packages/DMApp      共用的 app（連結進 Core/，和 Apple 的 target 一�
 - **換語言會重開 app**，和 iPhone 一樣；下載接著跑。
 - **平板照 iPad**：側欄、清單旁邊開任務頁、設定左右兩欄。寬 600 dp、高 480 dp 以上才用。
 - **播放器用 Media3 ExoPlayer**，排版照 iPhone 的播放器。它有自己的視窗和工作，所以子母畫面可以和 app 並排用。
-- 套件名稱 `org.hujk.indium` 是暫定。iOS 完整版用的是 `org.hujk.indium.full`。
 
 Foundation 在 Android 上的問題：
 
@@ -188,7 +188,7 @@ WebView 夠用，不需要 Cefrium。接口是 `DMWeb` 的 `WebEngine`、`WebPag
 
 ## 還沒做
 
-- 發佈版沒有正式簽名（用除錯金鑰簽過，全新安裝和蓋過舊版都開得起來）。APK 約 139 MB，壓縮後約 60 MB。
+- 發佈版的 APK 約 139 MB，壓縮後約 60 MB。`build-app.sh` 出來的沒有簽名；正式的金鑰在使用者那裡，不進 git，也不放到開發機。用除錯金鑰簽的要先移除，才裝得上正式版。
 - 沒有在真手機上跑過。用 `10.0.2.2` 連 Mac 上的做種端時，uTP 會斷斷續續：模擬器把來源位址改寫成
   `10.0.2.2`，但同一個埠剛送過封包給別人（DHT 每 5 秒一次）就會漏改，Android 丟掉來源是 `127.0.0.1` 的封包。測 BitTorrent 前先關掉 DHT。
   真手機沒有這一層；ed2k 在 NAT 後面，別人連不進來。
