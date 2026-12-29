@@ -21,13 +21,15 @@ final class WebPortTests: XCTestCase {
     func testWebView2() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("web-\(UUID().uuidString)", isDirectory: true)
         let engine = Self.engine(folder), id = UUID()
+        // CASE: this one alone, TIMES: so often.
         let cases = try WebPortCases(engine, profile: engine.profile(id)), only = ProcessInfo.processInfo.environment["CASE"]
-        for (name, run) in cases.all where only == nil || only == name {
+        let times = ProcessInfo.processInfo.environment["TIMES"].flatMap { Int($0) } ?? 1
+        for (name, run) in cases.all where only == nil || only == name { for _ in 0..<times {
             do {
                 try await run()
                 print("  ok: \(name)")
             } catch { XCTFail("\(name): \(error)") }
-        }
+        } }
         await engine.removeProfile(id)
         XCTAssertEqual(try? FileManager.default.contentsOfDirectory(atPath: folder.path), [], "nothing is left of it")
         try? FileManager.default.removeItem(at: folder)

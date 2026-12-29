@@ -92,7 +92,10 @@ public final class WebPortCases {
         }
         page.content.setScripts([WebScript("window.webkit.messageHandlers.tell.postMessage('hello')", atEnd: true, in: world)])
         try await go(page, ear, "/")
-        try await wait("both frames") { heard.count == 2 }
+        do { try await wait("both frames") { heard.count >= 2 } } catch {
+            let state = "return JSON.stringify([document.readyState, location.pathname, [...document.querySelectorAll('iframe')].map((one) => [one.src, one.contentDocument?.readyState, one.contentWindow?.location.pathname]), typeof window.webkit?.messageHandlers?.tell])"
+            throw CaseFailure("\(error); heard: \(heard), page: \((try? await page.evaluate(state, arg: .null, in: world)).map { "\($0)" } ?? "does not answer"), told: \(ear.log)")
+        }
         try expect(heard.sorted(), ["hello false /frame true", "hello true / true"])
         try expect(try await page.evaluate("return await window.webkit.messageHandlers.ask.postMessage(4)", arg: .null, in: world), .number(5))
         try expect(try await page.evaluate("return await window.webkit.messageHandlers.ask.postMessage('x').catch(() => 'refused')", arg: .null, in: world), .string("refused"))
