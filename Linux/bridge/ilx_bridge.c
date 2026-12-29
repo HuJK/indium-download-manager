@@ -980,11 +980,8 @@ static void root_free(struct root *root) {
 
 struct telling { int signal, told; };
 static void count_running(struct task *task, void *arg) {
-    // (`exiting` is only set when its files are closed already.)
-    lock(&task->group->lock);
-    const bool ends = task->group->doing_group_exit || atomic_load(&task->exit_started);
-    unlock(&task->group->lock);
-    ((struct telling *) arg)->told += !ends;
+    (void) task;
+    ((struct telling *) arg)->told++;
 }
 
 // A process that ends keeps the root a little longer than its output: who reads that to its end starts the next one or closes the root
