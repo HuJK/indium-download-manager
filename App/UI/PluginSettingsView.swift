@@ -167,6 +167,7 @@ struct PluginSettingsView: View {
                     if let homepage = plugin.manifest.homepage, let url = URL(string: homepage) {
                         Link("Home Page", destination: url)
                     }
+                    if let reports = OfficialSource.reports(on: plugin) { Link("Report a Problem", destination: reports) }
                 }
                 if !plugin.builtin {
                     Section { Button("Remove Plug-in", role: .destructive) { removing = plugin } }

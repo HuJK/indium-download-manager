@@ -81,6 +81,7 @@ final class PluginSettings {
                 Row.fact(L("Version"), manifest.version)
                 (plugin.builtin ? L("Built-in") : manifest.author).map { Row.fact(L("Author"), $0) }
                 manifest.homepage.flatMap(URL.init(string:)).map { url in Row.button(L("Home Page")) { self.model.platform.open(url) } }
+                OfficialSource.reports(on: plugin).map { url in Row.button(L("Report a Problem")) { self.model.platform.open(url) } }
             }
             if !plugin.builtin {
                 Group { Row.button(L("Remove Plug-in"), isDangerous: true, confirm: program.removal(of: plugin)) {

@@ -380,6 +380,11 @@ enum OfficialSource {
     /// Plugin folders and userscripts the user installs from files; nobody signed or reviewed them.
     static let unsigned = UpdateSource(id: "local", name: L("Unsigned Plug-ins"), indexURL: nil, publicKey: nil)
 
+    /// Where to say that a plug-in of these lists does what it should not (the App Store wants that, guideline 4.7.1); nil: it is none of theirs.
+    static func reports(on plugin: InstalledPlugin) -> URL? {
+        [store.id, extra.id].contains(plugin.namespace) ? URL(string: "https://github.com/indium-app/indium-app-website/issues") : nil
+    }
+
     static func presets(for flavor: BuildFlavor) -> [UpdateSource] {
         switch flavor {
         case .store: return [store]
