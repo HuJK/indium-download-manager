@@ -69,8 +69,8 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 4. 要跑測試：`guests.sh`、`to-arm64.sh 套件`，再來是 `test.sh 套件`、`stage.sh`。`DMWebView2` 的要在那台的桌面上跑（`test.ps1`）：
    有人登入桌面時，經由 SSH 跑的引擎會把瀏覽器開在桌面那邊，找不到測試的視窗（0x80070578）。沒有人登入的開發機不會這樣。
 
-2026-12-29 在那台跑過的測試，都沒有失敗：DMKit（含容器和 WebAssembly）635 個、DMCurl 43 個、TorrentKit 35 個、DMSockets 23 個、DMMedia 18 個、DMWebView2 10 個、Ed2kKit 8 個。
-（DMMedia 和別的一起跑時，有兩個因為太慢而失敗，單獨跑兩次都過。）
+2026-12-30 跑過的測試，兩種處理器都一樣多：DMKit（含容器和 WebAssembly）663 個、DMCurl 43 個、TorrentKit 53 個、DMSockets 23 個、DMMedia 19 個、DMWebView2 13 個、Ed2kKit 8 個。
+整組一起跑時，和時間有關的測試有幾個因為機器太慢而失敗；單獨重複六次以上都過。
 
 和 x64 不同的地方：
 
@@ -131,7 +131,7 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 
 第一次啟動時 Windows 防火牆會問一次，因為 BitTorrent 一開程式就開始聽。按 Cancel 也能下載。
 
-還沒測過的：真的顯示卡、高解析度螢幕、中文輸入法、插件自己的網頁視窗、硬碟滿了的時候。放在中文名稱的資料夾裡可以啟動。
+還沒測過的：真的顯示卡、高解析度螢幕、中文輸入法、插件自己的網頁視窗。放在中文名稱的資料夾裡可以啟動。
 
 ## 進度（2026-12-27）
 
@@ -208,6 +208,7 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
 - **換掉系統呼叫**：`gate_replaces_windows.cpp` 裡每一行 `REPLACES` 都由 `objcopy` 換掉，連結後再檢查一次，有漏的就停。
 - 做好的 DLL 會檢查有沒有這台電腦的路徑。
 
+- **BitTorrent 的埠號**：別的程式獨佔的、系統替虛擬機保留的，Windows 說的是「拒絕」（10013），不是「使用中」（10048）。libtorrent 本來遇到前者就整個不聽了，現在換下一個（`indium_hurry.sh`、`PortTests`）。
 - **磁碟滿了**：Windows 在寫入的當下就說（112），不必像別的平台再問一次（`FileHandle.settle`）。用 88 MB 和 100 MB 的小磁碟試過：NTFS 和 exFAT、
   直接寫和經過網路資料夾（同一台電腦自己的）、別的程式同時把它寫滿；拿走的都在，也都對。沒試過 NAS。exFAT 沒有硬連結，NTFS 有（`placeSeeded`）。
 

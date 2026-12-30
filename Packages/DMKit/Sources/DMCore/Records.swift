@@ -81,7 +81,8 @@ public final class Records: @unchecked Sendable {
                         continue
                     }
                     do {
-                        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                        // (Not one that was there: it may go just now, and would come back.)
+                        if !left.hasFolder { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
                         try write(left.data, file)
                         unsaved[file] = nil
                     } catch { break }

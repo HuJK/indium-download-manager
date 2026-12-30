@@ -17,8 +17,8 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 value() { sed -n "s/^$1=//p" "$top/scripts/libtorrent-source.sh"; }
 for name in $tool-g++ cmake ninja perl; do command -v "$name" > /dev/null || die "$name is missing (brew install mingw-w64 cmake ninja; cpu.sh)"; done
 
-mkdir -p "$work/src" "$out"
 [ "${1:-}" != --force ] || rm -rf "$work/src" "$work/build" "$work/openssl"
+mkdir -p "$work/src" "$out"
 unpack() { # name, version, archive, what of it
     local folder="$work/src/$1-$2" want; want="$(value "$4_SHA256")"
     [ -f "$folder/.checked-$want" ] && return
