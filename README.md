@@ -228,7 +228,7 @@ Mac 版要用自己的開發者憑證簽名（Xcode 的 Signing 選自己的 Tea
 
 iPhone、iPad 完整版的未簽名 IPA（給 AltStore 或自己簽名的人）：`scripts/build-ipa.sh [輸出資料夾]`。
 
-Mac 完整版的 DMG：`scripts/build-dmg.sh [輸出資料夾]`。給別人用要鑰匙圈裡有「Developer ID Application」憑證，並用 `NOTARY=設定檔名稱` 送公證；
+Mac 完整版的 DMG：`scripts/build-dmg.sh [輸出資料夾]`。給別人用要鑰匙圈裡有「Developer ID Application」憑證，並用 `NOTARY=設定檔名稱`（或 `NOTARY_KEY` 加兩個編號，見腳本開頭）送公證；
 只在自己的 Mac 上試就加 `TEST=1`，用開發憑證簽，檔名會多一個 `-test`。
 
 ## 測試
