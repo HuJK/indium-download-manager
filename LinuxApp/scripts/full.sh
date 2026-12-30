@@ -22,13 +22,14 @@ step() { echo "${look//\$1/$1}"; }
 # The system thinks that there is room: a server's folder with a limit for each user.
 lies() { mkdir -p "$all/$1"; touch "$all/$1/disk.lies"; }
 more='run:echo 1000000000 > "$disk.quota"'
-lies http; run http Downloads 12000000 drawn:300 "$new" 1.2 "type http://HOST/film.zip" 2.5 "$go" 13 "$pick" 1 "$(step full)" shot:full-http-1 "$more" 1 "$resume" 16 "$(step after)" shot:full-http-2 &
-lies torrent; SEED=bag run torrent Downloads 12000000 drawn:300 "$new" 1.2 "type MAGNET" 3.5 "$go" 16 "$pick" 1 "$(step full)" shot:full-torrent-1 "$more" 1 "$resume" 32 "$(step after)" shot:full-torrent-2 &
-lies whole; run whole . 40000000 drawn:300 "$new" 1.2 "type http://HOST/film.zip" 2.5 "$go" 13 "$pick" 1 "$(step full)" shot:full-whole-1 "$more" 1 "$resume" 16 "$(step after)" shot:full-whole-2 &
-lies ed2k; ED2K=tracks.mkv run ed2k Downloads 5000000 drawn:300 "$new" 1.2 "type ED2KLINK" 3.5 "$go" 16 "$pick" 1 "$(step full)" shot:full-ed2k-1 "$more" 1 "$resume" 24 "$(step after)" shot:full-ed2k-2 &
+# (Where the app's own folder is on that disk, it says that settings can't be saved, at any moment: that takes one click. So the row is picked twice.)
+lies http; run http Downloads 12000000 drawn:300 "$new" 1.2 "type http://HOST/film.zip" 2.5 "$go" 13 "$pick" 1 "$(step full)" shot:full-http-1 "$more" 1 "$pick" 1 "$resume" 16 "$(step after)" shot:full-http-2 &
+lies torrent; SEED=bag run torrent Downloads 12000000 drawn:300 "$new" 1.2 "type MAGNET" 3.5 "$go" 16 "$pick" 1 "$(step full)" shot:full-torrent-1 "$more" 1 "$pick" 1 "$resume" 32 "$(step after)" shot:full-torrent-2 &
+lies whole; run whole . 40000000 drawn:300 "$new" 1.2 "type http://HOST/film.zip" 2.5 "$go" 13 "$pick" 1 "$(step full)" shot:full-whole-1 "$more" 1 "$pick" 1 "$resume" 16 "$(step after)" shot:full-whole-2 &
+lies ed2k; ED2K=tracks.mkv run ed2k Downloads 5000000 drawn:300 "$new" 1.2 "type ED2KLINK" 3.5 "$go" 16 "$pick" 1 "$(step full)" shot:full-ed2k-1 "$more" 1 "$pick" 1 "$resume" 24 "$(step after)" shot:full-ed2k-2 &
 # A film that is put together: into a folder that is full, and where everything is on that disk.
 for one in stream:Downloads:12000000 streams:.:15000000 free:Downloads:1000000000; do IFS=: read -r name part room <<< "$one"
-    lies "$name"; run "$name" "$part" "$room" drawn:300 "$new" 1.2 "type http://HOST/live.m3u8" 4 "$go" 22 "$pick" 1 "$(step full)" "shot:full-$name-1" "$more" 1 "$resume" 14 "$(step after)" "shot:full-$name-2" & done
+    lies "$name"; run "$name" "$part" "$room" drawn:300 "$new" 1.2 "type http://HOST/live.m3u8" 4 "$go" 22 "$pick" 1 "$(step full)" "shot:full-$name-1" "$more" 1 "$pick" 1 "$resume" 14 "$(step after)" "shot:full-$name-2" & done
 # The system knows it, and what takes the room goes by itself.
 run room . 100000000 drawn:300 "$new" 1.2 "type http://HOST/film.zip" 2.5 "$go" 1.5 'run:head -c 70000000 /dev/zero > "$disk/other"' 6 "$pick" 1 "$(step full)" shot:full-room-1 'run:rm "$disk/other"' 22 "$(step after)" shot:full-room-2 &
 wait

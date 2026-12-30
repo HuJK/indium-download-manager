@@ -28,20 +28,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        part = re.match(r"bytes=(\d+)-", self.headers.get("Range", ""))
+        part = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
         at = int(part[1]) if part else 0
         print(self.path, self.headers.get("Range"), flush=True)
         own = os.path.join(folder, os.path.basename(self.path)) if folder else ""
         film = open(own, "rb").read() if os.path.isfile(own) else None
         size = len(film) if film is not None else globals()["size"]
+        end = min(int(part[2]) + 1, size) if part and part[2] else size
         self.send_response(206 if part else 200)
-        for name, value in [("ETag", '"1"'), ("Accept-Ranges", "bytes"), ("Content-Length", str(size - at))]:
+        for name, value in [("ETag", '"1"'), ("Accept-Ranges", "bytes"), ("Content-Length", str(end - at))]:
             self.send_header(name, value)
         if part:
-            self.send_header("Content-Range", f"bytes {at}-{size - 1}/{size}")
+            self.send_header("Content-Range", f"bytes {at}-{end - 1}/{size}")
         self.end_headers()
-        while at < size:
-            piece = film[at:at + 30_000] if film is not None else block[at % len(block):][:size - at]
+        while at < end:
+            piece = film[at:min(at + 30_000, end)] if film is not None else block[at % len(block):][:end - at]
             try:
                 self.wfile.write(piece)
             except OSError:
