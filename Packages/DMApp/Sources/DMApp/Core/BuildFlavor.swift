@@ -82,8 +82,11 @@ enum BuildFlavor: String {
     }
 
     /// Until it is nil, what is stored and the plug-ins' interface change without a word (docs/architecture.md, "Alpha"). It is no part of
-    /// the version, which stores, packages and plug-ins want in numbers.
-    static let stage: String? = "alpha"
+    /// the version, which stores, packages and plug-ins want in numbers. The App Store takes no test versions (guideline 2.2).
+    static let stage: String? = current == .store ? nil : "alpha"
+
+    /// The website has it in Chinese and English.
+    static var privacyPolicy: URL { URL(string: "https://indium-app.github.io/\(Locale.appLanguages.first?.hasPrefix("zh") == true ? "" : "en/")privacy/")! }
 
     /// The version as people read it.
     static var versionText: String { [appVersion, stage].compactMap { $0 }.joined(separator: " ") }

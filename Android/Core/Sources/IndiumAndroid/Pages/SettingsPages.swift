@@ -25,6 +25,7 @@ extension Bridge {
                     Row.fact(L("Edition"), BuildFlavor.current.displayName)
                     Row.fact(L("Supported Runtimes"), BuildFlavor.current.supportedEnvs.sorted().joined(separator: ", "))
                     Row.link(L("Log")) { self.places.push(FormPage { Form(L("Log")).with { $0.log = self.log(of: nil) } }, on: .settings) }
+                    Row.button(L("Privacy Policy")) { self.model.platform.open(BuildFlavor.privacyPolicy) }
                     Row.link(L("Open Source Licenses")) { self.places.push(self.licensesPage(self.licenses), on: .settings) }
                 }
             }

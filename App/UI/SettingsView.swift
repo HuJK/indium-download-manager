@@ -104,6 +104,7 @@ struct AboutRows: View {
         LabeledContent("Version", value: BuildFlavor.versionText)
         LabeledContent("Edition", value: BuildFlavor.current.displayName)
         LabeledContent("Supported Runtimes", value: BuildFlavor.current.supportedEnvs.sorted().joined(separator: ", "))
+        Link("Privacy Policy", destination: BuildFlavor.privacyPolicy)
     }
 }
 

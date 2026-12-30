@@ -59,7 +59,8 @@
 - 存起來的格式、檔案的位置要改就直接改，不寫升級的程式，也不測。更新之後設定和任務可能要重來。
 - 插件的 API 怎麼改都是 `1.0.0`（見「插件」的「API 版本」）。
 
-標記在 `BuildFlavor.stage`，「關於」和閃退紀錄寫成「0.4.0 alpha」；拿掉那一行的值就是結束。版本本身（`MARKETING_VERSION`）只有數字：App Store、deb、rpm 只收數字，
+標記在 `BuildFlavor.stage`，「關於」和閃退紀錄寫成「0.4.0 alpha」；拿掉那一行的值就是結束。
+Indium SE 不標：App Store 不收測試版（審查指南 2.2）。版本本身（`MARKETING_VERSION`）只有數字：App Store、deb、rpm 只收數字，
 插件的 `minAppVersion` 也用它比。GitHub 的 tag 寫成 `v0.4.0-alpha`，並標成 Pre-release。
 
 ### App 的四層
