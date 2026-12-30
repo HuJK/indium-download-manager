@@ -56,7 +56,7 @@ extension Bridge {
         case "play": if let id, let item { model.player.play(item, of: id) }
 
         case "player": (model.player as? FilePlayer)?.hear(values)
-        case "newTask": shell.overlay.newTask = NewTaskRequest()
+        case "newTask": shell.overlay.present(NewTaskRequest())
 
         // MARK: Pages made of rows, and windows
         case "act":

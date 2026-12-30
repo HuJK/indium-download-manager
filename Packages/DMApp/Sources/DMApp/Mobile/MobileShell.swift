@@ -77,7 +77,7 @@ final class MobileShell: Shell {
     func showPlugins(_ focus: MarketFocus) {
         selectedTab = .plugins
         runningPlugin = nil
-        overlay.newTask = nil
+        overlay.newTaskClosed()
         pages.marketFocus = focus
     }
 
@@ -85,7 +85,7 @@ final class MobileShell: Shell {
     func showSources(adding: AddSourceRequest) {
         selectedTab = .settings
         runningPlugin = nil
-        overlay.newTask = nil
+        overlay.newTaskClosed()
         pages.addingSource = adding
     }
     #endif

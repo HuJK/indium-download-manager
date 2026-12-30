@@ -60,12 +60,13 @@ private struct NewTaskSheet: ViewModifier {
     let active: Bool
 
     func body(content: Content) -> some View {
-        content.sheet(item: Binding(get: { active ? overlay.newTask : nil }, set: { value in
-            if let value { overlay.newTask = value } else { overlay.newTaskClosed() }
-        }), onDismiss: { overlay.openQueuedNewTask() }) { request in
+        content.sheet(item: Binding(get: { active ? overlay.newTask : nil }, set: { if $0 == nil { overlay.newTaskClosed() } }),
+                      onDismiss: { overlay.openQueuedNewTask() }) { request in
             NewTaskView(request, model: model)
                 .id(request.id)
                 .environment(model)
+                .onAppear { overlay.newTask(request.id, isVisible: true) }
+                .onDisappear { overlay.newTask(request.id, isVisible: false) }
         }
     }
 }

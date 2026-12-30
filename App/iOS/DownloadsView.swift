@@ -44,7 +44,7 @@ struct DownloadsList: View {
                 }
             }
             ToolbarItem(placement: .primaryAction) {
-                Button { overlay.newTask = NewTaskRequest() } label: { Image(systemName: "plus") }
+                Button { overlay.present(NewTaskRequest()) } label: { Image(systemName: "plus") }
                     .accessibilityLabel("New Download")
             }
         }

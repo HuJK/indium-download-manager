@@ -52,15 +52,28 @@ final class Overlay {
     // MARK: The new-task window
 
     /// The new-task window, when open, with what it opened with.
-    var newTask: NewTaskRequest?
+    private(set) var newTask: NewTaskRequest?
     /// Windows asked for while one was open, shown one after another.
     @ObservationIgnored private var queuedNewTasks: [NewTaskRequest] = []
+    /// Those that can be seen: one that is closed takes a moment to go (Apple's sheets tell, App/UI/Overlays.swift).
+    @ObservationIgnored private var visibleNewTasks: Set<UUID> = []
 
     /// Opens the new-task window, or queues the request while one is open: a page's download must not replace the window the
     /// user is filling in.
     func present(_ request: NewTaskRequest) {
         withdrawGone()
-        if newTask == nil { newTask = request } else { queuedNewTasks.append(request) }
+        if newTask == nil, visibleNewTasks.isEmpty { newTask = request } else { queuedNewTasks.append(request) }
+    }
+
+    /// Opens the window with this instead of whatever it had, as soon as that one is gone.
+    func replaceNewTask(with request: NewTaskRequest) {
+        guard !visibleNewTasks.isEmpty else { return newTask = request }
+        queuedNewTasks.insert(request, at: 0)
+        newTaskClosed()
+    }
+
+    func newTask(_ id: UUID, isVisible: Bool) {
+        if isVisible { visibleNewTasks.insert(id) } else { visibleNewTasks.remove(id) }
     }
 
     /// Not wanted any more, whether it is shown already or not.
@@ -83,6 +96,8 @@ final class Overlay {
     /// The window is gone from the screen: the next queued one opens. Not before: a sheet that is still closing would take the
     /// next request over, and end it with its own.
     func openQueuedNewTask() {
+        // (Its view may say so only afterwards.)
+        visibleNewTasks = []
         withdrawGone()
         guard newTask == nil, !queuedNewTasks.isEmpty else { return }
         newTask = queuedNewTasks.removeFirst()

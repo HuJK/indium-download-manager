@@ -117,6 +117,21 @@ final class WindowTests: XCTestCase {
         try await Stage.shoot(Stage.main, "main")
     }
 
+    /// A link another app hands over while the last window is still on its way out, and one while a window is open.
+    func testLinksOneAfterAnother() async throws {
+        func hand(_ name: String) throws { model.handleOpenURL(try XCTUnwrap(URL(string: "indium://add?url=" + (try site("file.bin?" + name).absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")))) }
+        try hand("first")
+        try await Stage.until("the first window") { Stage.main?.attachedSheet != nil }
+        try await Stage.rest()
+        shell.overlay.newTaskClosed()
+        try hand("second")
+        try await Stage.rest(1)
+        try hand("third")
+        try await confirm(in: shell.overlay, over: Stage.main, "newtask-handed")
+        try await Stage.until("its download") { self.model.store.tasks.map(\.state) == [.completed] }
+        XCTAssertEqual(model.store.tasks.first?.entries.first?.request.url.query, "third")
+    }
+
     /// A plug-in's window that closes answers for the form over it, and the form closes a moment later: that is one answer.
     func testTheFormGoesWithItsWindow() async throws {
         let request = NewTaskRequest(subject: .links(try site("file.bin?gone").absoluteString))

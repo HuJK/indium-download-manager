@@ -527,7 +527,7 @@ final class AppModel {
             let browsing = plugins.enabledPlugins.filter { $0.manifest.screen?.browser != nil }
             guard ["http", "https"].contains(target.scheme?.lowercased() ?? ""),
                   let plugin = browsing.first(where: { $0.id == OfficialSource.store.id + "/webdownload" }) ?? browsing.first else { return }
-            shell.overlay(for: nil).newTask = nil
+            shell.overlay(for: nil).newTaskClosed()
             browser(for: plugin).open(target)
             shell.show(plugin)
         default:
@@ -538,7 +538,7 @@ final class AppModel {
     /// Opened from another app: the new-task window, filled in instead of whatever it had; the user starts it.
     private func askForLinks(_ text: String) {
         shell.showDownloads()
-        shell.overlayInFront(for: nil).newTask = NewTaskRequest(subject: .links(text))
+        shell.overlayInFront(for: nil).replaceNewTask(with: NewTaskRequest(subject: .links(text)))
     }
 
     /// - Parameter about: the plug-in it concerns: it is said where the user has that open.
