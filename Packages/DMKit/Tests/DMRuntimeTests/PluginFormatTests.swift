@@ -110,6 +110,31 @@ final class PluginFormatTests: XCTestCase {
         XCTAssertNil(secrets.values["plugin:local/needs:token"])
     }
 
+    /// What it runs ends a moment after it was removed, and still has something to say, or to keep.
+    func testNothingOfARemovedPluginComesBack() throws {
+        let dir = root.appendingPathComponent("src/gone")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(#"{ "id": "gone", "name": "n", "version": "1", "type": "task" }"#.utf8).write(to: dir.appendingPathComponent("plugin.json"))
+        let id = try registry.install(from: dir, namespace: "local").id, storage = registry.storage(for: id)
+        registry.log(id, LogLine(by: .plugin, level: .info, "before"))
+        try storage.set("token", "s3cret")
+        let folder = registry.stateFile("", for: id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("storage.json").path))
+
+        try registry.uninstall(id)
+        registry.log(id, LogLine(by: .app, level: .info, "it ended"))
+        try storage.set("last", "1")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        // Installed again, it begins with nothing.
+        try registry.install(from: dir, namespace: "local")
+        XCTAssertEqual(registry.logLines(id), [])
+        XCTAssertEqual(registry.storage(for: id).keys(), [])
+        try storage.set("last", "2")
+        XCTAssertEqual(registry.storage(for: id).keys(), [])
+        registry.log(id, LogLine(by: .plugin, level: .info, "after"))
+        XCTAssertEqual(registry.logLines(id).map(\.text), ["after"])
+    }
+
     func testPluginEnginesInEngineSelection() throws {
         XCTAssertNil(EngineDeclaration.plugin(try registry.install(from: try copyFixture("task-events"), namespace: "local")), "a Gopeed extension has no engine of its own")
         let dir = root.appendingPathComponent("src/own-engine")

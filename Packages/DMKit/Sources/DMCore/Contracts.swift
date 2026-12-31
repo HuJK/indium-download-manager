@@ -162,9 +162,13 @@ public final class JSONFileKeyValueStore: KeyValueStore, @unchecked Sendable {
     private let fileURL: URL
     /// nil: not read yet.
     private var values: [String: String]?
+    private var hasFile = true
     private let lock = NSLock()
 
     public init(fileURL: URL) { self.fileURL = fileURL }
+
+    /// Its plug-in was removed: what still runs of it finds nothing here, and writes no file.
+    func leaveFile() { lock.withLock { (values, hasFile) = ([:], false) } }
 
     public func get(_ key: String) -> String? { lock.withLock { try? read()[key] } }
     public func set(_ key: String, _ value: String) throws { try mutate { $0[key] = value } }
@@ -190,8 +194,10 @@ public final class JSONFileKeyValueStore: KeyValueStore, @unchecked Sendable {
             var next = try read()
             change(&next)
             guard next != values else { return }
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(next).write(whole: fileURL)
+            if hasFile {
+                try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(next).write(whole: fileURL)
+            }
             values = next
         }
     }

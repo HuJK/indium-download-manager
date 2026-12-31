@@ -243,6 +243,8 @@ public final class PluginRegistry {
     // MARK: Logs
 
     public func log(_ id: String, _ line: LogLine) {
+        // What a removed one ran ends a moment later, and says so.
+        guard plugin(id) != nil else { return }
         let file = logFile(id)
         file.add(line)
         logs[id] = file.lines
@@ -356,14 +358,14 @@ public final class PluginRegistry {
         guard !plugin.builtin else { throw PluginRegistryError.builtinCannotBeRemoved }
         let storeID = existingWebDataStoreID(for: id)
         try FileManager.default.removeItem(at: plugin.directory)
+        storages.removeValue(forKey: id)?.leaveFile()
         try? FileManager.default.removeItem(at: stateDir(id))
         try? FileManager.default.removeItem(at: layout.pluginStateDir.appendingPathComponent("conversions")
             .appendingPathComponent(plugin.namespace + "__converted-" + plugin.directory.lastPathComponent + ".json"))
         for field in plugin.manifest.settings ?? [] where field.kind == .secret {
             secrets?.setSecret(secretKey(id, field.name), nil)
         }
-        storages[id] = nil
-        logs[id] = nil
+        (logs[id], logFiles[id]) = (nil, nil)
         reload()
         return storeID
     }
