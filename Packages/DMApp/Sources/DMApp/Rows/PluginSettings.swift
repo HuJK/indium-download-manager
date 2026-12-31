@@ -50,7 +50,9 @@ final class PluginSettings {
     }
 
     var form: Form {
-        let manifest = plugin.manifest, current = model.plugins.plugin(plugin.id)
+        // Removed: this is asked for once more before the page goes. What it reads would be made anew for the plug-in, and stay.
+        guard let current = model.plugins.plugin(opened.id) else { return Form(opened.manifest.name) }
+        let manifest = current.manifest
         var form = Form(manifest.name) {
             failure.map { text in Group { Row.note(text, color: "red") } }
             model.markets.revocationMessage(plugin).map { warning in
@@ -73,9 +75,9 @@ final class PluginSettings {
             Group { model.markets.source(of: plugin).map { Row.fact(L("Source"), $0.isEnabled ? $0.name : L("\($0.name) (disabled)")) } }
             model.markets.installedRelease(plugin.id).map { release in Group(L("Origin"), note: release.explanation) { release.rows } }
             // The user's custody choice changes the manifest the app uses: the current one is shown.
-            permissions(current?.manifest ?? manifest)
+            permissions(manifest)
             folderGroup
-            current.map(firewall)
+            firewall(current)
             Group {
                 Row.link(L("Log")) { [plugin, program] in self.push(FormPage { Form(L("Log")).with { $0.log = program.log(of: plugin.id) } }) }
                 Row.fact(L("Version"), manifest.version)
