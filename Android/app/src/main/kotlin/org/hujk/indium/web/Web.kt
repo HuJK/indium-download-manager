@@ -130,7 +130,11 @@ internal object Profiles {
     fun profile(name: String): Profile = ProfileStore.getInstance().getOrCreateProfile(name)
 
     /** One that is loaded cannot be deleted: it goes at the next start. */
-    fun remove(name: String) = gone.edit().putBoolean(name, true).apply()
+    fun remove(name: String) {
+        gone.edit().putBoolean(name, true).apply()
+        Cookies.of(name).forget()
+        begin()
+    }
 
     fun begin() {
         for (name in gone.all.keys) {

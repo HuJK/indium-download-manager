@@ -85,10 +85,9 @@ final class WebViewEngine: WebEngine {
     }
 
     func removeProfile(_ id: UUID) async {
-        guard let profile = profiles.removeValue(forKey: id) else { return }
-        await profile.clear()
-        // Its folder goes at the next start: the web view keeps a profile it has loaded.
-        Kotlin.ask("web/remove", ["profile": .string(profile.name)])
+        // It may have one from an earlier start that nothing has used since.
+        if let known = profiles.removeValue(forKey: id) { await known.clear() } else { await withCheckedContinuation { done in whenReady { done.resume() } } }
+        Kotlin.ask("web/remove", ["profile": .string(id.uuidString)])
     }
 
     func makePage(_ profile: any WebProfile, _ options: BrowserPageOptions) -> any BrowserPage {
