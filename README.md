@@ -1,6 +1,6 @@
 # Indium Download Manager
 
-開源的下載管理器，目前是 0.4.1 alpha，有 iOS／iPadOS、macOS、Android、Windows、Linux 版。以 [GNU GPL 第 3 版](LICENSE) 授權，另外允許經由 App Store 這類商店發佈（[LICENSE.APPSTORE.md](LICENSE.APPSTORE.md)）、允許插件用任何授權（[LICENSE.PLUGINS.md](LICENSE.PLUGINS.md)）。功能重點：
+開源的下載管理器，目前是 0.4.2 alpha，有 iOS／iPadOS、macOS、Android、Windows、Linux 版。以 [GNU GPL 第 3 版](LICENSE) 授權，另外允許經由 App Store 這類商店發佈（[LICENSE.APPSTORE.md](LICENSE.APPSTORE.md)）、允許插件用任何授權（[LICENSE.PLUGINS.md](LICENSE.PLUGINS.md)）。功能重點：
 
 - **背景下載**：iPhone、iPad 上用 URLSession，App 不在前景時也會繼續下載。斷線、睡眠之後自己接著抓。
 - **插件**：插件只能從有審核的插件目錄安裝。
