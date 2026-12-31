@@ -12,6 +12,7 @@ set -- -Xcc "-I$INDIUM_HOME/curl/$libraries/include" "${LINK[@]}" "$@"
 folder="$INDIUM_ROOT/Packages/$package"
 # The app's own (../Core).
 [[ "$package" != IndiumAndroid ]] || folder="$INDIUM_ROOT/Android/Core"
+cd "$INDIUM_ROOT"     # (Where something is called `swift`, as in INDIUM_HOME, Swift takes that for a part of itself.)
 swift build --package-path "$folder" --scratch-path "$INDIUM_HOME/build/$package-$abi" \
     --swift-sdks-path "$SWIFT_SDKS" --swift-sdk "swift-$SWIFT_VERSION-RELEASE_android" \
     --triple "$cpu-unknown-linux-android${ANDROID_MIN:-29}" --build-tests "$@"

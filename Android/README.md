@@ -38,6 +38,8 @@
 | `test-linux.sh` | 開發機 | 同一份測試在 Linux 上跑 |
 | `build-library.sh` | 開發機 | 編 `libIndium.so`（`Core/`），連同上面的函式庫放好 |
 | `build-app.sh` | 開發機 | 編 `libIndium.so` 和 APK |
+| `build-release.sh` | 開發機 | 在新資料夾裡從頭編發佈版，函式庫也全部重編 |
+| `compare.sh` | 都可以 | 列出兩個 APK 裡不同的檔案，不看簽章 |
 | `symbols.py` | Mac | 從 Lucide 產生圖示（`ui/Symbols.kt`） |
 
 ### 從頭編
@@ -59,9 +61,11 @@
    | `downloads/sqlite` | `sqlite3.c`、`sqlite3.h` | SQLite 的 amalgamation，用的是 3.50.6 |
    | `ish-arm64` | Linux 環境的核心（自己的 fork） | 和 Apple 版的函式庫同一個 commit，現在是 `5c90c970` |
 
-4. `build-libraries.sh`，再 `build-app.sh arm64 debug` 或 `release`。
+4. `build-libraries.sh`，再 `build-app.sh arm64 debug` 或 `release`。要發佈的用 `build-release.sh <新資料夾>`。
 
 - libcurl 和 njMule 的原始碼、Rust 的 crate、Swift 和 Gradle 的套件會自己下載，版本都釘住了。
+- 發佈版不管在哪個資料夾、什麼時候編，出來的 APK 每個位元組都一樣。
+- 發佈版用 `apksigner` 簽名時要加 `--alignment-preserved true`。不加的話它會重排 APK 的內容，簽章就套不到別人重編的 APK 上。`build-app.sh` 出來的已經對齊好了，不用再跑 `zipalign`。
 - 合併進來的修改動到 `Linux/`、`Packages/DMMedia/Bridge` 時要重跑 `build-runtime.sh`，不然影片裝置的測試會失敗。
 - 發佈版的 APK 沒有簽名；要裝到模擬器上試，用 `apksigner` 加除錯金鑰。
 

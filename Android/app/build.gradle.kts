@@ -70,6 +70,8 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            // The same package from a git checkout and from a copy of the sources.
+            vcsInfo { include = false }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "rules.pro")
         }
     }
