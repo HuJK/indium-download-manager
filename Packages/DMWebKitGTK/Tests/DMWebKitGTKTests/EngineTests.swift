@@ -210,6 +210,34 @@ final class EngineTests: XCTestCase {
         page.close()
     }
 
+    /// WebKit may make the folder anew, seconds after the page was closed.
+    func testRemovedDataStaysAway() async throws {
+        let id = UUID(), page = engine.makePage(engine.profile(id), BrowserPageOptions()), data = folder.appendingPathComponent("data"), cache = folder.appendingPathComponent("cache")
+        func left() -> [String] { [data, cache].flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) ?? [] }.sorted() }
+        page.delegate = ear
+        page.load(URL(string: server.baseURL + "/near")!)
+        try await wait("/near") { self.ear.ended > 0 }
+        let name = id.uuidString.lowercased()
+        XCTAssertEqual(left(), [name, name])
+        page.close()
+        await engine.removeProfile(id)
+        XCTAssertEqual(left(), [name + ".gone"])
+        for place in [data, cache] { try FileManager.default.createDirectory(at: place.appendingPathComponent(name + "/localstorage"), withIntermediateDirectories: true) }
+        try await wait("the end of them", seconds: 25) { left().isEmpty }
+    }
+
+    /// The app was quit before that.
+    func testRemovedDataGoesAtTheNextStart() async throws {
+        let data = folder.appendingPathComponent("again/data"), cache = folder.appendingPathComponent("again/cache"), names = [UUID().uuidString.lowercased(), "kept"]
+        for place in [data, cache] {
+            for name in names { try FileManager.default.createDirectory(at: place.appendingPathComponent("\(name)/localstorage"), withIntermediateDirectories: true) }
+        }
+        try Data().write(to: data.appendingPathComponent(names[0] + ".gone"))
+        let second = WebKitGTKEngine(.init(data: data, cache: cache, helper: folder))
+        try await wait("the folders") { [data, cache].allSatisfy { (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) == ["kept"] } }
+        _ = second
+    }
+
     /// A page's process has nothing of the app's: with a connection of its own it would be on the network, and the other end would never
     /// hear that the app has closed it.
     func testPagesHaveNothingOfTheApps() async throws {
