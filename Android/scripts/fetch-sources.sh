@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetches the sources the other scripts want on the Linux build machine and do not fetch themselves, into INDIUM_HOME: the
 # archives in downloads/media and downloads/torrent, SQLite in downloads/sqlite, and the Linux environment's kernel, ish-arm64.
-# Which they are is read from where the other platforms have it. Every file is checked; what is there already is left alone.
+# Which they are is read from where the other platforms have it. Every file is checked, also what is there already.
 # Usage: fetch-sources.sh
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/env-linux.sh"
@@ -36,11 +36,13 @@ fetch sqlite/sqlite3.c "$sqlite_c" "$sqlite_url/sqlite3.c?format=TEXT" 'base64 -
 fetch sqlite/sqlite3.h "$sqlite_h" "$sqlite_url/sqlite3.h?format=TEXT" 'base64 -d'
 
 kernel="$INDIUM_HOME/ish-arm64"
+read -r from commit <<< "$(sed -nE 's#.*(https://github.com/iemu-app/ish-arm64) .*commit ([0-9a-f]{40}).*#\1 \2#p' "$INDIUM_ROOT/App/Licenses/ish.txt")"
 if [[ ! -e "$kernel" ]]; then
-    read -r from commit <<< "$(sed -nE 's#.*(https://github.com/iemu-app/ish-arm64) .*commit ([0-9a-f]{40}).*#\1 \2#p' "$INDIUM_ROOT/App/Licenses/ish.txt")"
     echo "==> ish-arm64 $commit"
     git init -q "$kernel.part"
     git -C "$kernel.part" fetch -q --depth 1 "$from" "$commit"
     git -C "$kernel.part" -c advice.detachedHead=false checkout -q "$commit"
     mv "$kernel.part" "$kernel"
 fi
+[[ "$(git -C "$kernel" rev-parse HEAD 2> /dev/null)" == "$commit" && -z "$(git -C "$kernel" status --porcelain)" ]] \
+    || { echo "error: $kernel is not ish-arm64 $commit; move it away and run this again" >&2; exit 1; }

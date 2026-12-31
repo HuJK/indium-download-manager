@@ -350,10 +350,10 @@ python3 -I AppTests/Site/serve.py 8791
 ```
 
 ```bash
-TEST_RUNNER_CFFIXED_USER_HOME=/tmp/indium-home TEST_RUNNER_INDIUM_SITE=http://127.0.0.1.nip.io:8791/ xcodebuild test -project Indium.xcodeproj -scheme Indium-Mac-Full -destination 'platform=macOS,arch=arm64'
+TEST_RUNNER_CFFIXED_USER_HOME=/tmp/indium-home TEST_RUNNER_INDIUM_SITE=http://127.0.0.1.nip.io:8791/ xcodebuild test -project Indium.xcodeproj -scheme Indium-Mac-Full -destination 'platform=macOS,arch=arm64' -testLanguage en
 ```
 
-- App 會開真的視窗，測試在它自己裡面按。資料放在 `CFFIXED_USER_HOME`；沒設就略過，不會動到你的資料。
+- App 會開真的視窗，測試在它自己裡面按。它認的是英文的字，所以要 `-testLanguage en`。資料放在 `CFFIXED_USER_HOME`；沒設就略過，不會動到你的資料。
 - Indium SE 是 `Indium-Mac-Store`，在沙盒裡跑，不用設 `CFFIXED_USER_HOME`。
 - 加上 `TEST_RUNNER_INDIUM_SHOTS=<資料夾>` 會存下畫面。`testLinux` 要裝 Go。
 - `QuitTests` 要分兩次跑（`testStops`，再用同一份資料跑 `testGoesOn`），加上 `TEST_RUNNER_INDIUM_QUIT=1`。
