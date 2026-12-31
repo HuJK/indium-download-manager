@@ -59,6 +59,7 @@ final class MobileShell: Shell {
     func show(_ plugin: InstalledPlugin) { runningPlugin = plugin }
     func isShowing(_ pluginID: String) -> Bool { runningPlugin?.id == pluginID }
     func updated(_ plugin: InstalledPlugin) { if runningPlugin?.id == plugin.id { runningPlugin = plugin } }
+    func removed(_ pluginID: String) { if isShowing(pluginID) { runningPlugin = nil } }
 
     /// Closes the running plugin. Its tasks keep going: they belong to the downloader.
     func exitPlugin(showDownloads: Bool) {

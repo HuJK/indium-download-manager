@@ -103,6 +103,34 @@ final class WindowTests: XCTestCase {
         settings?.close()
     }
 
+    /// A plug-in that is removed while its page in the settings and its own window are open.
+    func testRemovedPluginLeavesNothingOpen() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("leaving-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{ "id": "leaving", "name": "Leaving", "version": "1", "type": "task", "operation": { "env": "js", "entry": "o.js", "pages": [{ "id": "main", "title": "Leaving", "entry": "index.html" }], "permissions": {} }, "settings": [{ "name": "word", "title": "Word", "type": "string" }] }"#.utf8)
+            .write(to: folder.appendingPathComponent("plugin.json"))
+        try Data("<p>Hello</p>".utf8).write(to: folder.appendingPathComponent("index.html"))
+        try Data("indium.http = null;".utf8).write(to: folder.appendingPathComponent("o.js"))
+        let plugin = try model.plugins.install(from: folder, namespace: OfficialSource.unsigned.id)
+        defer { if model.plugins.plugin(plugin.id) != nil { model.uninstall(plugin) } }
+        let before = Set(Stage.windows)
+        shell.show(plugin)
+        try await Stage.until("its window") { Stage.windows.contains { !before.contains($0) && $0.isVisible } }
+        AppDelegate.windows.showSettings()
+        shell.settingsPage = .plugin(plugin.id)
+        shell.pages.settingsDrafts[plugin.id] = ["word": .string("typed")]
+        try await Stage.rest(1)
+        let own = Stage.windows.first { !before.contains($0) && $0.title == "Leaving" && shell.isShowing(plugin.id) }
+        XCTAssertNotNil(own)
+        model.uninstall(plugin)
+        try await Stage.rest(1)
+        XCTAssertEqual(shell.settingsPage, .general)
+        XCTAssertNil(shell.pages.settingsDrafts[plugin.id])
+        XCTAssertFalse(shell.isShowing(plugin.id))
+        XCTAssertFalse(own?.isVisible ?? false, "its window stays, with nothing in it")
+        Stage.windows.first { $0 !== Stage.main }?.close()
+    }
+
     /// A link, from the menu to the finished file.
     func testDownload() async throws {
         shell.overlayInFront(for: nil).present(NewTaskRequest(subject: .links(try site("file.bin").absoluteString)))

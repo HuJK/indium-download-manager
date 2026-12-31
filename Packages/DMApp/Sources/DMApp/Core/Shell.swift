@@ -19,6 +19,8 @@ protocol Shell: AnyObject {
     func isShowing(_ pluginID: String) -> Bool
     /// Its manifest is another now (the user changed how it signs in).
     func updated(_ plugin: InstalledPlugin)
+    /// It is not installed any more.
+    func removed(_ pluginID: String)
     /// The downloads, instead of whatever covers them.
     func showDownloads()
     /// The task of a notification the user tapped.

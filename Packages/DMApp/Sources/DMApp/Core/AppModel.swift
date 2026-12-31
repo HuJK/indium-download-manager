@@ -478,6 +478,7 @@ final class AppModel {
                     await web.removeProfile(storeID)
                 }
             }
+            shell.removed(plugin.id)
             showBanner(L("Plug-in removed: \(plugin.manifest.name)"))
         } catch {
             showBanner(error.localizedDescription)

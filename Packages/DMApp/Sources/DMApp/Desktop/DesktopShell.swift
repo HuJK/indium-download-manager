@@ -109,6 +109,13 @@ final class DesktopShell: Shell {
     /// Its window looks the plug-in up itself.
     func updated(_ plugin: InstalledPlugin) {}
 
+    /// Its window goes. The settings don't stay on its page, nor does what was typed there.
+    func removed(_ pluginID: String) {
+        close(pluginID)
+        if settingsPage == .plugin(pluginID) { settingsPage = .general }
+        pages.settingsDrafts[pluginID] = nil
+    }
+
     func close(_ pluginID: String) { if let window = window(of: pluginID) { windows.close(window) } }
 
     /// The user, or the plug-in's end, closed it. Its tasks go on.
