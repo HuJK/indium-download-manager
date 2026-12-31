@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Installs what the port is built with on a Linux x86_64 machine (Ubuntu 24.04), into INDIUM_HOME: Swift, its Android
+# Installs what the port is built with on a Linux x86_64 machine (Ubuntu 24.04, Debian 13), into INDIUM_HOME: Swift, its Android
 # SDK, the Android SDK and NDK, Gradle, and Rust. Every download is checked. What is there already is left alone.
 #
 # Packages of the system it needs: cmake openjdk-21-jdk-headless libcurl4-openssl-dev libxml2-dev zlib1g-dev
-# libstdc++-13-dev meson ninja-build pkg-config perl make patch unzip bzip2 xz-utils python3 git, installed by hand (`apt-get install --no-install-recommends --no-upgrade`).
+# g++ binutils meson ninja-build pkg-config perl make patch unzip bzip2 xz-utils python3 git curl gnupg libncurses6 libedit2, installed by hand
+# (`apt-get install --no-install-recommends --no-upgrade`).
 #
 # Running it accepts the licences of the Android SDK.
 set -euo pipefail

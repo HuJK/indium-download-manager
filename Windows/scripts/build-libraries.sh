@@ -21,7 +21,7 @@ ${MESON:-meson} --version > /dev/null 2>&1 || lacks 'meson is missing (MESON)'
 PATH="$HOME/.cargo/bin:$PATH" rustup target list --installed 2> /dev/null | grep -qx "$rust" || lacks "Rust has no library for this Windows (rustup target add $rust; or RUSTUP_TOOLCHAIN is another)"
 [ -f "$shared/machines" ] || lacks "$shared/machines is missing: WINDOWS=user@address of the build machine"
 [ -n "${ZLIB_GIT:-}" ] || lacks 'ZLIB_GIT: a clone of https://github.com/madler/zlib'
-[ -f "${SQLITE_SRC:-/nowhere}/sqlite3.c" ] || lacks "SQLITE_SRC: a folder with SQLite's amalgamation, version $(sed -n 's/^sqlite=\([0-9.]*\) .*/\1/p' "$here/build-linux.sh") (https://sqlite.org)"
+[ -f "${SQLITE_SRC:-/nowhere}/sqlite3.c" ] || lacks "SQLITE_SRC: a folder with SQLite's amalgamation, version $(sed -n 's/^sqlite=\([0-9.]*\) .*/\1/p' "$here/build-linux.sh") (Android/scripts/fetch-sources.sh)"
 [ -f "${ISH_SRC:-$top/../ish-arm64}/deps/build-dynarmic.sh" ] || lacks "ISH_SRC: the checkout of the kernel's fork (default: ish-arm64 beside this one)"
 # These two take the archives as they are; the others fetch what is not there.
 value() { sed -n "s/^$1=//p" "$top/scripts/libtorrent-source.sh"; }

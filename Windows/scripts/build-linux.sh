@@ -5,7 +5,7 @@
 #
 #   ISH_SRC      the fork's checkout (default: ish-arm64 beside this one). Its deps/build-dynarmic.sh fetches dynarmic from GitHub, unless
 #                it is in deps/dynarmic already
-#   SQLITE_SRC   a folder with SQLite's amalgamation, sqlite3.c and sqlite3.h, of the version below (sqlite.org)
+#   SQLITE_SRC   a folder with SQLite's amalgamation, sqlite3.c and sqlite3.h, of the version below (Android/scripts/fetch-sources.sh knows where)
 #   MESON        meson to use (default: from PATH)
 set -euo pipefail
 sqlite=3.50.6 sqlite_c=0cb9a315f15fcb9d86722879942a81b2f4e912175612dbd5181e0a9a4f7698ef sqlite_h=9029c92d5b0bd7511a9f0674b88475802732b8c0b13e3e299bedb320fe40b35c

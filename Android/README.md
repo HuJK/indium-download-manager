@@ -25,6 +25,7 @@
 | `test-web.sh` | Mac | 在 app 裡跑共用的網頁引擎測試 |
 | `test-files.sh` | Mac | 在 app 裡測使用者選的資料夾；加 `card` 測記憶卡上的 |
 | `setup-linux.sh` | 開發機 | 裝工具鏈，每個下載都核對簽章或雜湊 |
+| `fetch-sources.sh` | 開發機 | 下載其他腳本不會自己抓的原始碼，每個都核對雜湊 |
 | `build-core.sh` | 開發機 | 編一個套件的 Android 版和測試 |
 | `build-libraries.sh` | 開發機 | 依序編下面全部的函式庫，沒變的不重編 |
 | `build-curl.sh` | 開發機 | `libindiumcurl.so`：libcurl，加上本機代理用的 TLS 和解壓縮（`Packages/DMSockets/Sources/CTLS`，用裡面的 BoringSSL） |
@@ -52,14 +53,14 @@
    rsync -a --delete --exclude .git --exclude .scratch --exclude Vendor --exclude '.build*' --exclude Android/app/build ./ "$LINUX:<INDIUM_HOME>/src/"
    ```
 2. 用 apt 裝系統套件（清單在 `setup-linux.sh` 開頭），再跑 `setup-linux.sh`。
-3. 放好腳本不會自己下載的原始碼：
+3. `fetch-sources.sh`，下載：
 
-   | 放在 | 內容 | 版本和網址在 |
+   | 放在 | 內容 | 版本在 |
    |---|---|---|
    | `downloads/media` | FFmpeg、LAME、libvpx、Opus、dav1d、OpenH264、Kvazaar | `scripts/build-ffmpeg.sh`、`Packages/DMMedia/build-platform.sh` |
    | `downloads/torrent` | libtorrent、Boost、OpenSSL | `scripts/libtorrent-source.sh` |
-   | `downloads/sqlite` | `sqlite3.c`、`sqlite3.h` | SQLite 的 amalgamation，用的是 3.50.6 |
-   | `ish-arm64` | Linux 環境的核心（自己的 fork） | 和 Apple 版的函式庫同一個 commit，現在是 `5c90c970` |
+   | `downloads/sqlite` | `sqlite3.c`、`sqlite3.h` | SQLite 的 amalgamation，和 Windows 版同一份（`Windows/scripts/build-linux.sh`）。sqlite.org 沒有這一版，從 Android 的原始碼拿 |
+   | `ish-arm64` | Linux 環境的核心（自己的 fork） | `App/Licenses/ish.txt`，和 Apple 版的函式庫同一個 commit，現在是 `5c90c970` |
 
 4. `build-libraries.sh`，再 `build-app.sh arm64 debug` 或 `release`。要發佈的用 `build-release.sh <新資料夾>`。
 
