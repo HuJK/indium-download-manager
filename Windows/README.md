@@ -71,6 +71,7 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 
 2026-12-30 跑過的測試，兩種處理器都一樣多：DMKit（含容器和 WebAssembly）663 個、DMCurl 43 個、TorrentKit 53 個、DMSockets 23 個、DMMedia 19 個、DMWebView2 13 個、Ed2kKit 8 個。
 整組一起跑時，和時間有關的測試有幾個因為機器太慢而失敗；單獨重複六次以上都過。
+`test.ps1` 寫「0 failed」時還要看上面有沒有 `NO RESULT`：半路當掉的那一組不算在數字裡。
 
 和 x64 不同的地方：
 
@@ -247,6 +248,7 @@ FoundationNetworking 在 Windows 上看不出連線被拒絕（app 用的是 lib
   （別的程式剛好開著那個檔案）。現在會等一下再寫（`Data.write(whole:)`，任務清單、設定、cookie 也一樣）。沒有當場抓到，所以不敢說一定是它。
 - Foundation 的 `URLSession` 在 Windows 上偶爾讓程式在 `dispatch.dll` 裡當掉。`StreamEngineTests` 遇過一次；2026-12-27 用一個迴圈重現：
   每次開一個新的伺服器、用新的 `URLSession` 抓一次、把伺服器關掉，跑十秒，18 個程式裡當掉 2 個，另外 2 個 50 秒後還沒結束（當時電腦很忙，沒看到它們在等什麼）。伺服器不關的話 8 個都沒事，
-  不用 `URLSession`、只用 socket 做同樣的事也沒事。堆疊只看得到 dispatch 自己的執行緒，還沒往下查。
+  不用 `URLSession`、只用 socket 做同樣的事也沒事。2026-12-31 在 arm64 上又遇到一次，位址對得出來：`TpSetWaitEx` 丟出 0xC000000D，
+  看來是 dispatch 的 socket 來源對一個已經放掉的等候物件再設一次。我們的程式和 Foundation 都不直接用那些函式，只有 `dispatch.dll` 用。
   另外，連到沒有人聽的埠時，它要 60 秒才回報（libcurl 馬上就回報）。
   所以 Windows 上的 app 不用它：下載、插件、市場、油猴腳本、容器的映像檔都用 libcurl，網頁的代理也不經過它。只有 `DMKit` 自己的測試還會用到。
