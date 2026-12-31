@@ -71,7 +71,7 @@ MinGit、swift-crypto 的原始碼；JDK 25（Temurin）、Gradle 9.9.4、Compos
 
 2026-12-30 跑過的測試，兩種處理器都一樣多：DMKit（含容器和 WebAssembly）663 個、DMCurl 43 個、TorrentKit 53 個、DMSockets 23 個、DMMedia 19 個、DMWebView2 13 個、Ed2kKit 8 個。
 整組一起跑時，和時間有關的測試有幾個因為機器太慢而失敗；單獨重複六次以上都過。
-`test.ps1` 寫「0 failed」時還要看上面有沒有 `NO RESULT`：半路當掉的那一組不算在數字裡。
+`test.ps1` 的最後一行說全部對不對：半路當掉的那一組沒有數字，寫成 `WITHOUT A RESULT`。
 
 和 x64 不同的地方：
 
