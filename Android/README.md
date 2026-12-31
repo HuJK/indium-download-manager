@@ -60,7 +60,7 @@
    | `downloads/media` | FFmpeg、LAME、libvpx、Opus、dav1d、OpenH264、Kvazaar | `scripts/build-ffmpeg.sh`、`Packages/DMMedia/build-platform.sh` |
    | `downloads/torrent` | libtorrent、Boost、OpenSSL | `scripts/libtorrent-source.sh` |
    | `downloads/sqlite` | `sqlite3.c`、`sqlite3.h` | SQLite 的 amalgamation，和 Windows 版同一份（`Windows/scripts/build-linux.sh`）。sqlite.org 沒有這一版，從 Android 的原始碼拿 |
-   | `ish-arm64` | Linux 環境的核心（自己的 fork） | `App/Licenses/ish.txt`，和 Apple 版的函式庫同一個 commit，現在是 `5c90c970` |
+   | `ish-arm64` | Linux 環境的核心（自己的 fork） | `App/Licenses/ish.txt`，和 Apple 版的函式庫同一個 commit，現在是 `2afb4fbf` |
 
 4. `build-libraries.sh`，再 `build-app.sh arm64 debug` 或 `release`。要發佈的用 `build-release.sh <新資料夾>`。
 
