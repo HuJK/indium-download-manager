@@ -26,24 +26,45 @@ public final class WebKitGTKEngine: WebEngine {
     public init(_ places: Places) {
         self.places = places
         if ProfileCore.isFlatpak { Gtk.run { indium_drops_by_portal() } }
+        Task.detached(priority: .utility) {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: places.data.path)) ?? [] where name.hasSuffix(Self.going) {
+                if let id = UUID(uuidString: String(name.dropLast(Self.going.count))) { Self.remove(id, in: places) }
+            }
+        }
+    }
+
+    /// Data that is to go has a file with its folder's name and this ending beside it. The app may be quit before it is gone for good: then it
+    /// goes at the next start.
+    private nonisolated static let going = ".gone"
+    private nonisolated static func mark(_ id: UUID, in places: Places) -> URL { places.data.appendingPathComponent(id.uuidString.lowercased() + going) }
+
+    private nonisolated static func remove(_ id: UUID, in places: Places, forGood: Bool = true) {
+        for place in [places.data, places.cache] { try? FileManager.default.removeItem(at: folder(id, in: place)) }
+        if forGood { try? FileManager.default.removeItem(at: mark(id, in: places)) }
     }
 
     public func profile(_ id: UUID) -> any WebProfile {
         if let known = profiles[id] { return known }
-        let made = WebKitGTKProfile(ProfileCore(data: folder(id, in: places.data), cache: folder(id, in: places.cache), helper: places.helper))
+        let made = WebKitGTKProfile(ProfileCore(data: Self.folder(id, in: places.data), cache: Self.folder(id, in: places.cache), helper: places.helper))
         for (host, leaf) in own { made.core.allow(leaf, for: host) }
         profiles[id] = made
         return made
     }
 
-    private func folder(_ id: UUID, in place: URL) -> URL { place.appendingPathComponent(id.uuidString.lowercased(), isDirectory: true) }
+    private nonisolated static func folder(_ id: UUID, in place: URL) -> URL { place.appendingPathComponent(id.uuidString.lowercased(), isDirectory: true) }
 
     public func removeProfile(_ id: UUID) async {
+        try? Data().write(to: Self.mark(id, in: places))
         if let known = profiles.removeValue(forKey: id) {
             await known.clear()
             await known.core.end()
         }
-        for place in [places.data, places.cache] { try? FileManager.default.removeItem(at: folder(id, in: place)) }
+        Self.remove(id, in: places, forGood: false)
+        // Of a page that was busy when it was closed WebKit still hears something, and makes the folder anew: seen 5 seconds later.
+        Task.detached(priority: .utility) { [places] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            Self.remove(id, in: places)
+        }
     }
 
     public func makePage(_ profile: any WebProfile, _ options: BrowserPageOptions) -> any BrowserPage {
