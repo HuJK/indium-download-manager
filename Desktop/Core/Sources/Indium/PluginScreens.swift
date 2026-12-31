@@ -28,8 +28,7 @@ final class PluginPages {
         (self.window, self.model) = (window, model)
         guard let plugin = model.plugins.plugin(window.pluginID) else { return }
         if Self.hasPage(plugin) { page = PluginPage(plugin, model: model) }
-        guard plugin.manifest.showsWebsites else { return }
-        let browser = model.browser(for: plugin)
+        guard plugin.manifest.showsWebsites, let browser = model.browser(for: plugin) else { return }
         presented = browser.window.presentRequests
         browser.window.isPresented = true
         if browser.tabs.isEmpty { browser.open() } else { browser.active?.wake() }

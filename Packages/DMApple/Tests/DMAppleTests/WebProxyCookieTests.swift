@@ -91,6 +91,12 @@ final class WebProxyCookieTests: XCTestCase {
         XCTAssertTrue(cookie.isHTTPOnly)
         XCTAssertTrue(cookie.isSecure)
         XCTAssertEqual(cookie.sameSitePolicy, .sameSiteLax)
+
+        // The plug-in is removed: an answer that comes late does not bring the file back.
+        vault.leaveFile()
+        XCTAssertEqual(vault.allCookies(), [])
+        _ = vault.received(["late=3; Path=/; HttpOnly; Max-Age=3600"], url: url, site: .same)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
     // MARK: Through the proxy

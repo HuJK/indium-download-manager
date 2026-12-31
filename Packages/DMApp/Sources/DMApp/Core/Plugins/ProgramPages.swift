@@ -17,6 +17,7 @@ final class ProgramPages {
     func open(_ order: ProgramPageOrder) throws -> any ProgramPage {
         guard let model else { throw JSHostError("NotSupportedError", L("The app is closing")) }
         let id = order.plugin.id
+        guard model.plugins.plugin(id) != nil else { throw PluginRegistryError.notFound(id) }
         let page = model.webPages.open(order, profile: model.plugins.webDataStoreID(for: id), data: model.webProfile(for: id),
                                        agentSuffix: model.platform.browserAgent) { [weak model] in
             model?.plugins.plugin(id)?.pagePolicy ?? .denyAll

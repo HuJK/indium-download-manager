@@ -47,7 +47,7 @@ struct PluginRunnerView: View {
                 }
                 .fullScreenCover(isPresented: $showingBrowser) {
                     NavigationStack {
-                        RichBrowserView(browser: model.browser(for: plugin), closeTitle: L("Hide Browser")) { showingBrowser = false }
+                        if let browser = model.browser(for: plugin) { RichBrowserView(browser: browser, closeTitle: L("Hide Browser")) { showingBrowser = false } }
                     }
                     .environment(model)
                     .banner(offset: browserBannerOffset)
@@ -57,8 +57,8 @@ struct PluginRunnerView: View {
         .banner(offset: hasBrowser && !hasPage ? browserBannerOffset : 70)
         .newTaskSheet(active: !showingBrowser)
         // `indium.browser.present()`: the browser comes to the front.
-        .onChange(of: hasBrowser ? model.browser(for: plugin).window.presentRequests : 0) { _, _ in
-            if hasPage { showingBrowser = true }
+        .onChange(of: hasBrowser ? model.browser(for: plugin)?.window.presentRequests : 0) { _, requests in
+            if hasPage, requests != nil { showingBrowser = true }
         }
     }
 
@@ -68,8 +68,8 @@ struct PluginRunnerView: View {
             PluginWebView(plugin: plugin)
                 .ignoresSafeArea(edges: .bottom)
         } else if hasBrowser {
-            RichBrowserView(browser: model.browser(for: plugin), closeTitle: L("Close \"\(plugin.manifest.name)\"")) {
-                shell.exitPlugin(showDownloads: false)
+            if let browser = model.browser(for: plugin) {
+                RichBrowserView(browser: browser, closeTitle: L("Close \"\(plugin.manifest.name)\"")) { shell.exitPlugin(showDownloads: false) }
             }
         } else {
             ContentUnavailableView("This plug-in has no interface", systemImage: "puzzlepiece.extension")

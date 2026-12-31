@@ -443,7 +443,7 @@ private struct BrowserPreferencesSection: View {
                 .confirmationDialog("Clear the cookies, logins and cache of \"\(plugin.manifest.name)\"?", isPresented: $askingToClear,
                                     titleVisibility: .visible) {
                     Button("Clear", role: .destructive) {
-                        Task { await model.browser(for: plugin).clearWebsiteData() }
+                        Task { await model.browser(for: plugin)?.clearWebsiteData() }
                     }
                 }
         } header: {
@@ -510,7 +510,11 @@ private struct AttachedScriptsSection: View {
     let plugin: InstalledPlugin
 
     var body: some View {
-        let browser = model.browser(for: plugin)
+        if let browser = model.browser(for: plugin) { scripts(browser) }
+    }
+
+    @ViewBuilder
+    private func scripts(_ browser: RichBrowser) -> some View {
         let _ = browser.scriptsVersion
         let scripts = browser.attachableScripts
         if !scripts.isEmpty {

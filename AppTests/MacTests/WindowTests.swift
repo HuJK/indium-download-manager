@@ -131,6 +131,30 @@ final class WindowTests: XCTestCase {
         Stage.windows.first { $0 !== Stage.main }?.close()
     }
 
+    /// Its folder with what it kept, and its browser, are gone and stay gone: a page that is still on its way out asks for both.
+    func testNothingOfARemovedPluginIsMadeAnew() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("browsing-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{ "id": "browsing", "name": "Browsing", "version": "1", "type": "task", "operation": { "env": "js", "entry": "o.js", "browser": { "title": "Browser", "home": "about:blank", "attach": { "manual": "*" } }, "permissions": { "web": { "navigate": ["*"] }, "storage": true } } }"#.utf8)
+            .write(to: folder.appendingPathComponent("plugin.json"))
+        try Data("indium.storage.set('token', 's3cret'); console.log('here');".utf8).write(to: folder.appendingPathComponent("o.js"))
+        let plugin = try model.plugins.install(from: folder, namespace: OfficialSource.unsigned.id), state = model.plugins.stateFile("", for: plugin.id)
+        defer { if model.plugins.plugin(plugin.id) != nil { model.uninstall(plugin) } }
+        shell.show(plugin)
+        try await Stage.until("its browser, and what it keeps") {
+            self.model.existingBrowser(for: plugin.id) != nil && FileManager.default.fileExists(atPath: state.appendingPathComponent("storage.json").path)
+        }
+        AppDelegate.windows.showSettings()
+        shell.settingsPage = .plugin(plugin.id)
+        try await Stage.rest(1)
+        model.uninstall(plugin)
+        try await Stage.rest(2)
+        XCTAssertNil(model.existingBrowser(for: plugin.id))
+        XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: state.path)) ?? [], [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: state.path))
+        Stage.windows.first { $0 !== Stage.main }?.close()
+    }
+
     /// A link, from the menu to the finished file.
     func testDownload() async throws {
         shell.overlayInFront(for: nil).present(NewTaskRequest(subject: .links(try site("file.bin").absoluteString)))
@@ -177,7 +201,7 @@ final class WindowTests: XCTestCase {
         let plugin = try XCTUnwrap(model.plugins.plugins.first { $0.id.hasSuffix("/webdownload") })
         model.run(plugin)
         try await Stage.until("the plug-in's window") { self.shell.isShowing(plugin.id) && Stage.windows.contains { $0.title == plugin.manifest.name } }
-        let window = Stage.windows.first { $0.title == plugin.manifest.name }, browser = model.browser(for: plugin)
+        let window = Stage.windows.first { $0.title == plugin.manifest.name }, browser = try XCTUnwrap(model.browser(for: plugin))
         browser.open(try site("/"))
         let tab = try XCTUnwrap(browser.active)
         try await Stage.until("the page") { tab.title == "Indium test page" && !tab.isLoading }
@@ -233,7 +257,7 @@ final class WindowTests: XCTestCase {
         let plugin = try XCTUnwrap(model.plugins.plugins.first { $0.id.hasSuffix("/webdownload") })
         model.run(plugin)
         try await Stage.until("the plug-in's window") { self.shell.isShowing(plugin.id) && Stage.windows.contains { $0.title == plugin.manifest.name } }
-        let window = try XCTUnwrap(Stage.windows.first { $0.title == plugin.manifest.name }), browser = model.browser(for: plugin)
+        let window = try XCTUnwrap(Stage.windows.first { $0.title == plugin.manifest.name }), browser = try XCTUnwrap(model.browser(for: plugin))
         browser.open(try site("/"))
         let tab = try XCTUnwrap(browser.active)
         try await Stage.until("the page") { tab.title == "Indium test page" && !tab.isLoading }

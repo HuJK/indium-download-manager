@@ -28,7 +28,7 @@ public final class WebProxyCookieVault: @unchecked Sendable {
 
     private let lock = NSLock()
     private var cookies: [HTTPCookie] = []
-    private let file: URL?
+    private var file: URL?
     private var observers: [UUID: @Sendable () -> Void] = [:]
 
     public init(file: URL?) {
@@ -77,6 +77,15 @@ public final class WebProxyCookieVault: @unchecked Sendable {
 
     public func removeAll() {
         lock.withLock { cookies = [] }
+        changed()
+    }
+
+    /// Its plug-in was removed, and the file with it: what still runs of it writes none anew.
+    public func leaveFile() {
+        lock.withLock {
+            if let file { try? FileManager.default.removeItem(at: file) }
+            (cookies, file) = ([], nil)
+        }
         changed()
     }
 
@@ -212,12 +221,10 @@ public final class WebProxyCookieVault: @unchecked Sendable {
     }
 
     private func changed() {
-        if let file {
-            let saved = lock.withLock { cookies.filter { $0.expiresDate != nil }.map(Saved.init) }
-            if let data = try? JSONEncoder().encode(saved) {
-                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            }
+        lock.withLock {
+            guard let file, let data = try? JSONEncoder().encode(cookies.filter { $0.expiresDate != nil }.map(Saved.init)) else { return }
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
         for observer in lock.withLock({ Array(observers.values) }) { observer() }
     }

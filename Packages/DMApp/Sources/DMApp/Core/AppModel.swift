@@ -293,7 +293,8 @@ final class AppModel {
         // The plugin's RichWebview for its operation logic (plan section 10, point 8).
         pluginService.operationHost.browser = { [weak self] plugin, action, args in
             guard let self else { throw UserFacingError(L("The app is closing")) }
-            return try await self.browser(for: plugin).perform(action, args)
+            guard let browser = self.browser(for: plugin) else { throw PluginRegistryError.notFound(plugin.id) }
+            return try await browser.perform(action, args)
         }
         pluginService.operationHost.takeRequest = { [weak self] plugin, ref in try self?.browsers[plugin.id]?.takeRequest(ref) }
         plugins.onSettingChange = { [weak self] id, change in
@@ -427,7 +428,8 @@ final class AppModel {
         shell.show(plugin)
     }
 
-    /// The plugin's browser, made on first use.
+    /// The plugin's browser, made on first use. nil: the plug-in was removed. What shows it is drawn once more before it goes,
+    /// and must not make a new one.
     /// The plugin's browser if it has been opened since launch (the proxy asks; it never makes one).
     func existingBrowser(for pluginID: String) -> RichBrowser? { browsers[pluginID] }
 
@@ -439,9 +441,9 @@ final class AppModel {
         }
     }
 
-    func browser(for plugin: InstalledPlugin) -> RichBrowser {
+    func browser(for plugin: InstalledPlugin) -> RichBrowser? {
         // A view may hold the plugin from before the user changed its login mode: the registry's is current.
-        let plugin = plugins.plugin(plugin.id) ?? plugin
+        guard let plugin = plugins.plugin(plugin.id) else { return nil }
         if let existing = browsers[plugin.id], existing.plugin.manifest == plugin.manifest { return existing }
         browsers[plugin.id]?.closeAll()
         let browser = RichBrowser(plugin: plugin, model: self)
@@ -529,7 +531,7 @@ final class AppModel {
             guard ["http", "https"].contains(target.scheme?.lowercased() ?? ""),
                   let plugin = browsing.first(where: { $0.id == OfficialSource.store.id + "/webdownload" }) ?? browsing.first else { return }
             shell.overlay(for: nil).newTaskClosed()
-            browser(for: plugin).open(target)
+            browser(for: plugin)?.open(target)
             shell.show(plugin)
         default:
             break

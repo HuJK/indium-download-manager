@@ -70,7 +70,7 @@ final class SandboxTests: XCTestCase {
     func testBrowser() async throws {
         let plugin = try XCTUnwrap(model.plugins.plugins.first { $0.id.hasSuffix("/webdownload") })
         model.run(plugin)
-        let browser = model.browser(for: plugin), site = try XCTUnwrap(ProcessInfo.processInfo.environment["INDIUM_SITE"])
+        let browser = try XCTUnwrap(model.browser(for: plugin)), site = try XCTUnwrap(ProcessInfo.processInfo.environment["INDIUM_SITE"])
         browser.open(URL(string: site)!)
         let tab = try XCTUnwrap(browser.active)
         try await Stage.until("the page") { tab.title == "Indium test page" }

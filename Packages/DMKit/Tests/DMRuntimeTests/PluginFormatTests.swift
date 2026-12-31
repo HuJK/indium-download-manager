@@ -124,6 +124,9 @@ final class PluginFormatTests: XCTestCase {
         try registry.uninstall(id)
         registry.log(id, LogLine(by: .app, level: .info, "it ended"))
         try storage.set("last", "1")
+        // A script of it in an open page asks for its storage anew, a page on its way out for its website data.
+        try registry.storage(for: id).set("late", "1")
+        XCTAssertNotEqual(registry.webDataStoreID(for: id), registry.webDataStoreID(for: id))
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
         // Installed again, it begins with nothing.
         try registry.install(from: dir, namespace: "local")

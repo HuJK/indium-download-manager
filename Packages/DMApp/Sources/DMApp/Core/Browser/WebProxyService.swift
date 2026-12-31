@@ -172,8 +172,7 @@ final class WebProxyService {
 
     /// A plugin removed: its kept cookies go too.
     func forget(_ pluginID: String) {
-        vaults[pluginID]?.removeAll()
-        vaults[pluginID] = nil
+        vaults.removeValue(forKey: pluginID)?.leaveFile()
         profiles[pluginID] = nil
         for uid in proxyUsers(of: pluginID) { server?.keepCookies(nil, for: uid) }
         try? FileManager.default.removeItem(at: Self.vaultFile(for: pluginID))

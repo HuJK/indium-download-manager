@@ -39,8 +39,8 @@ final class Runner {
             plugin = new
             guard let new else { return }
             if hasPage { page = PluginPage(new, model: model) }
-            if hasBrowser {
-                presented = model.browser(for: new).window.presentRequests
+            if hasBrowser, let browser = model.browser(for: new) {
+                presented = browser.window.presentRequests
                 watch()
             }
             if browser != nil { appeared() }
@@ -49,8 +49,7 @@ final class Runner {
 
     /// `indium.browser.present()`, and a panel the plug-in opens.
     private func watch() {
-        guard let plugin, hasBrowser else { return }
-        let window = model.browser(for: plugin).window
+        guard let plugin, hasBrowser, let window = model.browser(for: plugin)?.window else { return }
         let (requests, panel) = withObservationTracking { (window.presentRequests, window.panel) } onChange: { Task { @MainActor [weak self] in self?.watch() } }
         if requests != presented {
             presented = requests

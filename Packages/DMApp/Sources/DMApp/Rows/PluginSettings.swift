@@ -142,7 +142,7 @@ final class PluginSettings {
     private var websites: Group {
         Group(plugin.manifest.website == nil ? L("Browser") : L("Website")) {
             Row.button(L("Clear Website Data and Logins"), isDangerous: true, confirm: .init(title: L("Clear the cookies, logins and cache of \"\(plugin.manifest.name)\"?"), message: nil, button: L("Clear"))) {
-                Task { await self.model.browser(for: self.plugin).clearWebsiteData() }
+                Task { await self.model.browser(for: self.plugin)?.clearWebsiteData() }
             }
         }
     }
@@ -151,7 +151,7 @@ final class PluginSettings {
 
     /// What the browser lets in, and the same ticks as its "Userscripts" menu.
     private var scripts: Group? {
-        let browser = model.browser(for: plugin)
+        guard let browser = model.browser(for: plugin) else { return nil }
         _ = browser.scriptsVersion
         let all = browser.attachableScripts
         guard !all.isEmpty else { return nil }

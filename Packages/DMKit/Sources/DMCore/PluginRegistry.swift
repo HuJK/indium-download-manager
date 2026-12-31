@@ -410,6 +410,11 @@ public final class PluginRegistry {
     public func storage(for id: String) -> KeyValueStore {
         if let store = storages[id] { return store }
         let store = JSONFileKeyValueStore(fileURL: stateDir(id).appendingPathComponent("storage.json"))
+        guard plugin(id) != nil else {
+            // A script that was removed still runs in the pages that are open.
+            store.leaveFile()
+            return store
+        }
         storages[id] = store
         return store
     }
@@ -554,10 +559,11 @@ public final class PluginRegistry {
         stateDir(id).appendingPathComponent(name)
     }
 
-    /// Stable id for the plugin's own `WKWebsiteDataStore(forIdentifier:)`.
+    /// Stable id for the plugin's own `WKWebsiteDataStore(forIdentifier:)`. One that is not installed has none that is kept.
     public func webDataStoreID(for id: String) -> UUID {
         if let existing = existingWebDataStoreID(for: id) { return existing }
         let new = UUID()
+        guard plugin(id) != nil else { return new }
         let file = stateDir(id).appendingPathComponent("webstore-id")
         Records.shared.keep(data: Data(new.uuidString.utf8), in: file)
         return new

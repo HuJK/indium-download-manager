@@ -31,7 +31,8 @@ extension AppModel {
 
     func pluginCookieJar(for pluginID: String) -> PluginCookieJar {
         if let jar = cookieJars[pluginID] as? PluginCookieJar { return jar }
-        let jar = PluginCookieJar(profile: { [weak self] in self?.webProfile(for: pluginID) }, vault: plugins.plugin(pluginID).flatMap { webProxy.vault(for: $0) })
+        // (Removed, it has no website data any more: a program that ends late would make some.)
+        let jar = PluginCookieJar(profile: { [weak self] in self.flatMap { $0.plugins.plugin(pluginID) == nil ? nil : $0.webProfile(for: pluginID) } }, vault: plugins.plugin(pluginID).flatMap { webProxy.vault(for: $0) })
         cookieJars[pluginID] = jar
         return jar
     }

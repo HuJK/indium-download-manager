@@ -113,7 +113,8 @@ public struct CookieSnapshots: Sendable {
 
     public func save(_ name: String, from jar: CookieJar) async throws {
         let stored = await jar.allCookies().map(Stored.init)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // (The folder it is in is the plug-in's: gone with it, it stays gone.)
+        if !FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false) }
         try JSONEncoder().encode(stored).write(whole: try file(name))
     }
 

@@ -387,7 +387,8 @@ final class RichBrowser {
         var fullscreen: Bool?
     }
 
-    private var savedFile: URL? { model?.plugins.stateFile("browser.json", for: plugin.id) }
+    /// nil: the plug-in was removed.
+    private var savedFile: URL? { model.flatMap { $0.plugins.plugin(plugin.id) == nil ? nil : $0.plugins.stateFile("browser.json", for: plugin.id) } }
 
     func save() {
         guard let savedFile, !isSingle else { return }

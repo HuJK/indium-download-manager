@@ -22,7 +22,7 @@ struct PluginWindowView: View {
         if hasPage {
             ZStack {
                 PluginWebView(plugin: plugin).opacity(window.showsBrowser ? 0 : 1)
-                if hasBrowser, window.showsBrowser { BrowserPane(browser: model.browser(for: plugin)) }
+                if hasBrowser, window.showsBrowser, let browser = model.browser(for: plugin) { BrowserPane(browser: browser) }
             }
             .toolbar {
                 if hasBrowser {
@@ -36,9 +36,9 @@ struct PluginWindowView: View {
                 }
             }
             // `indium.browser.present()`: the browser comes to the front.
-            .onChange(of: hasBrowser ? model.browser(for: plugin).window.presentRequests : 0) { window.showsBrowser = true }
+            .onChange(of: hasBrowser ? model.browser(for: plugin)?.window.presentRequests : 0) { window.showsBrowser = true }
         } else if hasBrowser {
-            BrowserPane(browser: model.browser(for: plugin))
+            if let browser = model.browser(for: plugin) { BrowserPane(browser: browser) }
         } else {
             ContentUnavailableView("This plug-in has no interface", systemImage: "puzzlepiece.extension")
         }
